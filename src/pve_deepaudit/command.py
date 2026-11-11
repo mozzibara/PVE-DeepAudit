@@ -80,6 +80,8 @@ PVE_PATHS = (
     rf"/nodes/{NODE}/tasks/{UPID}/log",
     rf"/nodes/{NODE}/storage/{STORAGE}/content",
     rf"/nodes/{NODE}/qemu/{VMID}/config",
+    rf"/nodes/{NODE}/qemu/{VMID}/snapshot",
+    rf"/nodes/{NODE}/lxc/{VMID}/snapshot",
     rf"/nodes/{NODE}/lxc/{VMID}/config",
     rf"/nodes/{NODE}/qemu/{VMID}/agent/get-osinfo",
     rf"/nodes/{NODE}/qemu/{VMID}/agent/get-fsinfo",

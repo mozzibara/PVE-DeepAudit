@@ -1,6 +1,7 @@
 """Native Proxmox audit collectors: fixed GET calls and read-only OS utilities."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any
@@ -194,6 +195,31 @@ class Collector:
                 ("pvesh", "get", f"/nodes/{node}/{kind}/{vmid}/config",
                  "--output-format", "json"), "guest")
             guest["config_evidence"] = config["id"]
+            snapshot = self.take(
+                f"{kind}-{vmid}-snapshots",
+                ("pvesh", "get", f"/nodes/{node}/{kind}/{vmid}/snapshot",
+                 "--output-format", "json"), "guest")
+            guest["snapshot_evidence"] = snapshot["id"]
+            guest["snapshot_status"] = snapshot["status"]
+            guest["snapshots"] = []
+            snapshot_list = as_json(snapshot)
+            if isinstance(snapshot_list, list) and len(snapshot_list) <= 200:
+                for entry in snapshot_list:
+                    if not isinstance(entry, dict):
+                        continue
+                    name = entry.get("name")
+                    timestamp = entry.get("snaptime")
+                    if not isinstance(name, str) or name == "current":
+                        continue
+                    if not isinstance(timestamp, int) or timestamp < 1:
+                        continue
+                    guest["snapshots"].append({
+                        "name_hash": hashlib.sha256(name.encode()).hexdigest()[:16],
+                        "created_unix": timestamp,
+                        "includes_ram": bool(entry.get("vmstate")),
+                    })
+            elif isinstance(snapshot_list, list):
+                guest["snapshot_status"] = "truncated:snapshot-count"
             guest["config_status"] = config["status"]
             guest["node"] = node
             # Only redacted, bounded configuration fields become structured metadata.
@@ -209,6 +235,15 @@ class Collector:
                         r"(?:scsi|sata|virtio|ide|mp)\d+|rootfs", key))
                     and isinstance(value, (str, int, bool))
                 }
+                # Network details are limited to topology/firewall knobs, not MAC/IP.
+                for key, value in config_data.items():
+                    if re.fullmatch(r"net[0-9]+", key) and isinstance(value, str):
+                        parts = value.split(",")
+                        permitted = ("bridge=", "tag=", "firewall=", "name=", "type=")
+                        guest["config"][key] = ",".join(
+                            item[:100] for item in parts if item.startswith(permitted))
+                    if re.fullmatch(r"(?:hostpci|usb)[0-9]+", key):
+                        guest["config"][key] = "configured"
             else:
                 guest["config"] = None
             if guest["status"] != "running":

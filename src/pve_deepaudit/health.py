@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from typing import Any
 from .backup import backup_checks
 from .metrics import disk_metrics
@@ -208,6 +209,28 @@ def guest_checks(guests: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 found.append(_finding("GUEST_VOLUME_BACKUP_EXCLUDED", "warning",
                     "Guest volume excluded from backup",
                     f"{target}: {key} has backup=0", evidence, f"{target}/{key}"))
+        if guest.get("snapshot_status") not in (None, "ok"):
+            found.append(_finding("GUEST_SNAPSHOT_UNKNOWN", "unknown",
+                "Guest snapshots not fully enumerated",
+                f"{target}: {guest.get('snapshot_status')}",
+                [guest.get("snapshot_evidence")] if guest.get("snapshot_evidence") else [], target))
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        for snap in guest.get("snapshots", []):
+            time_value = _num(snap.get("created_unix")) if isinstance(snap, dict) else None
+            if time_value and 0 < time_value <= now_ts:
+                age_days = (now_ts - time_value) / 86400
+                max_age = getattr(guest_checks, "max_snapshot_age_days", 30)
+                if age_days > max_age:
+                    found.append(_finding("GUEST_SNAPSHOT_STALE", "warning",
+                        "Old VM/LXC snapshot retained",
+                        f"{target}: snapshot is {age_days:.0f} days old; retention should be reviewed",
+                        [guest.get("snapshot_evidence")] if guest.get("snapshot_evidence") else [],
+                        f"{target}/snapshot/{snap.get('name_hash')}"))
+        if any(re.fullmatch(r"(?:hostpci|usb)[0-9]+", key) for key in cfg):
+            found.append(_finding("QEMU_DEVICE_PASSTHROUGH", "info",
+                "Guest has direct host device passthrough",
+                f"{target}: review isolation, backup portability, and device reset behavior",
+                evidence, target))
         if kind == "qemu" and guest.get("status") == "running":
             if str(cfg.get("agent", "0")).split(",")[0] in ("0", ""):
                 found.append(_finding("QEMU_GUEST_AGENT_DISABLED", "info",
