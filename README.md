@@ -308,3 +308,21 @@ Example:
 
 All checks remain read-only. No external API token, curl --insecure, or
 automated remediation borrowed from upstream.
+
+
+## v0.4.4: ATA/SAT, NVMe and SCSI SMART inventories
+
+Disk report JSON, Markdown and HTML include supported firmware revision,
+rotation rate, observed power-on hours, power-cycle count, interface protocol
+and SCSI defect count. Unavailable values remain absent/unknown; they are not
+invented as zero.
+
+SCSI/SAS defects and uncorrected read/write errors are flagged with evidence;
+NVMe error-log and data-unit counters are preserved for longitudinal analysis.
+ATA 199 UDMA CRC errors are **historical**: a nonzero count is informational
+and changing counts should be investigated with USB UASP/kernel logs, rather
+than treated as proof of present cabling failure. Explicit smartctl
+FAILING_NOW attributes remain critical.
+
+No SMART long/short self-test is initiated, and reading a drive may cause a
+USB bridge to wake it despite the best-effort standby guard.
