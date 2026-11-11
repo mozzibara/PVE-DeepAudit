@@ -25,7 +25,16 @@ class BackupsTests(unittest.TestCase):
             "node-storage": r("1", [{"storage": "pbs-local", "type": "pbs",
                                      "content": "backup,images", "active": 1}]),
             "backup-content-pbs-local": r("2", content),
-            "backup-jobs": r("3", [{"id": "daily", "enabled": 1, "all": 1}]),
+            "backup-jobs": r("3", [{"id": "daily", "enabled": 1, "all": 1,
+                                    "schedule": "daily 02:00"}]),
+            "pve-effective-permissions": r("6", {
+                "/vms": {"VM.Audit": 1, "VM.Backup": 1},
+                "/storage": {"Datastore.Audit": 1,
+                             "Datastore.AllocateSpace": 1},
+            }),
+            "cluster-storage-config": r("7", [{
+                "storage": "pbs-local", "type": "pbs",
+            }]),
             "backup-tasks": r("4", tasks or []),
         }
 
@@ -94,7 +103,7 @@ class BackupsTests(unittest.TestCase):
 
     def test_pool_based_policy_is_unknown(self):
         records = self.sources([])
-        records["backup-jobs"] = r("3", [{"pool": "prod", "enabled": 1}])
+        records["backup-jobs"] = r("3", [{"pool": "prod", "enabled": 1, "schedule": "daily"}])
         findings = backup_checks(records, [{"type": "qemu", "vmid": "101"}], now=NOW)
         rules = {f["rule_id"] for f in findings}
         self.assertIn("BACKUP_POLICY_AMBIGUOUS", rules)
