@@ -186,6 +186,65 @@ def storage_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return found
 
 
+def storage_dependency_checks(
+    records: dict[str, dict[str, Any]], guests: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Detect known references to explicitly disabled PVE storages.
+
+    Missing storage configuration never means that a storage is healthy.
+    Only cluster storage entries with an explicit disable bit are inspected.
+    """
+    found: list[dict[str, Any]] = []
+    config_rec = records.get("cluster-storage-config")
+    storages = _decoded(config_rec)
+    if not isinstance(storages, list):
+        return found
+    disabled = {
+        str(x["storage"]): x for x in storages
+        if isinstance(x, dict) and isinstance(x.get("storage"), str)
+        and str(x.get("disable", "0")).lower() in ("1", "true")
+    }
+    if not disabled:
+        return found
+    backup_rec = records.get("backup-jobs")
+    jobs = _decoded(backup_rec)
+    if isinstance(jobs, list):
+        for index, job in enumerate(jobs):
+            if not isinstance(job, dict):
+                continue
+            if str(job.get("enabled", "1")).lower() in ("0", "false") or str(
+                    job.get("disable", "0")).lower() in ("1", "true"):
+                continue
+            storage = str(job.get("storage") or "local")
+            if storage in disabled:
+                found.append(_finding("BACKUP_STORAGE_DISABLED", "warning",
+                    "Enabled backup job uses disabled storage",
+                    f"Job {str(job.get('id') or index)[:80]} refers to disabled storage {storage}",
+                    [x["id"] for x in (config_rec, backup_rec) if x],
+                    f"backup/storage/{storage}"))
+    for guest in guests:
+        config = guest.get("config")
+        if not isinstance(config, dict):
+            continue
+        kind, vmid = str(guest.get("type")), str(guest.get("vmid"))
+        refs = [x for x in (
+            guest.get("config_evidence"), config_rec.get("id") if config_rec else None
+        ) if x]
+        for disk, value in config.items():
+            if not re.fullmatch(r"(?:scsi|sata|virtio|ide|mp)\d+|rootfs", str(disk)):
+                continue
+            if not isinstance(value, str):
+                continue
+            matches = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]{0,100}):", value)
+            if matches and matches.group(1) in disabled:
+                storage = matches.group(1)
+                found.append(_finding("GUEST_STORAGE_DISABLED", "warning",
+                    "Guest disk refers to disabled PVE storage",
+                    f"{kind}/{vmid}: {disk} references disabled storage {storage}",
+                    refs, f"{kind}/{vmid}/{disk}"))
+    return found
+
+
 def guest_checks(guests: list[dict[str, Any]], *,
                  max_snapshot_age_days: int = 30,
                  now: datetime | None = None) -> list[dict[str, Any]]:
@@ -367,6 +426,7 @@ def runtime_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def assess(collector: Any) -> list[dict[str, Any]]:
     records = collector.collected
     return (smart_checks(records) + storage_checks(records) +
+            storage_dependency_checks(records, collector.guests) +
             guest_checks(collector.guests,
                          max_snapshot_age_days=getattr(collector, "snapshot_max_age_days", 30)) +
             backup_checks(records, collector.guests,
