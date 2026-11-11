@@ -41,6 +41,85 @@ def _emit(rule: str, level: str, title: str, detail: str,
     }
 
 
+def _permission_at(paths: Any, resource: str, privilege: str) -> bool:
+    """Effective privilege at a PVE permission path; conservative when absent."""
+    if not isinstance(paths, dict):
+        return False
+    # More-specific ACLs can override inherited rights. Prefer exact
+    # effective paths when provided by PVE, then closest ancestor.
+    candidates = [path for path in paths if isinstance(path, str)
+                  and (resource == path or resource.startswith(path.rstrip("/") + "/"))]
+    for path in sorted(candidates, key=len, reverse=True):
+        value = paths.get(path)
+        if isinstance(value, dict):
+            return value.get(privilege) in (1, "1", True)
+    return False
+
+
+def _backup_visible(records: dict[str, dict[str, Any]],
+                    guest: dict[str, Any], storages: list[str]) -> bool:
+    """PVE may return empty content lists on missing VM/Storage privileges.
+
+    A zero-length backup list is evidence of absence only after effective
+    privileges to enumerate guest backups have been confirmed.
+    """
+    permissions = _get(records.get("pve-effective-permissions"))
+    if not isinstance(permissions, dict) or not storages:
+        return False
+    vmid = str(guest.get("vmid", ""))
+    vm = f"/vms/{vmid}"
+    if not (_permission_at(permissions, vm, "VM.Audit") and
+            _permission_at(permissions, vm, "VM.Backup")):
+        return False
+    for storage in storages:
+        path = f"/storage/{storage}"
+        if not _permission_at(permissions, path, "Datastore.Audit"):
+            return False
+        if not any(_permission_at(permissions, path, privilege) for privilege in (
+                "Datastore.AllocateSpace", "Datastore.Allocate")):
+            return False
+    return True
+
+
+def _parse_retention(value: Any, maxfiles: Any = None) -> bool | None:
+    """True=pruned, False=explicit unlimited, None=unverified/inherited."""
+    if isinstance(value, dict):
+        keeps = {str(key).lower(): _int(v) for key, v in value.items()
+                 if str(key).lower().startswith("keep-")}
+    elif isinstance(value, str):
+        pairs = re.findall(r"\b(keep-[a-z]+)\s*[:=]\s*\"?([0-9]+)",
+                           value.lower())
+        keeps = {key: int(count) for key, count in pairs}
+    else:
+        keeps = {}
+    if keeps:
+        if keeps.get("keep-all") == 1:
+            return False
+        return any(k != "keep-all" and count is not None and count > 0
+                   for k, count in keeps.items())
+    if maxfiles is not None:
+        limit = _int(maxfiles)
+        return (limit > 0) if limit is not None else None
+    return None
+
+
+def _job_retention(job: dict[str, Any], configs: Any) -> bool | None:
+    own = _parse_retention(job.get("prune-backups"), job.get("maxfiles"))
+    if own is not None:
+        return own
+    if not isinstance(configs, list):
+        return None
+    target = str(job.get("storage") or "local")
+    match = next((x for x in configs if isinstance(x, dict) and
+                  str(x.get("storage")) == target), None)
+    if not match:
+        return None
+    # A PBS datastore may prune from its own server; PVE does not prove that.
+    if str(match.get("type", "")).lower() == "pbs":
+        return None
+    return _parse_retention(match.get("prune-backups"), match.get("maxfiles"))
+
+
 def _enabled(job: dict[str, Any]) -> bool:
     # Some PVE versions use "enabled", others "disable".
     return (str(job.get("enabled", "1")).lower() not in ("0", "false")
@@ -49,7 +128,7 @@ def _enabled(job: dict[str, Any]) -> bool:
 
 def _selection(job: dict[str, Any], vmid: str) -> str:
     """yes, no or unknown: avoid interpreting pool/selection modes as exclusion."""
-    if not _enabled(job):
+    if not _enabled(job) or not str(job.get("schedule") or "").strip():
         return "no"
     includes = re.split(r"[\s,;]+", str(job.get("vmid") or "").strip())
     excludes = re.split(r"[\s,;]+", str(job.get("exclude") or "").strip())
@@ -178,7 +257,7 @@ def _task_results(records: dict[str, dict[str, Any]]):
                 ok = re.search(r"(?i)\bFinished Backup of (?:VM|CT)\s+(\d+)\b", line)
                 bad = re.search(r"(?i)\b(?:ERROR:\s*)?Backup of (?:VM|CT)\s+(\d+)\s+failed\b", line)
                 if ok:
-                    guest_runs[ok.group(1)] = "finished"
+                    guest_runs.setdefault(ok.group(1), "finished")
                 if bad:
                     guest_runs[bad.group(1)] = "failed"
     return tasks, refs, failed, succeeded, guest_runs
@@ -199,6 +278,52 @@ def backup_checks(
             "Backup schedules unavailable", "Schedule collection failed or returned an unknown format",
             [jobs_rec["id"]] if jobs_rec else [], "backup"))
     active_jobs = [j for j in jobs if isinstance(j, dict)] if isinstance(jobs, list) else []
+    storage_config = _get(records.get("cluster-storage-config"))
+    if isinstance(jobs, list):
+        for index, job in enumerate(active_jobs):
+            target = f"backup/job/{str(job.get('id') or index)[:80]}"
+            evidence = [jobs_rec["id"]]
+            if not _enabled(job):
+                findings.append(_emit("BACKUP_JOB_DISABLED", "info",
+                    "Configured backup job is disabled",
+                    "An inactive scheduled job may be intentional; verify backup coverage",
+                    evidence, target))
+                continue
+            if not str(job.get("schedule") or "").strip():
+                findings.append(_emit("BACKUP_JOB_NO_SCHEDULE", "warning",
+                    "Enabled backup job has no schedule",
+                    "The job cannot run automatically without a calendar schedule",
+                    evidence, target))
+            retention = _job_retention(job, storage_config)
+            if retention is False:
+                storage = str(job.get("storage") or "local")
+                findings.append(_emit("BACKUP_RETENTION_UNLIMITED", "warning",
+                    "Backup retention is explicitly unbounded",
+                    f"Job target storage {storage} is configured to keep every backup",
+                    evidence + ([records["cluster-storage-config"]["id"]]
+                                if records.get("cluster-storage-config") else []),
+                    target))
+            elif retention is None:
+                findings.append(_emit("BACKUP_RETENTION_UNKNOWN", "unknown",
+                    "Backup retention cannot be verified",
+                    "Job/storage settings or external PBS prune scheduling were not verified",
+                    evidence + ([records["cluster-storage-config"]["id"]]
+                                if records.get("cluster-storage-config") else []),
+                    target))
+        collisions: dict[tuple[str, str], list[str]] = {}
+        for index, job in enumerate(active_jobs):
+            if not _enabled(job) or not str(job.get("schedule") or "").strip():
+                continue
+            storage = str(job.get("storage") or "local").lower()
+            key = (storage, str(job["schedule"]).strip().lower())
+            collisions.setdefault(key, []).append(str(job.get("id") or index)[:80])
+        for (storage, schedule), names in collisions.items():
+            if len(names) > 1:
+                findings.append(_emit("BACKUP_SCHEDULE_OVERLAP", "warning",
+                    "Backup jobs share storage and schedule",
+                    f"{len(names)} enabled jobs on {storage} start at the same schedule ({schedule[:100]}), potentially contending for I/O",
+                    [jobs_rec["id"]], f"backup/storage/{storage}"))
+
     artifacts, complete, artifact_refs, storage_count = _latest_artifacts(records)
     if not complete:
         findings.append(_emit("BACKUP_ARTIFACT_COVERAGE_UNKNOWN", "unknown",
@@ -238,7 +363,22 @@ def backup_checks(
                         f"{target}: manual or externally managed backups may still exist",
                         [jobs_rec["id"]], target))
         volumes = artifacts.get((kind, vmid), [])
-        if complete and not volumes:
+        candidates = _get(records.get("node-storage"))
+        online_storages = [
+            str(x["storage"]) for x in candidates
+            if isinstance(x, dict) and isinstance(x.get("storage"), str) and
+            (str(x.get("type", "")).lower() == "pbs" or
+             "backup" in [p.strip() for p in str(x.get("content", "")).split(",")]) and
+            str(x.get("active", "1")).lower() not in ("0", "false")
+        ] if isinstance(candidates, list) else []
+        permissions_proven = _backup_visible(records, guest, online_storages)
+        if complete and not volumes and not permissions_proven:
+            perm = records.get("pve-effective-permissions")
+            findings.append(_emit("BACKUP_VISIBILITY_UNKNOWN", "unknown",
+                "Backup absence cannot be proven with current permissions",
+                f"{target}: filtered backup lists may be empty despite real recovery points",
+                artifact_refs + ([perm["id"]] if perm else []), target))
+        if complete and not volumes and permissions_proven:
             findings.append(_emit("BACKUP_ARTIFACT_MISSING", "warning",
                 "Guest has no observed backup artifact",
                 f"{target}: no backup artifact found in all enumerated online backup storages",
