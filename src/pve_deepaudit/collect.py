@@ -1,6 +1,7 @@
 """Native Proxmox audit collectors: fixed GET calls and read-only OS utilities."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any
@@ -13,7 +14,7 @@ def as_json(rec: dict[str, Any]) -> Any | None:
         return None
     try:
         value = json.loads(rec["_stdout"])
-        if isinstance(value, dict) and isinstance(value.get("data"), list):
+        if isinstance(value, dict) and set(value) == {"data"}:
             return value["data"]
         return value
     except (ValueError, TypeError):
@@ -115,8 +116,47 @@ class Collector:
             self.take(key, ("pvesh", "get", f"/nodes/{node}/{suffix}",
                             "--output-format", "json"))
         self.take("backup-tasks", ("pvesh", "get", f"/nodes/{node}/tasks",
-                                   "--typefilter", "vzdump", "--limit", "200",
-                                   "--output-format", "json"))
+                                   "--typefilter", "vzdump", "--source", "all",
+                                   "--limit", "200", "--output-format", "json"))
+        # Cap task log/status GETs: a long-running host must remain responsive.
+        tasks = as_json(self.collected["backup-tasks"])
+        if isinstance(tasks, list):
+            ordered = sorted((x for x in tasks if isinstance(x, dict)),
+                             key=lambda x: int(x.get("starttime") or 0), reverse=True)
+            inspected = 0
+            for task in ordered:
+                upid = task.get("upid", "")
+                if not isinstance(upid, str) or not re.fullmatch(
+                        r"UPID:[A-Za-z0-9_.:@!-]{8,240}", upid):
+                    continue
+                self.take(f"backup-task-status-{inspected}",
+                          ("pvesh", "get", f"/nodes/{node}/tasks/{upid}/status",
+                           "--output-format", "json"))
+                self.take(f"backup-task-log-{inspected}",
+                          ("pvesh", "get", f"/nodes/{node}/tasks/{upid}/log",
+                           "--start", "0", "--limit", "3000",
+                           "--output-format", "json"))
+                inspected += 1
+                if inspected >= 8:
+                    break
+        # Enumerate real backup volumes; a schedule alone cannot prove a backup exists.
+        storage_list = as_json(self.collected["node-storage"])
+        if isinstance(storage_list, list):
+            for storage in storage_list:
+                if not isinstance(storage, dict):
+                    continue
+                identifier = storage.get("storage")
+                if not isinstance(identifier, str) or not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", identifier):
+                    continue
+                contents = str(storage.get("content", "")).split(",")
+                if "backup" not in contents and storage.get("type") != "pbs":
+                    continue
+                if str(storage.get("active", "1")).lower() in ("0", "false"):
+                    continue
+                self.take(f"backup-content-{identifier}",
+                          ("pvesh", "get", f"/nodes/{node}/storage/{identifier}/content",
+                           "--content", "backup", "--output-format", "json"))
         resources = self.take("resources", ("pvesh", "get", "/cluster/resources",
                                             "--type", "vm", "--output-format", "json"))
         qm = self.take("qm-list", ("qm", "list"))
@@ -155,6 +195,33 @@ class Collector:
                 ("pvesh", "get", f"/nodes/{node}/{kind}/{vmid}/config",
                  "--output-format", "json"), "guest")
             guest["config_evidence"] = config["id"]
+            snapshot = self.take(
+                f"{kind}-{vmid}-snapshots",
+                ("pvesh", "get", f"/nodes/{node}/{kind}/{vmid}/snapshot",
+                 "--output-format", "json"), "guest")
+            guest["snapshot_evidence"] = snapshot["id"]
+            guest["snapshot_status"] = snapshot["status"]
+            guest["snapshots"] = []
+            snapshot_list = as_json(snapshot)
+            if isinstance(snapshot_list, list) and len(snapshot_list) <= 200:
+                for entry in snapshot_list:
+                    if not isinstance(entry, dict):
+                        continue
+                    name = entry.get("name")
+                    timestamp = entry.get("snaptime")
+                    if not isinstance(name, str) or name == "current":
+                        continue
+                    if not isinstance(timestamp, int) or timestamp < 1:
+                        continue
+                    guest["snapshots"].append({
+                        "name_hash": hashlib.sha256(name.encode()).hexdigest()[:16],
+                        "created_unix": timestamp,
+                        "includes_ram": bool(entry.get("vmstate")),
+                    })
+            elif isinstance(snapshot_list, list):
+                guest["snapshot_status"] = "truncated:snapshot-count"
+            elif snapshot["status"] == "ok":
+                guest["snapshot_status"] = "invalid-response"
             guest["config_status"] = config["status"]
             guest["node"] = node
             # Only redacted, bounded configuration fields become structured metadata.
@@ -170,6 +237,15 @@ class Collector:
                         r"(?:scsi|sata|virtio|ide|mp)\d+|rootfs", key))
                     and isinstance(value, (str, int, bool))
                 }
+                # Network details are limited to topology/firewall knobs, not MAC/IP.
+                for key, value in config_data.items():
+                    if re.fullmatch(r"net[0-9]+", key) and isinstance(value, str):
+                        parts = value.split(",")
+                        permitted = ("bridge=", "tag=", "firewall=", "name=", "type=")
+                        guest["config"][key] = ",".join(
+                            item[:100] for item in parts if item.startswith(permitted))
+                    if re.fullmatch(r"(?:hostpci|usb)[0-9]+", key):
+                        guest["config"][key] = "configured"
             else:
                 guest["config"] = None
             if guest["status"] != "running":
@@ -223,6 +299,9 @@ class Collector:
                 r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name
             ):
                 continue
+            # Bounded, read-only udev metadata for bus/bridge topology.
+            self.take(f"udev-{name}", ("udevadm", "info", "--query=property",
+                                      f"--name=/dev/{name}"))
             # -n standby is a best-effort non-wakeup guard; USB bridges may differ.
             base = ("smartctl", "-j", "-a")
             if not getattr(self.runner, "wake_disks", False):

@@ -45,3 +45,28 @@ The purpose of this document is to record implementation **patterns**, not trans
 ## Validation boundary
 
 The implementation has mocked/fixture CI and no deployment-time access to the target Proxmox host. Some API endpoints may require version-specific handling. A disposable-host read-only integration run is required before accepting 'complete audit' claims. No unsigned external material is dynamically downloaded, installed or invoked by the collector.
+
+## v0.3 additional implementation patterns
+
+- Pulse: https://github.com/rcourtman/Pulse/blob/main/pkg/proxmox/client.go
+  GET-only task list with source=all and bounded per-task status/log queries.
+- PVE-Backup-Proofing:
+  https://github.com/Breadth-Security/PVE-Backup-Proofing/blob/main/internal/pve/backups.go
+  PVE content=backup inventory keyed by guest kind, VMID, storage and time.
+  Its restore/boot actions are intentionally NOT imported.
+- Backup Sentinel:
+  https://github.com/wvogel/backup-sentinel/blob/main/app/services/vzdump_log.py
+  Multi-guest vzdump log sections and per-guest backup result handling.
+- Scrutiny:
+  https://github.com/AnalogJ/scrutiny/blob/master/collector/pkg/detect/devices_linux.go
+  Udev transport and disk WWN/serial cross-identification.
+- Proxmox QEMU:
+  https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu.pm
+  Snapshot timestamps and guest metadata.
+- Proxmox LXC:
+  https://github.com/proxmox/pve-container/blob/master/src/PVE/API2/LXC/Snapshot.pm
+  Read-side LXC snapshot timestamps.
+
+The implementation borrows safe data models and validation patterns; it does
+not install upstream daemons, import Proxmox mutating operations, or add an
+administrative MCP server.

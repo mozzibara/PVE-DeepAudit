@@ -29,6 +29,8 @@ jobs:
         run: |
           pve-deepaudit --version
           pve-deepaudit doctor
+          pve-deepaudit attest --help
+          pve-deepaudit verify-attestation --help
       - name: Unprivileged mock-environment collection smoke
         run: |
           pve-deepaudit scan --output "$RUNNER_TEMP/pve-audit"

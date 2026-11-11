@@ -51,12 +51,15 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             raw = alternate
             current = sat
         serial = str(raw.get("serial_number", "") if isinstance(raw, dict) else "") or str(dev.get("serial") or "")
+        wwn = str(raw.get("wwn", {}).get("id", "") if isinstance(raw, dict) and
+                  isinstance(raw.get("wwn"), dict) else "") or str(dev.get("wwn") or "")
+        stable = (("wwn-sha256:", wwn) if wwn else ("serial-sha256:", serial) if serial else None)
         model = str(raw.get("model_name", "") if isinstance(raw, dict) else "") or str(dev.get("model") or "")
         entry: dict[str, Any] = {
             "device": f"/dev/{name}",
-            "identity": ("serial-sha256:" + hashlib.sha256(serial.encode()).hexdigest()[:24]
-                         if serial else "device:" + name),
-            "identity_confidence": "serial" if serial else "path-only",
+            "identity": (stable[0] + hashlib.sha256(stable[1].encode()).hexdigest()[:24]
+                         if stable else "device:" + name),
+            "identity_confidence": "wwn" if wwn else "serial" if serial else "path-only",
             "model": model[:120], "transport": str(dev.get("tran") or "unknown"),
             "size_bytes": _int(dev.get("size")),
             "evidence_id": current.get("id") if current else (records["lsblk"]["id"]),
@@ -92,4 +95,14 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                     if value is not None:
                         entry["temperature_c" if key == "temperature" else "power_on_hours"] = value
         devices.append(entry)
+    # USB bridges can present the same fabricated serial number for both bays.
+    # Do not merge SMART histories when identifiers collide inside one scan.
+    collisions = {}
+    for device in devices:
+        if device["identity_confidence"] in ("wwn", "serial"):
+            collisions[device["identity"]] = collisions.get(device["identity"], 0) + 1
+    for device in devices:
+        if collisions.get(device["identity"], 0) > 1:
+            device["identity"] = "device:" + device["device"].removeprefix("/dev/")
+            device["identity_confidence"] = "collision"
     return devices

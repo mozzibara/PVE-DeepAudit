@@ -38,7 +38,7 @@ class PolicyTests(unittest.TestCase):
     def test_denied_before_process_spawn(self):
         with tempfile.TemporaryDirectory() as tmp:
             runner = SafeRunner(EvidenceStore(Path(tmp)))
-            with patch("subprocess.run") as process:
+            with patch("subprocess.Popen") as process:
                 with self.assertRaises(ValueError):
                     runner.run("host", "unsafe", ("qm", "reset", "101"))
                 process.assert_not_called()

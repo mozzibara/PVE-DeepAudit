@@ -15,14 +15,22 @@ from .command import SafeRunner
 from .evidence import EvidenceStore
 from .reports import write_reports
 from .verify import verify_run
+from .attest import seal_run, verify_seal
 from .history import compare_files
 from .metrics import disk_metrics
+from .topology import build_topology
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
     runner = SafeRunner(store, guest_enabled=args.guest_probes, timeout=args.timeout)
     runner.wake_disks = args.wake_disks
+    if args.backup_max_age_hours < 0 or args.backup_max_age_hours > 8760:
+        raise ValueError("Backup max age must be from 0 to 8760 hours")
     collector = Collector(runner)
+    collector.backup_max_age_hours = args.backup_max_age_hours
+    if args.snapshot_max_age_days < 0 or args.snapshot_max_age_days > 3650:
+        raise ValueError("Snapshot max age must be 0 to 3650 days")
+    collector.snapshot_max_age_days = args.snapshot_max_age_days
     summary = collector.scan()
     result = findings_for(collector)
     adapters = []
@@ -74,8 +82,11 @@ def scan(args: argparse.Namespace) -> int:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "read_only_policy": True, "guest_probes_enabled": args.guest_probes,
         "wake_disks_enabled": args.wake_disks,
+        "backup_max_age_hours": args.backup_max_age_hours,
+        "snapshot_max_age_days": args.snapshot_max_age_days,
         "summary": summary, "findings": result["findings"],
         "metrics": {"disks": disk_metrics(collector.collected)},
+        "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
     }
@@ -117,6 +128,10 @@ def main(argv: list[str] | None = None) -> int:
                         metavar="NAME=/absolute/trivy.json",
                         help="Import existing Trivy vulnerability/misconfiguration JSON only")
     p_scan.add_argument("--timeout", type=int, default=20)
+    p_scan.add_argument("--snapshot-max-age-days", type=int, default=30,
+                        help="Warn about guest snapshots older than N days; 0 disables age checks")
+    p_scan.add_argument("--backup-max-age-hours", type=int, default=336,
+                        help="Warn if newest observed guest recovery point exceeds hours; 0 disables age check")
     p_scan.add_argument("--wake-disks", action="store_true",
                         help="Opt-in: SMART collection may wake sleeping HDDs")
     p_scan.set_defaults(func=scan)
@@ -132,6 +147,18 @@ def main(argv: list[str] | None = None) -> int:
     p_compare.add_argument("current", type=Path)
     p_compare.set_defaults(func=lambda a: print(json.dumps(
         compare_files(a.previous, a.current), ensure_ascii=False, indent=2)) or 0)
+    p_seal = commands.add_parser("attest", help="HMAC-sign finished report with an external key")
+    p_seal.add_argument("run_dir", type=Path)
+    p_seal.add_argument("--key-file", type=Path, required=True)
+    p_seal.set_defaults(func=lambda a: print(json.dumps(seal_run(a.run_dir, a.key_file))) or 0)
+    p_vseal = commands.add_parser("verify-attestation", help="Verify evidence and report HMAC")
+    p_vseal.add_argument("run_dir", type=Path)
+    p_vseal.add_argument("--key-file", type=Path, required=True)
+    def do_vseal(a: argparse.Namespace) -> int:
+        result = verify_seal(a.run_dir, a.key_file)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["ok"] else 1
+    p_vseal.set_defaults(func=do_vseal)
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")
