@@ -20,6 +20,7 @@ from .history import compare_files, _read as read_audit_report
 from .metrics import disk_metrics
 from .capacity import storage_metrics, storage_trends
 from .pressure import pressure_metrics, vcpu_allocation
+from .pve_status import cluster_status
 from .topology import build_topology
 
 def scan(args: argparse.Namespace) -> int:
@@ -106,7 +107,8 @@ def scan(args: argparse.Namespace) -> int:
         "metrics": {"disks": disk_metrics(collector.collected),
                     "storages": storage_metrics(collector.collected, summary.get("node", "")),
                     "pressure": pressure_metrics(collector.collected),
-                    "vcpu_allocation": vcpu_allocation(collector.collected, summary.get("node", ""))},
+                    "vcpu_allocation": vcpu_allocation(collector.collected, summary.get("node", "")),
+                    "cluster": cluster_status(collector.collected)},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
