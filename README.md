@@ -1,3 +1,128 @@
 # PVE DeepAudit
 
-Evidence-first, read-only Proxmox VE audit toolkit. Implementation and safety documentation are under development on a feature branch.
+Evidence-first, **read-only by default** Proxmox VE single-host audit, written in Python 3.11+.
+
+The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
+
+## Implemented scope (v0.1)
+
+| Area | Native collection |
+| --- | --- |
+| CPU / RAM | PVE node status, lscpu, uname, free, sensors (if installed) |
+| Disk / storage | lsblk, df, pvesm, SMART by discovered device |
+| NVMe / ZFS / LVM / RAID | nvme smart-log, zpool/zfs, pvs/vgs/lvs, /proc/mdstat and mdadm |
+| Network / USB | ip address/route, listening sockets, lsusb -t |
+| Errors / services | journal warnings, failed systemd units |
+| Docker | host docker ps -a, opt-in running LXC docker ps -a |
+| PVE security | cluster firewall options, version |
+| Backups | backup jobs and recent vzdump tasks |
+| Guests | cluster resources + qm/pct fallback, guest configs |
+| VM internal | QEMU Guest Agent OS, filesystem and network metadata if running and accessible |
+| LXC internal | fixed read-only os-release, uname, df, services, Docker probes (opt-in) |
+| External results | Generic, data-only JSON finding adapter |
+| AI | Optional non-root Codex CLI with ChatGPT OAuth, no OpenAI API key |
+| Output | Hashed private evidence, JSON, Markdown, self-contained HTML |
+
+This is an **initial functional foundation**, not a verified full security benchmark, disaster recovery test, continuous performance monitor, or guarantee of full guest visibility. SMART tests are not initiated and a SMART query may wake disks. Successful backup tasks do not prove restorability.
+
+## Installation on the PVE host
+
+Review SECURITY.md first. Clone this private repository onto the PVE host and review the source before execution.
+
+~~~bash
+git clone https://github.com/mozzibara/PVE-DeepAudit.git
+cd PVE-DeepAudit
+git checkout feat/evidence-first-audit-engine
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .
+.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/pve-deepaudit doctor
+~~~
+
+On a Proxmox host with audited permissions, run a baseline collection. Root permissions may be necessary for SMART, local system logs, and guest configuration visibility. **Do not run Codex as root.**
+
+~~~bash
+sudo .venv/bin/pve-deepaudit scan --output /var/lib/pve-deepaudit/runs
+~~~
+
+Optional extended LXC inspection, *only with explicit authorization*:
+
+~~~bash
+sudo .venv/bin/pve-deepaudit scan --output /var/lib/pve-deepaudit/runs --guest-probes
+~~~
+
+The scanner writes the returned unique report directory with mode 0700 and evidence files 0600. No network services are opened. Do not commit audit reports to Git.
+
+## Offline integrity verification
+
+After scanning, verify that evidence files still match the SHA-256 manifest and that finding IDs resolve:
+
+~~~bash
+sudo .venv/bin/pve-deepaudit verify /var/lib/pve-deepaudit/runs/YOUR-RUN-ID
+~~~
+
+This checks the integrity of **saved, redacted** evidence only; it is not a signature of the original machine state. It does not assert that any diagnostic is healthy.
+
+## Codex OAuth analysis (separate unprivileged account)
+
+Use a **dedicated non-root, no-sudo** OS user with no access to the PVE management socket, Docker socket, or guest control commands. Install Codex CLI there, authenticate interactively with ChatGPT OAuth using the official Codex login flow, and check that login works. The scan phase itself is fully independent of Codex.
+
+~~~bash
+codex login
+codex login status
+~~~
+
+Copy the newly generated report.json to a private, unprivileged working directory owned by that dedicated user (do not copy raw evidence or other secrets). Install this Python package in that user's own environment, then run:
+
+~~~bash
+pve-deepaudit analyze /home/pveaudit-ai/reports/report.json
+~~~
+
+The wrapper invokes codex exec with read-only sandboxing, no user config, an ephemeral session, and only a bounded summary on stdin. Authentication comes from local Codex CLI ChatGPT OAuth: no OPENAI_API_KEY is required or passed. The LLM receives a redacted, limited report summary over the network; review it before transmitting. Codex sandboxing alone is **not an operating-system privilege boundary**; enforce the dedicated unprivileged user.
+
+The result is ai-analysis.md and should be interpreted as a *proposal*, not an independently validated fact. Results never trigger a modifying action.
+
+## Optional adapters
+
+Create a JSON file locally containing findings. Only JSON data is read; no plugins or executables are loaded.
+
+~~~json
+{
+  "findings": [
+    {
+      "severity": "warning",
+      "title": "Third-party observation",
+      "detail": "Independently verify this imported finding"
+    }
+  ]
+}
+~~~
+
+~~~bash
+sudo .venv/bin/pve-deepaudit scan \
+  --output /var/lib/pve-deepaudit/runs \
+  --adapter cv4pve-diag=/root/external/cv4pve-findings.json
+~~~
+
+Imported findings are explicitly labeled as unverified third-party data. This generic schema is *not* a claim that upstream cv4pve-diag or Lynis output formats are already supported; export/conversion to the generic schema is currently required. See docs/ADAPTERS.md.
+
+## Tests and development
+
+~~~bash
+python -m pip install -e .
+python -m unittest discover -s tests -v
+pve-deepaudit --version
+~~~
+
+CI runs tests on Python 3.11 and 3.13. CI does not connect to Proxmox or ChatGPT. Real PVE collection and Codex OAuth must be validated on the target environment without production-changing commands.
+
+## Safety and limitations
+
+- Read-only is enforced by a strict command allowlist with subprocess shell disabled, never by prompt instructions alone.
+- The collector still performs **observational operations** with side effects such as access logging, temporary guest process creation with --guest-probes, disk spin-up, and writing the local evidence directory.
+- Some commands may be missing or require administrator permissions. Such failures are reported, never imputed as healthy.
+- All guest inventory is attempted, but discovery can be incomplete when underlying Proxmox commands/API fail; review coverage.
+- No hypervisor-grade sandbox for the Python collector is claimed; use host-level security boundaries and review the exact allowlist before use.
+- Sources, upstream dependencies, and implementation roadmap: docs/ADAPTERS.md and docs/ARCHITECTURE.md.
+
+Official references: https://pve.proxmox.com/pve-docs/pve-admin-guide.html · https://pve.proxmox.com/wiki/Proxmox_VE_API · https://developers.openai.com/codex/cli/reference · https://github.com/openai/codex

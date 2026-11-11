@@ -1,0 +1,103 @@
+"""CLI: scan, doctor, and separate non-root Codex analysis."""
+from __future__ import annotations
+import argparse
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import shutil
+import sys
+from . import __version__
+from .adapters import import_findings
+from .ai import analyze
+from .checks import findings_for
+from .collect import Collector
+from .command import SafeRunner
+from .evidence import EvidenceStore
+from .reports import write_reports
+from .verify import verify_run
+
+def scan(args: argparse.Namespace) -> int:
+    store = EvidenceStore(Path(args.output))
+    runner = SafeRunner(store, guest_enabled=args.guest_probes, timeout=args.timeout)
+    collector = Collector(runner)
+    summary = collector.scan()
+    result = findings_for(collector)
+    adapters = []
+    for spec in args.adapter:
+        try:
+            extra, meta = import_findings(spec, store)
+            result["findings"].extend(extra)
+            adapters.append(meta)
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            adapter_error = store.record("adapter", "import-failed",
+                                         ["import-json", spec.split("=", 1)[0]],
+                                         "error", "", str(exc)[:200], None, 0.0, 1000)
+            result["findings"].append({
+                "severity": "unknown", "title": "External adapter import failed",
+                "detail": str(exc)[:200], "evidence_ids": [adapter_error["id"]], "source": "adapter"
+            })
+            adapters.append({"source": spec.split("=", 1)[0],
+                             "status": "failed", "error": str(exc)[:200]})
+    report = {
+        "schema_version": "1", "tool_version": __version__,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "read_only_policy": True, "guest_probes_enabled": args.guest_probes,
+        "summary": summary, "findings": result["findings"],
+        "coverage": result["coverage"], "adapters": adapters,
+        "evidence_manifest": store.manifest(),
+    }
+    write_reports(store.path, report)
+    print(json.dumps({"report_dir": str(store.path),
+                      "guests": len(summary["guests"]),
+                      "findings": len(report["findings"]),
+                      "partial_domains": [
+                          x for x, v in result["coverage"].items()
+                          if v["status"] != "complete"
+                      ]}, ensure_ascii=False))
+    return 0
+
+def doctor(_: argparse.Namespace) -> int:
+    from .command import SAFE_PATH
+    names = ("pvesh", "qm", "pct", "lsblk", "smartctl", "nvme",
+             "zpool", "pvs", "journalctl", "codex")
+    print(json.dumps({key: bool(shutil.which(key, path=SAFE_PATH))
+                      if key != "codex" else bool(shutil.which(key))
+                      for key in names}, indent=2))
+    return 0
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="pve-deepaudit",
+        description="Evidence-first Proxmox read-only audit; no start/stop/modify actions")
+    parser.add_argument("--version", action="version", version=__version__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    p_scan = commands.add_parser("scan", help="Collect read-only host and guest evidence")
+    p_scan.add_argument("--output", default="./audits")
+    p_scan.add_argument("--guest-probes", action="store_true",
+                        help="Opt-in fixed read-only commands in running LXC only")
+    p_scan.add_argument("--adapter", action="append", default=[],
+                        metavar="NAME=/absolute/path.json")
+    p_scan.add_argument("--timeout", type=int, default=20)
+    p_scan.set_defaults(func=scan)
+    p_verify = commands.add_parser("verify", help="Verify evidence hashes and finding references")
+    p_verify.add_argument("run_dir", type=Path)
+    def do_verify(a: argparse.Namespace) -> int:
+        verdict = verify_run(a.run_dir)
+        print(json.dumps(verdict, ensure_ascii=False, indent=2))
+        return 0 if verdict["ok"] else 1
+    p_verify.set_defaults(func=do_verify)
+    p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
+    p_doctor.set_defaults(func=doctor)
+    p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")
+    p_ai.add_argument("report", type=Path)
+    p_ai.add_argument("--timeout", type=int, default=240)
+    p_ai.set_defaults(func=lambda a: print(analyze(a.report, timeout=a.timeout)) or 0)
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+if __name__ == "__main__":
+    raise SystemExit(main())

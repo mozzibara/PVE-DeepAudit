@@ -1,0 +1,35 @@
+# Architecture and implementation boundaries
+
+## Data flow
+
+1. CLI creates a private timestamped run folder.
+2. Allowlisted, no-shell commands gather host/node/resource data. Missing binaries and nonzero results are evidence, not silently ignored.
+3. Cluster resource listing is merged with qm/pct CLI fallback for best-effort guest enumeration, including stopped guests. Per-guest config retrieval is attempted.
+4. Running QEMU guests: only QGA OS info is queried. Running LXC: optional strictly predefined read-only internal probes.
+5. Host disks from lsblk are restricted to sd*/nvme*n* names before SMART queries. ZFS/LVM, Docker, network, systemd and backup scheduling/task listing are collected.
+6. Evidence JSON is redacted, truncated if needed, SHA-256 identified, and stored with strict filesystem permissions.
+7. Deterministic rules consume evidence and generate findings with evidence IDs; coverage distinguishes complete/partial/unavailable/not-collected.
+8. JSON, Markdown and HTML reports are rendered with HTML escaping.
+9. Optional data-only external finding adapter normalizes imported findings with trust="unverified-third-party".
+10. The optional AI phase is performed later by non-root Codex CLI ChatGPT OAuth using a compact bounded summary.
+
+## Evidence model
+
+Each manifest entry contains id, category, name, status, return code, elapsed time, relative evidence path, SHA-256 and truncation flag. Evidence JSON contains executed argv and bounded redacted stdout/stderr. Hashes attest to the saved redacted file, **not** the untouched original command output. Evidence IDs are unique within each run only.
+
+Coverage "complete" means all attempted probes of a domain succeeded; it does not establish that every possible diagnostic was attempted. Inspect domain probe inventory and guest internal depth separately. A discovery failure can hide guests; do not infer zero guests.
+
+## Known gaps before production-grade acceptance
+
+- Read-only VM interior inspection is OS-info level only; deeper VM checks need a separately authenticated, restricted guest-side agent with demonstrable no-write access.
+- Real Proxmox command variants and version compatibility (PVE 8/9), guest-agent API permissions, task history shapes, and USB UASP/SMART bridge behavior need fixture-based integration tests.
+- Backups: no retention calculation, offsite reconciliation, PBS verification or non-destructive restore simulation yet.
+- Hardware: optional sensors/PCI SMART backends, mdadm RAID health, USB bridge passthrough and disk power-cycle indicators need dedicated probes.
+- Security: host user/ACL inventories, SSH settings, patch policies, firewall rule details and CIS/Lynis mapping need verified deterministic rules.
+- No continuous scheduling, historical baseline diff, redaction policy customization, cryptographic signing, or automated forensic archive.
+- CI runs mocked/unit tests, not actual PVE integration or OAuth.
+- Imported project-specific raw formats require explicit versioned converters. Do not automatically install or execute upstream scripts.
+
+## Guiding rule
+
+Separate **observed evidence**, **rule-based finding**, **coverage/uncertainty**, and **LLM interpretation**. Neither third-party findings nor LLM conclusions can silently become confirmed facts.
