@@ -60,5 +60,40 @@ class ReportingTests(unittest.TestCase):
                             "0042" in x["evidence_ids"] for x in result["findings"]))
 
 
+
+class SmartExitTests(unittest.TestCase):
+    def test_smartctl_nonzero_failure_bit_is_critical(self):
+        class Collector:
+            guests = []
+            collected = {"smart-sda": {
+                "id": "0008", "status": "error", "returncode": 8,
+                "truncated": False, "_stdout": "",
+            }}
+        result = findings_for(Collector())
+        self.assertTrue(any(
+            f["severity"] == "critical" and f["evidence_ids"] == ["0008"]
+            for f in result["findings"]))
+
+    def test_smartctl_open_error_is_not_false_disk_failure(self):
+        class Collector:
+            guests = []
+            collected = {"smart-sda": {
+                "id": "0002", "status": "error", "returncode": 2,
+                "truncated": False, "_stdout": "Unable to open device",
+            }}
+        self.assertFalse(any(
+            f["title"].startswith("Disk SMART") for f in findings_for(Collector())["findings"]))
+
+    def test_smartctl_prefail_bit_warning(self):
+        class Collector:
+            guests = []
+            collected = {"smart-sda": {
+                "id": "0016", "status": "error", "returncode": 16,
+                "truncated": False, "_stdout": "threshold reached",
+            }}
+        self.assertTrue(any(
+            f["severity"] == "warning" and "SMART prefail" in f["title"]
+            for f in findings_for(Collector())["findings"]))
+
 if __name__ == "__main__":
     unittest.main()

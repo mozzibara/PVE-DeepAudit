@@ -53,13 +53,21 @@ def findings_for(collector: Any) -> dict[str, Any]:
                 add("critical", "Degraded md RAID member reported",
                     f"/proc/mdstat reports member state {unit}", [mdstat["id"]])
     for key, rec in records.items():
-        if key.startswith("smart-") and rec["status"] == "ok":
-            text = rec["_stdout"]
-            if re.search(r"SMART overall-health self-assessment test result:\s*FAILED",
-                         text, re.I) or re.search(
-                    r"SMART Health Status:\s*(?:FAILED|BAD)", text, re.I):
+        if key.startswith("smart-") and rec["status"] in ("ok", "error") and not rec.get("truncated", False):
+            # smartctl EXIT BIT 3 means SMART reports disk failure; exit code may
+            # be nonzero precisely when the disk is unhealthy.
+            text = rec.get("_stdout", "")
+            rc = rec.get("returncode")
+            failing_text = bool(re.search(
+                r"SMART overall-health self-assessment test result:\s*FAILED",
+                text, re.I) or re.search(
+                r"SMART Health Status:\s*(?:FAILED|BAD)", text, re.I))
+            if failing_text or (isinstance(rc, int) and rc >= 0 and (rc & 0x08)):
                 add("critical", "Disk SMART reports failure",
-                    f"{key}: explicit failure indicator", [rec["id"]])
+                    f"{key}: SMART failure text or smartctl exit bit 3", [rec["id"]])
+            elif isinstance(rc, int) and rc >= 0 and (rc & 0x10):
+                add("warning", "Disk SMART prefail threshold reported",
+                    f"{key}: smartctl exit bit 4", [rec["id"]])
         if key == "zpool-list" and rec["status"] == "ok":
             for line in rec["_stdout"].splitlines():
                 cols = line.split()
