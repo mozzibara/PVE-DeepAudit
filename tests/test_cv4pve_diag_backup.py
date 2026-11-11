@@ -66,6 +66,15 @@ class BackupPrivilegesTests(unittest.TestCase):
         self.assertIn("BACKUP_ARTIFACT_MISSING", ids(records))
         self.assertNotIn("BACKUP_VISIBILITY_UNKNOWN", ids(records))
 
+    def test_storage_specific_grant_cannot_prove_no_hidden_backup_stores(self):
+        records = scenario()
+        records["pve-effective-permissions"] = rec("6", {
+            "/vms": {"VM.Audit": 1, "VM.Backup": 1},
+            "/storage/local": {"Datastore.Audit": 1, "Datastore.AllocateSpace": 1},
+        })
+        self.assertIn("BACKUP_VISIBILITY_UNKNOWN", ids(records))
+        self.assertNotIn("BACKUP_ARTIFACT_MISSING", ids(records))
+
     def test_list_shaped_effective_permissions(self):
         records = scenario()
         records["pve-effective-permissions"] = rec("6", {

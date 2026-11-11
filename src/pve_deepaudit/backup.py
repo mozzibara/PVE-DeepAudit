@@ -69,6 +69,11 @@ def _backup_visible(records: dict[str, dict[str, Any]],
     permissions = _get(records.get("pve-effective-permissions"))
     if not isinstance(permissions, dict) or not storages:
         return False
+    # A storage- or VM-specific grant can hide sibling resources from PVE.
+    # Full-scope /storage and /vms audit access is required for absence claims.
+    if not (_permission_at(permissions, "/vms", "VM.Audit") and
+            _permission_at(permissions, "/storage", "Datastore.Audit")):
+        return False
     vmid = str(guest.get("vmid", ""))
     vm = f"/vms/{vmid}"
     if not (_permission_at(permissions, vm, "VM.Audit") and
