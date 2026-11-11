@@ -109,6 +109,8 @@ def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
             ("-j", "-a", "-n", "standby", "-d", "sat"),
         }
         return len(argv) >= 4 and safe_device(argv[-1]) and argv[1:-1] in allowed_args
+    if (len(argv) == 4 and argv[:3] == ("udevadm", "info", "--query=property")):
+        return bool(re.fullmatch(r"--name=/dev/(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", argv[3]))
     if len(argv) == 3 and argv[:2] == ("mdadm", "--detail"):
         return bool(re.fullmatch(r"/dev/md[0-9]+", argv[2]))
     if len(argv) == 3 and argv[:2] == ("nvme", "smart-log"):

@@ -33,7 +33,17 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     devices: list[dict[str, Any]] = []
     lsblk = _obj(records.get("lsblk"))
     if not lsblk:
-        return devices
+        # Some USB-SATA bridges expose the same synthetic serial for both drives.
+    # Never join historical data for ambiguous identifiers.
+    identities = {}
+    for device in devices:
+        if device["identity_confidence"] in ("wwn", "serial"):
+            identities[device["identity"]] = identities.get(device["identity"], 0) + 1
+    for device in devices:
+        if identities.get(device["identity"], 0) > 1:
+            device["identity"] = "device:" + device["device"].removeprefix("/dev/")
+            device["identity_confidence"] = "collision"
+    return devices
     disks = lsblk.get("blockdevices", [])
     if not isinstance(disks, list):
         return devices
@@ -51,12 +61,15 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             raw = alternate
             current = sat
         serial = str(raw.get("serial_number", "") if isinstance(raw, dict) else "") or str(dev.get("serial") or "")
+        wwn = str(raw.get("wwn", {}).get("id", "") if isinstance(raw, dict) and
+                  isinstance(raw.get("wwn"), dict) else "") or str(dev.get("wwn") or "")
+        stable = (("wwn-sha256:", wwn) if wwn else ("serial-sha256:", serial) if serial else None)
         model = str(raw.get("model_name", "") if isinstance(raw, dict) else "") or str(dev.get("model") or "")
         entry: dict[str, Any] = {
             "device": f"/dev/{name}",
-            "identity": ("serial-sha256:" + hashlib.sha256(serial.encode()).hexdigest()[:24]
-                         if serial else "device:" + name),
-            "identity_confidence": "serial" if serial else "path-only",
+            "identity": (stable[0] + hashlib.sha256(stable[1].encode()).hexdigest()[:24]
+                         if stable else "device:" + name),
+            "identity_confidence": "wwn" if wwn else "serial" if serial else "path-only",
             "model": model[:120], "transport": str(dev.get("tran") or "unknown"),
             "size_bytes": _int(dev.get("size")),
             "evidence_id": current.get("id") if current else (records["lsblk"]["id"]),

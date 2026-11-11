@@ -262,6 +262,9 @@ class Collector:
                 r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name
             ):
                 continue
+            # Bounded, read-only udev metadata for bus/bridge topology.
+            self.take(f"udev-{name}", ("udevadm", "info", "--query=property",
+                                      f"--name=/dev/{name}"))
             # -n standby is a best-effort non-wakeup guard; USB bridges may differ.
             base = ("smartctl", "-j", "-a")
             if not getattr(self.runner, "wake_disks", False):

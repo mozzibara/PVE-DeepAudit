@@ -91,7 +91,7 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
     def indexed(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
         disks = report.get("metrics", {}).get("disks", [])
         return {d["identity"]: d for d in disks if isinstance(d, dict) and
-                str(d.get("identity", "")).startswith("serial-sha256:")}
+                str(d.get("identity", "")).startswith(("serial-sha256:", "wwn-sha256:"))}
     old_disks, new_disks = indexed(previous), indexed(current)
     changes = []
     for key in sorted(set(old_disks) & set(new_disks)):
