@@ -66,6 +66,14 @@ class BackupPrivilegesTests(unittest.TestCase):
         self.assertIn("BACKUP_ARTIFACT_MISSING", ids(records))
         self.assertNotIn("BACKUP_VISIBILITY_UNKNOWN", ids(records))
 
+    def test_list_shaped_effective_permissions(self):
+        records = scenario()
+        records["pve-effective-permissions"] = rec("6", {
+            "/vms": ["VM.Audit", "VM.Backup"],
+            "/storage": ["Datastore.Audit", "Datastore.AllocateSpace"],
+        })
+        self.assertIn("BACKUP_ARTIFACT_MISSING", ids(records))
+
     def test_more_specific_acl_overrides_inherited_permission(self):
         records = scenario()
         records["pve-effective-permissions"] = rec("6", {

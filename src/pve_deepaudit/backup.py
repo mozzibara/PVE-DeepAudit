@@ -53,6 +53,9 @@ def _permission_at(paths: Any, resource: str, privilege: str) -> bool:
         value = paths.get(path)
         if isinstance(value, dict):
             return value.get(privilege) in (1, "1", True)
+        if isinstance(value, list):
+            # Some API clients normalize effective permissions to privilege names.
+            return privilege in value
     return False
 
 
