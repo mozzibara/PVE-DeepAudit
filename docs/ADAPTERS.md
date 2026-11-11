@@ -45,3 +45,17 @@ pve-deepaudit scan --lynis-report host=/absolute/path/lynis-report.dat
 ## Native Trivy JSON adapter (opt-in, data only)
 
 `--trivy-report NAME=/absolute/trivy.json` imports only the `Results[].Vulnerabilities` and `Results[].Misconfigurations` arrays from an existing Trivy JSON report. It intentionally excludes `Secrets` and does **not** execute Trivy, fetch vulnerability databases, create containers, or open network connections. Imported findings retain source hashes and remain unverified external observations. Large inputs over 1 MB are rejected.
+
+
+## Lynis report completion and missing rows (v0.4.6)
+
+Lynis's own report writer emits lines such as:
+- warning[]=AUTH-9230|... and suggestion[]=SSH-7408|...
+- warning[]=LYNIS|... and warning[]=NONE|... for general checks
+- finish=true on normal successful report emission
+
+PVE DeepAudit treats missing finish=true as an unknown completeness warning
+and unrecognized advisory rows as partial/unverified. A report containing
+a hardening index is not proof of health or completeness. No solution
+commands are run, and raw imported report contents are not persisted:
+the evidence record stores only a source SHA-256 and bounded metadata.

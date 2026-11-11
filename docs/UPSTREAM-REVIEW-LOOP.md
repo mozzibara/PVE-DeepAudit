@@ -140,7 +140,31 @@ read or that there are no conceivable future enhancements.
   and longitudinal regression tests.
 - Exact-head Python CI and main CI: verify before marking merged.
 
-## Next source: CISOfy/lynis
+## Pass 7: CISOfy/lynis
+
+- Source: https://github.com/CISOfy/lynis
+- HEAD reviewed: 9319416fa0726369ab0a48f686155a90363f3f9c.
+- Tree enumerated: 133 files, with focused review of include/functions
+  ReportWarning/ReportSuggestion implementations, include/report,
+  include/tests_ssh, include/tests_authentication, main lynis script
+  report metadata and finish=true emission.
+- Accepted: test IDs LYNIS and NONE (in addition to subsystem numeric IDs),
+  report finish marker to detect incomplete/aborted runs, explicit unknown
+  finding for malformed advisory rows, source hash and incomplete metadata,
+  and preserving duplicate same-test findings.
+- Still no Lynis invocation, downloads or arbitrary script execution.
+  Imported reports remain external and unverified even when complete.
+- Deferred: full Linux host hardening benchmark interpretation and
+  exact output/version-specific field parsing until real local report.dat
+  samples can be independently checked.
+- Evidence: tests/test_lynis.py with source-shape negative regressions.
+- CI / main merge: validate on exact branch and final main commit.
+
+## Next source: prometheus-pve/prometheus-pve-exporter
+
+Focus: metrics shapes, PVE node/guest read-only GET endpoint behavior,
+pressure and guest visibility under restricted ACLs.
+
 
 Scope: already-supported offline report adapter; inspect real report.dat
 and parser robustness, trust level, duplicate findings, and missing input.

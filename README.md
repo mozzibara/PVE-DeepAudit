@@ -341,3 +341,13 @@ USB bridge to wake it despite the best-effort standby guard.
   historical counter comparison is suspended and a disk_identity_conflicts
   entry is added to the offline compare JSON. Legacy reports without
   secondary identifiers remain compatible, but lack this protection.
+
+
+## v0.4.6: safer Lynis offline report ingestion
+
+Pre-existing Lynis report.dat imports now recognize named checks LYNIS
+and NONE in addition to numeric test IDs, distinguish malformed advisory
+records, and require the upstream finish=true marker before treating the
+input as a completed report. Incomplete reports produce an explicit
+unknown-severity finding. Imported findings remain third-party unverified
+observations; no Lynis command is executed automatically.
