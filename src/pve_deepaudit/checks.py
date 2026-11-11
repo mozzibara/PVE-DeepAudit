@@ -6,15 +6,16 @@ import re
 from typing import Any
 
 DOMAINS = {
-    "compute": ["pveversion", "node-status", "resources"],
+    "compute": ["pveversion", "node-status", "resources", "cpu"],
+    "hardware": ["sensors", "lsusb", "mdstat", "mdadm-"],
     "memory": ["free"],
     "storage": ["df", "lsblk", "pvesm"],
     "smart": ["smart-"],
     "zfs": ["zpool-status", "zpool-list", "zfs-list"],
     "lvm": ["pvs", "vgs", "lvs"],
     "network": ["ip-address", "ip-route", "sockets"],
-    "security": ["firewall"],
-    "services": ["failed-services"],
+    "security": ["firewall", "pve-firewall-status"],
+    "services": ["failed-services", "services"],
     "logs": ["journal"],
     "docker": ["host-docker", "lxc-"],
     "backup": ["backup-jobs", "backup-tasks"],
@@ -45,6 +46,12 @@ def findings_for(collector: Any) -> dict[str, Any]:
                 elif used >= 85:
                     add("warning", "Filesystem capacity pressure",
                         f"{parts[5]}: {used}% used", [df["id"]])
+    mdstat = get("mdstat")
+    if mdstat and mdstat["status"] == "ok":
+        for unit in re.findall(r"\\[[U_]+\\]", mdstat["_stdout"]):
+            if "_" in unit:
+                add("critical", "Degraded md RAID member reported",
+                    f"/proc/mdstat reports member state {unit}", [mdstat["id"]])
     for key, rec in records.items():
         if key.startswith("smart-") and rec["status"] == "ok":
             text = rec["_stdout"]
@@ -109,14 +116,26 @@ def findings_for(collector: Any) -> dict[str, Any]:
             "successful": count_ok, "attempted": len(matched),
             "evidence_ids": [v["id"] for v in matched],
         }
-    internal = sum(
-        g.get("internal_probe", "").startswith(("attempted:", "agent-os-info:ok"))
-        for g in collector.guests if g.get("status") == "running"
-    )
-    running = sum(g.get("status") == "running" for g in collector.guests)
+    running_guests = [g for g in collector.guests if g.get("status") == "running"]
+    full = 0
+    partial = 0
+    for guest in running_guests:
+        probe = guest.get("internal_probe", "")
+        ids = guest.get("internal_evidence", [])
+        statuses = {v["id"]: v["status"] for v in records.values() if "id" in v}
+        good = sum(statuses.get(eid) == "ok" for eid in ids)
+        if guest.get("type") == "lxc" and ids and good == len(ids):
+            full += 1
+        elif good:
+            partial += 1
+    internal_status = ("not-applicable" if not running_guests
+                       else "complete" if full == len(running_guests)
+                       else "partial" if full or partial else "not-collected")
     coverage["guest-internal"] = {
-        "status": "complete" if running == internal else "partial" if internal else "not-collected",
-        "successful": internal, "attempted": running,
-        "note": "Agent OS info is not equivalent to full internal audit; individual guest fields specify depth"
+        "status": internal_status,
+        "successful": full,
+        "partially_inspected": partial,
+        "attempted": len(running_guests),
+        "note": "Full means the limited fixed LXC probes succeeded; QEMU Agent metadata is partial only"
     }
     return {"findings": findings, "coverage": coverage}

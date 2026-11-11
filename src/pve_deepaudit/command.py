@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from typing import Any
 
@@ -13,6 +14,13 @@ OUTPUT_LIMIT = 120_000
 
 STATIC = {
     ("pveversion", "-v"),
+    ("lscpu", "-J"),
+    ("sensors", "-j"),
+    ("lsusb", "-t"),
+    ("cat", "/proc/mdstat"),
+    ("mdadm", "--detail", "--scan"),
+    ("pve-firewall", "status"),
+    ("systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain"),
     ("hostname",),
     ("uname", "-a"),
     ("qm", "list"),
@@ -45,6 +53,7 @@ NODE = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}"
 VMID = r"[1-9][0-9]{1,9}"
 PVE_PATHS = (
     r"/cluster/resources",
+    r"/nodes",
     r"/cluster/backup",
     r"/cluster/firewall/options",
     rf"/nodes/{NODE}/status",
@@ -53,6 +62,8 @@ PVE_PATHS = (
     rf"/nodes/{NODE}/qemu/{VMID}/config",
     rf"/nodes/{NODE}/lxc/{VMID}/config",
     rf"/nodes/{NODE}/qemu/{VMID}/agent/get-osinfo",
+    rf"/nodes/{NODE}/qemu/{VMID}/agent/get-fsinfo",
+    rf"/nodes/{NODE}/qemu/{VMID}/agent/network-get-interfaces",
 )
 PVE_OPTIONS = {
     ("--output-format", "json"),
@@ -66,6 +77,10 @@ def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
         return True
     if len(argv) == 3 and argv[:2] == ("smartctl", "-a"):
         return bool(re.fullmatch(r"/dev/(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", argv[2]))
+    if len(argv) == 5 and argv[:3] == ("smartctl", "-d", "sat") and argv[3] == "-a":
+        return bool(re.fullmatch(r"/dev/sd[a-z]+", argv[4]))
+    if len(argv) == 3 and argv[:2] == ("mdadm", "--detail"):
+        return bool(re.fullmatch(r"/dev/md[0-9]+", argv[2]))
     if len(argv) == 3 and argv[:2] == ("nvme", "smart-log"):
         return bool(re.fullmatch(r"/dev/nvme[0-9]+n[0-9]+", argv[2]))
     if len(argv) >= 4 and argv[0:2] == ("pvesh", "get"):
@@ -94,22 +109,26 @@ class SafeRunner:
         rc = None
         started = time.monotonic()
         if binary:
-            try:
-                p = subprocess.run(
-                    [binary, *args[1:]], shell=False, capture_output=True,
-                    text=True, errors="replace", timeout=self.timeout,
-                    env={"PATH": SAFE_PATH, "LC_ALL": "C", "LANG": "C",
-                         "SYSTEMD_PAGER": "cat", "PAGER": "cat"},
-                    check=False,
-                )
-                stdout, stderr, rc = p.stdout, p.stderr, p.returncode
-                status = "ok" if rc == 0 else "error"
-            except subprocess.TimeoutExpired as exc:
-                status = "timeout"
-                stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-                stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            except OSError as exc:
-                status, stderr = "error", str(exc)
+            # Temporary files bound retained output memory; output is read at most LIMIT+1.
+            with tempfile.TemporaryFile() as outfp, tempfile.TemporaryFile() as errfp:
+                try:
+                    p = subprocess.run(
+                        [binary, *args[1:]], shell=False,
+                        stdout=outfp, stderr=errfp, timeout=self.timeout,
+                        env={"PATH": SAFE_PATH, "LC_ALL": "C", "LANG": "C",
+                             "SYSTEMD_PAGER": "cat", "PAGER": "cat"},
+                        check=False,
+                    )
+                    rc = p.returncode
+                    status = "ok" if rc == 0 else "error"
+                except subprocess.TimeoutExpired:
+                    status = "timeout"
+                except OSError as exc:
+                    status, stderr = "error", str(exc)
+                outfp.seek(0)
+                errfp.seek(0)
+                stdout = outfp.read(OUTPUT_LIMIT + 1).decode("utf-8", "replace")
+                stderr += errfp.read(OUTPUT_LIMIT + 1).decode("utf-8", "replace")
         else:
             stderr = "Executable not installed or not found on safe system PATH"
         return self.store.record(

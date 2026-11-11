@@ -48,6 +48,11 @@ class Collector:
         self.take("hostname", ("hostname",))
         self.take("uname", ("uname", "-a"))
         self.take("pveversion", ("pveversion", "-v"))
+        self.take("cpu", ("lscpu", "-J"))
+        self.take("sensors", ("sensors", "-j"))
+        self.take("lsusb", ("lsusb", "-t"))
+        self.take("mdstat", ("cat", "/proc/mdstat"))
+        self.take("mdadm-scan", ("mdadm", "--detail", "--scan"))
         for key, args in (
             ("free", ("free", "-b")),
             ("df", ("df", "-P")),
@@ -64,12 +69,20 @@ class Collector:
             ("sockets", ("ss", "-tuln")),
             ("firewall", ("pvesh", "get", "/cluster/firewall/options", "--output-format", "json")),
             ("failed-services", ("systemctl", "--failed", "--no-pager", "--plain")),
+            ("services", ("systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain")),
+            ("pve-firewall-status", ("pve-firewall", "status")),
             ("journal", ("journalctl", "--no-pager", "-p", "warning", "-n", "200")),
             ("host-docker", ("docker", "ps", "-a", "--format", "{{json .}}")),
             ("backup-jobs", ("pvesh", "get", "/cluster/backup", "--output-format", "json")),
         ):
             self.take(key, args)
         hostname = self.collected["hostname"]["_stdout"].strip().split("\n")[0]
+        self.take("nodes-list", ("pvesh", "get", "/nodes", "--output-format", "json"))
+        listed = as_json(self.collected["nodes-list"])
+        if isinstance(listed, list):
+            valid_nodes = {str(n.get("node")) for n in listed if isinstance(n, dict)}
+            if hostname not in valid_nodes and hostname.split(".")[0] in valid_nodes:
+                hostname = hostname.split(".")[0]
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", hostname):
             self._node(hostname)
         else:
@@ -78,6 +91,7 @@ class Collector:
                 "_stderr": "Cannot infer a safe Proxmox node name", "_stdout": ""
             }
         self._smart()
+        self._mdadm()
         return {"node": hostname, "guests": self.guests}
 
     def _node(self, node: str) -> None:
@@ -137,6 +151,14 @@ class Collector:
                      "--output-format", "json"), "guest")
                 guest["internal_probe"] = "agent-os-info:" + osinfo["status"]
                 guest["internal_evidence"] = [osinfo["id"]]
+                for label, suffix in (("filesystems", "get-fsinfo"),
+                                      ("interfaces", "network-get-interfaces")):
+                    detail = self.take(
+                        f"qemu-{vmid}-agent-{label}",
+                        ("pvesh", "get",
+                         f"/nodes/{node}/qemu/{vmid}/agent/{suffix}",
+                         "--output-format", "json"), "guest")
+                    guest["internal_evidence"].append(detail["id"])
                 guest["deep_probe"] = "skipped:no-safe-qga-shell-execution"
             elif self.runner.guest_enabled:
                 ids = []
@@ -170,6 +192,22 @@ class Collector:
                 r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name
             ):
                 continue
-            self.take(f"smart-{name}", ("smartctl", "-a", f"/dev/{name}"))
+            smart = self.take(f"smart-{name}", ("smartctl", "-a", f"/dev/{name}"))
+            if name.startswith("sd") and smart["status"] == "error":
+                self.take(f"smart-sat-{name}",
+                          ("smartctl", "-d", "sat", "-a", f"/dev/{name}"))
             if name.startswith("nvme"):
                 self.take(f"nvme-{name}", ("nvme", "smart-log", f"/dev/{name}"))
+
+    def _mdadm(self) -> None:
+        rec = self.collected.get("mdstat")
+        if not rec or rec["status"] != "ok":
+            return
+        devices = sorted(set(re.findall(r"(?m)^(md[0-9]+)\\s*:", rec["_stdout"])))
+        # /proc/mdstat has forms like: md0 : active raid1 ...
+        devices += [x for x in sorted(set(re.findall(
+            r"(?m)^(md[0-9]+)\\s*:", rec["_stdout"]))) if x not in devices]
+        if not devices:
+            devices = sorted(set(re.findall(r"(?m)^(md[0-9]+)\\s+:", rec["_stdout"])))
+        for md in devices:
+            self.take(f"mdadm-{md}", ("mdadm", "--detail", f"/dev/{md}"))
