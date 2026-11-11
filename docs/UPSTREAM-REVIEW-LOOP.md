@@ -24,6 +24,11 @@ read or that there are no conceivable future enhancements.
 - Accepted: effective-permission gate for absence claims,
   inherited backup retention, no-schedule/overlap detection,
   disabled storage references and task-status time-order safeguards.
+- Revisit discovered Node.cs LVM-thin metadata/data exhaustion controls;
+  implemented >=90% warning, >=95% critical from existing lvs JSON.
+  Missing/malformed metadata is explicitly unknown.
+- Additional review gate: PVE 8/9 live privilege shapes and PBS-specific
+  prune semantics cannot be verified in ordinary GitHub CI.
 - Deferred: full PVE 8/9 live permissions, cross-node high availability,
   PBS server-side prune job existence (requires PBS read access),
   complete RRD/proxmox performance history.

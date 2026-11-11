@@ -246,3 +246,7 @@ effective permissions and backup storage configuration.
   completed with warnings, not a failed or unknown task.
 
 These rules do not run backups, prune data, restore guests or change storage.
+
+LVM-thin pools are additionally checked from existing `lvs --reportformat json`
+for data/metadata usage at 90% (warning) and 95% (critical). Missing
+thin-pool metadata is unknown, never a pass. No LVM write operation runs.
