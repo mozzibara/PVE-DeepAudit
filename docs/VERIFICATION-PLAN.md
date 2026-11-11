@@ -39,3 +39,19 @@ The scanner writes local evidence files. It does not claim zero side effects: ac
 Any scan starts/stops or modifies a guest, any exposed secret is discovered, an unavailable probe is marked complete, guest inventory silently drops a resource, SMART commands unexpectedly initiate long self-tests, or the same evidence indicates contradictory health states without a recorded explanation.
 
 The CI result is **not** the integration result. Archive the PVE version, permission profile, anonymized failures and command-level evidence only after a human review.
+
+## v0.3 real-host gates
+
+- Prove PVE 8/9 support for task --source all, task status/log, content=backup,
+  guest snapshot GET and required ACL permissions.
+- Verify per-guest backup content and multi-VM vzdump failures without
+  implying a restore actually succeeded.
+- Cross-check two USB HDDs for distinct WWN/serial, UASP connection, standby,
+  SMART SAT fallback and md RAID member reconciliation.
+- Test an intentionally bad nonproduction fixture: truncated GET, missing
+  storage, [U_] degraded md, duplicate disk ID, symlinked evidence, report
+  HMAC tamper, stale guest snapshot and unknown guest-agent state.
+- Test Codex ChatGPT OAuth as a separate unprivileged user, on copied report
+  JSON and without forwarding any OpenAI API key.
+
+Ordinary GitHub Actions runners do not prove actual Proxmox host compatibility.

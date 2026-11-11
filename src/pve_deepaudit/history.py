@@ -15,8 +15,11 @@ ORDER = {"unknown": 0, "info": 1, "warning": 2, "critical": 3}
 
 
 def _read(path: Path) -> dict[str, Any]:
-    source = path.expanduser().resolve(strict=True)
-    if source.is_symlink() or source.stat().st_size > 10_000_000:
+    requested = path.expanduser()
+    if requested.is_symlink():
+        raise ValueError("Refusing symlinked comparison input")
+    source = requested.resolve(strict=True)
+    if source.stat().st_size > 10_000_000:
         raise ValueError("Comparison report is invalid or too large")
     raw = json.loads(source.read_text(encoding="utf-8"))
     if not isinstance(raw, dict) or raw.get("schema_version") != "1":
@@ -30,15 +33,48 @@ def _key(finding: dict[str, Any]) -> tuple[str, str, str]:
             str(finding.get("source", "native:deterministic")))
 
 
+def _compare_instances(before: list[dict[str, Any]], after: list[dict[str, Any]]):
+    # Matching must retain repeated occurrences of the same rule and target.
+    groups_old, groups_new = {}, {}
+    for f in before:
+        if isinstance(f, dict):
+            groups_old.setdefault(_key(f), []).append(f)
+    for f in after:
+        if isinstance(f, dict):
+            groups_new.setdefault(_key(f), []).append(f)
+    added, vanished, escalated = [], [], []
+    for group in groups_old.keys() | groups_new.keys():
+        old, new = list(groups_old.get(group, [])), list(groups_new.get(group, []))
+        pairs = []
+        for item in new[:]:
+            identity = item.get("instance_key")
+            if identity is None:
+                continue
+            match = next((x for x in old if x.get("instance_key") == identity), None)
+            if match is not None:
+                pairs.append((match, item)); old.remove(match); new.remove(item)
+        for item in new[:]:
+            match = next((x for x in old if x.get("instance_key") is None and
+                          item.get("instance_key") is None and
+                          x.get("detail") == item.get("detail") and
+                          x.get("title") == item.get("title")), None)
+            if match is not None:
+                pairs.append((match, item)); old.remove(match); new.remove(item)
+        old.sort(key=lambda x: (str(x.get("title")), str(x.get("detail"))))
+        new.sort(key=lambda x: (str(x.get("title")), str(x.get("detail"))))
+        while old and new and old[0].get("instance_key") is None and new[0].get("instance_key") is None:
+            pairs.append((old.pop(0), new.pop(0)))
+        added.extend(new)
+        vanished.extend(old)
+        for left, right in pairs:
+            if ORDER.get(str(right.get("severity")), 0) > ORDER.get(str(left.get("severity")), 0):
+                escalated.append({"from": left, "to": right})
+    return added, vanished, escalated
+
+
 def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
-    prior = {_key(x): x for x in previous.get("findings", []) if isinstance(x, dict)}
-    recent = {_key(x): x for x in current.get("findings", []) if isinstance(x, dict)}
-    new = [f for key, f in recent.items() if key not in prior]
-    disappeared = [f for key, f in prior.items() if key not in recent]
-    escalated = [{"from": prior[key], "to": f}
-                 for key, f in recent.items()
-                 if key in prior and ORDER.get(str(f.get("severity")), 0) >
-                 ORDER.get(str(prior[key].get("severity")), 0)]
+    new, disappeared, escalated = _compare_instances(
+        previous.get("findings", []), current.get("findings", []))
     prev_cov, curr_cov = previous.get("coverage", {}), current.get("coverage", {})
     regressions = []
     for area in sorted(set(prev_cov) | set(curr_cov)):
@@ -55,7 +91,7 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
     def indexed(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
         disks = report.get("metrics", {}).get("disks", [])
         return {d["identity"]: d for d in disks if isinstance(d, dict) and
-                str(d.get("identity", "")).startswith("serial-sha256:")}
+                str(d.get("identity", "")).startswith(("serial-sha256:", "wwn-sha256:"))}
     old_disks, new_disks = indexed(previous), indexed(current)
     changes = []
     for key in sorted(set(old_disks) & set(new_disks)):

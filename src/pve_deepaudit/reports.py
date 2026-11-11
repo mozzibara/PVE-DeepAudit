@@ -70,6 +70,12 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"| {_markdown(disk.get('device'))} | {_markdown(disk.get('model', ''))} | "
             f"{_markdown(disk.get('transport'))} | {_markdown(disk.get('smart_status'))} | "
             f"{numbers} | {_markdown(disk.get('evidence_id'))} |")
+    topology = report.get("topology", {})
+    lines.extend(["", "## Storage topology (observed only)", "",
+                  f"State: {_markdown(topology.get('status', 'unavailable'))}",
+                  f"Devices: {len(topology.get('nodes', []))}, links: {len(topology.get('edges', []))}, "
+                  f"md arrays: {len(topology.get('arrays', []))}",
+                  "This is inferred from lsblk/udev/mdstat, not a guarantee of physical topology.", ""])
     lines.extend(["", "## Limitations", "",
                   "- Errors, missing probes, skipped and truncated evidence are not healthy states.",
                   "- Backups reported as completed still require independent integrity/restore verification.",
@@ -109,6 +115,10 @@ def render_html(report: dict[str, Any]) -> str:
         esc(str(d.get("ata_attributes", {}).get("197", "?"))) +
         "</td><td>" + _evidence_link(d.get("evidence_id", "")) + "</td></tr>"
         for d in report.get("metrics", {}).get("disks", []))
+    topology = report.get("topology", {})
+    topology_summary = (f"Observed block nodes: {len(topology.get('nodes', []))}; "
+                        f"relationships: {len(topology.get('edges', []))}; "
+                        f"status: {esc(topology.get('status', 'unavailable'))}")
     css = """body{font:15px system-ui,sans-serif;max-width:1300px;margin:2rem auto;padding:0 1rem;line-height:1.5;color:#223246}
 h1,h2{color:#253957} table{border-collapse:collapse;width:100%;margin:1rem 0 2rem;overflow-wrap:anywhere}
 td,th{border:1px solid #ccd4df;padding:.6rem;text-align:left;vertical-align:top}
@@ -136,7 +146,8 @@ small{color:#586474}a{color:#1859a9}"""
         '<h2>Disk SMART</h2><table><thead><tr><th>Device</th><th>Model</th>'
         '<th>Transport</th><th>Health</th><th>Pending sector count</th><th>Evidence</th>'
         '</tr></thead><tbody>' + disk_rows + '</tbody></table>'
-        '<small>Read-only observations only. Review original evidence and missing domains.</small>'
+        '<h2>Storage topology</h2><p>' + topology_summary + '</p>'
+        '<small>Inferred topology, not proof of physical connections. Review original evidence.</small>'
         '</body></html>'
     )
 
