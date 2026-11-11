@@ -97,19 +97,44 @@ def build_topology(records: dict[str, dict[str, Any]],
                 level = pieces[0] if state == "active" and pieces and re.fullmatch(
                     r"(?:raid[0-9]+|linear|multipath|faulty)", pieces[0]) else "unknown"
                 member_text = pieces[1] if level != "unknown" and len(pieces) > 1 else remainder
-                members = sorted(set(re.findall(
-                    r"\b((?:sd[a-z]+[0-9]*|nvme[0-9]+n[0-9]+(?:p[0-9]+)?))\[[0-9]+\]",
-                    member_text)))
+                # mdstat can nest md members (e.g. inactive md0 with md6[5]).
+                # Parenthesized suffixes identify faulty/spare members.
+                member_pattern = (
+                    r"\b((?:sd[a-z]+[0-9]*|nvme[0-9]+n[0-9]+(?:p[0-9]+)?|md[0-9]+))"
+                    r"\[[0-9]+\](?:\(([A-Z])\))?"
+                )
+                detected = re.findall(member_pattern, member_text)
+                members = sorted({name for name, _ in detected})
+                flags = {name: ("faulty" if flag == "F" else
+                                "spare" if flag == "S" else "active")
+                         for name, flag in detected}
                 full = "/dev/" + array
                 nodes.setdefault(full, {
                     "device": full, "type": level if level != "unknown" else "md",
                     "mountpoint": "", "size_bytes": None,
                 })
+                # A nested member might have been inserted as a placeholder
+                # before its own mdstat section was encountered.
+                if level != "unknown" and nodes[full].get("type") in ("md", "unknown"):
+                    nodes[full]["type"] = level
                 for member in members:
-                    links.add(("/dev/" + member, full, "md-member"))
+                    member_dev = "/dev/" + member
+                    if member_dev == full:
+                        problems.append(f"{array}: invalid self-referential md member")
+                        continue
+                    if len(nodes) >= 1000 and member_dev not in nodes:
+                        problems.append("mdstat references exceed graph node limit")
+                        continue
+                    nodes.setdefault(member_dev, {
+                        "device": member_dev,
+                        "type": "md" if member.startswith("md") else "unknown",
+                        "mountpoint": "", "size_bytes": None,
+                    })
+                    links.add((member_dev, full, "md-member"))
                 current_array = {
                     "device": full, "state": state, "level": level,
-                    "members": members, "member_health": "unknown",
+                    "members": members, "member_flags": flags,
+                    "member_health": "unknown",
                 }
                 arrays.append(current_array)
                 continue
@@ -155,6 +180,16 @@ def topology_checks(graph: dict[str, Any]) -> list[dict[str, Any]]:
             "source": "native:deterministic",
         })
     for array in graph.get("arrays", []):
+        for member, flag in array.get("member_flags", {}).items():
+            if flag == "faulty":
+                findings.append({
+                    "rule_id": "MD_RAID_FAULTY_MEMBER", "severity": "critical",
+                    "title": "md RAID member explicitly flagged faulty",
+                    "detail": f"{array.get('device')}: {member} has (F) fault marker",
+                    "target": f"{array.get('device')}/member/{member}",
+                    "evidence_ids": graph.get("evidence_ids", []),
+                    "source": "native:deterministic",
+                })
         if array.get("state") == "inactive":
             findings.append({
                 "rule_id": "MD_RAID_INACTIVE", "severity": "critical",

@@ -71,3 +71,15 @@ parallel md arrays and malformed snapshot entries.
 Residuals: only a live host can confirm the exact USB bridge driver,
 actual backup restore, guest agent behavior, and Proxmox version-specific
 response metadata.
+
+
+## Follow-up: stacked md RAID topology and member fault flags (v0.3.4)
+
+Real mdstat may contain inactive md arrays built from other md devices, for example md0 : inactive md6[5] md5[4] md1[0]. Previous parsing ignored nested md member edges.
+
+- Nested md-array member relationships and placeholder nodes are now represented; node types are upgraded when their own RAID level is observed.
+- Explicit (F) faulty and (S) spare markers are kept distinct. Faulty markers trigger a critical finding with evidence ID.
+- Self-referential member edges mark topology partial rather than producing misleading graphs.
+- Missing mdstat, USB drivers or udev bus metadata remain unknown or partial.
+
+This graph is observation only. No mdadm recovery, assembly, stop or configuration changes are permitted.
