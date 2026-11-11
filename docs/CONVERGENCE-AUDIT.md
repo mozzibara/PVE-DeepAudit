@@ -44,3 +44,30 @@ This is the remaining external evidence boundary. Any discovered live-host
 discrepancy restarts the research, implementation, and regression-test loop.
 
 Reference: docs/UPSTREAM-METHODS.md, docs/VERIFICATION-PLAN.md.
+
+
+## Continuation: snapshot and two-bay USB RAID reliability (v0.3.3)
+
+External verification of Proxmox QEMU and LXC snapshot GET conventions,
+smartmontools WWN construction and Linux mdstat behavior identified
+four further deterministic-data gaps:
+
+1. Snapshot 'current' pseudo-entry must not count as missing timestamp.
+   Every malformed non-current entry downgrades that guest's snapshot
+   inventory to partial; valid snapshots are still retained and assessed.
+2. Snapshot age/errors remain independently assessable even when a
+   guest's configuration GET fails. Future timestamps are unknown,
+   not silently considered recent.
+3. Disk identity must use the complete WWN: NAA+OUI+vendor ID, or a
+   canonical lsblk WWN; an isolated smartctl 'wwn.id' is not sufficient.
+   Synthetic WWN/serial collisions prevent any historical binding.
+4. Inactive mdstat arrays may have no RAID level, and health indicator
+   lines belong to specific md array IDs. USB interface class descriptors
+   are NOT evidence that the active kernel driver is UAS.
+
+Regression tests capture these cases, including healthy and degraded
+parallel md arrays and malformed snapshot entries.
+
+Residuals: only a live host can confirm the exact USB bridge driver,
+actual backup restore, guest agent behavior, and Proxmox version-specific
+response metadata.

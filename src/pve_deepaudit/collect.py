@@ -21,6 +21,57 @@ def as_json(rec: dict[str, Any]) -> Any | None:
         return None
 
 
+def parse_snapshot_metadata(payload: Any) -> tuple[list[dict[str, Any]], str]:
+    """Conservatively parse the PVE QEMU/LXC snapshot-list GET response.
+
+    The 'current' pseudo-snapshot has no creation timestamp and is ignored.
+    Malformed non-current entries prevent a complete coverage claim while valid
+    snapshots are still evaluated for age. Names are hashed for report privacy.
+    """
+    if not isinstance(payload, list):
+        return [], "invalid-response"
+    if len(payload) > 200:
+        return [], "truncated:snapshot-count"
+    snapshots: list[dict[str, Any]] = []
+    invalid = 0
+    for entry in payload:
+        if not isinstance(entry, dict):
+            invalid += 1
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not name or len(name) > 256:
+            invalid += 1
+            continue
+        if name == "current":
+            continue
+        raw_time = entry.get("snaptime")
+        if type(raw_time) is int:
+            timestamp = raw_time
+        elif isinstance(raw_time, str) and re.fullmatch(r"[0-9]{1,12}", raw_time):
+            timestamp = int(raw_time)
+        else:
+            invalid += 1
+            continue
+        if timestamp < 1 or timestamp > 253402300799:
+            invalid += 1
+            continue
+        ram = entry.get("vmstate")
+        if type(ram) is bool:
+            includes_ram: bool | None = ram
+        elif ram in (0, 1, "0", "1"):
+            includes_ram = str(ram) == "1"
+        elif ram is None:
+            includes_ram = None
+        else:
+            includes_ram = None
+        snapshots.append({
+            "name_hash": hashlib.sha256(name.encode("utf-8")).hexdigest()[:16],
+            "created_unix": timestamp,
+            "includes_ram": includes_ram,
+        })
+    return snapshots, ("ok" if invalid == 0 else f"partial:invalid-entries={invalid}")
+
+
 def list_table(stdout: str) -> list[dict[str, str]]:
     """Parse qm list and pct list fallback without matching status headings."""
     result = []
@@ -202,26 +253,9 @@ class Collector:
             guest["snapshot_evidence"] = snapshot["id"]
             guest["snapshot_status"] = snapshot["status"]
             guest["snapshots"] = []
-            snapshot_list = as_json(snapshot)
-            if isinstance(snapshot_list, list) and len(snapshot_list) <= 200:
-                for entry in snapshot_list:
-                    if not isinstance(entry, dict):
-                        continue
-                    name = entry.get("name")
-                    timestamp = entry.get("snaptime")
-                    if not isinstance(name, str) or name == "current":
-                        continue
-                    if not isinstance(timestamp, int) or timestamp < 1:
-                        continue
-                    guest["snapshots"].append({
-                        "name_hash": hashlib.sha256(name.encode()).hexdigest()[:16],
-                        "created_unix": timestamp,
-                        "includes_ram": bool(entry.get("vmstate")),
-                    })
-            elif isinstance(snapshot_list, list):
-                guest["snapshot_status"] = "truncated:snapshot-count"
-            elif snapshot["status"] == "ok":
-                guest["snapshot_status"] = "invalid-response"
+            if snapshot["status"] == "ok" and not snapshot.get("truncated"):
+                guest["snapshots"], guest["snapshot_status"] = parse_snapshot_metadata(
+                    as_json(snapshot))
             guest["config_status"] = config["status"]
             guest["node"] = node
             # Only redacted, bounded configuration fields become structured metadata.

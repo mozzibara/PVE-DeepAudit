@@ -131,13 +131,23 @@ def smart_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def storage_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     mdstat = records.get("mdstat")
-    if mdstat and mdstat.get("status") == "ok":
-        # The underscores in [U_] indicate missing RAID members.
-        for status in re.findall(r"\[([U_]+)\]", mdstat.get("_stdout", "")):
-            if "_" in status:
-                found.append(_finding("MD_RAID_DEGRADED", "critical",
-                    "md RAID degraded member", f"mdstat member indicators [{status}]",
-                    [mdstat["id"]], "mdraid"))
+    if mdstat and mdstat.get("status") == "ok" and not mdstat.get("truncated"):
+        # Correlate member indicators with each individual md device instead
+        # of attributing every degraded array to a shared 'mdraid' target.
+        active_md: str | None = None
+        for line in mdstat.get("_stdout", "").splitlines():
+            header = re.match(r"^\s*(md[0-9]+)\s*:", line)
+            if header:
+                active_md = header.group(1)
+            elif not line.strip():
+                active_md = None
+            if active_md:
+                indicators = re.search(r"\[([U_]+)\]", line)
+                if indicators and "_" in indicators.group(1):
+                    found.append(_finding("MD_RAID_DEGRADED", "critical",
+                        "md RAID degraded member",
+                        f"{active_md}: member indicators [{indicators.group(1)}]",
+                        [mdstat["id"]], f"/dev/{active_md}"))
     for key, rec in records.items():
         if key.startswith("mdadm-md") and rec.get("status") == "ok":
             raw = rec.get("_stdout", "")
@@ -179,12 +189,37 @@ def storage_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def guest_checks(guests: list[dict[str, Any]], *,
                  max_snapshot_age_days: int = 30,
                  now: datetime | None = None) -> list[dict[str, Any]]:
+    """Snapshot evidence is independent of guest configuration availability."""
     found: list[dict[str, Any]] = []
     now_ts = int((now or datetime.now(timezone.utc)).timestamp())
     for guest in guests:
         kind, vmid = guest.get("type"), guest.get("vmid")
         target = f"{kind}/{vmid}"
-        evidence = [guest.get("config_evidence")] if guest.get("config_evidence") else []
+        evidence = [guest["config_evidence"]] if guest.get("config_evidence") else []
+        snap_evidence = ([guest["snapshot_evidence"]]
+                         if guest.get("snapshot_evidence") else [])
+        snap_status = guest.get("snapshot_status")
+        if ("snapshot_status" in guest or "snapshot_evidence" in guest) and snap_status != "ok":
+            found.append(_finding("GUEST_SNAPSHOT_UNKNOWN", "unknown",
+                "Guest snapshots not fully enumerated",
+                f"{target}: {snap_status or 'not-collected'}",
+                snap_evidence, target))
+        for snapshot in guest.get("snapshots", []):
+            timestamp = _num(snapshot.get("created_unix")) if isinstance(snapshot, dict) else None
+            if timestamp is None or timestamp <= 0 or timestamp > now_ts:
+                found.append(_finding("GUEST_SNAPSHOT_TIMESTAMP_UNKNOWN", "unknown",
+                    "Snapshot timestamp not reliable",
+                    f"{target}: missing, invalid, or future snapshot creation timestamp",
+                    snap_evidence, target))
+                continue
+            age_days = (now_ts - timestamp) / 86400
+            if max_snapshot_age_days and age_days > max_snapshot_age_days:
+                found.append(_finding("GUEST_SNAPSHOT_STALE", "warning",
+                    "Old VM/LXC snapshot retained",
+                    f"{target}: snapshot is {age_days:.0f} days old; retention should be reviewed",
+                    snap_evidence,
+                    f"{target}/snapshot/{snapshot.get('name_hash')}"))
+
         cfg = guest.get("config")
         if not isinstance(cfg, dict):
             found.append(_finding("GUEST_CONFIG_UNKNOWN", "unknown",
@@ -197,6 +232,11 @@ def guest_checks(guests: list[dict[str, Any]], *,
                 found.append(_finding("LXC_PRIVILEGED", "warning",
                     "Privileged LXC requires risk review",
                     f"{target}: unprivileged=0 or default; host device access may be elevated",
+                    evidence, target))
+            elif unpriv not in (0, 1):
+                found.append(_finding("LXC_PRIVILEGE_UNKNOWN", "unknown",
+                    "LXC privilege mode cannot be verified",
+                    f"{target}: unprivileged option is malformed",
                     evidence, target))
             features = str(cfg.get("features", ""))
             if re.search(r"(?:^|,)nesting=1(?:,|$)", features):
@@ -212,22 +252,7 @@ def guest_checks(guests: list[dict[str, Any]], *,
                 found.append(_finding("GUEST_VOLUME_BACKUP_EXCLUDED", "warning",
                     "Guest volume excluded from backup",
                     f"{target}: {key} has backup=0", evidence, f"{target}/{key}"))
-        if guest.get("snapshot_status") not in (None, "ok"):
-            found.append(_finding("GUEST_SNAPSHOT_UNKNOWN", "unknown",
-                "Guest snapshots not fully enumerated",
-                f"{target}: {guest.get('snapshot_status')}",
-                [guest.get("snapshot_evidence")] if guest.get("snapshot_evidence") else [], target))
-        for snap in guest.get("snapshots", []):
-            time_value = _num(snap.get("created_unix")) if isinstance(snap, dict) else None
-            if time_value and 0 < time_value <= now_ts:
-                age_days = (now_ts - time_value) / 86400
-                if max_snapshot_age_days and age_days > max_snapshot_age_days:
-                    found.append(_finding("GUEST_SNAPSHOT_STALE", "warning",
-                        "Old VM/LXC snapshot retained",
-                        f"{target}: snapshot is {age_days:.0f} days old; retention should be reviewed",
-                        [guest.get("snapshot_evidence")] if guest.get("snapshot_evidence") else [],
-                        f"{target}/snapshot/{snap.get('name_hash')}"))
-        if any(re.fullmatch(r"(?:hostpci|usb)[0-9]+", key) for key in cfg):
+        if kind == "qemu" and any(re.fullmatch(r"(?:hostpci|usb)\d+", key) for key in cfg):
             found.append(_finding("QEMU_DEVICE_PASSTHROUGH", "info",
                 "Guest has direct host device passthrough",
                 f"{target}: review isolation, backup portability, and device reset behavior",

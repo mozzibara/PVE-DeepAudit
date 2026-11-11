@@ -60,11 +60,18 @@ def build_topology(records: dict[str, dict[str, Any]],
                     path = properties.get("ID_PATH")
                     if path:
                         node["physical_path_hash"] = hashlib.sha256(path.encode()).hexdigest()[:16]
-                    node["udev_bus"] = str(properties.get("ID_BUS") or "")[:24]
-                    node["udev_driver"] = str(properties.get("ID_USB_DRIVER") or
-                                              properties.get("ID_USB_INTERFACES") or "")[:40]
+                    node["udev_bus"] = str(properties.get("ID_BUS") or "unknown")[:24]
+                    # ID_USB_INTERFACES describes descriptors, not the active driver.
+                    node["udev_driver"] = str(properties.get("ID_USB_DRIVER") or "unknown")[:40]
+                    node["usb_interfaces"] = str(properties.get("ID_USB_INTERFACES") or "")[:100]
+                    node["uasp_status"] = ("observed-uas" if node["udev_driver"] == "uas"
+                                            else "unverified")
+                    if node["transport"] == "usb" and not path and node["udev_bus"] == "unknown":
+                        problems.append(f"{name}: USB udev bus/path metadata unavailable")
                 else:
                     problems.append(f"{name}: udev properties unavailable")
+            elif node["transport"] == "usb":
+                problems.append(f"{name}: USB udev probe not collected")
         if parent:
             links.add((parent, full, "lsblk-child"))
         for child in device.get("children", []) or []:
@@ -73,24 +80,48 @@ def build_topology(records: dict[str, dict[str, Any]],
     for disk in raw["blockdevices"]:
         if isinstance(disk, dict):
             walk(disk)
-    arrays = []
+    arrays: list[dict[str, Any]] = []
     mdstat = records.get("mdstat")
-    if mdstat and mdstat.get("status") == "ok":
+    if mdstat and mdstat.get("status") == "ok" and not mdstat.get("truncated"):
         evidence.append(mdstat["id"])
+        current_array: dict[str, Any] | None = None
         for line in mdstat.get("_stdout", "").splitlines():
-            match = re.match(r"^(md[0-9]+)\s*:\s*(active|inactive)\s+(\w+)\s+(.*)$", line)
-            if not match:
+            match = re.match(r"^\s*(md[0-9]+)\s*:\s*(active|inactive)\s*(.*)$", line)
+            if match:
+                if len(arrays) >= 1000:
+                    problems.append("mdstat array count exceeds safe limit")
+                    break
+                array, state, remainder = match.groups()
+                pieces = remainder.split(maxsplit=1)
+                # Inactive arrays normally omit their RAID level entirely.
+                level = pieces[0] if state == "active" and pieces and re.fullmatch(
+                    r"(?:raid[0-9]+|linear|multipath|faulty)", pieces[0]) else "unknown"
+                member_text = pieces[1] if level != "unknown" and len(pieces) > 1 else remainder
+                members = sorted(set(re.findall(
+                    r"\b((?:sd[a-z]+[0-9]*|nvme[0-9]+n[0-9]+(?:p[0-9]+)?))\[[0-9]+\]",
+                    member_text)))
+                full = "/dev/" + array
+                nodes.setdefault(full, {
+                    "device": full, "type": level if level != "unknown" else "md",
+                    "mountpoint": "", "size_bytes": None,
+                })
+                for member in members:
+                    links.add(("/dev/" + member, full, "md-member"))
+                current_array = {
+                    "device": full, "state": state, "level": level,
+                    "members": members, "member_health": "unknown",
+                }
+                arrays.append(current_array)
                 continue
-            array, state, level, remainder = match.groups()
-            members = sorted(set(re.findall(
-                r"\b((?:sd[a-z]+\d*|nvme[0-9]+n[0-9]+p[0-9]+))\[[0-9]+\]", remainder)))
-            full = "/dev/" + array
-            nodes.setdefault(full, {"device": full, "type": level,
-                                    "mountpoint": "", "size_bytes": None})
-            for member in members:
-                links.add(("/dev/" + member, full, "md-member"))
-            arrays.append({"device": full, "state": state, "level": level,
-                           "members": members})
+            if current_array and not line.strip():
+                current_array = None
+                continue
+            if current_array:
+                indicators = re.search(r"\[([U_]+)\]", line)
+                if indicators:
+                    current_array["member_health"] = (
+                        "degraded" if "_" in indicators.group(1) else "all-present"
+                    )
     if len(links) > 3000:
         problems.append("block device graph has too many relationships")
         links = set(sorted(links)[:3000])

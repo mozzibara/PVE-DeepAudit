@@ -55,3 +55,20 @@ The CI result is **not** the integration result. Archive the PVE version, permis
   JSON and without forwarding any OpenAI API key.
 
 Ordinary GitHub Actions runners do not prove actual Proxmox host compatibility.
+
+
+## v0.3.3 targeted verification
+
+- Snapshot current pseudo-entry, missing snaptime, numeric-string epochs,
+  future timestamps, and partial success must be reported separately.
+- Failed QEMU/LXC config collection must not suppress independently
+  collected stale snapshot warnings.
+- Test WWN reconstruction with NAA/OUI/vendor identifier against lsblk
+  hex WWN; reject incomplete WWN and collisions.
+- Confirm md0 healthy plus md1/md2 degraded cases result in two
+  array-specific findings, and inactive md entries without RAID level
+  produce critical findings.
+- ID_USB_INTERFACES indicates interface descriptors only; UASP is
+  unverified unless the active driver is observed independently.
+- Python 3.11 and 3.13 unit tests and read-only scan/verify smoke must
+  pass on the **same exact PR head**, followed by a successful main run.

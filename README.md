@@ -196,3 +196,20 @@ separately protected key; it does not prove actual host health, correct PVE
 API behavior, or successful restoration.
 
 See docs/CONVERGENCE-AUDIT.md and docs/VERIFICATION-PLAN.md.
+
+
+## v0.3.3: snapshot and USB/RAID accuracy fixes
+
+- Snapshot metadata list parsing treats malformed entries as partial,
+  never as silently absent or healthy. The special 'current' pseudo-entry
+  does not require a creation timestamp.
+- Snapshot risks are evaluated even if an independent config fetch fails.
+  Future timestamps are unknown and older snapshots produce independent
+  rule/target evidence.
+- Stable disk identity uses complete, canonical WWN data rather than the
+  vendor-only smartctl identifier fragment. Collision-safe fallback remains.
+- Inactive md arrays without a level are recognized, health indicators
+  attach to individual md devices, and md degraded findings cite /dev/mdN.
+- Udev interface descriptors alone cannot prove that USB Attached SCSI
+  (UAS) is the actively used driver.
+- No destructive or state-changing PVE calls were added.
