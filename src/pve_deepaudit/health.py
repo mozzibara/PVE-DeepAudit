@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 from .backup import backup_checks
 from .capacity import storage_metrics, storage_capacity_checks
+from .security_extensions import extended_security_checks
 from .metrics import disk_metrics
 from .topology import build_topology, topology_checks
 
@@ -480,5 +481,5 @@ def assess(collector: Any) -> list[dict[str, Any]]:
                          max_snapshot_age_days=getattr(collector, "snapshot_max_age_days", 30)) +
             backup_checks(records, collector.guests,
                           max_age_hours=getattr(collector, "backup_max_age_hours", 336)) +
-            security_checks(records) + runtime_checks(records) +
+            security_checks(records) + extended_security_checks(records) + runtime_checks(records) +
             topology_checks(build_topology(records, disk_metrics(records))))

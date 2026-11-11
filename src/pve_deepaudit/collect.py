@@ -102,6 +102,7 @@ class Collector:
         self.take("uname", ("uname", "-a"))
         self.take("pveversion", ("pveversion", "-v"))
         self.take("sshd-effective", ("sshd", "-T"))
+        self.take("pveproxy-defaults", ("cat", "/etc/default/pveproxy"))
         self.take("kernel-warnings", ("journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200"))
         self.take("legacy-firewall-unit", ("systemctl", "is-enabled", "pve-firewall"))
         self.take("nft-firewall-unit", ("systemctl", "is-enabled", "proxmox-firewall"))

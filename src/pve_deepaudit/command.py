@@ -24,6 +24,7 @@ STATIC = {
     ("sensors", "-j"),
     ("lsusb", "-t"),
     ("cat", "/proc/mdstat"),
+    ("cat", "/etc/default/pveproxy"),
     ("mdadm", "--detail", "--scan"),
     ("pve-firewall", "status"),
     ("systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain"),
