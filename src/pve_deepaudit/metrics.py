@@ -29,6 +29,32 @@ def _int(value: Any) -> int | None:
         return None
 
 
+def _canonical_wwn(value: Any) -> str | None:
+    """Only full 64-/128-bit identifiers qualify for stable WWN matching."""
+    if not isinstance(value, str):
+        return None
+    normalized = value.lower().strip()
+    if normalized.startswith("0x"):
+        normalized = normalized[2:]
+    if re.fullmatch(r"(?:[0-9a-f]{16}|[0-9a-f]{32})", normalized) and any(
+            c != "0" for c in normalized):
+        return normalized
+    return None
+
+
+def _smart_wwn(raw: dict[str, Any] | None) -> str | None:
+    """Assemble smartctl's ATA WWN from NAA + OUI + ID, never ID alone."""
+    wwn = raw.get("wwn") if isinstance(raw, dict) else None
+    if not isinstance(wwn, dict):
+        return None
+    naa, oui, identifier = (wwn.get("naa"), wwn.get("oui"), wwn.get("id"))
+    if any(type(x) is not int for x in (naa, oui, identifier)):
+        return None
+    if not (1 <= naa <= 6 and 0 <= oui < 2 ** 24 and 0 <= identifier < 2 ** 36):
+        return None
+    return _canonical_wwn(f"{naa:01x}{oui:06x}{identifier:09x}")
+
+
 def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     devices: list[dict[str, Any]] = []
     lsblk = _obj(records.get("lsblk"))
@@ -50,10 +76,13 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         if alternate and (not raw or not isinstance(raw.get("smart_status"), dict)):
             raw = alternate
             current = sat
-        serial = str(raw.get("serial_number", "") if isinstance(raw, dict) else "") or str(dev.get("serial") or "")
-        wwn = str(raw.get("wwn", {}).get("id", "") if isinstance(raw, dict) and
-                  isinstance(raw.get("wwn"), dict) else "") or str(dev.get("wwn") or "")
-        stable = (("wwn-sha256:", wwn) if wwn else ("serial-sha256:", serial) if serial else None)
+        serial = (str(raw.get("serial_number") or "") if isinstance(raw, dict) else "")
+        serial = serial.strip() or str(dev.get("serial") or "").strip()
+        if serial.lower() in ("unknown", "none", "n/a", "null"):
+            serial = ""
+        wwn = _canonical_wwn(dev.get("wwn")) or _smart_wwn(raw)
+        stable = (("wwn-sha256:", wwn) if wwn else
+                  ("serial-sha256:", serial) if serial else None)
         model = str(raw.get("model_name", "") if isinstance(raw, dict) else "") or str(dev.get("model") or "")
         entry: dict[str, Any] = {
             "device": f"/dev/{name}",
