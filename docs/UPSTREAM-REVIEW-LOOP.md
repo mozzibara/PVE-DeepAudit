@@ -51,8 +51,33 @@ read or that there are no conceivable future enhancements.
   infer reliable time series from only two runs. No unverified forecast.
 - Evidence: tests/test_cv4pve_report_capacity.py and existing CI.
 
-## Next source: lidless-labs/proxguard
+## Pass 3: lidless-labs/proxguard
 
-Focus: inventory integrity, per-storage capacity models, topology links,
-and export semantics. Do not treat read-only report sections as evidence of
-host health without an associated probe result.
+- Source: https://github.com/lidless-labs/proxguard
+- HEAD observed: e3efbee328603c5f6234d4f2ed44963d4e27f0fe.
+- Tree enumerated: 123 files (not a claim all were read line by line).
+- Inspected: src/rules/auth.ts, ssh.ts, api.ts, firewall.ts, storage.ts,
+  container.ts, src/parsers/pveproxy.ts, tfa.ts, tests/issue18-pveproxy-access.test.ts,
+  README and related negative fixtures.
+- Applied: joint effective SSH root/password risk, MaxAuthTries>6
+  warning, observed pveproxy host-filter reachability warning, IPv4/IPv6
+  literal/wildcard semantics, malformed/dynamic config UNKNOWN.
+- Confidentiality improvement: only allowlisted pveproxy directives
+  are retained in saved evidence, not unrelated shell environment values.
+- Rejected: scripts that change SSH/firewall/pveproxy settings, advice that
+  a nondefault SSH port is a substitute for authentication, arbitrary
+  credential file reads, and a claim of WAN exposure from local config.
+- Deferred: metadata-only TFA and API token inventories, until exact PVE
+  endpoint and secret-handling support are confirmed on a live host;
+  NFS/CIFS mount security needs server/host context beyond storage.cfg;
+  policy scoring remains out of scope for an evidence-first risk report.
+- Evidence: tests/test_proxguard_extensions.py; original fixtures include
+  issue18 quoting, wildcard listeners, no file and denied-policy cases.
+- CI state: to be confirmed on branch head and then on merged main.
+
+## Next source: ascii42/check_pve_health
+
+The shell-based monitor has only three tracked files. Inspect its check
+set, command bounds and safe thresholds; import patterns only, not its
+network/power or management commands.
+

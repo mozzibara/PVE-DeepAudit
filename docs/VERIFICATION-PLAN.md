@@ -72,3 +72,14 @@ Ordinary GitHub Actions runners do not prove actual Proxmox host compatibility.
   unverified unless the active driver is observed independently.
 - Python 3.11 and 3.13 unit tests and read-only scan/verify smoke must
   pass on the **same exact PR head**, followed by a successful main run.
+
+
+## v0.4.2 actual host validation gates
+
+- Compare /etc/default/pveproxy source, systemctl runtime bind and pveproxy
+  logs after any config change; **DeepAudit never changes this file**.
+- Confirm host/router firewall exposure separately; pveproxy wildcard bind
+  alone does not prove external accessibility.
+- Confirm 'sshd -T' default context vs root-/source-specific Match blocks.
+- Review file redaction: only four pveproxy access keys are saved to evidence.
+- Run tests/test_proxguard_extensions.py and Python 3.11/3.13 scan smoke.

@@ -24,6 +24,7 @@ STATIC = {
     ("sensors", "-j"),
     ("lsusb", "-t"),
     ("cat", "/proc/mdstat"),
+    ("cat", "/etc/default/pveproxy"),
     ("mdadm", "--detail", "--scan"),
     ("pve-firewall", "status"),
     ("systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain"),
@@ -97,6 +98,24 @@ PVE_OPTIONS = {
     ("--content", "backup", "--output-format", "json"),
     ("--start", "0", "--limit", "3000", "--output-format", "json"),
 }
+
+
+def _safe_proxy_excerpt(raw: str) -> str:
+    """Persist only pveproxy access directives, never unrelated env secrets.
+
+    A sourced/dynamic script cannot be evaluated by an evidence-only audit.
+    Mark it as unverified without reading or persisting its content.
+    """
+    selected = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if re.match(r"^(?:export\s+)?(?:ALLOW_FROM|DENY_FROM|POLICY|LISTEN_IP)\s*=", stripped):
+            selected.append(stripped)
+        elif re.match(r"^(?:source\b|\.\s|eval\b)", stripped):
+            selected.append("PVE_DEEPAUDIT_UNSUPPORTED_CONFIG=1")
+    return "\n".join(selected)
 
 
 def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
@@ -226,6 +245,8 @@ class SafeRunner:
                     [binary, *args[1:]], self.timeout, OUTPUT_LIMIT
                 )
                 status = ("timeout" if expired else "error" if limited or rc != 0 else "ok")
+                if name == "pveproxy-defaults":
+                    stdout = _safe_proxy_excerpt(stdout)
                 if limited:
                     stderr += "\n[capture exceeded bounded output limit]"
             except OSError as exc:
