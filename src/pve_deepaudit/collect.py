@@ -235,7 +235,7 @@ class Collector:
                     "type": kind, "vmid": vmid,
                     "name": str(item.get("name", ""))[:100],
                     "status": str(item.get("status", "unknown")),
-                    "lock": (str(item["lock"])[:30] if item.get("lock") in {
+                    "lock": (str(item["lock"])[:30] if isinstance(item.get("lock"), str) and item["lock"] in {
                         "backup", "clone", "create", "migrate", "rollback",
                         "snapshot", "snapshot-delete", "suspended", "suspending"
                     } else None),
