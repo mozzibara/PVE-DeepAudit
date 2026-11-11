@@ -1,10 +1,12 @@
 """Closed command policy. No shell, templates, or arbitrary user commands."""
 from __future__ import annotations
 
+import os
 import re
+import selectors
 import shutil
+import signal
 import subprocess
-import tempfile
 import time
 from typing import Any
 
@@ -112,6 +114,85 @@ def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
     return False
 
 
+def bounded_capture(argv: list[str], timeout: int, cap: int = OUTPUT_LIMIT) -> tuple[str, str, int | None, bool, bool]:
+    """Read both pipes incrementally. Kill the entire command process group on limit/timeout.
+
+    Never spool unbounded command output to disk or RAM. argv is expected to
+    have already passed allowed(); this function itself is not an exposed tool.
+    """
+    budget = max(4096, min(cap, OUTPUT_LIMIT))
+    chunks: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
+    overflow = False
+    expired = False
+    child = subprocess.Popen(
+        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, shell=False, start_new_session=True,
+        env={"PATH": SAFE_PATH, "LC_ALL": "C", "LANG": "C",
+             "SYSTEMD_PAGER": "cat", "PAGER": "cat"},
+    )
+    def terminate() -> None:
+        if child.poll() is None:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    streams = selectors.DefaultSelector()
+    try:
+        for name in ("stdout", "stderr"):
+            streams.register(getattr(child, name), selectors.EVENT_READ, name)
+        deadline = time.monotonic() + max(1, timeout)
+        while streams.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                expired = True
+                terminate()
+                break
+            ready = streams.select(timeout=remaining)
+            if not ready:
+                expired = True
+                terminate()
+                break
+            for key, _ in ready:
+                data = os.read(key.fileobj.fileno(), 8192)
+                if not data:
+                    streams.unregister(key.fileobj)
+                    key.fileobj.close()
+                    continue
+                bucket = chunks[key.data]
+                free = budget + 1 - len(bucket)
+                if free > 0:
+                    bucket.extend(data[:free])
+                if len(bucket) > budget or len(data) > free:
+                    overflow = True
+                    terminate()
+                    break
+            if overflow:
+                break
+        # A child process that closes streams but does not exit also has a deadline.
+        remaining = deadline - time.monotonic()
+        if child.poll() is None and remaining <= 0:
+            expired = True
+            terminate()
+        try:
+            rc = child.wait(timeout=max(0.01, remaining) if not expired else 2)
+        except subprocess.TimeoutExpired:
+            expired = True
+            terminate()
+            rc = child.wait(timeout=2)
+    finally:
+        streams.close()
+        for stream in (child.stdout, child.stderr):
+            if stream is not None and not stream.closed:
+                stream.close()
+        if child.poll() is None:
+            terminate()
+            child.wait(timeout=2)
+    return (chunks["stdout"].decode("utf-8", "replace"),
+            chunks["stderr"].decode("utf-8", "replace"),
+            rc, overflow, expired)
+
+
 class SafeRunner:
     def __init__(self, store: Any, *, guest_enabled: bool = False,
                  timeout: int = TIMEOUT) -> None:
@@ -123,32 +204,18 @@ class SafeRunner:
         if not allowed(args, guest_enabled=self.guest_enabled):
             raise ValueError("Command rejected by immutable read-only policy")
         binary = shutil.which(args[0], path=SAFE_PATH)
-        status = "unavailable"
-        stdout = ""
-        stderr = ""
-        rc = None
+        status, stdout, stderr, rc = "unavailable", "", "", None
         started = time.monotonic()
         if binary:
-            # Temporary files bound retained output memory; output is read at most LIMIT+1.
-            with tempfile.TemporaryFile() as outfp, tempfile.TemporaryFile() as errfp:
-                try:
-                    p = subprocess.run(
-                        [binary, *args[1:]], shell=False,
-                        stdout=outfp, stderr=errfp, timeout=self.timeout,
-                        env={"PATH": SAFE_PATH, "LC_ALL": "C", "LANG": "C",
-                             "SYSTEMD_PAGER": "cat", "PAGER": "cat"},
-                        check=False,
-                    )
-                    rc = p.returncode
-                    status = "ok" if rc == 0 else "error"
-                except subprocess.TimeoutExpired:
-                    status = "timeout"
-                except OSError as exc:
-                    status, stderr = "error", str(exc)
-                outfp.seek(0)
-                errfp.seek(0)
-                stdout = outfp.read(OUTPUT_LIMIT + 1).decode("utf-8", "replace")
-                stderr += errfp.read(OUTPUT_LIMIT + 1).decode("utf-8", "replace")
+            try:
+                stdout, stderr, rc, limited, expired = bounded_capture(
+                    [binary, *args[1:]], self.timeout, OUTPUT_LIMIT
+                )
+                status = ("timeout" if expired else "error" if limited or rc != 0 else "ok")
+                if limited:
+                    stderr += "\n[capture exceeded bounded output limit]"
+            except OSError as exc:
+                status, stderr = "error", str(exc)
         else:
             stderr = "Executable not installed or not found on safe system PATH"
         return self.store.record(
