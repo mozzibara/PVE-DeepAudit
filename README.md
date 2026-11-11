@@ -4,7 +4,7 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.1)
+## Implemented scope (v0.2)
 
 | Area | Native collection |
 | --- | --- |
@@ -119,6 +119,38 @@ CI runs tests on Python 3.11 and 3.13. CI does not connect to Proxmox or ChatGPT
 ## Research catalog
 
 The complete list of **27 third-party candidates and six official references**, with adoption tiers and explicit verification gates, is maintained in [docs/UPSTREAM-CATALOG.md](docs/UPSTREAM-CATALOG.md).
+
+## v0.2 — deeper evidence-backed checks
+
+This release extends the v0.1 proof of concept with:
+
+- SMART JSON (ATA and NVMe) parsing, pending/reallocated/uncorrectable sector indicators, failure exit bits, NVMe spare/endurance and USB bridge unknown states.
+- SMART `-n standby` **best effort** by default; `--wake-disks` enables opt-in deeper collection. It is not guaranteed that every USB bridge will honor standby checks.
+- Stable disk fingerprints derived from hashes of disk serial numbers (raw serials excluded from portable disk metrics), and a per-disk evidence pointer.
+- md RAID degradation, ZFS data errors, SSH effective settings, LXC privileged/nesting state, excluded guest volumes, PVE Administrator ACL review, Docker unhealthy/restart loops, USB resets and storage I/O warning patterns.
+- Best-effort guest backup selection coverage and recent task status, **not** an assertion of successful restore.
+- Cross-source API/qm/pct guest inventory comparison and explicit unverified probes.
+- Data-only Lynis `lynis-report.dat` and Trivy JSON vulnerability/misconfiguration parsers, without executing upstream code.
+- Historical report comparisons, including increasing SMART counters. Disappeared findings are labeled *no longer observed*, not *resolved*.
+- More explicit rule IDs, target identities, source evidence links and disk-health tables in reports.
+
+### Typical operator commands
+
+~~~bash
+# Safe default: do not intentionally wake disks
+sudo .venv/bin/pve-deepaudit scan --output /var/lib/pve-deepaudit/runs
+
+# Optional, potentially wakes HDDs behind USB bridges
+sudo .venv/bin/pve-deepaudit scan --wake-disks --output /var/lib/pve-deepaudit/runs
+
+# Import an existing Lynis report (does not run Lynis)
+sudo .venv/bin/pve-deepaudit scan --lynis-report host=/absolute/lynis-report.dat
+
+# Compare two portable report files offline
+.venv/bin/pve-deepaudit compare /path/old/report.json /path/new/report.json
+~~~
+
+The comparator uses serial-hashed disk identity where available; it does not assume `/dev/sdX` is stable between boots. Metrics such as SMART 197 or NVMe media errors are reported as *observed increases*, not as statistically calibrated disk failure probabilities. See [UPSTREAM-METHODS](docs/UPSTREAM-METHODS.md) and [VERIFICATION-PLAN](docs/VERIFICATION-PLAN.md).
 
 ## Safety and limitations
 

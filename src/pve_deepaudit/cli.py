@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import sys
 from . import __version__
-from .adapters import import_findings
+from .adapters import import_findings, import_lynis_report, import_trivy_report
 from .ai import analyze
 from .checks import findings_for
 from .collect import Collector
@@ -15,10 +15,13 @@ from .command import SafeRunner
 from .evidence import EvidenceStore
 from .reports import write_reports
 from .verify import verify_run
+from .history import compare_files
+from .metrics import disk_metrics
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
     runner = SafeRunner(store, guest_enabled=args.guest_probes, timeout=args.timeout)
+    runner.wake_disks = args.wake_disks
     collector = Collector(runner)
     summary = collector.scan()
     result = findings_for(collector)
@@ -38,11 +41,41 @@ def scan(args: argparse.Namespace) -> int:
             })
             adapters.append({"source": spec.split("=", 1)[0],
                              "status": "failed", "error": str(exc)[:200]})
+    for spec in args.lynis_report:
+        try:
+            extra, meta = import_lynis_report(spec, store)
+            result["findings"].extend(extra)
+            adapters.append(meta)
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            failure = store.record("adapter", "lynis-import-failed",
+                                   ["import-lynis-report", spec.split("=", 1)[0]],
+                                   "error", "", str(exc)[:200], None, 0.0, 1000)
+            result["findings"].append({
+                "rule_id": "LYNIS_IMPORT_FAILURE",
+                "severity": "unknown", "title": "Lynis report unavailable",
+                "detail": str(exc)[:200], "evidence_ids": [failure["id"]],
+                "source": "adapter:lynis"})
+    for spec in args.trivy_report:
+        try:
+            extra, meta = import_trivy_report(spec, store)
+            result["findings"].extend(extra)
+            adapters.append(meta)
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            failure = store.record("adapter", "trivy-import-failed",
+                                   ["import-trivy", spec.split("=", 1)[0]],
+                                   "error", "", str(exc)[:200], None, 0.0, 1000)
+            result["findings"].append({
+                "rule_id": "TRIVY_IMPORT_FAILURE",
+                "severity": "unknown", "title": "Trivy report unavailable",
+                "detail": str(exc)[:200], "evidence_ids": [failure["id"]],
+                "source": "adapter:trivy"})
     report = {
         "schema_version": "1", "tool_version": __version__,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "read_only_policy": True, "guest_probes_enabled": args.guest_probes,
+        "wake_disks_enabled": args.wake_disks,
         "summary": summary, "findings": result["findings"],
+        "metrics": {"disks": disk_metrics(collector.collected)},
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
     }
@@ -77,7 +110,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="Opt-in fixed read-only commands in running LXC only")
     p_scan.add_argument("--adapter", action="append", default=[],
                         metavar="NAME=/absolute/path.json")
+    p_scan.add_argument("--lynis-report", action="append", default=[],
+                        metavar="NAME=/absolute/lynis-report.dat",
+                        help="Import pre-existing Lynis report data only; never execute Lynis")
+    p_scan.add_argument("--trivy-report", action="append", default=[],
+                        metavar="NAME=/absolute/trivy.json",
+                        help="Import existing Trivy vulnerability/misconfiguration JSON only")
     p_scan.add_argument("--timeout", type=int, default=20)
+    p_scan.add_argument("--wake-disks", action="store_true",
+                        help="Opt-in: SMART collection may wake sleeping HDDs")
     p_scan.set_defaults(func=scan)
     p_verify = commands.add_parser("verify", help="Verify evidence hashes and finding references")
     p_verify.add_argument("run_dir", type=Path)
@@ -86,6 +127,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(verdict, ensure_ascii=False, indent=2))
         return 0 if verdict["ok"] else 1
     p_verify.set_defaults(func=do_verify)
+    p_compare = commands.add_parser("compare", help="Offline history comparison; no remediation claims")
+    p_compare.add_argument("previous", type=Path)
+    p_compare.add_argument("current", type=Path)
+    p_compare.set_defaults(func=lambda a: print(json.dumps(
+        compare_files(a.previous, a.current), ensure_ascii=False, indent=2)) or 0)
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")

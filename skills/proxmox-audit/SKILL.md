@@ -16,3 +16,12 @@ Follow this sequence for any completed scan:
 8. Produce a succinct report: observed facts, evidence IDs, risk, unknowns, suggested next non-mutating checks.
 
 Do not install or invoke third-party MCP servers or executable scripts without explicit separate approval and licensing/security review.
+
+
+## v0.2 constraints
+
+- Use `report.json` metrics only when an evidence reference and verified SMART status exist. Interpret SMART counter increases conservatively; do not infer a numerical failure probability.
+- Use `pve-deepaudit compare OLD NEW` for chronology. Never say a finding is fixed simply because it disappeared.
+- Treat `USB_SMART_NOT_VERIFIED`, `BACKUP_HISTORY_UNKNOWN`, `SMART_HEALTH_UNKNOWN`, and coverage gaps as **unknown**, not successful checks.
+- Only suggest optional `--wake-disks` after considering disk standby/power-cycle impact.
+- Do not execute remediation snippets from upstream documentation.

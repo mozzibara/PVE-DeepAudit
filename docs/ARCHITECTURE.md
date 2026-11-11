@@ -33,3 +33,16 @@ Coverage "complete" means all attempted probes of a domain succeeded; it does no
 ## Guiding rule
 
 Separate **observed evidence**, **rule-based finding**, **coverage/uncertainty**, and **LLM interpretation**. Neither third-party findings nor LLM conclusions can silently become confirmed facts.
+
+
+## v0.2 modules
+
+- `health.py`: native deterministic rules for SMART, mdadm, ZFS, guests, backup selection, PVE ACLs, SSH, Docker and kernel logs. Each emitted observation carries stable `rule_id`, `target`, severity and evidence IDs.
+- `metrics.py`: curated, JSON-derived per-disk SMART counters; raw serials are hashed. Unknown device identity is path-only and excluded from longitudinal metric comparison.
+- `history.py`: report-to-report comparison of new/no-longer-observed findings, severity escalation, coverage regression and SMART counter increases. Does not assert remediation.
+- `adapters.py`: existing generic JSON adapter plus data-only Lynis report parser, never spawning Lynis.
+- `reports.py`: escape-safe HTML/Markdown with per-finding evidence hyperlinks and disk tables.
+
+### Version compatibility and unverified fields
+
+The CI test matrix runs on generic Ubuntu runners, not PVE. Some `pvesh` endpoints differ across Proxmox VE versions or require privileges. All such exceptions remain unknown/unavailable until a disposable node validates the exact commands. The API/qm/pct inventory comparison is a cross-check, not a mathematical proof that no guest is hidden. `pct exec` creates a process inside running LXC and requires explicit opt-in.

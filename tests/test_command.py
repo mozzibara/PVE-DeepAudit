@@ -22,12 +22,18 @@ class PolicyTests(unittest.TestCase):
     def test_allow_fixed_read_commands(self):
         self.assertTrue(allowed(("pvesh", "get", "/cluster/resources",
                                  "--type", "vm", "--output-format", "json")))
-        self.assertTrue(allowed(("smartctl", "-a", "/dev/sda")))
+        self.assertTrue(allowed(("smartctl", "-j", "-a", "-n", "standby", "/dev/sda")))
         self.assertTrue(allowed(("pct", "exec", "100", "--", "cat", "/etc/os-release"),
                                 guest_enabled=True))
         self.assertFalse(allowed(("pct", "exec", "100", "--", "cat", "/etc/os-release")))
         self.assertFalse(allowed(("pvesh", "get", "/nodes/../qemu/100/config",
                                   "--output-format", "json")))
+
+    def test_smartctl_only_safe_json_read_modes(self):
+        self.assertFalse(allowed(("smartctl", "-t", "long", "/dev/sda")))
+        self.assertFalse(allowed(("smartctl", "-s", "on", "/dev/sda")))
+        self.assertTrue(allowed(("smartctl", "-j", "-a", "-d", "sat", "/dev/sda")))
+        self.assertFalse(allowed(("smartctl", "-j", "-a", "-d", "megaraid,0", "/dev/sda")))
 
     def test_denied_before_process_spawn(self):
         with tempfile.TemporaryDirectory() as tmp:

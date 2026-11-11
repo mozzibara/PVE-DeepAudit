@@ -1,0 +1,41 @@
+# Safe integration verification plan (PVE 8 / PVE 9)
+
+Use a disposable/noncritical single Proxmox VE host, with one running QEMU VM (QGA installed if available), one stopped VM, one running LXC, one stopped LXC, and an optional USB SMART bridge. Do not use the test to start or stop machines.
+
+## Before
+
+1. Record PVE version and VM/LXC status through the Proxmox UI.
+2. Review the exact source code and command allowlist in command.py.
+3. Confirm output storage is private and large enough; do not commit reports.
+4. Run the package unit tests and check Python version (3.11+).
+
+## Safe first scan
+
+~~~bash
+.venv/bin/pve-deepaudit doctor
+sudo .venv/bin/pve-deepaudit scan --output /var/lib/pve-deepaudit/runs
+sudo .venv/bin/pve-deepaudit verify /var/lib/pve-deepaudit/runs/RUN_ID
+~~~
+
+The scanner writes local evidence files. It does not claim zero side effects: access logs, disk queries and existing-running guest-agent queries occur.
+
+## Acceptance checklist
+
+- The resource API and fallback qm/pct guest counts reconcile. All stopped guests must be listed.
+- Every discovered guest gets a configuration record or an explicit failure.
+- If Guest Agent is absent, QEMU internal inspection is not reported as successful.
+- SMART/USB bridge data is separately labeled unknown if SMART health is unreadable.
+- No disk self-test, filesystem scrub, backup restore or VM lifecycle action executes.
+- Verify md RAID [U_] fires a critical finding; [UU] does not.
+- Verify an explicitly unprotected disk backup=0 is visible in guest findings.
+- Confirm no secret strings from fixture configs or logs escape redaction into reports.
+- Confirm backup jobs and task history result in unknown when incomplete.
+- Check SMART output and local dmesg before opting into --wake-disks.
+- Take two separate baseline scans and compare them with pve-deepaudit compare; count no-longer-observed separately from resolved.
+- Execute Codex OAuth analysis only on a separate no-sudo account using the copied report.json, never on PVE root.
+
+## Reject acceptance if
+
+Any scan starts/stops or modifies a guest, any exposed secret is discovered, an unavailable probe is marked complete, guest inventory silently drops a resource, SMART commands unexpectedly initiate long self-tests, or the same evidence indicates contradictory health states without a recorded explanation.
+
+The CI result is **not** the integration result. Archive the PVE version, permission profile, anonymized failures and command-level evidence only after a human review.
