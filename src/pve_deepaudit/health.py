@@ -186,6 +186,111 @@ def storage_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return found
 
 
+def lvm_thin_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Use existing lvs --reportformat json evidence to inspect thin pools."""
+    import math
+    result: list[dict[str, Any]] = []
+    lv = records.get("lvs")
+    if not lv or lv.get("status") != "ok" or lv.get("truncated"):
+        return result
+    parsed = _decoded(lv)
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("report"), list):
+        return result
+    for group in parsed["report"][:20]:
+        if not isinstance(group, dict) or not isinstance(group.get("lv"), list):
+            continue
+        for item in group["lv"][:500]:
+            if not isinstance(item, dict):
+                continue
+            attr = str(item.get("lv_attr") or "")
+            if not (attr.startswith("t") or str(item.get("segtype") or "") == "thin-pool"):
+                continue
+            vg = str(item.get("vg_name") or "unknown")[:80]
+            name = str(item.get("lv_name") or "unknown")[:80]
+            target = f"lvm/{vg}/{name}"
+            for key, code, title in (
+                ("metadata_percent", "LVM_THIN_METADATA_HIGH", "LVM-thin metadata near full"),
+                ("data_percent", "LVM_THIN_DATA_HIGH", "LVM-thin pool data near full"),
+            ):
+                raw = item.get(key)
+                try:
+                    usage = float(raw) if raw is not None and str(raw).strip() else None
+                except (ValueError, TypeError, OverflowError):
+                    usage = None
+                if usage is None or not math.isfinite(usage) or not 0 <= usage <= 100:
+                    if key == "metadata_percent":
+                        result.append(_finding("LVM_THIN_METADATA_UNKNOWN", "unknown",
+                            "LVM-thin metadata usage unavailable",
+                            f"{target}: no reliable metadata_percent in lvs JSON",
+                            [lv["id"]], target))
+                    continue
+                if usage >= 90:
+                    severity = "critical" if usage >= 95 else "warning"
+                    result.append(_finding(code, severity, title,
+                        f"{target}: {key}={usage:.2f}% (90/95 warning/critical thresholds)",
+                        [lv["id"]], target))
+    return result
+
+
+def storage_dependency_checks(
+    records: dict[str, dict[str, Any]], guests: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Detect known references to explicitly disabled PVE storages.
+
+    Missing storage configuration never means that a storage is healthy.
+    Only cluster storage entries with an explicit disable bit are inspected.
+    """
+    found: list[dict[str, Any]] = []
+    config_rec = records.get("cluster-storage-config")
+    storages = _decoded(config_rec)
+    if not isinstance(storages, list):
+        return found
+    disabled = {
+        str(x["storage"]): x for x in storages
+        if isinstance(x, dict) and isinstance(x.get("storage"), str)
+        and str(x.get("disable", "0")).lower() in ("1", "true")
+    }
+    if not disabled:
+        return found
+    backup_rec = records.get("backup-jobs")
+    jobs = _decoded(backup_rec)
+    if isinstance(jobs, list):
+        for index, job in enumerate(jobs):
+            if not isinstance(job, dict):
+                continue
+            if str(job.get("enabled", "1")).lower() in ("0", "false") or str(
+                    job.get("disable", "0")).lower() in ("1", "true"):
+                continue
+            storage = str(job.get("storage") or "local")
+            if storage in disabled:
+                found.append(_finding("BACKUP_STORAGE_DISABLED", "warning",
+                    "Enabled backup job uses disabled storage",
+                    f"Job {str(job.get('id') or index)[:80]} refers to disabled storage {storage}",
+                    [x["id"] for x in (config_rec, backup_rec) if x],
+                    f"backup/storage/{storage}"))
+    for guest in guests:
+        config = guest.get("config")
+        if not isinstance(config, dict):
+            continue
+        kind, vmid = str(guest.get("type")), str(guest.get("vmid"))
+        refs = [x for x in (
+            guest.get("config_evidence"), config_rec.get("id") if config_rec else None
+        ) if x]
+        for disk, value in config.items():
+            if not re.fullmatch(r"(?:scsi|sata|virtio|ide|mp)\d+|rootfs", str(disk)):
+                continue
+            if not isinstance(value, str):
+                continue
+            matches = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]{0,100}):", value)
+            if matches and matches.group(1) in disabled:
+                storage = matches.group(1)
+                found.append(_finding("GUEST_STORAGE_DISABLED", "warning",
+                    "Guest disk refers to disabled PVE storage",
+                    f"{kind}/{vmid}: {disk} references disabled storage {storage}",
+                    refs, f"{kind}/{vmid}/{disk}"))
+    return found
+
+
 def guest_checks(guests: list[dict[str, Any]], *,
                  max_snapshot_age_days: int = 30,
                  now: datetime | None = None) -> list[dict[str, Any]]:
@@ -367,6 +472,8 @@ def runtime_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def assess(collector: Any) -> list[dict[str, Any]]:
     records = collector.collected
     return (smart_checks(records) + storage_checks(records) +
+            lvm_thin_checks(records) +
+            storage_dependency_checks(records, collector.guests) +
             guest_checks(collector.guests,
                          max_snapshot_age_days=getattr(collector, "snapshot_max_age_days", 30)) +
             backup_checks(records, collector.guests,

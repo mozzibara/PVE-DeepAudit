@@ -4,7 +4,7 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.3)
+## Implemented scope (v0.4)
 
 | Area | Native collection |
 | --- | --- |
@@ -32,7 +32,7 @@ Review SECURITY.md first. Clone this private repository onto the PVE host and re
 ~~~bash
 git clone https://github.com/mozzibara/PVE-DeepAudit.git
 cd PVE-DeepAudit
-git checkout feat/evidence-first-audit-engine
+# Remain on main; feature branches are not required for installation
 python3 -m venv .venv
 .venv/bin/python -m pip install -e .
 .venv/bin/python -m unittest discover -s tests -v
@@ -225,3 +225,28 @@ Real mdstat may contain inactive md arrays built from other md devices, for exam
 - Missing mdstat, USB drivers or udev bus metadata remain unknown or partial.
 
 This graph is observation only. No mdadm recovery, assembly, stop or configuration changes are permitted.
+
+
+## v0.4: privilege-aware backup and storage policy assessment
+
+The reference-driven v0.4 pass reviews cv4pve-diag's backup, storage,
+permission and negative-test designs. New PVE GET-only probes collect
+effective permissions and backup storage configuration.
+
+- Missing backup artifacts are only claimed for a guest after the collected
+  effective permission map confirms VM.Audit, VM.Backup, Datastore.Audit and
+  Datastore.AllocateSpace (or Datastore.Allocate) on all relevant storage.
+- Restricted or absent permissions yield BACKUP_VISIBILITY_UNKNOWN, not
+  BACKUP_ARTIFACT_MISSING. PVE may silently return filtered empty content.
+- Backup jobs without schedules, schedule collisions, explicitly unlimited
+  local retention, and disabled storage dependencies are reported.
+- An optional external PBS prune job is not inferred from PVE configuration.
+  This remains unknown unless independently verified.
+- Newest task log outcomes supersede older outcomes; WARNINGS:n is considered
+  completed with warnings, not a failed or unknown task.
+
+These rules do not run backups, prune data, restore guests or change storage.
+
+LVM-thin pools are additionally checked from existing `lvs --reportformat json`
+for data/metadata usage at 90% (warning) and 95% (critical). Missing
+thin-pool metadata is unknown, never a pass. No LVM write operation runs.

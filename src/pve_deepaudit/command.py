@@ -68,6 +68,8 @@ PVE_PATHS = (
     r"/cluster/firewall/options",
     r"/cluster/firewall/rules",
     r"/access/users",
+    r"/access/permissions",
+    r"/storage",
     r"/access/acl",
     rf"/nodes/{NODE}/network",
     rf"/nodes/{NODE}/firewall/options",

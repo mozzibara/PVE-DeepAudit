@@ -83,3 +83,23 @@ Real mdstat may contain inactive md arrays built from other md devices, for exam
 - Missing mdstat, USB drivers or udev bus metadata remain unknown or partial.
 
 This graph is observation only. No mdadm recovery, assembly, stop or configuration changes are permitted.
+
+
+## v0.4 upstream loop: Corsinvest cv4pve-diag
+
+Reference HEAD observed: 1a14d80a15cfc409a11cd5a5ec9d68f97dd38d90.
+Full tree enumerated: 122 files. Source and fixtures focused on cluster
+backup scheduling, storage content, effective Proxmox privileges,
+Node/VM/Container data and common read failures.
+
+Findings:
+- PVE can silently hide backup volumes with insufficient VM.Backup or
+  Datastore.AllocateSpace; zero returned content is not proof of no backups.
+- Backup policy must consider inherited retention from target storage,
+  explicit keep-all, disabled jobs, no schedule, and colliding schedules.
+- Referenced disabled PVE storages are relevant even on a single node.
+
+Implemented above with GET-only probes and negative fixtures. Untested
+PVE 8/9 host privileges and API shapes remain integration blockers.
+Re-run this repository after the CI pass; record further decisions in the
+upstream loop ledger.
