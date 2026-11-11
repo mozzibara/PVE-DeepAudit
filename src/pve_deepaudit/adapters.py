@@ -103,7 +103,7 @@ def import_lynis_report(spec: str, store: Any) -> tuple[list[dict[str, Any]], di
                 "source": f"external:lynis:{name}:unverified",
             })
             if len(findings) >= 1000:
-                break
+                raise ValueError("Lynis findings exceed 999; refusing incomplete import")
     if index is None and version == "unknown" and not findings:
         raise ValueError("No supported Lynis metadata or findings detected")
     evidence = store.record("adapter", f"lynis-{name}",
@@ -144,7 +144,9 @@ def import_trivy_report(spec: str, store: Any) -> tuple[list[dict[str, Any]], di
     findings: list[dict[str, Any]] = []
     severity_map = {"CRITICAL": "critical", "HIGH": "warning", "MEDIUM": "info",
                     "LOW": "info", "UNKNOWN": "unknown"}
-    for result in payload["Results"][:1000]:
+    if len(payload["Results"]) > 1000:
+        raise ValueError("Trivy contains too many targets; refusing partial import")
+    for result in payload["Results"]:
         if not isinstance(result, dict):
             continue
         target = redact(str(result.get("Target", name)))[:150]
@@ -173,11 +175,11 @@ def import_trivy_report(spec: str, store: Any) -> tuple[list[dict[str, Any]], di
                     "evidence_ids": [], "source": f"external:trivy:{name}:unverified",
                 })
                 if len(findings) >= 1000:
-                    break
+                    raise ValueError("Trivy findings exceed 999; refusing incomplete import")
             if len(findings) >= 1000:
-                break
+                raise ValueError("Trivy findings exceed 999; refusing incomplete import")
         if len(findings) >= 1000:
-            break
+            raise ValueError("Trivy findings exceed 999; refusing incomplete import")
     digest = hashlib.sha256(raw).hexdigest()
     evidence = store.record("adapter", f"trivy-{name}", ["import-trivy", name],
                             "ok", f"source_sha256={digest}; bytes={len(raw)}",
