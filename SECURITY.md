@@ -22,3 +22,12 @@
 ## Reporting a vulnerability
 
 Use a private security report in the repository; avoid posting secrets, full audit logs or access tokens in public issues. Preserve evidence hashes when reporting a reproducible failure.
+
+
+## v0.2 specific mitigations
+
+- Portable disk metrics use a serial-derived SHA-256 fingerprint instead of raw device serial. The private raw SMART evidence may still contain serial numbers; keep it local.
+- The default SMART JSON read requests standby avoidance; this is best-effort. Only `--wake-disks` intentionally bypasses this guard. USB bridges can still perform internal commands that wake hardware.
+- Redaction examines nested JSON and scalar credential-like values but remains best-effort. No automatic upload of raw evidence is permitted.
+- New security observations are warnings/info, not remediation commands. An external firewall may protect the host even if the Proxmox firewall is disabled.
+- `compare` never claims a missing finding was fixed, because failed probes can hide it.
