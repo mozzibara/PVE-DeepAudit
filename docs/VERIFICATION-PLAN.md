@@ -83,3 +83,16 @@ Ordinary GitHub Actions runners do not prove actual Proxmox host compatibility.
 - Confirm 'sshd -T' default context vs root-/source-specific Match blocks.
 - Review file redaction: only four pveproxy access keys are saved to evidence.
 - Run tests/test_proxguard_extensions.py and Python 3.11/3.13 scan smoke.
+
+
+## v0.4.3 kernel PSI and vCPU checks
+
+- Ensure Linux exposes all pressure files; do not treat unsupported kernels
+  or denied reads as healthy.
+- Compare PSI point-in-time avg10 with PVE 8/9 node status / RRD when available,
+  without substituting RRD values into a native /proc sample.
+- Validate node-status cpuinfo.cpus and /cluster/resources maxcpu/VM status
+  on the actual host; partial ACL visibility means observed-visible-only.
+- Confirm current pseudo-snapshot excluded before optional count thresholds.
+- Ensure shell command allowlist forbids arbitrary cat paths and any
+  state-changing storage/guest commands.
