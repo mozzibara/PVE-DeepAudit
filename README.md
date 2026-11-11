@@ -8,16 +8,16 @@ The scanner inventories the host and every discovered QEMU VM/LXC and records in
 
 | Area | Native collection |
 | --- | --- |
-| CPU / RAM | PVE node status, uname, free |
+| CPU / RAM | PVE node status, lscpu, uname, free, sensors (if installed) |
 | Disk / storage | lsblk, df, pvesm, SMART by discovered device |
-| NVMe / ZFS / LVM | nvme smart-log, zpool/zfs, pvs/vgs/lvs |
-| Network | ip address/route, listening sockets |
+| NVMe / ZFS / LVM / RAID | nvme smart-log, zpool/zfs, pvs/vgs/lvs, /proc/mdstat and mdadm |
+| Network / USB | ip address/route, listening sockets, lsusb -t |
 | Errors / services | journal warnings, failed systemd units |
 | Docker | host docker ps -a, opt-in running LXC docker ps -a |
 | PVE security | cluster firewall options, version |
 | Backups | backup jobs and recent vzdump tasks |
 | Guests | cluster resources + qm/pct fallback, guest configs |
-| VM internal | QEMU Guest Agent OS info if running and accessible |
+| VM internal | QEMU Guest Agent OS, filesystem and network metadata if running and accessible |
 | LXC internal | fixed read-only os-release, uname, df, services, Docker probes (opt-in) |
 | External results | Generic, data-only JSON finding adapter |
 | AI | Optional non-root Codex CLI with ChatGPT OAuth, no OpenAI API key |
@@ -52,6 +52,16 @@ sudo .venv/bin/pve-deepaudit scan --output /var/lib/pve-deepaudit/runs --guest-p
 ~~~
 
 The scanner writes the returned unique report directory with mode 0700 and evidence files 0600. No network services are opened. Do not commit audit reports to Git.
+
+## Offline integrity verification
+
+After scanning, verify that evidence files still match the SHA-256 manifest and that finding IDs resolve:
+
+~~~bash
+sudo .venv/bin/pve-deepaudit verify /var/lib/pve-deepaudit/runs/YOUR-RUN-ID
+~~~
+
+This checks the integrity of **saved, redacted** evidence only; it is not a signature of the original machine state. It does not assert that any diagnostic is healthy.
 
 ## Codex OAuth analysis (separate unprivileged account)
 

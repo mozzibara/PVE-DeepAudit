@@ -25,3 +25,8 @@ jobs:
         run: |
           pve-deepaudit --version
           pve-deepaudit doctor
+      - name: Unprivileged mock-environment collection smoke
+        run: |
+          pve-deepaudit scan --output "$RUNNER_TEMP/pve-audit"
+          RUN_DIR="$(find "$RUNNER_TEMP/pve-audit" -mindepth 1 -maxdepth 1 -type d | head -1)"
+          pve-deepaudit verify "$RUN_DIR"
