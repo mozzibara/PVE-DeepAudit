@@ -104,13 +104,15 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
     changes = []
     for key in sorted(set(old_disks) & set(new_disks)):
         old, now = old_disks[key], new_disks[key]
-        for group in ("ata_attributes", "nvme"):
+        for group in ("ata_attributes", "nvme", "scsi"):
             before = old.get(group, {})
             after = now.get(group, {})
             if not isinstance(before, dict) or not isinstance(after, dict):
                 continue
-            monitored = ("5", "187", "197", "198", "199") if group == "ata_attributes" else (
-                "media_errors", "unsafe_shutdowns", "percentage_used")
+            monitored = (("5", "187", "197", "198", "199") if group == "ata_attributes" else
+                         ("media_errors", "unsafe_shutdowns", "percentage_used", "num_err_log_entries")
+                         if group == "nvme" else
+                         ("grown_defect_list", "read_uncorrected", "write_uncorrected", "verify_uncorrected"))
             for field in monitored:
                 prev_value, curr_value = before.get(field), after.get(field)
                 if type(prev_value) is int and type(curr_value) is int and curr_value > prev_value:

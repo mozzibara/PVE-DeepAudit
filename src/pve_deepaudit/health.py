@@ -98,6 +98,16 @@ def smart_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                 aid = _num(attr.get("id"))
                 raw = attr.get("raw", {})
                 count = _num(raw.get("value")) if isinstance(raw, dict) else None
+                if str(attr.get("when_failed") or "").strip().upper() in ("FAILING_NOW", "NOW"):
+                    found.append(_finding("SMART_ATTRIBUTE_FAILING_NOW", "critical",
+                        "A SMART attribute is failing its threshold",
+                        f"{key}: ATA attribute {aid} explicitly reports FAILING_NOW",
+                        evidence, target))
+                if aid == 199 and count is not None and count > 0:
+                    found.append(_finding("SMART_ATA_LINK_CRC_HISTORY", "info",
+                        "Historical ATA interface CRC errors observed",
+                        f"{key}: attribute 199 total={count}; a nonzero historical count alone does not prove current cable errors",
+                        evidence, target))
                 if aid not in (5, 187, 197, 198) or count is None or count <= 0:
                     continue
                 level = "critical" if aid in (197, 198) and count >= 10 else "warning"
@@ -128,6 +138,24 @@ def smart_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                 found.append(_finding("SMART_NVME_LOW_SPARE", "critical",
                     "NVMe available spare below threshold",
                     f"{key}: spare={spare}%, threshold={spare_threshold}%", evidence, target))
+        defects = _num(obj.get("scsi_grown_defect_list"))
+        if defects is not None and defects > 0:
+            found.append(_finding("SMART_SCSI_GROWN_DEFECTS", "warning",
+                "SCSI/SAS grown defect list is nonzero",
+                f"{key}: {defects} grown defects recorded; assess baseline and recent change",
+                evidence, target))
+        log = obj.get("scsi_error_counter_log")
+        if isinstance(log, dict):
+            for operation in ("read", "write", "verify"):
+                row = log.get(operation)
+                if not isinstance(row, dict):
+                    continue
+                errors = _num(row.get("total_uncorrected_errors"))
+                if errors is not None and errors > 0:
+                    found.append(_finding("SMART_SCSI_UNCORRECTED", "warning",
+                        "SCSI/SAS uncorrected error history",
+                        f"{key}: {operation} total_uncorrected_errors={errors}; investigate change over time",
+                        evidence, f"{target}/{operation}"))
     return found
 
 
