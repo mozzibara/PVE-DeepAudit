@@ -204,7 +204,7 @@ def guest_checks(guests: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if re.search(r"(?:^|,)backup=0(?:,|$)", value):
                 found.append(_finding("GUEST_VOLUME_BACKUP_EXCLUDED", "warning",
                     "Guest volume excluded from backup",
-                    f"{target}: {key} has backup=0", evidence, target))
+                    f"{target}: {key} has backup=0", evidence, f"{target}/{key}"))
         if kind == "qemu" and guest.get("status") == "running":
             if str(cfg.get("agent", "0")).split(",")[0] in ("0", ""):
                 found.append(_finding("QEMU_GUEST_AGENT_DISABLED", "info",
