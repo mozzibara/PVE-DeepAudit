@@ -14,6 +14,10 @@ OUTPUT_LIMIT = 120_000
 
 STATIC = {
     ("pveversion", "-v"),
+    ("sshd", "-T"),
+    ("systemctl", "is-enabled", "pve-firewall"),
+    ("systemctl", "is-enabled", "proxmox-firewall"),
+    ("journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200"),
     ("lscpu", "-J"),
     ("sensors", "-j"),
     ("lsusb", "-t"),
@@ -26,7 +30,7 @@ STATIC = {
     ("qm", "list"),
     ("pct", "list"),
     ("pvesm", "status"),
-    ("lsblk", "-J", "-o", "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL"),
+    ("lsblk", "-J", "-o", "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL,TRAN,SERIAL,WWN,RM,RO,PKNAME"),
     ("df", "-P"),
     ("free", "-b"),
     ("ip", "-j", "addr"),
@@ -56,6 +60,13 @@ PVE_PATHS = (
     r"/nodes",
     r"/cluster/backup",
     r"/cluster/firewall/options",
+    r"/cluster/firewall/rules",
+    r"/access/users",
+    r"/access/acl",
+    rf"/nodes/{NODE}/network",
+    rf"/nodes/{NODE}/firewall/options",
+    rf"/nodes/{NODE}/firewall/rules",
+    rf"/nodes/{NODE}/disks/list",
     rf"/nodes/{NODE}/status",
     rf"/nodes/{NODE}/storage",
     rf"/nodes/{NODE}/tasks",
@@ -75,10 +86,17 @@ PVE_OPTIONS = {
 def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
     if argv in STATIC:
         return True
-    if len(argv) == 3 and argv[:2] == ("smartctl", "-a"):
-        return bool(re.fullmatch(r"/dev/(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", argv[2]))
-    if len(argv) == 5 and argv[:3] == ("smartctl", "-d", "sat") and argv[3] == "-a":
-        return bool(re.fullmatch(r"/dev/sd[a-z]+", argv[4]))
+    if argv and argv[0] == "smartctl":
+        # Stable JSON format, no SMART self-test or configuration operations.
+        safe_device = lambda value: bool(re.fullmatch(
+            r"/dev/(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", value))
+        allowed_args = {
+            ("-j", "-a"),
+            ("-j", "-a", "-n", "standby"),
+            ("-j", "-a", "-d", "sat"),
+            ("-j", "-a", "-n", "standby", "-d", "sat"),
+        }
+        return len(argv) >= 4 and safe_device(argv[-1]) and argv[1:-1] in allowed_args
     if len(argv) == 3 and argv[:2] == ("mdadm", "--detail"):
         return bool(re.fullmatch(r"/dev/md[0-9]+", argv[2]))
     if len(argv) == 3 and argv[:2] == ("nvme", "smart-log"):

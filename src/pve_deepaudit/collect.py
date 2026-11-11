@@ -48,6 +48,10 @@ class Collector:
         self.take("hostname", ("hostname",))
         self.take("uname", ("uname", "-a"))
         self.take("pveversion", ("pveversion", "-v"))
+        self.take("sshd-effective", ("sshd", "-T"))
+        self.take("kernel-warnings", ("journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200"))
+        self.take("legacy-firewall-unit", ("systemctl", "is-enabled", "pve-firewall"))
+        self.take("nft-firewall-unit", ("systemctl", "is-enabled", "proxmox-firewall"))
         self.take("cpu", ("lscpu", "-J"))
         self.take("sensors", ("sensors", "-j"))
         self.take("lsusb", ("lsusb", "-t"))
@@ -56,7 +60,7 @@ class Collector:
         for key, args in (
             ("free", ("free", "-b")),
             ("df", ("df", "-P")),
-            ("lsblk", ("lsblk", "-J", "-o", "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL")),
+            ("lsblk", ("lsblk", "-J", "-o", "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL,TRAN,SERIAL,WWN,RM,RO,PKNAME")),
             ("pvesm", ("pvesm", "status")),
             ("zpool-status", ("zpool", "status", "-x")),
             ("zpool-list", ("zpool", "list", "-H", "-o", "name,size,alloc,free,health")),
@@ -68,6 +72,9 @@ class Collector:
             ("ip-route", ("ip", "-j", "route")),
             ("sockets", ("ss", "-tuln")),
             ("firewall", ("pvesh", "get", "/cluster/firewall/options", "--output-format", "json")),
+            ("cluster-firewall-rules", ("pvesh", "get", "/cluster/firewall/rules", "--output-format", "json")),
+            ("pve-users", ("pvesh", "get", "/access/users", "--output-format", "json")),
+            ("pve-acls", ("pvesh", "get", "/access/acl", "--output-format", "json")),
             ("failed-services", ("systemctl", "--failed", "--no-pager", "--plain")),
             ("services", ("systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain")),
             ("pve-firewall-status", ("pve-firewall", "status")),
@@ -99,6 +106,12 @@ class Collector:
                                   "--output-format", "json"))
         self.take("node-storage", ("pvesh", "get", f"/nodes/{node}/storage",
                                    "--output-format", "json"))
+        for key, suffix in (
+            ("node-network", "network"), ("node-firewall", "firewall/options"),
+            ("node-firewall-rules", "firewall/rules"), ("node-disks", "disks/list")
+        ):
+            self.take(key, ("pvesh", "get", f"/nodes/{node}/{suffix}",
+                            "--output-format", "json"))
         self.take("backup-tasks", ("pvesh", "get", f"/nodes/{node}/tasks",
                                    "--typefilter", "vzdump", "--limit", "200",
                                    "--output-format", "json"))
@@ -141,6 +154,10 @@ class Collector:
                  "--output-format", "json"), "guest")
             guest["config_evidence"] = config["id"]
             guest["config_status"] = config["status"]
+            guest["node"] = node
+            # Only redacted, bounded configuration fields become structured metadata.
+            config_data = as_json(config)
+            guest["config"] = config_data if isinstance(config_data, dict) else None
             if guest["status"] != "running":
                 guest["internal_probe"] = "skipped:not-running"
             elif kind == "qemu":
@@ -192,10 +209,16 @@ class Collector:
                 r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name
             ):
                 continue
-            smart = self.take(f"smart-{name}", ("smartctl", "-a", f"/dev/{name}"))
-            if name.startswith("sd") and smart["status"] == "error":
-                self.take(f"smart-sat-{name}",
-                          ("smartctl", "-d", "sat", "-a", f"/dev/{name}"))
+            # -n standby is a best-effort non-wakeup guard; USB bridges may differ.
+            base = ("smartctl", "-j", "-a")
+            if not getattr(self.runner, "wake_disks", False):
+                base += ("-n", "standby")
+            smart = self.take(f"smart-{name}", (*base, f"/dev/{name}"))
+            rc = smart.get("returncode")
+            needs_bridge_fallback = (name.startswith("sd") and isinstance(rc, int)
+                                     and bool(rc & 0x03) and not as_json(smart))
+            if needs_bridge_fallback:
+                self.take(f"smart-sat-{name}", (*base, "-d", "sat", f"/dev/{name}"))
             if name.startswith("nvme"):
                 self.take(f"nvme-{name}", ("nvme", "smart-log", f"/dev/{name}"))
 

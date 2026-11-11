@@ -19,6 +19,7 @@ from .verify import verify_run
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
     runner = SafeRunner(store, guest_enabled=args.guest_probes, timeout=args.timeout)
+    runner.wake_disks = args.wake_disks
     collector = Collector(runner)
     summary = collector.scan()
     result = findings_for(collector)
@@ -78,6 +79,8 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--adapter", action="append", default=[],
                         metavar="NAME=/absolute/path.json")
     p_scan.add_argument("--timeout", type=int, default=20)
+    p_scan.add_argument("--wake-disks", action="store_true",
+                        help="Opt-in: SMART collection may wake sleeping HDDs")
     p_scan.set_defaults(func=scan)
     p_verify = commands.add_parser("verify", help="Verify evidence hashes and finding references")
     p_verify.add_argument("run_dir", type=Path)
