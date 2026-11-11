@@ -220,6 +220,8 @@ class Collector:
                     })
             elif isinstance(snapshot_list, list):
                 guest["snapshot_status"] = "truncated:snapshot-count"
+            elif snapshot["status"] == "ok":
+                guest["snapshot_status"] = "invalid-response"
             guest["config_status"] = config["status"]
             guest["node"] = node
             # Only redacted, bounded configuration fields become structured metadata.

@@ -27,6 +27,9 @@ def scan(args: argparse.Namespace) -> int:
         raise ValueError("Backup max age must be from 0 to 8760 hours")
     collector = Collector(runner)
     collector.backup_max_age_hours = args.backup_max_age_hours
+    if args.snapshot_max_age_days < 0 or args.snapshot_max_age_days > 3650:
+        raise ValueError("Snapshot max age must be 0 to 3650 days")
+    collector.snapshot_max_age_days = args.snapshot_max_age_days
     summary = collector.scan()
     result = findings_for(collector)
     adapters = []
@@ -79,6 +82,7 @@ def scan(args: argparse.Namespace) -> int:
         "read_only_policy": True, "guest_probes_enabled": args.guest_probes,
         "wake_disks_enabled": args.wake_disks,
         "backup_max_age_hours": args.backup_max_age_hours,
+        "snapshot_max_age_days": args.snapshot_max_age_days,
         "summary": summary, "findings": result["findings"],
         "metrics": {"disks": disk_metrics(collector.collected)},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
@@ -123,6 +127,8 @@ def main(argv: list[str] | None = None) -> int:
                         metavar="NAME=/absolute/trivy.json",
                         help="Import existing Trivy vulnerability/misconfiguration JSON only")
     p_scan.add_argument("--timeout", type=int, default=20)
+    p_scan.add_argument("--snapshot-max-age-days", type=int, default=30,
+                        help="Warn about guest snapshots older than N days; 0 disables age checks")
     p_scan.add_argument("--backup-max-age-hours", type=int, default=336,
                         help="Warn if newest observed guest recovery point exceeds hours; 0 disables age check")
     p_scan.add_argument("--wake-disks", action="store_true",

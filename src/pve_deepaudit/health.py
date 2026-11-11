@@ -176,8 +176,11 @@ def storage_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return found
 
 
-def guest_checks(guests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def guest_checks(guests: list[dict[str, Any]], *,
+                 max_snapshot_age_days: int = 30,
+                 now: datetime | None = None) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
+    now_ts = int((now or datetime.now(timezone.utc)).timestamp())
     for guest in guests:
         kind, vmid = guest.get("type"), guest.get("vmid")
         target = f"{kind}/{vmid}"
@@ -214,13 +217,11 @@ def guest_checks(guests: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "Guest snapshots not fully enumerated",
                 f"{target}: {guest.get('snapshot_status')}",
                 [guest.get("snapshot_evidence")] if guest.get("snapshot_evidence") else [], target))
-        now_ts = int(datetime.now(timezone.utc).timestamp())
         for snap in guest.get("snapshots", []):
             time_value = _num(snap.get("created_unix")) if isinstance(snap, dict) else None
             if time_value and 0 < time_value <= now_ts:
                 age_days = (now_ts - time_value) / 86400
-                max_age = getattr(guest_checks, "max_snapshot_age_days", 30)
-                if age_days > max_age:
+                if max_snapshot_age_days and age_days > max_snapshot_age_days:
                     found.append(_finding("GUEST_SNAPSHOT_STALE", "warning",
                         "Old VM/LXC snapshot retained",
                         f"{target}: snapshot is {age_days:.0f} days old; retention should be reviewed",
@@ -341,7 +342,9 @@ def runtime_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def assess(collector: Any) -> list[dict[str, Any]]:
     records = collector.collected
     return (smart_checks(records) + storage_checks(records) +
-            guest_checks(collector.guests) + backup_checks(records, collector.guests,
+            guest_checks(collector.guests,
+                         max_snapshot_age_days=getattr(collector, "snapshot_max_age_days", 30)) +
+            backup_checks(records, collector.guests,
                           max_age_hours=getattr(collector, "backup_max_age_hours", 336)) +
             security_checks(records) + runtime_checks(records) +
             topology_checks(build_topology(records, disk_metrics(records))))
