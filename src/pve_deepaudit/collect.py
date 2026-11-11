@@ -1,0 +1,175 @@
+"""Native Proxmox audit collectors: fixed GET calls and read-only OS utilities."""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from .command import SafeRunner
+
+
+def as_json(rec: dict[str, Any]) -> Any | None:
+    if rec["status"] != "ok" or rec["truncated"]:
+        return None
+    try:
+        value = json.loads(rec["_stdout"])
+        if isinstance(value, dict) and isinstance(value.get("data"), list):
+            return value["data"]
+        return value
+    except (ValueError, TypeError):
+        return None
+
+
+def list_table(stdout: str) -> list[dict[str, str]]:
+    """Parse qm list and pct list fallback without matching status headings."""
+    result = []
+    for line in stdout.splitlines()[1:]:
+        columns = line.split()
+        if columns and re.fullmatch(r"[1-9][0-9]{1,9}", columns[0]):
+            result.append({"vmid": columns[0],
+                           "status": next((x for x in columns[1:]
+                                           if x in ("running", "stopped", "paused")),
+                                          "unknown")})
+    return result
+
+
+class Collector:
+    def __init__(self, runner: SafeRunner) -> None:
+        self.runner = runner
+        self.collected: dict[str, dict[str, Any]] = {}
+        self.guests: list[dict[str, Any]] = []
+
+    def take(self, key: str, args: tuple[str, ...], category: str = "host") -> dict[str, Any]:
+        rec = self.runner.run(category, key, args)
+        self.collected[key] = rec
+        return rec
+
+    def scan(self) -> dict[str, Any]:
+        self.take("hostname", ("hostname",))
+        self.take("uname", ("uname", "-a"))
+        self.take("pveversion", ("pveversion", "-v"))
+        for key, args in (
+            ("free", ("free", "-b")),
+            ("df", ("df", "-P")),
+            ("lsblk", ("lsblk", "-J", "-o", "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL")),
+            ("pvesm", ("pvesm", "status")),
+            ("zpool-status", ("zpool", "status", "-x")),
+            ("zpool-list", ("zpool", "list", "-H", "-o", "name,size,alloc,free,health")),
+            ("zfs-list", ("zfs", "list", "-H", "-o", "name,used,avail,mountpoint")),
+            ("pvs", ("pvs", "--reportformat", "json")),
+            ("vgs", ("vgs", "--reportformat", "json")),
+            ("lvs", ("lvs", "--reportformat", "json")),
+            ("ip-address", ("ip", "-j", "addr")),
+            ("ip-route", ("ip", "-j", "route")),
+            ("sockets", ("ss", "-tuln")),
+            ("firewall", ("pvesh", "get", "/cluster/firewall/options", "--output-format", "json")),
+            ("failed-services", ("systemctl", "--failed", "--no-pager", "--plain")),
+            ("journal", ("journalctl", "--no-pager", "-p", "warning", "-n", "200")),
+            ("host-docker", ("docker", "ps", "-a", "--format", "{{json .}}")),
+            ("backup-jobs", ("pvesh", "get", "/cluster/backup", "--output-format", "json")),
+        ):
+            self.take(key, args)
+        hostname = self.collected["hostname"]["_stdout"].strip().split("\n")[0]
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", hostname):
+            self._node(hostname)
+        else:
+            self.collected["node-error"] = {
+                "id": "none", "status": "error", "name": "node validation",
+                "_stderr": "Cannot infer a safe Proxmox node name", "_stdout": ""
+            }
+        self._smart()
+        return {"node": hostname, "guests": self.guests}
+
+    def _node(self, node: str) -> None:
+        self.take("node-status", ("pvesh", "get", f"/nodes/{node}/status",
+                                  "--output-format", "json"))
+        self.take("node-storage", ("pvesh", "get", f"/nodes/{node}/storage",
+                                   "--output-format", "json"))
+        self.take("backup-tasks", ("pvesh", "get", f"/nodes/{node}/tasks",
+                                   "--typefilter", "vzdump", "--limit", "200",
+                                   "--output-format", "json"))
+        resources = self.take("resources", ("pvesh", "get", "/cluster/resources",
+                                            "--type", "vm", "--output-format", "json"))
+        qm = self.take("qm-list", ("qm", "list"))
+        pct = self.take("pct-list", ("pct", "list"))
+        guests: dict[tuple[str, str], dict[str, Any]] = {}
+        data = as_json(resources)
+        if isinstance(data, list):
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                kind = item.get("type")
+                vmid = str(item.get("vmid", ""))
+                if kind not in ("qemu", "lxc") or not re.fullmatch(r"[1-9][0-9]{1,9}", vmid):
+                    continue
+                guests[(kind, vmid)] = {
+                    "type": kind, "vmid": vmid,
+                    "name": str(item.get("name", ""))[:100],
+                    "status": str(item.get("status", "unknown")),
+                    "inventory_source": resources["id"]
+                }
+        for kind, rec in (("qemu", qm), ("lxc", pct)):
+            if rec["status"] == "ok":
+                for item in list_table(rec["_stdout"]):
+                    k = (kind, item["vmid"])
+                    if k not in guests:
+                        guests[k] = {
+                            "type": kind, **item, "name": "",
+                            "inventory_source": rec["id"]
+                        }
+        self.guests = [guests[k] for k in sorted(
+            guests, key=lambda x: (x[0], int(x[1])))]
+        for guest in self.guests:
+            kind, vmid = guest["type"], guest["vmid"]
+            config = self.take(
+                f"{kind}-{vmid}-config",
+                ("pvesh", "get", f"/nodes/{node}/{kind}/{vmid}/config",
+                 "--output-format", "json"), "guest")
+            guest["config_evidence"] = config["id"]
+            guest["config_status"] = config["status"]
+            if guest["status"] != "running":
+                guest["internal_probe"] = "skipped:not-running"
+            elif kind == "qemu":
+                osinfo = self.take(
+                    f"qemu-{vmid}-agent-os",
+                    ("pvesh", "get",
+                     f"/nodes/{node}/qemu/{vmid}/agent/get-osinfo",
+                     "--output-format", "json"), "guest")
+                guest["internal_probe"] = "agent-os-info:" + osinfo["status"]
+                guest["internal_evidence"] = [osinfo["id"]]
+                guest["deep_probe"] = "skipped:no-safe-qga-shell-execution"
+            elif self.runner.guest_enabled:
+                ids = []
+                for desc, cmd in (
+                    ("os", ("cat", "/etc/os-release")),
+                    ("uname", ("uname", "-a")),
+                    ("df", ("df", "-P")),
+                    ("services", ("systemctl", "--failed", "--no-pager", "--plain")),
+                    ("docker", ("docker", "ps", "-a", "--format", "{{json .}}")),
+                ):
+                    rec = self.take(f"lxc-{vmid}-{desc}",
+                                    ("pct", "exec", vmid, "--", *cmd), "guest")
+                    ids.append(rec["id"])
+                guest["internal_probe"] = "attempted:fixed-read-only"
+                guest["internal_evidence"] = ids
+            else:
+                guest["internal_probe"] = "skipped:guest-probes-disabled"
+
+    def _smart(self) -> None:
+        value = as_json(self.collected["lsblk"])
+        if not isinstance(value, dict):
+            return
+        devices = value.get("blockdevices", [])
+        if not isinstance(devices, list):
+            return
+        for disk in devices:
+            if not isinstance(disk, dict) or disk.get("type") != "disk":
+                continue
+            name = disk.get("name", "")
+            if not isinstance(name, str) or not re.fullmatch(
+                r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name
+            ):
+                continue
+            self.take(f"smart-{name}", ("smartctl", "-a", f"/dev/{name}"))
+            if name.startswith("nvme"):
+                self.take(f"nvme-{name}", ("nvme", "smart-log", f"/dev/{name}"))
