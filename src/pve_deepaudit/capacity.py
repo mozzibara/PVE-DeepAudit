@@ -88,3 +88,82 @@ def storage_capacity_checks(metrics: list[dict[str, Any]]) -> list[dict[str, Any
             "evidence_ids": evidence, "source": "native:deterministic",
         })
     return results
+
+
+def storage_trends(reports: list[dict[str, Any]]) -> dict[str, Any]:
+    """Offline, conservative three-or-more-sample capacity planning.
+
+    Least-squares slopes are observations, not hard disk failure forecasts.
+    Forecasts require >=3 distinct timestamps across >=48h, constant reported
+    storage capacity, positive growth and R^2 >= 0.80.
+    """
+    from datetime import datetime, timezone
+    import math
+    observations: dict[tuple[str, str], dict[float, dict[str, Any]]] = {}
+    for report in reports[:1000]:
+        if not isinstance(report, dict):
+            continue
+        try:
+            raw_time = str(report.get("created_at") or "")
+            when = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+            if when.tzinfo is None:
+                continue
+            timestamp = when.astimezone(timezone.utc).timestamp()
+        except (ValueError, TypeError, OverflowError):
+            continue
+        for storage in report.get("metrics", {}).get("storages", [])[:1000]:
+            if not isinstance(storage, dict) or storage.get("status") != "observed":
+                continue
+            name, node = storage.get("storage"), storage.get("node")
+            used, total = storage.get("used_bytes"), storage.get("total_bytes")
+            if not isinstance(name, str) or not isinstance(node, str):
+                continue
+            if (type(used) is not int or type(total) is not int or
+                    total <= 0 or used < 0 or used > total):
+                continue
+            key = (node, name)
+            observations.setdefault(key, {})[timestamp] = storage
+    outcomes = []
+    for key, by_time in sorted(observations.items()):
+        samples = sorted(by_time.items())
+        node, name = key
+        entry: dict[str, Any] = {"node": node, "storage": name,
+                                 "observations": len(samples),
+                                 "status": "insufficient-data",
+                                 "growth_bytes_per_day": None,
+                                 "days_to_full_estimate": None}
+        if len(samples) < 3 or samples[-1][0] - samples[0][0] < 172800:
+            outcomes.append(entry)
+            continue
+        capacities = {item["total_bytes"] for _, item in samples}
+        if len(capacities) != 1:
+            entry["status"] = "capacity-changed"
+            outcomes.append(entry)
+            continue
+        t_origin = samples[0][0]
+        xs = [(time - t_origin) / 86400 for time, _ in samples]
+        ys = [item["used_bytes"] for _, item in samples]
+        mean_x, mean_y = sum(xs) / len(xs), sum(ys) / len(ys)
+        xx = sum((x - mean_x) ** 2 for x in xs)
+        yy = sum((y - mean_y) ** 2 for y in ys)
+        if xx <= 0:
+            outcomes.append(entry)
+            continue
+        slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / xx
+        explained = (slope * slope * xx / yy) if yy else 1.0
+        if not math.isfinite(slope) or not math.isfinite(explained):
+            outcomes.append(entry)
+            continue
+        entry["status"] = "observed-trend"
+        entry["growth_bytes_per_day"] = round(slope)
+        entry["r_squared"] = round(min(1.0, max(0.0, explained)), 4)
+        entry["span_days"] = round(xs[-1] - xs[0], 2)
+        if slope > 0 and explained >= 0.8:
+            free = samples[-1][1]["total_bytes"] - samples[-1][1]["used_bytes"]
+            entry["days_to_full_estimate"] = round(free / slope, 2)
+        outcomes.append(entry)
+    return {
+        "status": "observed" if outcomes else "no-valid-storage-history",
+        "storages": outcomes,
+        "warning": "A statistical extrapolation is not proof of future capacity or backup health. Interpret R² and capacity changes.",
+    }
