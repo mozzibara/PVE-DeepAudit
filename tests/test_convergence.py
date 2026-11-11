@@ -72,6 +72,14 @@ class CoverageConsistencyTests(unittest.TestCase):
         self.assertEqual(findings_for(Collector())["coverage"]["guest-inventory"]["status"],
                          "partial")
 
+    def test_snapshot_probe_failure_downgrades_domain(self):
+        class Collector:
+            guests = [{"type": "qemu", "vmid": "101",
+                       "snapshot_status": "invalid-response", "snapshots": []}]
+            collected = {"qemu-101-snapshots": item("7", "{}", "ok")}
+        self.assertEqual(findings_for(Collector())["coverage"]["guest-snapshots"]["status"],
+                         "partial")
+
     def test_fixed_lxc_internals_are_not_full_audit(self):
         class Collector:
             guests = [{"type": "lxc", "vmid": "100", "status": "running",

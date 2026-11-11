@@ -50,6 +50,18 @@ class AttestationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 seal_run(store.path, key)
 
+    def test_key_inside_run_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = EvidenceStore(Path(d))
+            key = store.path / "key.bin"
+            key.write_bytes(os.urandom(32))
+            key.chmod(0o600)
+            (store.path / "report.json").write_text(json.dumps({
+                "evidence_manifest": [], "findings": [],
+            }))
+            with self.assertRaises(ValueError):
+                seal_run(store.path, key)
+
     def test_orphan_evidence_is_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d)
