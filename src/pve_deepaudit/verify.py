@@ -102,6 +102,11 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
     if isinstance(topology, dict):
         for eid in topology.get("evidence_ids", []):
             check_ref(eid, "topology")
+    for index, adapter in enumerate(report.get("adapters", [])):
+        if not isinstance(adapter, dict):
+            problems.append(f"adapter[{index}]: malformed")
+        elif adapter.get("evidence_id"):
+            check_ref(adapter["evidence_id"], f"adapter[{index}]")
     return {
         "ok": not problems,
         "verified": len(identifiers),

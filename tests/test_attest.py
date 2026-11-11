@@ -72,6 +72,15 @@ class AttestationTests(unittest.TestCase):
             (store.path / "evidence" / "9999.json").write_text("{}")
             self.assertFalse(verify_run(store.path)["ok"])
 
+    def test_missing_adapter_evidence_reference_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = EvidenceStore(Path(d))
+            (store.path / "report.json").write_text(json.dumps({
+                "evidence_manifest": [], "findings": [],
+                "adapters": [{"name": "lynis", "evidence_id": "9999"}],
+            }))
+            self.assertFalse(verify_run(store.path)["ok"])
+
     def test_orphan_disk_evidence_reference_is_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d)
