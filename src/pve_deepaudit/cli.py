@@ -17,6 +17,7 @@ from .reports import write_reports
 from .verify import verify_run
 from .history import compare_files
 from .metrics import disk_metrics
+from .topology import build_topology
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -80,6 +81,7 @@ def scan(args: argparse.Namespace) -> int:
         "backup_max_age_hours": args.backup_max_age_hours,
         "summary": summary, "findings": result["findings"],
         "metrics": {"disks": disk_metrics(collector.collected)},
+        "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
     }

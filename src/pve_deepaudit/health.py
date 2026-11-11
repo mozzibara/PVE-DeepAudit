@@ -9,6 +9,8 @@ import json
 import re
 from typing import Any
 from .backup import backup_checks
+from .metrics import disk_metrics
+from .topology import build_topology, topology_checks
 
 
 def _decoded(rec: dict[str, Any] | None) -> Any:
@@ -318,4 +320,5 @@ def assess(collector: Any) -> list[dict[str, Any]]:
     return (smart_checks(records) + storage_checks(records) +
             guest_checks(collector.guests) + backup_checks(records, collector.guests,
                           max_age_hours=getattr(collector, "backup_max_age_hours", 336)) +
-            security_checks(records) + runtime_checks(records))
+            security_checks(records) + runtime_checks(records) +
+            topology_checks(build_topology(records, disk_metrics(records))))

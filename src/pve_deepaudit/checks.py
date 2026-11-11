@@ -8,7 +8,7 @@ from .health import assess
 
 DOMAINS = {
     "compute": ["pveversion", "node-status", "resources", "cpu"],
-    "hardware": ["sensors", "lsusb", "mdstat", "mdadm-", "node-disks"],
+    "hardware": ["sensors", "lsusb", "mdstat", "mdadm-", "node-disks", "udev-"],
     "memory": ["free"],
     "storage": ["df", "lsblk", "pvesm"],
     "smart": ["smart-"],
