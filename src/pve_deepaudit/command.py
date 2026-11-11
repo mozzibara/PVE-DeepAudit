@@ -69,6 +69,8 @@ PVE_PATHS = (
     r"/cluster/resources",
     r"/nodes",
     r"/cluster/backup",
+    r"/cluster/backup-info/not-backed-up",
+    r"/cluster/status",
     r"/cluster/firewall/options",
     r"/cluster/firewall/rules",
     r"/access/users",

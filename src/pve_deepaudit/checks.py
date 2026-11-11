@@ -7,7 +7,7 @@ from typing import Any
 from .health import assess
 
 DOMAINS = {
-    "compute": ["pveversion", "node-status", "resources", "cpu"],
+    "compute": ["pveversion", "node-status", "resources", "cluster-status", "cpu"],
     "pressure": ["pressure-"],
     "hardware": ["sensors", "lsusb", "mdstat", "mdadm-", "node-disks", "udev-"],
     "memory": ["free"],
@@ -20,7 +20,7 @@ DOMAINS = {
     "services": ["failed-services", "services"],
     "logs": ["journal", "kernel-warnings"],
     "docker": ["host-docker"],
-    "backup": ["cluster-storage-config", "backup-jobs", "backup-tasks", "backup-content-",
+    "backup": ["backup-policy-not-backed-up", "cluster-storage-config", "backup-jobs", "backup-tasks", "backup-content-",
                "backup-task-status-", "backup-task-log-", "node-storage"],
     "guests": ["resources", "qm-list", "pct-list"],
     "guest-snapshots": [],

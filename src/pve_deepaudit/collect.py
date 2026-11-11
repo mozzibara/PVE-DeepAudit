@@ -141,6 +141,8 @@ class Collector:
             ("journal", ("journalctl", "--no-pager", "-p", "warning", "-n", "200")),
             ("host-docker", ("docker", "ps", "-a", "--format", "{{json .}}")),
             ("backup-jobs", ("pvesh", "get", "/cluster/backup", "--output-format", "json")),
+            ("backup-policy-not-backed-up", ("pvesh", "get", "/cluster/backup-info/not-backed-up", "--output-format", "json")),
+            ("cluster-status", ("pvesh", "get", "/cluster/status", "--output-format", "json")),
         ):
             self.take(key, args)
         hostname = self.collected["hostname"]["_stdout"].strip().split("\n")[0]
@@ -233,6 +235,10 @@ class Collector:
                     "type": kind, "vmid": vmid,
                     "name": str(item.get("name", ""))[:100],
                     "status": str(item.get("status", "unknown")),
+                    "lock": (str(item["lock"])[:30] if item.get("lock") in {
+                        "backup", "clone", "create", "migrate", "rollback",
+                        "snapshot", "snapshot-delete", "suspended", "suspending"
+                    } else None),
                     "inventory_source": resources["id"]
                 }
         for kind, rec in (("qemu", qm), ("lxc", pct)):
@@ -269,6 +275,7 @@ class Collector:
             config_data = as_json(config)
             # Never embed arbitrary Proxmox config into portable reports.
             safe_keys = {"unprivileged", "features", "agent", "onboot", "ostype",
+                         "lock",
                          "tags", "startup", "backup"}
             if isinstance(config_data, dict):
                 guest["config"] = {
