@@ -50,3 +50,71 @@ def import_findings(spec: str, store: Any) -> tuple[list[dict[str, Any]], dict[s
     return results, {"name": name, "source_sha256": original_hash,
                      "evidence_id": rec["id"], "imported": len(results),
                      "trust": "unverified-third-party"}
+
+
+def import_lynis_report(spec: str, store: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Parse an existing Lynis lynis-report.dat, without invoking Lynis.
+
+    Supported repeated entries: warning[]=ID|text|details|solution|
+    and suggestion[]=ID|text|details|solution|.
+    """
+    import re
+    from .evidence import redact
+    if "=" not in spec:
+        raise ValueError("Lynis adapter expects NAME=/absolute/lynis-report.dat")
+    name, src = spec.split("=", 1)
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
+        raise ValueError("Invalid Lynis adapter name")
+    path = Path(src)
+    if not path.is_absolute() or path.is_symlink() or not path.is_file():
+        raise ValueError("Lynis report must be a regular absolute file")
+    size = path.stat().st_size
+    if size > MAX_ADAPTER:
+        raise ValueError("Lynis report exceeds 1MB limit")
+    content = path.read_bytes()
+    digest = hashlib.sha256(content).hexdigest()
+    entries = content.decode("utf-8", "replace").splitlines()
+    if len(entries) > 30_000:
+        raise ValueError("Lynis report has too many lines")
+    findings = []
+    index = None
+    version = "unknown"
+    for line in entries:
+        if line.startswith("hardening_index="):
+            value = line.split("=", 1)[1]
+            if value.isdigit() and 0 <= int(value) <= 100:
+                index = int(value)
+        elif line.startswith("lynis_version="):
+            version = redact(line.split("=", 1)[1])[:60]
+        elif line.startswith(("warning[]=", "suggestion[]=")):
+            kind, value = line.split("=", 1)
+            bits = value.split("|", 4)
+            if len(bits) < 2 or not re.fullmatch(r"[A-Z]{2,12}-[0-9]{2,8}", bits[0]):
+                continue
+            fid, title = bits[0], redact(bits[1].strip())[:160]
+            detail = redact(bits[2].strip())[:400] if len(bits) > 2 else ""
+            findings.append({
+                "rule_id": f"LYNIS_{kind.split('[')[0].upper()}_{fid}",
+                "severity": "warning" if kind.startswith("warning") else "info",
+                "title": f"Lynis {fid}: {title}",
+                "detail": detail or "See original Lynis audit log for supporting test execution",
+                "target": f"lynis:{name}",
+                "evidence_ids": [],
+                "source": f"external:lynis:{name}:unverified",
+            })
+            if len(findings) >= 1000:
+                break
+    if index is None and version == "unknown" and not findings:
+        raise ValueError("No supported Lynis metadata or findings detected")
+    evidence = store.record("adapter", f"lynis-{name}",
+        ["import-lynis-report", name], "ok",
+        f"source_sha256={digest}; size={size}; version={version}; hardening_index={index}",
+        "", 0, 0.0, 1024)
+    for item in findings:
+        item["evidence_ids"] = [evidence["id"]]
+    return findings, {
+        "name": name, "kind": "lynis", "version": version,
+        "hardening_index": index, "source_sha256": digest,
+        "evidence_id": evidence["id"], "imported": len(findings),
+        "trust": "unverified-third-party",
+    }

@@ -31,3 +31,12 @@ References are design candidates, **not** integrated upstream executables, verif
 | Optional remote guest agent | Not implemented |
 
 Do not add code licensed under incompatible terms or copy content without validating its license and provenance. Imported results do not gain first-party verification; they must retain upstream identification, hashes and evidence references.
+
+
+## Native Lynis report parser (opt-in, data only)
+
+The `--lynis-report` option imports an existing `lynis-report.dat` file without executing Lynis. It recognizes `warning[]=TEST|text|details|solution|`, `suggestion[]=`, `hardening_index`, and `lynis_version` and retains SHA-256 provenance with an unverified external finding label. The report must be created separately and reviewed before import. This is **not** an automatic host or guest hardening scan.
+
+~~~bash
+pve-deepaudit scan --lynis-report host=/absolute/path/lynis-report.dat
+~~~
