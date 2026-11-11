@@ -10,7 +10,8 @@ from typing import Any
 
 
 def _markdown(value: Any) -> str:
-    return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
+    clean = escape(str(value), quote=False).replace("\n", " ").replace("\r", " ")
+    return re.sub(r"([\\\u0060*_{}\[\]()#+.!|~-])", lambda m: "\\" + m.group(0), clean)
 
 
 def _evidence_link(eid: Any) -> str:

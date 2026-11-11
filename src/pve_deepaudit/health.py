@@ -7,11 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
 from typing import Any
-from .backup import backup_checks
-from .metrics import disk_metrics
-from .topology import build_topology, topology_checks
 
 
 def _decoded(rec: dict[str, Any] | None) -> Any:
@@ -176,11 +172,8 @@ def storage_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return found
 
 
-def guest_checks(guests: list[dict[str, Any]], *,
-                 max_snapshot_age_days: int = 30,
-                 now: datetime | None = None) -> list[dict[str, Any]]:
+def guest_checks(guests: list[dict[str, Any]]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
-    now_ts = int((now or datetime.now(timezone.utc)).timestamp())
     for guest in guests:
         kind, vmid = guest.get("type"), guest.get("vmid")
         target = f"{kind}/{vmid}"
@@ -211,32 +204,72 @@ def guest_checks(guests: list[dict[str, Any]], *,
             if re.search(r"(?:^|,)backup=0(?:,|$)", value):
                 found.append(_finding("GUEST_VOLUME_BACKUP_EXCLUDED", "warning",
                     "Guest volume excluded from backup",
-                    f"{target}: {key} has backup=0", evidence, f"{target}/{key}"))
-        if guest.get("snapshot_status") not in (None, "ok"):
-            found.append(_finding("GUEST_SNAPSHOT_UNKNOWN", "unknown",
-                "Guest snapshots not fully enumerated",
-                f"{target}: {guest.get('snapshot_status')}",
-                [guest.get("snapshot_evidence")] if guest.get("snapshot_evidence") else [], target))
-        for snap in guest.get("snapshots", []):
-            time_value = _num(snap.get("created_unix")) if isinstance(snap, dict) else None
-            if time_value and 0 < time_value <= now_ts:
-                age_days = (now_ts - time_value) / 86400
-                if max_snapshot_age_days and age_days > max_snapshot_age_days:
-                    found.append(_finding("GUEST_SNAPSHOT_STALE", "warning",
-                        "Old VM/LXC snapshot retained",
-                        f"{target}: snapshot is {age_days:.0f} days old; retention should be reviewed",
-                        [guest.get("snapshot_evidence")] if guest.get("snapshot_evidence") else [],
-                        f"{target}/snapshot/{snap.get('name_hash')}"))
-        if any(re.fullmatch(r"(?:hostpci|usb)[0-9]+", key) for key in cfg):
-            found.append(_finding("QEMU_DEVICE_PASSTHROUGH", "info",
-                "Guest has direct host device passthrough",
-                f"{target}: review isolation, backup portability, and device reset behavior",
-                evidence, target))
+                    f"{target}: {key} has backup=0", evidence, target))
         if kind == "qemu" and guest.get("status") == "running":
             if str(cfg.get("agent", "0")).split(",")[0] in ("0", ""):
                 found.append(_finding("QEMU_GUEST_AGENT_DISABLED", "info",
                     "QEMU guest agent disabled", f"{target}: deep internal metadata limited",
                     evidence, target))
+    return found
+
+
+def backup_checks(records: dict[str, dict[str, Any]],
+                  guests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    jobs_rec = records.get("backup-jobs")
+    tasks_rec = records.get("backup-tasks")
+    jobs = _decoded(jobs_rec)
+    tasks = _decoded(tasks_rec)
+    if not isinstance(jobs, list):
+        found.append(_finding("BACKUP_JOBS_UNKNOWN", "unknown",
+            "Backup schedule cannot be verified",
+            "Missing, failed or unparseable /cluster/backup result",
+            [jobs_rec["id"]] if jobs_rec else [], "backup"))
+        return found
+    active = [j for j in jobs if isinstance(j, dict)
+              and not (j.get("enabled") is False or str(j.get("enabled")) == "0")]
+    for guest in guests:
+        vmid = str(guest.get("vmid"))
+        matching = []
+        for job in active:
+            includes = str(job.get("vmid", "")).replace(",", " ").split()
+            excludes = str(job.get("exclude", "")).replace(",", " ").split()
+            if vmid in excludes:
+                continue
+            if vmid in includes or (str(job.get("all", "0")).lower() in ("1", "true")
+                                   and not includes):
+                matching.append(job)
+        if not matching:
+            found.append(_finding("BACKUP_POLICY_GAP", "warning",
+                "Guest has no verified scheduled backup selection",
+                f"{guest.get('type')}/{vmid}: no matching enabled job in collected policy; manual/external backups may exist",
+                [jobs_rec["id"]], f"{guest.get('type')}/{vmid}"))
+    if not isinstance(tasks, list):
+        found.append(_finding("BACKUP_HISTORY_UNKNOWN", "unknown",
+            "Recent vzdump execution history unavailable",
+            "Cannot establish recent successful backups from task listing",
+            [tasks_rec["id"]] if tasks_rec else [], "backup"))
+        return found
+    errors = []
+    successes = []
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        status = str(task.get("exitstatus") or task.get("status") or "").upper()
+        if status in ("ERROR", "FAILED") or status.startswith(("ERROR:", "FAIL", "ABORT")):
+            errors.append(task)
+        elif status == "OK":
+            successes.append(task)
+    if errors:
+        found.append(_finding("BACKUP_RECENT_FAILURE", "warning",
+            "Recent vzdump task failures reported",
+            f"{len(errors)} failed task(s) in limited history; inspect individual exitstatus",
+            [tasks_rec["id"]], "backup"))
+    if not successes:
+        found.append(_finding("BACKUP_RECENT_SUCCESS_UNVERIFIED", "unknown",
+            "Recent successful vzdump task not verified",
+            "No explicit OK result found in collected task window; not proof that backups do not exist",
+            [tasks_rec["id"]], "backup"))
     return found
 
 
@@ -342,9 +375,5 @@ def runtime_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def assess(collector: Any) -> list[dict[str, Any]]:
     records = collector.collected
     return (smart_checks(records) + storage_checks(records) +
-            guest_checks(collector.guests,
-                         max_snapshot_age_days=getattr(collector, "snapshot_max_age_days", 30)) +
-            backup_checks(records, collector.guests,
-                          max_age_hours=getattr(collector, "backup_max_age_hours", 336)) +
-            security_checks(records) + runtime_checks(records) +
-            topology_checks(build_topology(records, disk_metrics(records))))
+            guest_checks(collector.guests) + backup_checks(records, collector.guests) +
+            security_checks(records) + runtime_checks(records))
