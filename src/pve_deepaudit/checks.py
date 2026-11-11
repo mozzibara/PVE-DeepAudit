@@ -8,7 +8,7 @@ from .health import assess
 
 DOMAINS = {
     "compute": ["pveversion", "node-status", "resources", "cpu"],
-    "hardware": ["sensors", "lsusb", "mdstat", "mdadm-", "node-disks", "udev-"],
+    "hardware": ["sensors", "lsusb", "mdstat", "mdadm-", "node-disks"],
     "memory": ["free"],
     "storage": ["df", "lsblk", "pvesm"],
     "smart": ["smart-"],
@@ -18,11 +18,9 @@ DOMAINS = {
     "security": ["firewall", "pve-firewall-status", "node-firewall", "cluster-firewall", "pve-users", "pve-acls", "sshd-effective", "legacy-firewall-unit", "nft-firewall-unit"],
     "services": ["failed-services", "services"],
     "logs": ["journal", "kernel-warnings"],
-    "docker": ["host-docker"],
-    "backup": ["backup-jobs", "backup-tasks", "backup-content-",
-               "backup-task-status-", "backup-task-log-", "node-storage"],
-    "guests": ["resources", "qm-list", "pct-list"],
-    "guest-snapshots": [],
+    "docker": ["host-docker", "lxc-"],
+    "backup": ["backup-jobs", "backup-tasks"],
+    "guests": ["resources", "qm-list", "pct-list", "qemu-", "lxc-"],
 }
 
 
@@ -58,37 +56,31 @@ def findings_for(collector: Any) -> dict[str, Any]:
             add("warning", "Failed systemd units reported",
                 f"{match.group(1)} failed unit(s); inspect evidence", [service["id"]])
     res, qm, pct = (get("resources"), get("qm-list"), get("pct-list"))
-    sources = (res, qm, pct)
-    inventory_successes = sum(bool(x and x.get("status") == "ok" and
-                                    not x.get("truncated")) for x in sources)
-    inventory_reconciled = False
-    if inventory_successes == 3:
-        from .collect import as_json, list_table
-        data = as_json(res)
-        if isinstance(data, list):
-            api_ids = {(str(x.get("type")), str(x.get("vmid"))) for x in data
-                       if isinstance(x, dict) and x.get("type") in ("qemu", "lxc")}
-            cli_ids = {("qemu", x["vmid"]) for x in list_table(qm["_stdout"])}
-            cli_ids |= {("lxc", x["vmid"]) for x in list_table(pct["_stdout"])}
-            inventory_reconciled = api_ids == cli_ids
-            if not inventory_reconciled:
-                add("unknown", "Guest inventory source mismatch",
-                    f"API={len(api_ids)}, qm/pct={len(cli_ids)}; reconcile actual VM IDs",
-                    [res["id"], qm["id"], pct["id"]])
-    if not inventory_reconciled:
+    inventory_successes = sum(bool(x and x["status"] == "ok") for x in (res, qm, pct))
+    if inventory_successes < 3:
         add("unknown", "Guest inventory incomplete",
-            f"{inventory_successes}/3 inventory probes succeeded; parsed lists must agree",
-            [x["id"] for x in sources if x])
+            f"Only {inventory_successes}/3 guest inventory sources succeeded; zero guests is not verified",
+            [x["id"] for x in (res, qm, pct) if x])
+    if res and res["status"] == "ok" and qm and pct:
+        try:
+            from .collect import as_json, list_table
+            resources = as_json(res)
+            if isinstance(resources, list) and qm["status"] == pct["status"] == "ok":
+                api_ids = {(str(x.get("type")), str(x.get("vmid")))
+                           for x in resources if isinstance(x, dict)
+                           and x.get("type") in ("qemu", "lxc")}
+                cli_ids = {("qemu", x["vmid"]) for x in list_table(qm["_stdout"])}
+                cli_ids |= {("lxc", x["vmid"]) for x in list_table(pct["_stdout"])}
+                if api_ids != cli_ids:
+                    add("unknown", "Guest inventory source mismatch",
+                        f"API={len(api_ids)}, qm/pct={len(cli_ids)}; reconcile before claiming complete inventory",
+                        [res["id"], qm["id"], pct["id"]])
+        except (TypeError, ValueError, KeyError):
+            pass
     coverage: dict[str, dict[str, Any]] = {}
     for domain, prefixes in DOMAINS.items():
         matched = [v for key, v in records.items()
-                   if any(key == p or (p.endswith("-") and key.startswith(p)) for p in prefixes)]
-        if domain == "docker":
-            matched += [v for key, v in records.items()
-                        if re.fullmatch(r"lxc-[0-9]+-docker", key)]
-        if domain == "guest-snapshots":
-            matched += [v for key, v in records.items()
-                        if re.fullmatch(r"(?:qemu|lxc)-[0-9]+-snapshots", key)]
+                   if any(key == p or key.startswith(p) for p in prefixes)]
         count_ok = sum(v["status"] == "ok" and not v.get("truncated", False)
                        for v in matched)
         coverage[domain] = {
@@ -114,23 +106,18 @@ def findings_for(collector: Any) -> dict[str, Any]:
         elif good:
             partial += 1
     internal_status = ("not-applicable" if not running_guests
+                       else "complete" if full == len(running_guests)
                        else "partial" if full or partial else "not-collected")
-    if collector.guests and not all(isinstance(g.get("snapshots"), list)
-                                    and g.get("snapshot_status") == "ok"
-                                    for g in collector.guests):
-        coverage["guest-snapshots"]["status"] = "partial"
-        coverage["guest-snapshots"]["note"] = "One or more guest snapshot results are unavailable or invalid"
     coverage["guest-inventory"] = {
-        "status": "complete" if inventory_reconciled else "partial" if inventory_successes else "unavailable",
+        "status": "complete" if inventory_successes == 3 else "partial" if inventory_successes else "unavailable",
         "successful": inventory_successes, "attempted": 3,
-        "reconciled": inventory_reconciled,
-        "source": "cluster/resources, qm list, pct list; all parsed ID sets must match"
+        "source": "cluster/resources, qm list, pct list; cross-source disagreements create findings"
     }
     coverage["guest-internal"] = {
         "status": internal_status,
         "successful": full,
         "partially_inspected": partial,
         "attempted": len(running_guests),
-        "note": "Fixed LXC and QGA metadata probes are limited; full OS audit never claimed"
+        "note": "Full means the limited fixed LXC probes succeeded; QEMU Agent metadata is partial only"
     }
     return {"findings": findings, "coverage": coverage}

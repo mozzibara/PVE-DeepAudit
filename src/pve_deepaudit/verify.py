@@ -26,6 +26,17 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
     report = json.loads(report_path.read_text(encoding="utf-8"))
     if not isinstance(report, dict) or not isinstance(report.get("evidence_manifest"), list):
         raise ValueError("Invalid audit report manifest")
+    expected_types = {
+        "findings": list, "coverage": dict, "summary": dict,
+        "metrics": dict, "topology": dict, "adapters": list,
+    }
+    for field, expected_type in expected_types.items():
+        if field in report and not isinstance(report[field], expected_type):
+            raise ValueError(f"Malformed report: {field} must be {expected_type.__name__}")
+    if not isinstance(report.get("summary", {}).get("guests", []), list):
+        raise ValueError("Malformed guest inventory")
+    if not isinstance(report.get("metrics", {}).get("disks", []), list):
+        raise ValueError("Malformed disk metrics")
     if len(report["evidence_manifest"]) > 100_000:
         raise ValueError("Excessive evidence manifest entries")
     problems: list[str] = []
@@ -85,6 +96,9 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
         if not isinstance(value, dict):
             problems.append(f"coverage[{area}]: malformed")
             continue
+        if not isinstance(value.get("evidence_ids", []), list):
+            problems.append(f"coverage[{area}]: malformed evidence references")
+            continue
         for eid in value.get("evidence_ids", []):
             check_ref(eid, f"coverage[{area}]")
     for index, guest in enumerate(report.get("summary", {}).get("guests", [])):
@@ -100,7 +114,9 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
             check_ref(disk["evidence_id"], f"disk[{index}]")
     topology = report.get("topology", {})
     if isinstance(topology, dict):
-        for eid in topology.get("evidence_ids", []):
+        if not isinstance(topology.get("evidence_ids", []), list):
+            problems.append("topology: malformed evidence references")
+        for eid in topology.get("evidence_ids", []) if isinstance(topology.get("evidence_ids", []), list) else []:
             check_ref(eid, "topology")
     for index, adapter in enumerate(report.get("adapters", [])):
         if not isinstance(adapter, dict):

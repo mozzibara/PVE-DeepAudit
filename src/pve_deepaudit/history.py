@@ -24,6 +24,13 @@ def _read(path: Path) -> dict[str, Any]:
     raw = json.loads(source.read_text(encoding="utf-8"))
     if not isinstance(raw, dict) or raw.get("schema_version") != "1":
         raise ValueError("Input must be schema_version=1 report.json")
+    if (not isinstance(raw.get("findings", []), list) or
+            not isinstance(raw.get("coverage", {}), dict) or
+            not isinstance(raw.get("metrics", {}), dict) or
+            not isinstance(raw.get("metrics", {}).get("disks", []), list)):
+        raise ValueError("Malformed report fields; cannot compare safely")
+    if any(not isinstance(x, dict) for x in raw.get("coverage", {}).values()):
+        raise ValueError("Malformed coverage entries")
     return raw
 
 
@@ -43,7 +50,7 @@ def _compare_instances(before: list[dict[str, Any]], after: list[dict[str, Any]]
         if isinstance(f, dict):
             groups_new.setdefault(_key(f), []).append(f)
     added, vanished, escalated = [], [], []
-    for group in groups_old.keys() | groups_new.keys():
+    for group in sorted(groups_old.keys() | groups_new.keys()):
         old, new = list(groups_old.get(group, [])), list(groups_new.get(group, []))
         pairs = []
         for item in new[:]:
