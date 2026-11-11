@@ -131,13 +131,23 @@ def smart_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def storage_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     mdstat = records.get("mdstat")
-    if mdstat and mdstat.get("status") == "ok":
-        # The underscores in [U_] indicate missing RAID members.
-        for status in re.findall(r"\[([U_]+)\]", mdstat.get("_stdout", "")):
-            if "_" in status:
-                found.append(_finding("MD_RAID_DEGRADED", "critical",
-                    "md RAID degraded member", f"mdstat member indicators [{status}]",
-                    [mdstat["id"]], "mdraid"))
+    if mdstat and mdstat.get("status") == "ok" and not mdstat.get("truncated"):
+        # Correlate member indicators with each individual md device instead
+        # of attributing every degraded array to a shared 'mdraid' target.
+        active_md: str | None = None
+        for line in mdstat.get("_stdout", "").splitlines():
+            header = re.match(r"^\s*(md[0-9]+)\s*:", line)
+            if header:
+                active_md = header.group(1)
+            elif not line.strip():
+                active_md = None
+            if active_md:
+                indicators = re.search(r"\[([U_]+)\]", line)
+                if indicators and "_" in indicators.group(1):
+                    found.append(_finding("MD_RAID_DEGRADED", "critical",
+                        "md RAID degraded member",
+                        f"{active_md}: member indicators [{indicators.group(1)}]",
+                        [mdstat["id"]], f"/dev/{active_md}"))
     for key, rec in records.items():
         if key.startswith("mdadm-md") and rec.get("status") == "ok":
             raw = rec.get("_stdout", "")
