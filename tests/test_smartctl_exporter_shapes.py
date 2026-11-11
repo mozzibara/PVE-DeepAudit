@@ -139,8 +139,9 @@ class SmartDiversityTests(unittest.TestCase):
              "metrics": {"disks": [disk]}, "topology": {}}
         md = render_markdown(r)
         html = render_html(r)
+        self.assertIn("82\\.00A82", md)
+        self.assertIn("82.00A82", html)
         for out in (md, html):
-            self.assertIn("82.00A82", out)
             self.assertIn("14000", out)
             self.assertIn("5400", out)
 
