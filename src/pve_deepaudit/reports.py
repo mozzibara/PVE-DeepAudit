@@ -1,89 +1,153 @@
-"""Portable JSON, Markdown and self-contained HTML reporting."""
+"""Portable HTML/Markdown/JSON reports with escaped, evidence-linked findings."""
 from __future__ import annotations
 
+from collections import Counter
 from html import escape
-from pathlib import Path
-from typing import Any
 import json
+from pathlib import Path
+import re
+from typing import Any
+
+
+def _markdown(value: Any) -> str:
+    return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
+
+
+def _evidence_link(eid: Any) -> str:
+    value = str(eid)
+    if re.fullmatch(r"[0-9]{4,}", value):
+        return f'<a href="evidence/{value}.json">{escape(value)}</a>'
+    return escape(value)
 
 
 def render_markdown(report: dict[str, Any]) -> str:
-    s = report["summary"]
+    summary = report.get("summary", {})
+    findings = report.get("findings", [])
+    coverage = report.get("coverage", {})
+    counts = Counter(str(f.get("severity", "unknown")) for f in findings)
     lines = [
         "# PVE DeepAudit report", "",
-        f"UTC: {report['created_at']}", "",
-        f"Node: {s['node']}", "",
-        f"Guests discovered: {len(s['guests'])}", "",
-        "## Findings", ""
+        f"UTC: {_markdown(report.get('created_at', '?'))}", "",
+        f"Node: {_markdown(summary.get('node', 'unknown'))}", "",
+        f"Guests discovered: {len(summary.get('guests', []))}", "",
+        f"Critical: {counts['critical']} · Warning: {counts['warning']} · "
+        f"Unknown: {counts['unknown']}", "",
+        "**Coverage complete describes attempted probes only, not exhaustive health.**", "",
+        "## Findings", "",
     ]
-    for finding in report["findings"]:
-        ids = ", ".join(finding["evidence_ids"])
-        lines.append(f"- **{finding['severity'].upper()}** {finding['title']}: "
-                     f"{finding['detail']} (evidence: {ids})")
-    if not report["findings"]:
-        lines.append("No rule-triggered findings. This does NOT establish system health.")
+    for f in findings:
+        ids = ", ".join(map(str, f.get("evidence_ids", [])))
+        lines.append(
+            f"- **{_markdown(f.get('severity', 'unknown')).upper()}** "
+            f"[{_markdown(f.get('rule_id', 'unclassified'))}] "
+            f"{_markdown(f.get('title', 'Finding'))} "
+            f"({_markdown(f.get('target', 'host'))}): {_markdown(f.get('detail', ''))} "
+            f"(evidence: {_markdown(ids)})")
+    if not findings:
+        lines.append("No triggered findings. This does **not** establish system health.")
     lines.extend(["", "## Coverage", "",
-                  "| Area | Coverage | Successful / attempted |",
-                  "| --- | --- | --- |"])
-    for domain, item in report["coverage"].items():
-        lines.append(f"| {domain} | {item['status']} | "
-                     f"{item['successful']} / {item['attempted']} |")
-    lines.extend(["", "## Guests", ""])
-    for guest in s["guests"]:
-        lines.append(f"- {guest['type']}/{guest['vmid']} "
-                     f"({guest['status']}): {guest.get('internal_probe', 'not checked')}")
+                  "| Area | Status | Successful / attempted | Unverified probes |",
+                  "| --- | --- | --- | --- |"])
+    for name, item in coverage.items():
+        missing = ", ".join(map(str, item.get("unverified", [])))
+        lines.append(f"| {_markdown(name)} | {_markdown(item.get('status', 'unknown'))} | "
+                     f"{item.get('successful', 0)} / {item.get('attempted', 0)} | "
+                     f"{_markdown(missing or '-')} |")
+    lines.extend(["", "## Guest inventory and internal inspection", ""])
+    for guest in summary.get("guests", []):
+        lines.append(
+            f"- {_markdown(guest.get('type'))}/{_markdown(guest.get('vmid'))} "
+            f"({_markdown(guest.get('status', 'unknown'))}): "
+            f"{_markdown(guest.get('internal_probe', 'not checked'))}")
+    disks = report.get("metrics", {}).get("disks", [])
+    lines.extend(["", "## Disk health snapshots", "",
+                  "| Device | Model | Bus | SMART | ATA 5 / 197 / 198 | Evidence |",
+                  "| --- | --- | --- | --- | --- | --- |"])
+    for disk in disks:
+        attrs = disk.get("ata_attributes", {})
+        numbers = " / ".join(str(attrs.get(n, "?")) for n in ("5", "197", "198"))
+        lines.append(
+            f"| {_markdown(disk.get('device'))} | {_markdown(disk.get('model', ''))} | "
+            f"{_markdown(disk.get('transport'))} | {_markdown(disk.get('smart_status'))} | "
+            f"{numbers} | {_markdown(disk.get('evidence_id'))} |")
     lines.extend(["", "## Limitations", "",
-                  "- Unavailable, failed, skipped and truncated probes are NOT healthy results.",
-                  "- Backup task history and backup schedules do NOT prove successful restoration.",
-                  "- Docker inventory and guest OS details are best-effort and privilege-dependent.",
-                  "- The evidence directory may contain sensitive operational metadata.",
-                  ""])
+                  "- Errors, missing probes, skipped and truncated evidence are not healthy states.",
+                  "- Backups reported as completed still require independent integrity/restore verification.",
+                  "- Disk standby requests are best-effort; some USB bridges may still wake drives.",
+                  "- Guest internal inspection is limited by guest-agent and opt-in policies.",
+                  "- Evidence may contain operational metadata. Keep the run folder private.", ""])
     return "\n".join(lines)
 
 
 def render_html(report: dict[str, Any]) -> str:
-    esc = lambda x: escape(str(x), quote=True)
+    esc = lambda value: escape(str(value), quote=True)
+    findings = report.get("findings", [])
+    severity = Counter(str(x.get("severity", "unknown")) for x in findings)
     finding_rows = "\n".join(
-        "<tr><td>" + esc(f["severity"]) + "</td><td>" +
-        esc(f["title"]) + "</td><td>" + esc(f["detail"]) +
-        "</td><td>" + ", ".join(esc(i) for i in f["evidence_ids"]) +
-        "</td></tr>" for f in report["findings"])
-    coverage_rows = "\n".join(
-        "<tr><td>" + esc(name) + "</td><td>" + esc(v["status"]) +
-        "</td><td>" + str(v["successful"]) + "/" + str(v["attempted"]) +
-        "</td></tr>" for name, v in report["coverage"].items())
+        "<tr><td>" + esc(f.get("severity", "")) + "</td><td>" +
+        esc(f.get("rule_id", "unclassified")) + "</td><td>" +
+        esc(f.get("target", "host")) + "</td><td>" +
+        esc(f.get("title", "")) + "</td><td>" +
+        esc(f.get("detail", "")) + "</td><td>" +
+        ", ".join(_evidence_link(i) for i in f.get("evidence_ids", [])) +
+        "</td></tr>" for f in findings)
+    cov_rows = "\n".join(
+        "<tr><td>" + esc(name) + "</td><td>" +
+        esc(row.get("status", "")) + "</td><td>" +
+        str(row.get("successful", 0)) + "/" + str(row.get("attempted", 0)) +
+        "</td><td>" + esc(", ".join(map(str, row.get("unverified", [])))) +
+        "</td></tr>" for name, row in report.get("coverage", {}).items())
     guests = "\n".join(
-        "<tr><td>" + esc(g["type"]) + "</td><td>" + esc(g["vmid"]) +
-        "</td><td>" + esc(g["status"]) + "</td><td>" +
+        "<tr><td>" + esc(g.get("type")) + "</td><td>" + esc(g.get("vmid")) +
+        "</td><td>" + esc(g.get("status")) + "</td><td>" +
         esc(g.get("internal_probe", "")) + "</td></tr>"
-        for g in report["summary"]["guests"])
-    return """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PVE DeepAudit</title><style>
-body{font:15px system-ui,sans-serif;max-width:1100px;margin:3rem auto;padding:0 1rem;line-height:1.5}
-h1,h2{color:#253957}table{border-collapse:collapse;width:100%;margin:1rem 0 2rem}
-td,th{border:1px solid #ccd4df;padding:.55rem;text-align:left;vertical-align:top}
-th{background:#e9eff6}small{color:#5c6675}tr:nth-child(even){background:#f7f9fb}
-</style></head><body><h1>PVE DeepAudit</h1>""" + (
-        f"<p>Node: {esc(report['summary']['node'])} · "
-        f"UTC: {esc(report['created_at'])}</p>") + (
-        "<h2>Findings</h2><table><thead><tr><th>Severity</th><th>Finding</th>"
-        "<th>Evidence-based detail</th><th>Evidence IDs</th></tr></thead><tbody>" +
-        finding_rows + "</tbody></table>") + (
-        "<h2>Coverage</h2><table><thead><tr><th>Area</th><th>Status</th>"
-        "<th>Successful/attempted</th></tr></thead><tbody>" +
-        coverage_rows + "</tbody></table>") + (
-        "<h2>Guests</h2><table><thead><tr><th>Kind</th><th>ID</th>"
-        "<th>State</th><th>Internal audit</th></tr></thead><tbody>" +
-        guests + "</tbody></table>"
-        "<small>No alert does not imply health. Evidence and omitted checks must be reviewed.</small>"
-        "</body></html>")
+        for g in report.get("summary", {}).get("guests", []))
+    disk_rows = "\n".join(
+        "<tr><td>" + esc(d.get("device", "")) + "</td><td>" +
+        esc(d.get("model", "")) + "</td><td>" + esc(d.get("transport", "")) +
+        "</td><td>" + esc(d.get("smart_status", "unknown")) + "</td><td>" +
+        esc(str(d.get("ata_attributes", {}).get("197", "?"))) +
+        "</td><td>" + _evidence_link(d.get("evidence_id", "")) + "</td></tr>"
+        for d in report.get("metrics", {}).get("disks", []))
+    css = """body{font:15px system-ui,sans-serif;max-width:1300px;margin:2rem auto;padding:0 1rem;line-height:1.5;color:#223246}
+h1,h2{color:#253957} table{border-collapse:collapse;width:100%;margin:1rem 0 2rem;overflow-wrap:anywhere}
+td,th{border:1px solid #ccd4df;padding:.6rem;text-align:left;vertical-align:top}
+th{background:#e9eff6}tr:nth-child(even){background:#f7f9fb}
+.notice{border-left:3px solid #4f6590;padding:.5rem 1rem;background:#f4f6fa}
+small{color:#586474}a{color:#1859a9}"""
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>PVE DeepAudit</title><style>' + css + '</style></head><body>'
+        '<h1>PVE DeepAudit</h1>'
+        '<p>Node: ' + esc(report.get("summary", {}).get("node", "unknown")) +
+        ' · UTC: ' + esc(report.get("created_at", "?")) + '</p>'
+        '<div class="notice"><strong>Critical: ' + str(severity["critical"]) +
+        ' · Warning: ' + str(severity["warning"]) + ' · Unknown: ' +
+        str(severity["unknown"]) + '</strong><p>Probe completion is not proof of full system health.</p></div>'
+        '<h2>Findings</h2><table><thead><tr><th>Severity</th><th>Rule</th><th>Target</th>'
+        '<th>Finding</th><th>Detail</th><th>Evidence</th></tr></thead><tbody>' +
+        finding_rows + '</tbody></table>'
+        '<h2>Coverage</h2><table><thead><tr><th>Area</th><th>Status</th>'
+        '<th>Success/attempt</th><th>Unverified</th></tr></thead><tbody>' +
+        cov_rows + '</tbody></table>'
+        '<h2>Guests</h2><table><thead><tr><th>Kind</th><th>ID</th><th>State</th>'
+        '<th>Internal</th></tr></thead><tbody>' + guests + '</tbody></table>'
+        '<h2>Disk SMART</h2><table><thead><tr><th>Device</th><th>Model</th>'
+        '<th>Transport</th><th>Health</th><th>Pending sector count</th><th>Evidence</th>'
+        '</tr></thead><tbody>' + disk_rows + '</tbody></table>'
+        '<small>Read-only observations only. Review original evidence and missing domains.</small>'
+        '</body></html>'
+    )
 
 
 def write_reports(folder: Path, report: dict[str, Any]) -> None:
-    (folder / "report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    (folder / "report.md").write_text(render_markdown(report), encoding="utf-8")
-    (folder / "report.html").write_text(render_html(report), encoding="utf-8")
-    for target in ("report.json", "report.md", "report.html"):
-        (folder / target).chmod(0o600)
+    for name, content in (
+        ("report.json", json.dumps(report, ensure_ascii=False, indent=2)),
+        ("report.md", render_markdown(report)),
+        ("report.html", render_html(report)),
+    ):
+        target = folder / name
+        with target.open("x", encoding="utf-8") as fp:
+            fp.write(content)
+        target.chmod(0o600)
