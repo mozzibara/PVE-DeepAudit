@@ -351,3 +351,21 @@ records, and require the upstream finish=true marker before treating the
 input as a completed report. Incomplete reports produce an explicit
 unknown-severity finding. Imported findings remain third-party unverified
 observations; no Lynis command is executed automatically.
+
+
+## v0.4.7: cluster/quorum and backup policy cross-evidence
+
+Read-only GET probes include /cluster/status and
+/cluster/backup-info/not-backed-up, following PVE exporter data models.
+
+- PVE quorum loss is critical only when a cluster record explicitly
+  reports quorate=0; standalone hosts with no cluster record are not flagged.
+- Running guests' lock state is distinguished: suspended/suspending is a
+  warning; temporary operation locks are informational only.
+- A guest positively listed as not backed up by Proxmox's native endpoint
+  raises BACKUP_POLICY_UNCOVERED_PVE. An empty result or failed GET is
+  never sufficient to prove backup coverage. Conflict with static job scope
+  is UNKNOWN, preserving both source references.
+
+Proxmox version/ACL behavior of the added endpoints still requires real
+on-device read-only verification.

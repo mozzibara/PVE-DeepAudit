@@ -119,3 +119,15 @@ Ordinary GitHub Actions runners do not prove actual Proxmox host compatibility.
   cycles, then verify no wrong SMART history is joined.
 - Confirm missing serials and synthetic USB-bridge identifiers remain
   explicitly path-only or unknown; verify with full hardware evidence.
+
+
+## v0.4.7 PVE native backup scope/cluster gates
+
+- Run /cluster/backup-info/not-backed-up GET on actual PVE 8/9 and
+  compare with the currently configured backup jobs, including pool
+  selection, disabled jobs and unexpected ACL filtering.
+- Verify /cluster/status behavior for standalone single-node and
+  single-node clustered installations; do not infer quorum from a missing
+  record alone.
+- Compare guest lock data from /cluster/resources vs VM/LXC config; a
+  backup/snapshot temporary lock must not be treated as a failed guest.
