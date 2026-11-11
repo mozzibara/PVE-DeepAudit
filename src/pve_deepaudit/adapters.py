@@ -79,17 +79,28 @@ def import_lynis_report(spec: str, store: Any) -> tuple[list[dict[str, Any]], di
     findings = []
     index = None
     version = "unknown"
+    finished = False
+    malformed = 0
+    total_entries = 0
     for line in entries:
-        if line.startswith("hardening_index="):
+        if line.strip() == "finish=true":
+            finished = True
+        elif line.startswith("hardening_index="):
             value = line.split("=", 1)[1]
             if value.isdigit() and 0 <= int(value) <= 100:
                 index = int(value)
         elif line.startswith("lynis_version="):
             version = redact(line.split("=", 1)[1])[:60]
         elif line.startswith(("warning[]=", "suggestion[]=")):
+            total_entries += 1
             kind, value = line.split("=", 1)
             bits = value.split("|", 4)
-            if len(bits) < 2 or not re.fullmatch(r"[A-Z]{2,12}-[0-9]{2,8}", bits[0]):
+            # Upstream emits named general checks (LYNIS, NONE) as well as
+            # conventional subsystem identifiers (SSH-7408, AUTH-9230).
+            supported_id = (r"(?:[A-Z]{2,12}-[0-9]{2,8}|LYNIS|NONE)")
+            if (len(bits) < 2 or not re.fullmatch(supported_id, bits[0]) or
+                    not bits[1].strip()):
+                malformed += 1
                 continue
             fid, title = bits[0], redact(bits[1].strip())[:160]
             detail = redact(bits[2].strip())[:400] if len(bits) > 2 else ""
@@ -104,17 +115,36 @@ def import_lynis_report(spec: str, store: Any) -> tuple[list[dict[str, Any]], di
             })
             if len(findings) >= 1000:
                 raise ValueError("Lynis findings exceed 999; refusing incomplete import")
-    if index is None and version == "unknown" and not findings:
+    if index is None and version == "unknown" and not findings and not finished:
         raise ValueError("No supported Lynis metadata or findings detected")
+    if malformed:
+        findings.append({
+            "rule_id": "LYNIS_PARTIAL_PARSE", "severity": "unknown",
+            "title": "Lynis report contains unrecognized warning/suggestion rows",
+            "detail": f"{malformed}/{total_entries} advisory rows were not recognized; imported findings cannot be considered complete",
+            "target": f"lynis:{name}", "evidence_ids": [],
+            "source": f"external:lynis:{name}:unverified",
+        })
+    if not finished:
+        findings.append({
+            "rule_id": "LYNIS_REPORT_INCOMPLETE", "severity": "unknown",
+            "title": "Lynis report has no completion marker",
+            "detail": "finish=true absent; report may be truncated or an older/unsupported format",
+            "target": f"lynis:{name}", "evidence_ids": [],
+            "source": f"external:lynis:{name}:unverified",
+        })
+    if len(findings) >= 1000:
+        raise ValueError("Lynis findings exceed 999; refusing incomplete import")
     evidence = store.record("adapter", f"lynis-{name}",
         ["import-lynis-report", name], "ok",
-        f"source_sha256={digest}; size={size}; version={version}; hardening_index={index}",
+        f"source_sha256={digest}; size={size}; version={version}; hardening_index={index}; complete={finished}; malformed_rows={malformed}",
         "", 0, 0.0, 1024)
     for item in findings:
         item["evidence_ids"] = [evidence["id"]]
     return findings, {
         "name": name, "kind": "lynis", "version": version,
-        "hardening_index": index, "source_sha256": digest,
+        "hardening_index": index, "complete": finished,
+        "unrecognized_advisories": malformed, "source_sha256": digest,
         "evidence_id": evidence["id"], "imported": len(findings),
         "trust": "unverified-third-party",
     }
