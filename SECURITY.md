@@ -31,3 +31,14 @@ Use a private security report in the repository; avoid posting secrets, full aud
 - Redaction examines nested JSON and scalar credential-like values but remains best-effort. No automatic upload of raw evidence is permitted.
 - New security observations are warnings/info, not remediation commands. An external firewall may protect the host even if the Proxmox firewall is disabled.
 - `compare` never claims a missing finding was fixed, because failed probes can hide it.
+
+## v0.3 controls
+
+- Subprocess output is bounded in memory and the entire subprocess group is
+  terminated on timeout or overflow; no unlimited temporary file spooling.
+- Dynamic Proxmox paths accept GET only, validated node/VMID/storage/UPID.
+- Private evidence may still contain operational metadata. Report metrics
+  hash disk WWN/serial; synthetic identifier collisions block trend matching.
+- HMAC keys must remain external to the run and protected by mode 0600.
+- Neither key attestation nor read-only backup artifact inspection proves
+  a successful restore.

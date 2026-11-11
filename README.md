@@ -4,7 +4,7 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.2)
+## Implemented scope (v0.3)
 
 | Area | Native collection |
 | --- | --- |
@@ -162,3 +162,37 @@ The comparator uses serial-hashed disk identity where available; it does not ass
 - Sources, upstream dependencies, and implementation roadmap: docs/ADAPTERS.md and docs/ARCHITECTURE.md.
 
 Official references: https://pve.proxmox.com/pve-docs/pve-admin-guide.html · https://pve.proxmox.com/wiki/Proxmox_VE_API · https://developers.openai.com/codex/cli/reference · https://github.com/openai/codex
+
+## v0.3: convergent read-only audit enhancements
+
+After examining Pulse, PVE-Backup-Proofing, Backup Sentinel, Scrutiny,
+cv4pve-diag and official PVE/QEMU/LXC sources, the convergence pass fixed:
+duplicate finding loss, false complete guest inventory, unbounded stdout
+capture, misleading limited guest internals, and evidence-reference gaps.
+
+New collection includes PVE backup storage content and up to eight recent
+task logs/statuses, guest snapshot metadata, USB udev provenance and observed
+block-device/md RAID topology. Recovery points, schedules, task results and
+restore proof are separate concepts. Missing collections never certify health.
+
+### Additional CLI options and commands
+
+    pve-deepaudit scan --backup-max-age-hours 336 --snapshot-max-age-days 30
+    pve-deepaudit verify /path/to/run
+    pve-deepaudit compare /path/to/old/report.json /path/to/new/report.json
+
+Optional keyed HMAC integrity checking requires a secret held outside the run
+directory, with mode 0600 or tighter:
+
+    umask 077
+    sudo mkdir -p /root/.config/pve-deepaudit
+    sudo openssl rand -out /root/.config/pve-deepaudit/attest.key 48
+    sudo chmod 600 /root/.config/pve-deepaudit/attest.key
+    sudo pve-deepaudit attest /path/to/run --key-file /root/.config/pve-deepaudit/attest.key
+    sudo pve-deepaudit verify-attestation /path/to/run --key-file /root/.config/pve-deepaudit/attest.key
+
+The HMAC authenticates saved report/evidence integrity relative to the
+separately protected key; it does not prove actual host health, correct PVE
+API behavior, or successful restoration.
+
+See docs/CONVERGENCE-AUDIT.md and docs/VERIFICATION-PLAN.md.
