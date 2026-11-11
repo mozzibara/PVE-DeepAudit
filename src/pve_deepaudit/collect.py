@@ -60,7 +60,7 @@ class Collector:
         for key, args in (
             ("free", ("free", "-b")),
             ("df", ("df", "-P")),
-            ("lsblk", ("lsblk", "-J", "-o", "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL,TRAN,SERIAL,WWN,RM,RO,PKNAME")),
+            ("lsblk", ("lsblk", "-b", "-J", "-o", "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL,TRAN,SERIAL,WWN,RM,RO,PKNAME")),
             ("pvesm", ("pvesm", "status")),
             ("zpool-status", ("zpool", "status", "-x")),
             ("zpool-status-verbose", ("zpool", "status", "-v")),

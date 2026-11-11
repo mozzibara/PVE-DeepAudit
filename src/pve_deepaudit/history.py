@@ -51,7 +51,33 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
             regressions.append({"area": area, "from": was, "to": "not-collected"})
     levels = Counter(str(f.get("severity", "unknown")) for f in current.get("findings", [])
                      if isinstance(f, dict))
+    # Only compare devices with a stable serial-derived identity; /dev/sdX can reorder.
+    def indexed(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        disks = report.get("metrics", {}).get("disks", [])
+        return {d["identity"]: d for d in disks if isinstance(d, dict) and
+                str(d.get("identity", "")).startswith("serial-sha256:")}
+    old_disks, new_disks = indexed(previous), indexed(current)
+    changes = []
+    for key in sorted(set(old_disks) & set(new_disks)):
+        old, now = old_disks[key], new_disks[key]
+        for group in ("ata_attributes", "nvme"):
+            before = old.get(group, {})
+            after = now.get(group, {})
+            if not isinstance(before, dict) or not isinstance(after, dict):
+                continue
+            monitored = ("5", "187", "197", "198", "199") if group == "ata_attributes" else (
+                "media_errors", "unsafe_shutdowns", "percentage_used")
+            for field in monitored:
+                prev_value, curr_value = before.get(field), after.get(field)
+                if type(prev_value) is int and type(curr_value) is int and curr_value > prev_value:
+                    changes.append({
+                        "device_identity": key, "current_device": now.get("device"),
+                        "metric": f"{group}.{field}", "previous": prev_value,
+                        "current": curr_value, "increase": curr_value - prev_value,
+                        "evidence_id": now.get("evidence_id"),
+                    })
     return {
+        "disk_metric_increases": changes,
         "previous_created_at": previous.get("created_at"),
         "current_created_at": current.get("created_at"),
         "new_findings": new,

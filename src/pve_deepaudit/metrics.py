@@ -46,10 +46,10 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         current = records.get("smart-" + name)
         sat = records.get("smart-sat-" + name)
         raw = _obj(current)
-        if not raw or not isinstance(raw.get("smart_status"), dict):
-            raw = _obj(sat) or raw
-            if raw is _obj(sat):
-                current = sat
+        alternate = _obj(sat)
+        if alternate and (not raw or not isinstance(raw.get("smart_status"), dict)):
+            raw = alternate
+            current = sat
         serial = str(raw.get("serial_number", "") if isinstance(raw, dict) else "") or str(dev.get("serial") or "")
         model = str(raw.get("model_name", "") if isinstance(raw, dict) else "") or str(dev.get("model") or "")
         entry: dict[str, Any] = {

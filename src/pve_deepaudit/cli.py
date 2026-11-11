@@ -16,6 +16,7 @@ from .evidence import EvidenceStore
 from .reports import write_reports
 from .verify import verify_run
 from .history import compare_files
+from .metrics import disk_metrics
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -60,6 +61,7 @@ def scan(args: argparse.Namespace) -> int:
         "read_only_policy": True, "guest_probes_enabled": args.guest_probes,
         "wake_disks_enabled": args.wake_disks,
         "summary": summary, "findings": result["findings"],
+        "metrics": {"disks": disk_metrics(collector.collected)},
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
     }

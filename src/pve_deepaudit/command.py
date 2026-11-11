@@ -30,7 +30,7 @@ STATIC = {
     ("qm", "list"),
     ("pct", "list"),
     ("pvesm", "status"),
-    ("lsblk", "-J", "-o", "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL,TRAN,SERIAL,WWN,RM,RO,PKNAME"),
+    ("lsblk", "-b", "-J", "-o", "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL,TRAN,SERIAL,WWN,RM,RO,PKNAME"),
     ("df", "-P"),
     ("free", "-b"),
     ("ip", "-j", "addr"),
