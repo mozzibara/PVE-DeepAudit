@@ -266,3 +266,17 @@ command uses offline regression across 3+ valid reports spanning >=48h.
 It emits no days-to-full estimate unless storage capacity is unchanged and
 observed positive growth fits R² >=0.80. This remains a rough forecast,
 never proof that backups or the storage are healthy.
+
+
+## v0.4.2: PVE management access and SSH policy
+
+Read-only additional observations:
+- Effective sshd default context permitting root/password combination;
+  MaxAuthTries above 6 is a warning.
+- Local pveproxy host access rules in /etc/default/pveproxy (fixed read,
+  no shell execution). An unrestricted rule is an observation, NOT evidence
+  that the API is accessible from the Internet.
+- The saved report preserves only the four pveproxy access directives:
+  ALLOW_FROM, DENY_FROM, POLICY, LISTEN_IP. Unrelated environment variables
+  are not retained. Sourced/dynamic policy yields UNKNOWN.
+- Missing/errored pveproxy collection yields UNKNOWN; no automatic changes.
