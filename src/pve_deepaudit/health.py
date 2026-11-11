@@ -63,6 +63,14 @@ def smart_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             found.append(_finding("SMART_UNAVAILABLE", "unknown",
                 "SMART status unavailable", f"{key}: query did not return usable data",
                 evidence, target))
+        # A successful smartctl invocation may still lack disk-health information.
+        if isinstance(obj, dict) and smart.get("passed") is None and not (
+            isinstance(obj.get("ata_smart_attributes"), dict) or
+            isinstance(obj.get("nvme_smart_health_information_log"), dict)):
+            found.append(_finding("SMART_HEALTH_UNKNOWN", "unknown",
+                "SMART health not reported",
+                f"{key}: missing SMART status/attributes; possible standby or USB bridge limitation",
+                evidence, target))
         failed_text = bool(re.search(
             r"SMART overall-health self-assessment test result:\s*FAILED|SMART Health Status:\s*(?:FAILED|BAD)",
             rec.get("_stdout", ""), re.I))

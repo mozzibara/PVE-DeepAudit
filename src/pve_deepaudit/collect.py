@@ -157,7 +157,19 @@ class Collector:
             guest["node"] = node
             # Only redacted, bounded configuration fields become structured metadata.
             config_data = as_json(config)
-            guest["config"] = config_data if isinstance(config_data, dict) else None
+            # Never embed arbitrary Proxmox config into portable reports.
+            safe_keys = {"unprivileged", "features", "agent", "onboot", "ostype",
+                         "tags", "startup", "backup"}
+            if isinstance(config_data, dict):
+                guest["config"] = {
+                    key: str(value)[:500]
+                    for key, value in config_data.items()
+                    if (key in safe_keys or re.fullmatch(
+                        r"(?:scsi|sata|virtio|ide|mp)\d+|rootfs", key))
+                    and isinstance(value, (str, int, bool))
+                }
+            else:
+                guest["config"] = None
             if guest["status"] != "running":
                 guest["internal_probe"] = "skipped:not-running"
             elif kind == "qemu":

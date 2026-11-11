@@ -45,7 +45,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(meta["node"], "pve")
         self.assertEqual(len(meta["guests"]), 2)
         self.assertIn(("mdadm", "--detail", "/dev/md0"), runner.calls)
-        self.assertIn(("smartctl", "-a", "/dev/sda"), runner.calls)
+        self.assertIn(("smartctl", "-j", "-a", "-n", "standby", "/dev/sda"), runner.calls)
         self.assertFalse(any(cmd[:2] == ("pct", "exec") for cmd in runner.calls))
         self.assertFalse(any(cmd[:2] == ("qm", "start") for cmd in runner.calls))
         coverage = findings_for(audit)["coverage"]["guest-internal"]

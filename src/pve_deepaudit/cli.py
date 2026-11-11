@@ -15,6 +15,7 @@ from .command import SafeRunner
 from .evidence import EvidenceStore
 from .reports import write_reports
 from .verify import verify_run
+from .history import compare_files
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -43,6 +44,7 @@ def scan(args: argparse.Namespace) -> int:
         "schema_version": "1", "tool_version": __version__,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "read_only_policy": True, "guest_probes_enabled": args.guest_probes,
+        "wake_disks_enabled": args.wake_disks,
         "summary": summary, "findings": result["findings"],
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
@@ -89,6 +91,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(verdict, ensure_ascii=False, indent=2))
         return 0 if verdict["ok"] else 1
     p_verify.set_defaults(func=do_verify)
+    p_compare = commands.add_parser("compare", help="Offline history comparison; no remediation claims")
+    p_compare.add_argument("previous", type=Path)
+    p_compare.add_argument("current", type=Path)
+    p_compare.set_defaults(func=lambda a: print(json.dumps(
+        compare_files(a.previous, a.current), ensure_ascii=False, indent=2)) or 0)
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")
