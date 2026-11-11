@@ -10,8 +10,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+SENSITIVE_KEY = re.compile(r"(?i)(?:password|passwd|secret|token|sshkeys|cipassword|authorization|cookie|private[_-]?key|api[_-]?key|access[_-]?token)")
+
 SECRET_LINE = re.compile(
-    r"(?i)(?:password|passwd|secret|api[_-]?key|access[_-]?token|authorization|cookie|private[_-]?key)\s*(?:[:=]|\s)\s*\S+"
+    r"(?i)(?:password|passwd|secret|api[_-]?key|access[_-]?token|token|sshkeys|cipassword|authorization|cookie|private[_-]?key)\s*(?:[:=]|\s)\s*\S+"
 )
 SECRET_INLINE = re.compile(
     r"(?i)(\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|authorization|cookie)\b\s*[:=]\s*)([^\s,;}]+)"
@@ -19,6 +21,20 @@ SECRET_INLINE = re.compile(
 
 
 def redact(text: str) -> str:
+    # JSON-aware redaction preserves the payload's parseability for downstream rules.
+    try:
+        document = json.loads(text)
+    except (ValueError, TypeError):
+        document = None
+    if isinstance(document, (dict, list)):
+        def scrub(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {k: ("[REDACTED]" if SENSITIVE_KEY.search(str(k)) else scrub(v))
+                        for k, v in value.items()}
+            if isinstance(value, list):
+                return [scrub(x) for x in value]
+            return value
+        return json.dumps(scrub(document), ensure_ascii=False, indent=2)
     result: list[str] = []
     for line in text.splitlines():
         if SECRET_LINE.search(line):

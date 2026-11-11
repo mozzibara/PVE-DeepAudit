@@ -14,6 +14,7 @@ from .collect import Collector
 from .command import SafeRunner
 from .evidence import EvidenceStore
 from .reports import write_reports
+from .verify import verify_run
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -28,9 +29,12 @@ def scan(args: argparse.Namespace) -> int:
             result["findings"].extend(extra)
             adapters.append(meta)
         except (ValueError, OSError, json.JSONDecodeError) as exc:
+            adapter_error = store.record("adapter", "import-failed",
+                                         ["import-json", spec.split("=", 1)[0]],
+                                         "error", "", str(exc)[:200], None, 0.0, 1000)
             result["findings"].append({
                 "severity": "unknown", "title": "External adapter import failed",
-                "detail": str(exc)[:200], "evidence_ids": [], "source": "adapter"
+                "detail": str(exc)[:200], "evidence_ids": [adapter_error["id"]], "source": "adapter"
             })
             adapters.append({"source": spec.split("=", 1)[0],
                              "status": "failed", "error": str(exc)[:200]})
@@ -75,6 +79,13 @@ def main(argv: list[str] | None = None) -> int:
                         metavar="NAME=/absolute/path.json")
     p_scan.add_argument("--timeout", type=int, default=20)
     p_scan.set_defaults(func=scan)
+    p_verify = commands.add_parser("verify", help="Verify evidence hashes and finding references")
+    p_verify.add_argument("run_dir", type=Path)
+    def do_verify(a: argparse.Namespace) -> int:
+        verdict = verify_run(a.run_dir)
+        print(json.dumps(verdict, ensure_ascii=False, indent=2))
+        return 0 if verdict["ok"] else 1
+    p_verify.set_defaults(func=do_verify)
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")

@@ -203,11 +203,7 @@ class Collector:
         rec = self.collected.get("mdstat")
         if not rec or rec["status"] != "ok":
             return
-        devices = sorted(set(re.findall(r"(?m)^(md[0-9]+)\\s*:", rec["_stdout"])))
-        # /proc/mdstat has forms like: md0 : active raid1 ...
-        devices += [x for x in sorted(set(re.findall(
-            r"(?m)^(md[0-9]+)\\s*:", rec["_stdout"]))) if x not in devices]
-        if not devices:
-            devices = sorted(set(re.findall(r"(?m)^(md[0-9]+)\\s+:", rec["_stdout"])))
+        # mdstat arrays use e.g. "md0 : active raid1 ..."
+        devices = sorted(set(re.findall(r"(?m)^(md[0-9]+)\s*:", rec["_stdout"])))
         for md in devices:
             self.take(f"mdadm-{md}", ("mdadm", "--detail", f"/dev/{md}"))
