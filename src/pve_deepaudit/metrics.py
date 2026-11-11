@@ -33,17 +33,7 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     devices: list[dict[str, Any]] = []
     lsblk = _obj(records.get("lsblk"))
     if not lsblk:
-        # Some USB-SATA bridges expose the same synthetic serial for both drives.
-    # Never join historical data for ambiguous identifiers.
-    identities = {}
-    for device in devices:
-        if device["identity_confidence"] in ("wwn", "serial"):
-            identities[device["identity"]] = identities.get(device["identity"], 0) + 1
-    for device in devices:
-        if identities.get(device["identity"], 0) > 1:
-            device["identity"] = "device:" + device["device"].removeprefix("/dev/")
-            device["identity_confidence"] = "collision"
-    return devices
+        return devices
     disks = lsblk.get("blockdevices", [])
     if not isinstance(disks, list):
         return devices
@@ -105,4 +95,14 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                     if value is not None:
                         entry["temperature_c" if key == "temperature" else "power_on_hours"] = value
         devices.append(entry)
+    # USB bridges can present the same fabricated serial number for both bays.
+    # Do not merge SMART histories when identifiers collide inside one scan.
+    collisions = {}
+    for device in devices:
+        if device["identity_confidence"] in ("wwn", "serial"):
+            collisions[device["identity"]] = collisions.get(device["identity"], 0) + 1
+    for device in devices:
+        if collisions.get(device["identity"], 0) > 1:
+            device["identity"] = "device:" + device["device"].removeprefix("/dev/")
+            device["identity_confidence"] = "collision"
     return devices
