@@ -18,6 +18,7 @@ from .verify import verify_run
 from .attest import seal_run, verify_seal
 from .history import compare_files
 from .metrics import disk_metrics
+from .capacity import storage_metrics
 from .topology import build_topology
 
 def scan(args: argparse.Namespace) -> int:
@@ -85,7 +86,8 @@ def scan(args: argparse.Namespace) -> int:
         "backup_max_age_hours": args.backup_max_age_hours,
         "snapshot_max_age_days": args.snapshot_max_age_days,
         "summary": summary, "findings": result["findings"],
-        "metrics": {"disks": disk_metrics(collector.collected)},
+        "metrics": {"disks": disk_metrics(collector.collected),
+                    "storages": storage_metrics(collector.collected, summary.get("node", ""))},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
