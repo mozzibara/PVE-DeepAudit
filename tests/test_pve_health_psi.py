@@ -113,5 +113,46 @@ class VirtualCpuRatioTests(unittest.TestCase):
                       findings[0]["detail"])
 
 
+class SnapshotCountTests(unittest.TestCase):
+    def guest(self, count, status="ok"):
+        return {
+            "type": "qemu", "vmid": "101", "snapshot_status": status,
+            "snapshot_evidence": "0012", "config_evidence": "0013",
+            "config": {"agent": 1},
+            "snapshots": [{"created_unix": 1760000000, "name_hash": str(i)}
+                          for i in range(count)],
+        }
+
+    def test_count_warnings_opt_in_and_evidence_linked(self):
+        from datetime import datetime, timezone
+        from pve_deepaudit.health import guest_checks
+        now = datetime(2026, 11, 11, tzinfo=timezone.utc)
+        findings = guest_checks([self.guest(3)],
+                                warn_snapshot_count=3, critical_snapshot_count=5,
+                                max_snapshot_age_days=0, now=now)
+        warnings = [f for f in findings if f["rule_id"] == "GUEST_SNAPSHOT_COUNT_HIGH"]
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(warnings[0]["severity"], "warning")
+        self.assertEqual(warnings[0]["evidence_ids"], ["0012"])
+
+    def test_critical_threshold_and_default_disabled(self):
+        from pve_deepaudit.health import guest_checks
+        normal = guest_checks([self.guest(6)], max_snapshot_age_days=0)
+        self.assertFalse(any(f["rule_id"] == "GUEST_SNAPSHOT_COUNT_HIGH" for f in normal))
+        critical = guest_checks([self.guest(6)], max_snapshot_age_days=0,
+                                warn_snapshot_count=3, critical_snapshot_count=5)
+        self.assertEqual([f["severity"] for f in critical
+                          if f["rule_id"] == "GUEST_SNAPSHOT_COUNT_HIGH"], ["critical"])
+
+    def test_partial_snapshot_inventory_never_claims_exact_count(self):
+        from pve_deepaudit.health import guest_checks
+        findings = guest_checks([self.guest(6, "partial:invalid-entries=2")],
+                                warn_snapshot_count=3, critical_snapshot_count=5,
+                                max_snapshot_age_days=0)
+        ids = [f["rule_id"] for f in findings]
+        self.assertIn("GUEST_SNAPSHOT_UNKNOWN", ids)
+        self.assertNotIn("GUEST_SNAPSHOT_COUNT_HIGH", ids)
+
+
 if __name__ == "__main__":
     unittest.main()
