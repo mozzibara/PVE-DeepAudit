@@ -22,7 +22,10 @@ def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
     runner = SafeRunner(store, guest_enabled=args.guest_probes, timeout=args.timeout)
     runner.wake_disks = args.wake_disks
+    if args.backup_max_age_hours < 0 or args.backup_max_age_hours > 8760:
+        raise ValueError("Backup max age must be from 0 to 8760 hours")
     collector = Collector(runner)
+    collector.backup_max_age_hours = args.backup_max_age_hours
     summary = collector.scan()
     result = findings_for(collector)
     adapters = []
@@ -74,6 +77,7 @@ def scan(args: argparse.Namespace) -> int:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "read_only_policy": True, "guest_probes_enabled": args.guest_probes,
         "wake_disks_enabled": args.wake_disks,
+        "backup_max_age_hours": args.backup_max_age_hours,
         "summary": summary, "findings": result["findings"],
         "metrics": {"disks": disk_metrics(collector.collected)},
         "coverage": result["coverage"], "adapters": adapters,
@@ -117,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
                         metavar="NAME=/absolute/trivy.json",
                         help="Import existing Trivy vulnerability/misconfiguration JSON only")
     p_scan.add_argument("--timeout", type=int, default=20)
+    p_scan.add_argument("--backup-max-age-hours", type=int, default=336,
+                        help="Warn if newest observed guest recovery point exceeds hours; 0 disables age check")
     p_scan.add_argument("--wake-disks", action="store_true",
                         help="Opt-in: SMART collection may wake sleeping HDDs")
     p_scan.set_defaults(func=scan)

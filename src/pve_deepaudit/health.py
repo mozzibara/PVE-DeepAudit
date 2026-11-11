@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+from .backup import backup_checks
 
 
 def _decoded(rec: dict[str, Any] | None) -> Any:
@@ -213,66 +214,6 @@ def guest_checks(guests: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return found
 
 
-def backup_checks(records: dict[str, dict[str, Any]],
-                  guests: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    found: list[dict[str, Any]] = []
-    jobs_rec = records.get("backup-jobs")
-    tasks_rec = records.get("backup-tasks")
-    jobs = _decoded(jobs_rec)
-    tasks = _decoded(tasks_rec)
-    if not isinstance(jobs, list):
-        found.append(_finding("BACKUP_JOBS_UNKNOWN", "unknown",
-            "Backup schedule cannot be verified",
-            "Missing, failed or unparseable /cluster/backup result",
-            [jobs_rec["id"]] if jobs_rec else [], "backup"))
-        return found
-    active = [j for j in jobs if isinstance(j, dict)
-              and not (j.get("enabled") is False or str(j.get("enabled")) == "0")]
-    for guest in guests:
-        vmid = str(guest.get("vmid"))
-        matching = []
-        for job in active:
-            includes = str(job.get("vmid", "")).replace(",", " ").split()
-            excludes = str(job.get("exclude", "")).replace(",", " ").split()
-            if vmid in excludes:
-                continue
-            if vmid in includes or (str(job.get("all", "0")).lower() in ("1", "true")
-                                   and not includes):
-                matching.append(job)
-        if not matching:
-            found.append(_finding("BACKUP_POLICY_GAP", "warning",
-                "Guest has no verified scheduled backup selection",
-                f"{guest.get('type')}/{vmid}: no matching enabled job in collected policy; manual/external backups may exist",
-                [jobs_rec["id"]], f"{guest.get('type')}/{vmid}"))
-    if not isinstance(tasks, list):
-        found.append(_finding("BACKUP_HISTORY_UNKNOWN", "unknown",
-            "Recent vzdump execution history unavailable",
-            "Cannot establish recent successful backups from task listing",
-            [tasks_rec["id"]] if tasks_rec else [], "backup"))
-        return found
-    errors = []
-    successes = []
-    for task in tasks:
-        if not isinstance(task, dict):
-            continue
-        status = str(task.get("exitstatus") or task.get("status") or "").upper()
-        if status in ("ERROR", "FAILED") or status.startswith(("ERROR:", "FAIL", "ABORT")):
-            errors.append(task)
-        elif status == "OK":
-            successes.append(task)
-    if errors:
-        found.append(_finding("BACKUP_RECENT_FAILURE", "warning",
-            "Recent vzdump task failures reported",
-            f"{len(errors)} failed task(s) in limited history; inspect individual exitstatus",
-            [tasks_rec["id"]], "backup"))
-    if not successes:
-        found.append(_finding("BACKUP_RECENT_SUCCESS_UNVERIFIED", "unknown",
-            "Recent successful vzdump task not verified",
-            "No explicit OK result found in collected task window; not proof that backups do not exist",
-            [tasks_rec["id"]], "backup"))
-    return found
-
-
 def security_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     ssh = records.get("sshd-effective")
@@ -375,5 +316,6 @@ def runtime_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def assess(collector: Any) -> list[dict[str, Any]]:
     records = collector.collected
     return (smart_checks(records) + storage_checks(records) +
-            guest_checks(collector.guests) + backup_checks(records, collector.guests) +
+            guest_checks(collector.guests) + backup_checks(records, collector.guests,
+                          max_age_hours=getattr(collector, "backup_max_age_hours", 336)) +
             security_checks(records) + runtime_checks(records))

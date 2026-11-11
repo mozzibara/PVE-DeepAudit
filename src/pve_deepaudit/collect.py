@@ -13,7 +13,7 @@ def as_json(rec: dict[str, Any]) -> Any | None:
         return None
     try:
         value = json.loads(rec["_stdout"])
-        if isinstance(value, dict) and isinstance(value.get("data"), list):
+        if isinstance(value, dict) and set(value) == {"data"}:
             return value["data"]
         return value
     except (ValueError, TypeError):

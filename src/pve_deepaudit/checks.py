@@ -19,7 +19,8 @@ DOMAINS = {
     "services": ["failed-services", "services"],
     "logs": ["journal", "kernel-warnings"],
     "docker": ["host-docker"],
-    "backup": ["backup-jobs", "backup-tasks"],
+    "backup": ["backup-jobs", "backup-tasks", "backup-content-",
+               "backup-task-status-", "backup-task-log-", "node-storage"],
     "guests": ["resources", "qm-list", "pct-list"],
 }
 
