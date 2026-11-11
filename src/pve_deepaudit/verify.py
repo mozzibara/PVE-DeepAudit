@@ -1,55 +1,106 @@
-"""Offline evidence integrity verification; no commands or network activity."""
+"""Offline evidence hash and reference integrity verification.
+
+Local hashes alone do not authenticate a mutable report. Use attest.py with an
+independently stored secret when synchronized report/evidence tampering matters.
+"""
 from __future__ import annotations
+
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 
 def verify_run(run_dir: Path) -> dict[str, Any]:
-    root = run_dir.expanduser().resolve(strict=True)
+    requested = run_dir.expanduser()
+    if requested.is_symlink():
+        raise ValueError("Refusing symlinked audit directory")
+    root = requested.resolve(strict=True)
     report_path = root / "report.json"
     evidence_dir = root / "evidence"
-    if report_path.is_symlink() or evidence_dir.is_symlink():
-        raise ValueError("Refusing symlinked report or evidence directory")
+    if report_path.is_symlink() or evidence_dir.is_symlink() or not evidence_dir.is_dir():
+        raise ValueError("Refusing symlinked/missing report or evidence directory")
+    if not report_path.is_file() or report_path.stat().st_size > 20_000_000:
+        raise ValueError("Invalid or oversized report.json")
     report = json.loads(report_path.read_text(encoding="utf-8"))
     if not isinstance(report, dict) or not isinstance(report.get("evidence_manifest"), list):
         raise ValueError("Invalid audit report manifest")
+    if len(report["evidence_manifest"]) > 100_000:
+        raise ValueError("Excessive evidence manifest entries")
     problems: list[str] = []
-    ids: set[str] = set()
+    identifiers: set[str] = set()
     for index, entry in enumerate(report["evidence_manifest"]):
         if not isinstance(entry, dict):
             problems.append(f"manifest[{index}]: not an object")
             continue
         eid = str(entry.get("id", ""))
         rel = str(entry.get("path", ""))
-        if not eid.isdecimal() or eid in ids or rel != f"evidence/{eid}.json":
-            problems.append(f"manifest[{index}]: duplicate/invalid ID or path")
+        digest = str(entry.get("sha256", ""))
+        if (not re.fullmatch(r"[0-9]{4,}", eid) or eid in identifiers or
+                rel != f"evidence/{eid}.json" or
+                not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            problems.append(f"manifest[{index}]: duplicate/invalid ID, path or digest")
             continue
-        ids.add(eid)
-        file = evidence_dir / f"{eid}.json"
-        if file.is_symlink() or not file.is_file():
+        identifiers.add(eid)
+        evidence_file = evidence_dir / f"{eid}.json"
+        if evidence_file.is_symlink() or not evidence_file.is_file():
             problems.append(f"{eid}: evidence missing or symlink")
             continue
-        if file.stat().st_size > 1_000_000:
+        if evidence_file.stat().st_size > 1_000_000:
             problems.append(f"{eid}: evidence unexpectedly large")
             continue
-        data = file.read_bytes()
-        if hashlib.sha256(data).hexdigest() != entry.get("sha256"):
+        data = evidence_file.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
             problems.append(f"{eid}: SHA-256 mismatch")
             continue
         try:
             body = json.loads(data)
-            if body.get("id") != eid or body.get("status") != entry.get("status"):
+            if not isinstance(body, dict) or any(
+                body.get(field) != entry.get(field)
+                for field in ("id", "status", "category", "name", "returncode")
+            ):
                 problems.append(f"{eid}: evidence metadata disagrees with manifest")
-        except (ValueError, AttributeError):
+        except (ValueError, TypeError):
             problems.append(f"{eid}: invalid JSON body")
+    actual = {
+        obj.name for obj in evidence_dir.iterdir()
+        if obj.is_file() or obj.is_symlink()
+    }
+    expected = {f"{eid}.json" for eid in identifiers}
+    for name in sorted(actual - expected):
+        problems.append(f"Unlisted evidence file: {name}")
+    for name in sorted(expected - actual):
+        problems.append(f"Missing evidence file: {name}")
+    def check_ref(raw: Any, origin: str) -> None:
+        if not isinstance(raw, str) or raw not in identifiers:
+            problems.append(f"{origin}: missing evidence ID {raw!r}")
     for index, finding in enumerate(report.get("findings", [])):
-        if not isinstance(finding, dict):
-            problems.append(f"finding[{index}]: malformed")
+        if not isinstance(finding, dict) or not isinstance(finding.get("evidence_ids"), list):
+            problems.append(f"finding[{index}]: malformed finding references")
             continue
-        for eid in finding.get("evidence_ids", []):
-            if str(eid) not in ids:
-                problems.append(f"finding[{index}]: missing evidence ID {eid}")
-    return {"ok": not problems, "verified": len(ids),
-            "problems": problems, "note": "Integrity of saved files only; not proof of host health"}
+        for eid in finding["evidence_ids"]:
+            check_ref(eid, f"finding[{index}]")
+    for area, value in report.get("coverage", {}).items():
+        if not isinstance(value, dict):
+            problems.append(f"coverage[{area}]: malformed")
+            continue
+        for eid in value.get("evidence_ids", []):
+            check_ref(eid, f"coverage[{area}]")
+    for index, guest in enumerate(report.get("summary", {}).get("guests", [])):
+        if not isinstance(guest, dict):
+            problems.append(f"guest[{index}]: malformed")
+            continue
+        if guest.get("config_evidence"):
+            check_ref(guest["config_evidence"], f"guest[{index}].config")
+        for eid in guest.get("internal_evidence", []):
+            check_ref(eid, f"guest[{index}].internal")
+    for index, disk in enumerate(report.get("metrics", {}).get("disks", [])):
+        if isinstance(disk, dict) and disk.get("evidence_id"):
+            check_ref(disk["evidence_id"], f"disk[{index}]")
+    return {
+        "ok": not problems,
+        "verified": len(identifiers),
+        "problems": problems,
+        "note": "Saved data integrity only. For externally anchored authenticity use verify-attestation.",
+    }
