@@ -131,6 +131,15 @@ def docker_changes(previous: dict[str, Any], current: dict[str, Any]) -> dict[st
         if key[0] not in comparable:
             continue
         before, after = old[key], new[key]
+        # Name reuse after a container replacement must not be described
+        # as a state transition of the same container.
+        ident_before, ident_after = before.get("container_id_hash"), after.get("container_id_hash")
+        if ident_before and ident_after and ident_before != ident_after:
+            no_longer_observed.append({
+                "source": key[0], "name": key[1],
+                "classification": "container-identity-changed-not-a-state-transition",
+            })
+            continue
         if before.get("state") != after.get("state"):
             state_changes.append({
                 "source": key[0], "name": key[1], "before": before.get("state"),

@@ -21,6 +21,7 @@ from .metrics import disk_metrics
 from .capacity import storage_metrics, storage_trends
 from .pressure import pressure_metrics, vcpu_allocation
 from .pve_status import cluster_status
+from .docker_inventory import docker_inventory
 from .topology import build_topology
 
 def scan(args: argparse.Namespace) -> int:
@@ -108,7 +109,8 @@ def scan(args: argparse.Namespace) -> int:
                     "storages": storage_metrics(collector.collected, summary.get("node", "")),
                     "pressure": pressure_metrics(collector.collected),
                     "vcpu_allocation": vcpu_allocation(collector.collected, summary.get("node", "")),
-                    "cluster": cluster_status(collector.collected)},
+                    "cluster": cluster_status(collector.collected),
+                    "docker": docker_inventory(collector.collected)},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
