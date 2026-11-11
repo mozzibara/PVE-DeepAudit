@@ -113,6 +113,10 @@ def build_topology(records: dict[str, dict[str, Any]],
                     "device": full, "type": level if level != "unknown" else "md",
                     "mountpoint": "", "size_bytes": None,
                 })
+                # A nested member might have been inserted as a placeholder
+                # before its own mdstat section was encountered.
+                if level != "unknown" and nodes[full].get("type") in ("md", "unknown"):
+                    nodes[full]["type"] = level
                 for member in members:
                     member_dev = "/dev/" + member
                     if member_dev == full:
