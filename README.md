@@ -369,3 +369,24 @@ Read-only GET probes include /cluster/status and
 
 Proxmox version/ACL behavior of the added endpoints still requires real
 on-device read-only verification.
+
+
+## v0.4.8: Docker service inventory (host and opted-in LXC)
+
+Single-shot Docker ps -a metadata is included in metrics.docker and in
+offline Markdown/HTML reports. No Docker API socket is mounted or exposed.
+
+- Host Docker is checked if installed. Docker inside a running LXC is
+  collected only with --guest-probes and permitted predeclared pct exec
+  commands; no unrestricted host/guest command execution.
+- Running containers without healthchecks are UNKNOWN health, not HEALTHY.
+  The docker ps "unhealthy" verdict and restarting states are already
+  handled by warning rules; an exited container with nonzero exit is only
+  informational because its restart policy is not verified.
+- Run-to-run compare includes docker_changes: state changes, disappeared
+  names (not proved failures) and replacement identity mismatches.
+  Missing, unavailable or truncated source collection prevents claims
+  that any given container was removed or went down.
+- Raw container IDs are hashed and output fields are bounded and sanitized.
+  Image names and service names are still operational metadata: preserve
+  report directory permissions (0700) and file permissions (0600).

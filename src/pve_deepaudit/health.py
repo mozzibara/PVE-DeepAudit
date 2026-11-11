@@ -14,6 +14,7 @@ from .capacity import storage_metrics, storage_capacity_checks
 from .security_extensions import extended_security_checks
 from .pressure import pressure_metrics, pressure_checks, vcpu_allocation, vcpu_allocation_checks
 from .pve_status import cluster_status, cluster_checks, guest_lock_checks
+from .docker_inventory import docker_inventory, docker_inventory_checks
 from .metrics import disk_metrics
 from .topology import build_topology, topology_checks
 
@@ -556,5 +557,6 @@ def assess(collector: Any) -> list[dict[str, Any]]:
             pressure_checks(pressure_metrics(records)) +
             vcpu_allocation_checks(vcpu_allocation(records, getattr(collector, "node_name", "")),
                 warn=getattr(collector, "vcpu_warn_ratio", 0.0),
-                critical=getattr(collector, "vcpu_critical_ratio", 0.0)) + runtime_checks(records) +
+                critical=getattr(collector, "vcpu_critical_ratio", 0.0)) +
+            docker_inventory_checks(docker_inventory(records)) + runtime_checks(records) +
             topology_checks(build_topology(records, disk_metrics(records))))

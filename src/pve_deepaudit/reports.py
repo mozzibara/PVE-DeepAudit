@@ -86,6 +86,20 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"{_markdown(item.get('status'))} | {_markdown(capacity)} | "
             f"{_markdown(item.get('usage_pct') if item.get('usage_pct') is not None else '?')} | "
             f"{_markdown(item.get('evidence_id'))} |")
+    docker = report.get("metrics", {}).get("docker", {})
+    if isinstance(docker, dict):
+        lines.extend(["", "## Docker service inventory (observed only)", "",
+                      f"Status: {_markdown(docker.get('status', 'not-collected'))}", "",
+                      "| Origin | Container | Image | State | Health | Exit | Evidence |",
+                      "| --- | --- | --- | --- | --- | --- | --- |"])
+        for item in docker.get("containers", []):
+            lines.append(
+                f"| {_markdown(item.get('source', ''))} | {_markdown(item.get('name', ''))} | "
+                f"{_markdown(item.get('image', '?'))} | {_markdown(item.get('state', 'unknown'))} | "
+                f"{_markdown(item.get('health', 'unknown'))} | "
+                f"{_markdown(item.get('exit_code') if item.get('exit_code') is not None else '?')} | "
+                f"{_markdown(item.get('evidence_id', ''))} |")
+        lines.append("Docker health is a Docker ps observation, not proof of an expected restart policy.")
     topology = report.get("topology", {})
     lines.extend(["", "## Storage topology (observed only)", "",
                   f"State: {_markdown(topology.get('status', 'unavailable'))}",
@@ -144,6 +158,16 @@ def render_html(report: dict[str, Any]) -> str:
         esc(item.get("usage_pct")) + "</td><td>" +
         _evidence_link(item.get("evidence_id", "")) + "</td></tr>"
         for item in report.get("metrics", {}).get("storages", []))
+    docker = report.get("metrics", {}).get("docker", {})
+    docker_rows = "\n".join(
+        "<tr><td>" + esc(x.get("source", "")) + "</td><td>" +
+        esc(x.get("name", "")) + "</td><td>" + esc(x.get("image", "")) +
+        "</td><td>" + esc(x.get("state", "")) + "</td><td>" +
+        esc(x.get("health", "unknown")) + "</td><td>" +
+        esc(x.get("exit_code") if x.get("exit_code") is not None else "?") +
+        "</td><td>" + _evidence_link(x.get("evidence_id", "")) + "</td></tr>"
+        for x in (docker.get("containers", []) if isinstance(docker, dict) else []))
+    docker_status = esc(docker.get("status", "not-collected") if isinstance(docker, dict) else "not-collected")
     topology = report.get("topology", {})
     topology_summary = (f"Observed block nodes: {len(topology.get('nodes', []))}; "
                         f"relationships: {len(topology.get('edges', []))}; "
@@ -179,6 +203,11 @@ small{color:#586474}a{color:#1859a9}"""
         '<h2>PVE storage capacity</h2><table><thead><tr><th>Storage</th><th>Node</th>'
         '<th>Status</th><th>Used bytes</th><th>Total bytes</th><th>Usage %</th><th>Evidence</th>'
         '</tr></thead><tbody>' + storage_rows + '</tbody></table>'
+        '<h2>Docker service inventory (observed only)</h2><p>Status: ' + docker_status +
+        '</p><table><thead><tr><th>Origin</th><th>Container</th><th>Image</th>' +
+        '<th>State</th><th>Health</th><th>Exit</th><th>Evidence</th></tr></thead><tbody>' +
+        docker_rows + '</tbody></table>' +
+        '<small>Docker ps observations do not verify restart policies or full guest internals.</small>' +
         '<h2>Storage topology</h2><p>' + topology_summary + '</p>'
         '<small>Inferred topology, not proof of physical connections. Review original evidence.</small>'
         '</body></html>'

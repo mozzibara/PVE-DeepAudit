@@ -9,6 +9,7 @@ from collections import Counter
 from pathlib import Path
 import json
 from typing import Any
+from .docker_inventory import docker_changes
 
 
 ORDER = {"unknown": 0, "info": 1, "warning": 2, "critical": 3}
@@ -30,6 +31,8 @@ def _read(path: Path) -> dict[str, Any]:
             not isinstance(raw.get("metrics", {}).get("disks", []), list) or
             not isinstance(raw.get("metrics", {}).get("storages", []), list)):
         raise ValueError("Malformed report fields; cannot compare safely")
+    if not isinstance(raw.get("metrics", {}).get("docker", {}), dict):
+        raise ValueError("Malformed Docker inventory; cannot compare safely")
     if any(not isinstance(x, dict) for x in raw.get("coverage", {}).values()):
         raise ValueError("Malformed coverage entries")
     return raw
@@ -152,7 +155,10 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
             "current_evidence_id": after.get("evidence_id"),
             "warning": "A two-point difference is not a reliable capacity forecast",
         })
+    docker_delta = docker_changes(previous.get("metrics", {}).get("docker", {}),
+                                  current.get("metrics", {}).get("docker", {}))
     return {
+        "docker_changes": docker_delta,
         "disk_identity_conflicts": identity_conflicts,
         "storage_usage_deltas": storage_changes,
         "disk_metric_increases": changes,
