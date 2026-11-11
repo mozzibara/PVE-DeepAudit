@@ -22,6 +22,7 @@ DOMAINS = {
     "backup": ["backup-jobs", "backup-tasks", "backup-content-",
                "backup-task-status-", "backup-task-log-", "node-storage"],
     "guests": ["resources", "qm-list", "pct-list"],
+    "guest-snapshots": [],
 }
 
 
@@ -85,6 +86,9 @@ def findings_for(collector: Any) -> dict[str, Any]:
         if domain == "docker":
             matched += [v for key, v in records.items()
                         if re.fullmatch(r"lxc-[0-9]+-docker", key)]
+        if domain == "guest-snapshots":
+            matched += [v for key, v in records.items()
+                        if re.fullmatch(r"(?:qemu|lxc)-[0-9]+-snapshots", key)]
         count_ok = sum(v["status"] == "ok" and not v.get("truncated", False)
                        for v in matched)
         coverage[domain] = {
@@ -111,6 +115,11 @@ def findings_for(collector: Any) -> dict[str, Any]:
             partial += 1
     internal_status = ("not-applicable" if not running_guests
                        else "partial" if full or partial else "not-collected")
+    if collector.guests and not all(isinstance(g.get("snapshots"), list)
+                                    and g.get("snapshot_status") == "ok"
+                                    for g in collector.guests):
+        coverage["guest-snapshots"]["status"] = "partial"
+        coverage["guest-snapshots"]["note"] = "One or more guest snapshot results are unavailable or invalid"
     coverage["guest-inventory"] = {
         "status": "complete" if inventory_reconciled else "partial" if inventory_successes else "unavailable",
         "successful": inventory_successes, "attempted": 3,

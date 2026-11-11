@@ -98,6 +98,10 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
     for index, disk in enumerate(report.get("metrics", {}).get("disks", [])):
         if isinstance(disk, dict) and disk.get("evidence_id"):
             check_ref(disk["evidence_id"], f"disk[{index}]")
+    topology = report.get("topology", {})
+    if isinstance(topology, dict):
+        for eid in topology.get("evidence_ids", []):
+            check_ref(eid, "topology")
     return {
         "ok": not problems,
         "verified": len(identifiers),

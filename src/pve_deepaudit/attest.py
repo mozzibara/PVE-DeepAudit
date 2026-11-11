@@ -37,6 +37,14 @@ def _run(run_dir: Path) -> Path:
     return root
 
 
+def _external_key(run_root: Path, key_file: Path) -> bytes:
+    requested = key_file.expanduser()
+    key_abs = requested.resolve(strict=True)
+    if key_abs.is_relative_to(run_root):
+        raise ValueError("Attestation key must remain outside the audit run")
+    return _secret(requested)
+
+
 def _signature(report_bytes: bytes, key: bytes) -> str:
     return hmac.new(key, DOMAIN + report_bytes, hashlib.sha256).hexdigest()
 
@@ -46,7 +54,7 @@ def seal_run(run_dir: Path, key_file: Path) -> dict[str, str]:
     verdict = verify_run(root)
     if not verdict["ok"]:
         raise ValueError("Cannot attest an audit run with invalid evidence references or hashes")
-    key = _secret(key_file.expanduser())
+    key = _external_key(root, key_file)
     report = (root / "report.json").read_bytes()
     data = {
         "scheme": "hmac-sha256-v1",
@@ -76,7 +84,7 @@ def verify_seal(run_dir: Path, key_file: Path) -> dict[str, object]:
     try:
         signed = json.loads(seal.read_text(encoding="utf-8"))
         report = (root / "report.json").read_bytes()
-        key = _secret(key_file.expanduser())
+        key = _external_key(root, key_file)
         signed_digest = signed["report_sha256"]
         signature = signed["hmac_sha256"]
         valid = (signed.get("scheme") == "hmac-sha256-v1" and
