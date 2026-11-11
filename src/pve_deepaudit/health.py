@@ -186,6 +186,52 @@ def storage_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return found
 
 
+def lvm_thin_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Use existing lvs --reportformat json evidence to inspect thin pools."""
+    import math
+    result: list[dict[str, Any]] = []
+    lv = records.get("lvs")
+    if not lv or lv.get("status") != "ok" or lv.get("truncated"):
+        return result
+    parsed = _decoded(lv)
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("report"), list):
+        return result
+    for group in parsed["report"][:20]:
+        if not isinstance(group, dict) or not isinstance(group.get("lv"), list):
+            continue
+        for item in group["lv"][:500]:
+            if not isinstance(item, dict):
+                continue
+            attr = str(item.get("lv_attr") or "")
+            if not (attr.startswith("t") or str(item.get("segtype") or "") == "thin-pool"):
+                continue
+            vg = str(item.get("vg_name") or "unknown")[:80]
+            name = str(item.get("lv_name") or "unknown")[:80]
+            target = f"lvm/{vg}/{name}"
+            for key, code, title in (
+                ("metadata_percent", "LVM_THIN_METADATA_HIGH", "LVM-thin metadata near full"),
+                ("data_percent", "LVM_THIN_DATA_HIGH", "LVM-thin pool data near full"),
+            ):
+                raw = item.get(key)
+                try:
+                    usage = float(raw) if raw is not None and str(raw).strip() else None
+                except (ValueError, TypeError, OverflowError):
+                    usage = None
+                if usage is None or not math.isfinite(usage) or not 0 <= usage <= 100:
+                    if key == "metadata_percent":
+                        result.append(_finding("LVM_THIN_METADATA_UNKNOWN", "unknown",
+                            "LVM-thin metadata usage unavailable",
+                            f"{target}: no reliable metadata_percent in lvs JSON",
+                            [lv["id"]], target))
+                    continue
+                if usage >= 90:
+                    severity = "critical" if usage >= 95 else "warning"
+                    result.append(_finding(code, severity, title,
+                        f"{target}: {key}={usage:.2f}% (90/95 warning/critical thresholds)",
+                        [lv["id"]], target))
+    return result
+
+
 def storage_dependency_checks(
     records: dict[str, dict[str, Any]], guests: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -426,6 +472,7 @@ def runtime_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def assess(collector: Any) -> list[dict[str, Any]]:
     records = collector.collected
     return (smart_checks(records) + storage_checks(records) +
+            lvm_thin_checks(records) +
             storage_dependency_checks(records, collector.guests) +
             guest_checks(collector.guests,
                          max_snapshot_age_days=getattr(collector, "snapshot_max_age_days", 30)) +
