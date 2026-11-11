@@ -33,6 +33,8 @@ def parse_proxy_defaults(raw: str) -> dict[str, str] | None:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        if stripped == "PVE_DEEPAUDIT_UNSUPPORTED_CONFIG=1":
+            return None
         match = re.match(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$", stripped)
         if not match or match.group(1) not in interested:
             continue

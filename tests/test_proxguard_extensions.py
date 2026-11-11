@@ -5,7 +5,7 @@ examples without executing any upstream remediation scripts.
 """
 import unittest
 
-from pve_deepaudit.command import allowed
+from pve_deepaudit.command import allowed, _safe_proxy_excerpt
 from pve_deepaudit.security_extensions import (
     parse_proxy_defaults, pveproxy_checks, ssh_extended_checks,
 )
@@ -22,6 +22,20 @@ class ProxyRules(unittest.TestCase):
         self.assertFalse(allowed(("sh", "-c", "cat /etc/default/pveproxy")))
         self.assertFalse(allowed(("pvesh", "set", "/cluster/firewall/options",
                                   "--output-format", "json")))
+
+    def test_proxy_excerpt_omits_unrelated_environment_credentials(self):
+        fragment = _safe_proxy_excerpt(
+            'ALLOW_FROM="192.0.2.0/24"\nPASSWORD=unsafevalue\n'
+            'HTTP_PROXY=http://user:secret@proxy.example\n')
+        self.assertIn('ALLOW_FROM=', fragment)
+        self.assertNotIn('unsafevalue', fragment)
+        self.assertNotIn('secret@', fragment)
+
+    def test_sourced_proxy_config_cannot_be_trusted_as_static(self):
+        fragment = _safe_proxy_excerpt('source /etc/private-policy\n')
+        self.assertEqual([x["rule_id"] for x in pveproxy_checks({
+            "pveproxy-defaults": rec(fragment)
+        })], ["PVE_PROXY_CONFIG_UNKNOWN"])
 
     def test_missing_or_failed_input_unknown(self):
         self.assertEqual([f["rule_id"] for f in pveproxy_checks({})],
