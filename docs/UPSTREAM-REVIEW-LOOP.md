@@ -75,7 +75,31 @@ read or that there are no conceivable future enhancements.
   issue18 quoting, wildcard listeners, no file and denied-policy cases.
 - CI state: to be confirmed on branch head and then on merged main.
 
-## Next source: ascii42/check_pve_health
+## Pass 4: ascii42/check_pve_health
+
+- Source: https://github.com/ascii42/check_pve_health
+- Pinned HEAD: 03901fafc24fb66bebc80cbee7ceed3194dd2b7e.
+- Entire tree enumerated: three tracked files. Reviewed README and relevant
+  check_pve_health.sh sections of v1.8.0 (2,917 shell lines total) covering
+  PSI PVE 8.x/9.x fallback, vCPU:pCPU ratio and guest snapshot count.
+- Accepted: version-neutral kernel /proc/pressure directly on PVE host,
+  bounded missing/partial PSI, 20/50% thresholds, visible running VM vCPU
+  allocation with opt-in ratio alerting, optional count-based guest snapshot
+  thresholds only when guest inventory is complete.
+- Rejected: passing authentication tokens/passwords on a shell command line,
+  disabling TLS certificate verification, importing Nagios plugin scripts,
+  and labeling partial filtered VM inventories as global usage totals.
+- Deferred: Ceph, HA, OVS, task log alert thresholds, and rrddata time-series
+  endpoints until the relevant PVE API shapes and single-node applicability
+  can be validated without writes.
+- Evidence: tests/test_pve_health_psi.py + historical snapshot tests.
+- CI: verify full 3.11/3.13 matrix and merged main run.
+
+## Next source: prometheus-community/smartctl_exporter
+
+Review disk identity, SMART standby behavior, transport-specific metrics and
+monitoring correctness. Avoid running tests or device state changes.
+
 
 The shell-based monitor has only three tracked files. Inspect its check
 set, command bounds and safe thresholds; import patterns only, not its

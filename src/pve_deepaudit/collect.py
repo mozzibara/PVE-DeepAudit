@@ -110,6 +110,8 @@ class Collector:
         self.take("sensors", ("sensors", "-j"))
         self.take("lsusb", ("lsusb", "-t"))
         self.take("mdstat", ("cat", "/proc/mdstat"))
+        for res in ("cpu", "memory", "io"):
+            self.take(f"pressure-{res}", ("cat", f"/proc/pressure/{res}"))
         self.take("mdadm-scan", ("mdadm", "--detail", "--scan"))
         for key, args in (
             ("free", ("free", "-b")),

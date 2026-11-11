@@ -280,3 +280,31 @@ Read-only additional observations:
   ALLOW_FROM, DENY_FROM, POLICY, LISTEN_IP. Unrelated environment variables
   are not retained. Sourced/dynamic policy yields UNKNOWN.
 - Missing/errored pveproxy collection yields UNKNOWN; no automatic changes.
+
+
+## v0.4.3: kernel pressure and optional snapshot/vCPU policy
+
+References: check_pve_health.sh v1.8.0, focusing on PSI, running QEMU vCPU
+overcommit, and explicit snapshot count thresholds.
+
+- All three native Linux /proc/pressure/{cpu,memory,io} files are collected
+  through fixed, read-only argv. CPU/memory/IO pressure avg10 values trigger
+  warning >=20% and critical >=50%. Missing/malformed data is UNKNOWN.
+  This avoids assuming PVE 8.x node-status and PVE 9.x RRD shapes match.
+- Report JSON has metrics.pressure with observed or unknown point-in-time
+  avg10 values, and metrics.vcpu_allocation from visible running QEMU
+  maxcpu assignments relative to the local logical CPU count.
+- vCPU allocation does not measure CPU demand. API ACL filtering can hide
+  guests, so the result always says "visible only". Overcommit policy is
+  disabled by default; enable separately by choosing thresholds.
+- Snapshot-count severity is disabled by default and requires a fully
+  enumerated guest snapshot list. Partial lists produce UNKNOWN.
+
+Example:
+
+    sudo pve-deepaudit scan --output /var/lib/pve-deepaudit/runs \
+      --vcpu-warn-ratio 2 --vcpu-critical-ratio 4 \
+      --snapshot-warn-count 5 --snapshot-critical-count 10
+
+All checks remain read-only. No external API token, curl --insecure, or
+automated remediation borrowed from upstream.
