@@ -115,8 +115,47 @@ class Collector:
             self.take(key, ("pvesh", "get", f"/nodes/{node}/{suffix}",
                             "--output-format", "json"))
         self.take("backup-tasks", ("pvesh", "get", f"/nodes/{node}/tasks",
-                                   "--typefilter", "vzdump", "--limit", "200",
-                                   "--output-format", "json"))
+                                   "--typefilter", "vzdump", "--source", "all",
+                                   "--limit", "200", "--output-format", "json"))
+        # Cap task log/status GETs: a long-running host must remain responsive.
+        tasks = as_json(self.collected["backup-tasks"])
+        if isinstance(tasks, list):
+            ordered = sorted((x for x in tasks if isinstance(x, dict)),
+                             key=lambda x: int(x.get("starttime") or 0), reverse=True)
+            inspected = 0
+            for task in ordered:
+                upid = task.get("upid", "")
+                if not isinstance(upid, str) or not re.fullmatch(
+                        r"UPID:[A-Za-z0-9_.:@!-]{8,240}", upid):
+                    continue
+                self.take(f"backup-task-status-{inspected}",
+                          ("pvesh", "get", f"/nodes/{node}/tasks/{upid}/status",
+                           "--output-format", "json"))
+                self.take(f"backup-task-log-{inspected}",
+                          ("pvesh", "get", f"/nodes/{node}/tasks/{upid}/log",
+                           "--start", "0", "--limit", "3000",
+                           "--output-format", "json"))
+                inspected += 1
+                if inspected >= 8:
+                    break
+        # Enumerate real backup volumes; a schedule alone cannot prove a backup exists.
+        storage_list = as_json(self.collected["node-storage"])
+        if isinstance(storage_list, list):
+            for storage in storage_list:
+                if not isinstance(storage, dict):
+                    continue
+                identifier = storage.get("storage")
+                if not isinstance(identifier, str) or not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", identifier):
+                    continue
+                contents = str(storage.get("content", "")).split(",")
+                if "backup" not in contents and storage.get("type") != "pbs":
+                    continue
+                if str(storage.get("active", "1")).lower() in ("0", "false"):
+                    continue
+                self.take(f"backup-content-{identifier}",
+                          ("pvesh", "get", f"/nodes/{node}/storage/{identifier}/content",
+                           "--content", "backup", "--output-format", "json"))
         resources = self.take("resources", ("pvesh", "get", "/cluster/resources",
                                             "--type", "vm", "--output-format", "json"))
         qm = self.take("qm-list", ("qm", "list"))

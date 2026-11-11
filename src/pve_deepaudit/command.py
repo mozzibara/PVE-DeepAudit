@@ -59,6 +59,8 @@ GUEST_PROBES = {
 }
 NODE = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}"
 VMID = r"[1-9][0-9]{1,9}"
+STORAGE = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}"
+UPID = r"UPID:[A-Za-z0-9_.:@!-]{8,240}"
 PVE_PATHS = (
     r"/cluster/resources",
     r"/nodes",
@@ -74,6 +76,9 @@ PVE_PATHS = (
     rf"/nodes/{NODE}/status",
     rf"/nodes/{NODE}/storage",
     rf"/nodes/{NODE}/tasks",
+    rf"/nodes/{NODE}/tasks/{UPID}/status",
+    rf"/nodes/{NODE}/tasks/{UPID}/log",
+    rf"/nodes/{NODE}/storage/{STORAGE}/content",
     rf"/nodes/{NODE}/qemu/{VMID}/config",
     rf"/nodes/{NODE}/lxc/{VMID}/config",
     rf"/nodes/{NODE}/qemu/{VMID}/agent/get-osinfo",
@@ -84,6 +89,9 @@ PVE_OPTIONS = {
     ("--output-format", "json"),
     ("--type", "vm", "--output-format", "json"),
     ("--typefilter", "vzdump", "--limit", "200", "--output-format", "json"),
+    ("--typefilter", "vzdump", "--source", "all", "--limit", "200", "--output-format", "json"),
+    ("--content", "backup", "--output-format", "json"),
+    ("--start", "0", "--limit", "3000", "--output-format", "json"),
 }
 
 
