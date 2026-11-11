@@ -27,14 +27,26 @@ def redact(text: str) -> str:
     except (ValueError, TypeError):
         document = None
     if isinstance(document, (dict, list)):
-        def scrub(value: Any) -> Any:
+        examined = 0
+        def scrub(value: Any, depth: int = 0) -> Any:
+            nonlocal examined
+            examined += 1
+            if examined > 100_000 or depth > 32:
+                raise ValueError("JSON redaction depth/size limit reached")
             if isinstance(value, dict):
-                return {k: ("[REDACTED]" if SENSITIVE_KEY.search(str(k)) else scrub(v))
+                return {k: ("[REDACTED]" if SENSITIVE_KEY.search(str(k)) else scrub(v, depth + 1))
                         for k, v in value.items()}
             if isinstance(value, list):
-                return [scrub(x) for x in value]
+                return [scrub(x, depth + 1) for x in value]
+            if isinstance(value, str):
+                if SECRET_LINE.search(value):
+                    return "[REDACTED: possible credential value]"
+                return SECRET_INLINE.sub(r"\1[REDACTED]", value)
             return value
-        return json.dumps(scrub(document), ensure_ascii=False, indent=2)
+        try:
+            return json.dumps(scrub(document), ensure_ascii=False, indent=2)
+        except (RecursionError, ValueError):
+            return "[REDACTED: JSON structure exceeded safety limits]"
     result: list[str] = []
     for line in text.splitlines():
         if SECRET_LINE.search(line):
