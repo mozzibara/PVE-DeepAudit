@@ -13,6 +13,7 @@ from .backup import backup_checks
 from .capacity import storage_metrics, storage_capacity_checks
 from .security_extensions import extended_security_checks
 from .pressure import pressure_metrics, pressure_checks, vcpu_allocation, vcpu_allocation_checks
+from .pve_status import cluster_status, cluster_checks, guest_lock_checks
 from .metrics import disk_metrics
 from .topology import build_topology, topology_checks
 
@@ -550,6 +551,7 @@ def assess(collector: Any) -> list[dict[str, Any]]:
                          critical_snapshot_count=getattr(collector, "snapshot_critical_count", 0)) +
             backup_checks(records, collector.guests,
                           max_age_hours=getattr(collector, "backup_max_age_hours", 336)) +
+            cluster_checks(cluster_status(records)) + guest_lock_checks(collector.guests) +
             security_checks(records) + extended_security_checks(records) +
             pressure_checks(pressure_metrics(records)) +
             vcpu_allocation_checks(vcpu_allocation(records, getattr(collector, "node_name", "")),

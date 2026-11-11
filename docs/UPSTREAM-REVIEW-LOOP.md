@@ -160,7 +160,32 @@ read or that there are no conceivable future enhancements.
 - Evidence: tests/test_lynis.py with source-shape negative regressions.
 - CI / main merge: validate on exact branch and final main commit.
 
-## Next source: prometheus-pve/prometheus-pve-exporter
+## Pass 8: prometheus-pve/prometheus-pve-exporter
+
+- Source: https://github.com/prometheus-pve/prometheus-pve-exporter
+- HEAD reviewed: 19ac2e2b1c6972dea7a629142ebce9cc2498b793.
+- Tree enumerated: 26 files. Reviewed src/pve_exporter/collector/cluster.py,
+  node.py, config.py, scrape_metrics.py and README.rst.
+- Accepted: read-only PVE GET /cluster/status, positive native
+  /cluster/backup-info/not-backed-up list (without treating absence as proof
+  of backup coverage), guest operation lock states and explicit PVE quorum
+  loss when an actual cluster object has quorate=0.
+- An empty/unsupported native backup policy endpoint is not a positive
+  completeness claim. Source disagreement is UNKNOWN with both evidence IDs.
+  A standalone node lacking a cluster status object is not called broken.
+- Rejected: exporter HTTP daemon/public listener, duplicative Prometheus
+  counters and any user/pass/token handling; DeepAudit uses local pvesh.
+- Deferred: dynamic RRD time series, HA/replication and QDevice checks
+  that lack local/cluster integration evidence or are irrelevant for a
+  standalone single-node host.
+- Evidence: tests/test_prompve_status.py, plus native backup fixtures.
+- CI: exact PR-head Python 3.11/3.13 and main run required.
+
+## Next source: Techdox/trove
+
+Review host and Docker service inventory, optional LXC guest discovery,
+read-only metadata relationships and safe secrets filtering.
+
 
 Focus: metrics shapes, PVE node/guest read-only GET endpoint behavior,
 pressure and guest visibility under restricted ACLs.
