@@ -66,6 +66,14 @@ def smart_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                 "SMART status unavailable", f"{key}: {status}, truncated={rec.get('truncated')}",
                 evidence, target))
             continue
+        # smartctl bits 0 and 1 mean command/device access failure. Even if
+        # partial JSON happens to contain health fields, the collection is
+        # incomplete and must not count as a trusted healthy SMART probe.
+        if bitmask is not None and bitmask & 0x03:
+            found.append(_finding("SMART_UNAVAILABLE", "unknown",
+                "SMART command or device access failed",
+                f"{key}: smartctl fatal exit bits {bitmask & 0x03}; raw data may be partial",
+                evidence, target))
         if obj is None and status == "error" and not rec.get("_stdout", ""):
             found.append(_finding("SMART_UNAVAILABLE", "unknown",
                 "SMART status unavailable", f"{key}: query did not return usable data",

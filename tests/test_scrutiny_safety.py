@@ -69,6 +69,20 @@ class ExitStatusTests(unittest.TestCase):
         self.assertIn("SMART_UNAVAILABLE", ids)
         self.assertNotIn("SMART_FAILED", ids)
 
+    def test_nonempty_json_with_device_open_failure_is_still_unknown(self):
+        findings = smart_checks(status_record(2, body={
+            "smartctl": {"exit_status": 2},
+            "smart_status": {"passed": True},
+        }))
+        self.assertIn("SMART_UNAVAILABLE", {x["rule_id"] for x in findings})
+        self.assertNotIn("SMART_FAILED", {x["rule_id"] for x in findings})
+
+    def test_fatal_and_nonfatal_combination_stays_unknown(self):
+        findings = smart_checks(status_record(1 | 4))
+        ids = {x["rule_id"] for x in findings}
+        self.assertIn("SMART_UNAVAILABLE", ids)
+        self.assertIn("SMART_COMMAND_CHECKSUM_ISSUE", ids)
+
     def test_simultaneous_failure_and_history_bits(self):
         findings = smart_checks(status_record(8 | 64, body={
             "smart_status": {"passed": False},
