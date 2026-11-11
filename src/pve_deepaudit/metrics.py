@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 from typing import Any
+from .smart_state import smart_exit_bits, is_explicit_standby
 
 
 ATA_TRACKED_IDS = {5, 9, 12, 187, 188, 197, 198, 199}
@@ -113,7 +114,13 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                 if number is not None:
                     entry[field] = number
             status = raw.get("smart_status", {})
-            if isinstance(status, dict) and isinstance(status.get("passed"), bool):
+            exit_bits = smart_exit_bits(raw, current.get("returncode") if current else None)
+            if is_explicit_standby(raw) and not (
+                    isinstance(status, dict) and isinstance(status.get("passed"), bool)):
+                entry["smart_status"] = "standby"
+            elif exit_bits is not None and exit_bits & 0x03:
+                entry["smart_status"] = "unavailable"
+            elif isinstance(status, dict) and isinstance(status.get("passed"), bool):
                 entry["smart_status"] = "passed" if status["passed"] else "failed"
             table = raw.get("ata_smart_attributes", {})
             if isinstance(table, dict) and isinstance(table.get("table"), list):
