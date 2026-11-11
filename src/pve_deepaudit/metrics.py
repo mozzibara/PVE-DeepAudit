@@ -90,6 +90,10 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             "identity": (stable[0] + hashlib.sha256(stable[1].encode()).hexdigest()[:24]
                          if stable else "device:" + name),
             "identity_confidence": "wwn" if wwn else "serial" if serial else "path-only",
+            "identity_secondary": (
+                "model-serial-sha256:" + hashlib.sha256(
+                    (model.casefold().strip() + "\\0" + serial.casefold().strip()).encode()).hexdigest()[:24]
+                if model.strip() and serial else None),
             "model": model[:120], "transport": str(dev.get("tran") or "unknown"),
             "size_bytes": _int(dev.get("size")),
             "evidence_id": current.get("id") if current else (records["lsblk"]["id"]),
