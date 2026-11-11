@@ -40,3 +40,8 @@ The `--lynis-report` option imports an existing `lynis-report.dat` file without 
 ~~~bash
 pve-deepaudit scan --lynis-report host=/absolute/path/lynis-report.dat
 ~~~
+
+
+## Native Trivy JSON adapter (opt-in, data only)
+
+`--trivy-report NAME=/absolute/trivy.json` imports only the `Results[].Vulnerabilities` and `Results[].Misconfigurations` arrays from an existing Trivy JSON report. It intentionally excludes `Secrets` and does **not** execute Trivy, fetch vulnerability databases, create containers, or open network connections. Imported findings retain source hashes and remain unverified external observations. Large inputs over 1 MB are rejected.

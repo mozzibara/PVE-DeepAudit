@@ -130,7 +130,7 @@ This release extends the v0.1 proof of concept with:
 - md RAID degradation, ZFS data errors, SSH effective settings, LXC privileged/nesting state, excluded guest volumes, PVE Administrator ACL review, Docker unhealthy/restart loops, USB resets and storage I/O warning patterns.
 - Best-effort guest backup selection coverage and recent task status, **not** an assertion of successful restore.
 - Cross-source API/qm/pct guest inventory comparison and explicit unverified probes.
-- Data-only Lynis `lynis-report.dat` parser, without executing Lynis or other upstream code.
+- Data-only Lynis `lynis-report.dat` and Trivy JSON vulnerability/misconfiguration parsers, without executing upstream code.
 - Historical report comparisons, including increasing SMART counters. Disappeared findings are labeled *no longer observed*, not *resolved*.
 - More explicit rule IDs, target identities, source evidence links and disk-health tables in reports.
 

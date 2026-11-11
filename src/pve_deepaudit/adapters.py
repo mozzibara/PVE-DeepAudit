@@ -118,3 +118,75 @@ def import_lynis_report(spec: str, store: Any) -> tuple[list[dict[str, Any]], di
         "evidence_id": evidence["id"], "imported": len(findings),
         "trust": "unverified-third-party",
     }
+
+
+def import_trivy_report(spec: str, store: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Data-only import of Trivy JSON vulnerabilities/misconfigurations.
+
+    Never import Trivy's Secrets results; the scanner never runs Trivy.
+    """
+    import re
+    from .evidence import redact
+    if "=" not in spec:
+        raise ValueError("Trivy adapter expects NAME=/absolute/trivy.json")
+    name, src = spec.split("=", 1)
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
+        raise ValueError("Invalid Trivy adapter name")
+    path = Path(src)
+    if not path.is_absolute() or path.is_symlink() or not path.is_file():
+        raise ValueError("Trivy report must be a regular absolute file")
+    if path.stat().st_size > MAX_ADAPTER:
+        raise ValueError("Trivy report exceeds 1MB limit")
+    raw = path.read_bytes()
+    payload = json.loads(raw)
+    if not isinstance(payload, dict) or not isinstance(payload.get("Results"), list):
+        raise ValueError("Missing Trivy Results array")
+    findings: list[dict[str, Any]] = []
+    severity_map = {"CRITICAL": "critical", "HIGH": "warning", "MEDIUM": "info",
+                    "LOW": "info", "UNKNOWN": "unknown"}
+    for result in payload["Results"][:1000]:
+        if not isinstance(result, dict):
+            continue
+        target = redact(str(result.get("Target", name)))[:150]
+        for bucket, kind in (("Vulnerabilities", "CVE"), ("Misconfigurations", "MISCONFIG")):
+            items = result.get(bucket) or []
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                fid = str(item.get("VulnerabilityID", "") if kind == "CVE"
+                          else item.get("ID", ""))[:80]
+                if not fid:
+                    continue
+                level = severity_map.get(str(item.get("Severity", "UNKNOWN")).upper(), "unknown")
+                title = redact(str(item.get("Title") or fid))[:160]
+                if kind == "CVE":
+                    package = redact(str(item.get("PkgName", "unknown")))[:100]
+                    version = redact(str(item.get("InstalledVersion", "unknown")))[:80]
+                    detail = f"{package} {version}: {fid}"
+                else:
+                    detail = redact(str(item.get("Message", "Config issue")))[:400]
+                findings.append({
+                    "rule_id": f"TRIVY_{kind}_{fid}", "severity": level,
+                    "title": title, "detail": detail, "target": f"trivy:{target}",
+                    "evidence_ids": [], "source": f"external:trivy:{name}:unverified",
+                })
+                if len(findings) >= 1000:
+                    break
+            if len(findings) >= 1000:
+                break
+        if len(findings) >= 1000:
+            break
+    digest = hashlib.sha256(raw).hexdigest()
+    evidence = store.record("adapter", f"trivy-{name}", ["import-trivy", name],
+                            "ok", f"source_sha256={digest}; bytes={len(raw)}",
+                            "", 0, 0.0, 1000)
+    for finding in findings:
+        finding["evidence_ids"] = [evidence["id"]]
+    return findings, {
+        "name": name, "kind": "trivy", "source_sha256": digest,
+        "evidence_id": evidence["id"], "imported": len(findings),
+        "trust": "unverified-third-party",
+        "excluded_from_import": "Secrets results",
+    }

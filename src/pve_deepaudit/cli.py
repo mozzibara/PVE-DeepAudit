@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import sys
 from . import __version__
-from .adapters import import_findings, import_lynis_report
+from .adapters import import_findings, import_lynis_report, import_trivy_report
 from .ai import analyze
 from .checks import findings_for
 from .collect import Collector
@@ -55,6 +55,20 @@ def scan(args: argparse.Namespace) -> int:
                 "severity": "unknown", "title": "Lynis report unavailable",
                 "detail": str(exc)[:200], "evidence_ids": [failure["id"]],
                 "source": "adapter:lynis"})
+    for spec in args.trivy_report:
+        try:
+            extra, meta = import_trivy_report(spec, store)
+            result["findings"].extend(extra)
+            adapters.append(meta)
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            failure = store.record("adapter", "trivy-import-failed",
+                                   ["import-trivy", spec.split("=", 1)[0]],
+                                   "error", "", str(exc)[:200], None, 0.0, 1000)
+            result["findings"].append({
+                "rule_id": "TRIVY_IMPORT_FAILURE",
+                "severity": "unknown", "title": "Trivy report unavailable",
+                "detail": str(exc)[:200], "evidence_ids": [failure["id"]],
+                "source": "adapter:trivy"})
     report = {
         "schema_version": "1", "tool_version": __version__,
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -99,6 +113,9 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--lynis-report", action="append", default=[],
                         metavar="NAME=/absolute/lynis-report.dat",
                         help="Import pre-existing Lynis report data only; never execute Lynis")
+    p_scan.add_argument("--trivy-report", action="append", default=[],
+                        metavar="NAME=/absolute/trivy.json",
+                        help="Import existing Trivy vulnerability/misconfiguration JSON only")
     p_scan.add_argument("--timeout", type=int, default=20)
     p_scan.add_argument("--wake-disks", action="store_true",
                         help="Opt-in: SMART collection may wake sleeping HDDs")
