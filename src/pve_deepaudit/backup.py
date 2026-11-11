@@ -352,6 +352,25 @@ def backup_checks(
             "Backup storage inventory incomplete",
             f"Enumerated {storage_count} candidate backup storages; unavailable/offline storage or missing metadata may hide recovery points",
             artifact_refs, "backup"))
+    backend_rec = records.get("backup-policy-not-backed-up")
+    backend = _get(backend_rec)
+    backend_uncovered: set[tuple[str, str]] = set()
+    malformed_backend = 0
+    if isinstance(backend, list):
+        for item in backend[:2000]:
+            if not isinstance(item, dict):
+                malformed_backend += 1
+                continue
+            kind, vmid = str(item.get("type") or ""), _int(item.get("vmid"))
+            if kind not in ("qemu", "lxc") or vmid is None or vmid == 0:
+                malformed_backend += 1
+                continue
+            backend_uncovered.add((kind, str(vmid)))
+    if not isinstance(backend, list) or len(backend) > 2000 or malformed_backend:
+        findings.append(_emit("BACKUP_POLICY_BACKEND_UNKNOWN", "unknown",
+            "PVE native backup-policy scope incomplete",
+            "Native not-backed-up endpoint unavailable, truncated or contains invalid entries",
+            [backend_rec["id"]] if backend_rec else [], "backup/policy"))
     tasks, task_refs, failures, successes, warnings, guest_runs = _task_results(records)
     if tasks is None:
         findings.append(_emit("BACKUP_HISTORY_UNKNOWN", "unknown",
@@ -376,9 +395,20 @@ def backup_checks(
         vmid = str(guest.get("vmid", ""))
         kind = str(guest.get("type", ""))
         target = f"{kind}/{vmid}"
+        backend_positive = (kind, vmid) in backend_uncovered
+        if backend_positive:
+            findings.append(_emit("BACKUP_POLICY_UNCOVERED_PVE", "warning",
+                "PVE reports guest not covered by an enabled backup job",
+                f"{target}: native PVE not-backed-up list contains this guest; manual backup files can still exist",
+                [backend_rec["id"]] if backend_rec else [], target))
         if isinstance(jobs, list):
             selection = [_selection(job, vmid) for job in active_jobs]
-            if "yes" not in selection:
+            if backend_positive and "yes" in selection:
+                findings.append(_emit("BACKUP_POLICY_SOURCES_DISAGREE", "unknown",
+                    "Backup policy sources disagree",
+                    f"{target}: native PVE list reports uncovered but static schedule fields select guest",
+                    [x["id"] for x in (jobs_rec, backend_rec) if x], target))
+            if "yes" not in selection and not backend_positive:
                 if "unknown" in selection:
                     findings.append(_emit("BACKUP_POLICY_AMBIGUOUS", "unknown",
                         "Backup job scope includes pool-based selection",
