@@ -131,3 +131,17 @@ Ordinary GitHub Actions runners do not prove actual Proxmox host compatibility.
   record alone.
 - Compare guest lock data from /cluster/resources vs VM/LXC config; a
   backup/snapshot temporary lock must not be treated as a failed guest.
+
+
+## v0.4.8 Docker service inventory validation
+
+- Verify Docker host list/exit JSON and bound output on real host.
+- Enable --guest-probes only with explicit consent; validate LXC guest
+  Docker info collection without attributing host Docker to the guest.
+- Distinguish exited, unhealthy, restarting and intentionally stopped
+  containers. Restart policy requires a future opt-in, fixed Docker inspect
+  probe (not currently collected).
+- Compare two audit reports across restart and container replacement;
+  verify ID hash mismatch prevents a false state-transition claim.
+- Never mount /var/run/docker.sock into the auditing process nor create
+  a publicly exposed Docker/Prometheus listener.

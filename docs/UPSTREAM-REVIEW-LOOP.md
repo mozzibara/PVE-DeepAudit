@@ -181,26 +181,34 @@ read or that there are no conceivable future enhancements.
 - Evidence: tests/test_prompve_status.py, plus native backup fixtures.
 - CI: exact PR-head Python 3.11/3.13 and main run required.
 
-## Next source: Techdox/trove
+## Pass 9: Techdox/trove
 
-Review host and Docker service inventory, optional LXC guest discovery,
-read-only metadata relationships and safe secrets filtering.
+- Source: https://github.com/Techdox/trove
+- Reviewed HEAD: 00afae3166a8ecdd0482477aa3b24fcedd1ae991.
+- Enumerated tree: 197 files. Examined cmd/trove-agent-docker/collect.go,
+  docker.go; cmd/trove-agent-proxmox/main.go; internal/staleness/staleness.go;
+  internal/hostmetrics/linux.go; docs/agents/docker.md and a v0.17.0
+  example container report. Not a complete line-by-line review.
+- Accepted: independent status vs health semantics, explicit unknown for
+  running containers without an observed healthcheck, retained exited
+  containers with informational nonzero exit codes, provenance-labeled
+  host and opt-in LXC Docker inventory, partial data as partial,
+  cross-run state changes only with observed sources and stable container ID.
+- Native collection remains fixed docker ps -a --format '{{json .}}';
+  no Docker socket privilege escalation, arbitrary docker inspect, remote
+  daemon, restart policy inference or image registry interactions.
+- HTML/Markdown tables retain evidence IDs and escape untrusted
+  container names/images. Read-only historical comparison never equates
+  disappeared or replaced container names with a proven outage.
+- Deferred: exact container restart policy, healthcheck failure detail,
+  image digest refresh and aggregate host network traffic until secure,
+  non-mutating, bounded and privilege-scoped sources are available.
+- Evidence: tests/test_trove_docker_inventory.py (16 added tests) and
+  existing test_metrics.py; Python 3.11/3.13 CI to validate exact head.
 
+## Next source: Lazarev-Cloud/proxmox-prometheus-exporter
 
-Focus: metrics shapes, PVE node/guest read-only GET endpoint behavior,
-pressure and guest visibility under restricted ACLs.
+Review SMART/temperature/ZFS vocabulary and current API/collector
+behavior; avoid any externally reachable monitoring daemon.
 
-
-Scope: already-supported offline report adapter; inspect real report.dat
-and parser robustness, trust level, duplicate findings, and missing input.
-
-
-Scope: USB/SATA device discovery, WWN/serial trust, SMART JSON failure
-classification, and controller-specific device types. Keep fixed safe argv.
-
-
-
-The shell-based monitor has only three tracked files. Inspect its check
-set, command bounds and safe thresholds; import patterns only, not its
-network/power or management commands.
 
