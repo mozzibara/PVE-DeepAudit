@@ -296,6 +296,8 @@ def storage_dependency_checks(
 
 def guest_checks(guests: list[dict[str, Any]], *,
                  max_snapshot_age_days: int = 30,
+                 warn_snapshot_count: int = 0,
+                 critical_snapshot_count: int = 0,
                  now: datetime | None = None) -> list[dict[str, Any]]:
     """Snapshot evidence is independent of guest configuration availability."""
     found: list[dict[str, Any]] = []
@@ -312,6 +314,16 @@ def guest_checks(guests: list[dict[str, Any]], *,
                 "Guest snapshots not fully enumerated",
                 f"{target}: {snap_status or 'not-collected'}",
                 snap_evidence, target))
+        if snap_status == "ok" and isinstance(guest.get("snapshots"), list):
+            count = len(guest["snapshots"])
+            severity = ("critical" if critical_snapshot_count and count >= critical_snapshot_count
+                        else "warning" if warn_snapshot_count and count >= warn_snapshot_count
+                        else None)
+            if severity:
+                found.append(_finding("GUEST_SNAPSHOT_COUNT_HIGH", severity,
+                    "Guest has many retained snapshots",
+                    f"{target}: {count} observed snapshots; review retention and restore points",
+                    snap_evidence, target))
         for snapshot in guest.get("snapshots", []):
             timestamp = _num(snapshot.get("created_unix")) if isinstance(snapshot, dict) else None
             if timestamp is None or timestamp <= 0 or timestamp > now_ts:
@@ -479,7 +491,9 @@ def assess(collector: Any) -> list[dict[str, Any]]:
             lvm_thin_checks(records) +
             storage_dependency_checks(records, collector.guests) +
             guest_checks(collector.guests,
-                         max_snapshot_age_days=getattr(collector, "snapshot_max_age_days", 30)) +
+                         max_snapshot_age_days=getattr(collector, "snapshot_max_age_days", 30),
+                         warn_snapshot_count=getattr(collector, "snapshot_warn_count", 0),
+                         critical_snapshot_count=getattr(collector, "snapshot_critical_count", 0)) +
             backup_checks(records, collector.guests,
                           max_age_hours=getattr(collector, "backup_max_age_hours", 336)) +
             security_checks(records) + extended_security_checks(records) +

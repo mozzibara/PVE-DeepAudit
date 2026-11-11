@@ -39,6 +39,14 @@ def scan(args: argparse.Namespace) -> int:
     if args.snapshot_max_age_days < 0 or args.snapshot_max_age_days > 3650:
         raise ValueError("Snapshot max age must be 0 to 3650 days")
     collector.snapshot_max_age_days = args.snapshot_max_age_days
+    if (not 0 <= args.snapshot_warn_count <= 1000 or
+            not 0 <= args.snapshot_critical_count <= 1000):
+        raise ValueError("Snapshot count thresholds must be 0..1000 (0 disables)")
+    if (args.snapshot_warn_count and args.snapshot_critical_count and
+            args.snapshot_warn_count > args.snapshot_critical_count):
+        raise ValueError("Critical snapshot count must be >= warning count")
+    collector.snapshot_warn_count = args.snapshot_warn_count
+    collector.snapshot_critical_count = args.snapshot_critical_count
     summary = collector.scan()
     result = findings_for(collector)
     adapters = []
@@ -92,6 +100,8 @@ def scan(args: argparse.Namespace) -> int:
         "wake_disks_enabled": args.wake_disks,
         "backup_max_age_hours": args.backup_max_age_hours,
         "snapshot_max_age_days": args.snapshot_max_age_days,
+        "snapshot_warn_count": args.snapshot_warn_count,
+        "snapshot_critical_count": args.snapshot_critical_count,
         "summary": summary, "findings": result["findings"],
         "metrics": {"disks": disk_metrics(collector.collected),
                     "storages": storage_metrics(collector.collected, summary.get("node", "")),
@@ -141,6 +151,10 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--timeout", type=int, default=20)
     p_scan.add_argument("--snapshot-max-age-days", type=int, default=30,
                         help="Warn about guest snapshots older than N days; 0 disables age checks")
+    p_scan.add_argument("--snapshot-warn-count", type=int, default=0,
+                        help="Optional warning if retained guest snapshots >= N (0 disables)")
+    p_scan.add_argument("--snapshot-critical-count", type=int, default=0,
+                        help="Optional critical if guest snapshots >= N (0 disables)")
     p_scan.add_argument("--backup-max-age-hours", type=int, default=336,
                         help="Warn if newest observed guest recovery point exceeds hours; 0 disables age check")
     p_scan.add_argument("--vcpu-warn-ratio", type=float, default=0.0,
