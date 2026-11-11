@@ -107,3 +107,15 @@ Ordinary GitHub Actions runners do not prove actual Proxmox host compatibility.
 - Do not treat old ATA UDMA CRC totals as proof of ongoing USB errors.
 - Do not assume all device types provide SMART health or that unknown means
   good; preserve stderr, exit bitmask and unavailable status.
+
+
+## v0.4.5 SMART provenance acceptance
+
+- Confirm smartctl exit_status bits 0/1 (fatal) vs 2 (nonfatal
+  smart command/checksum) on the installed smartmontools version.
+- Correlate ATA UDMA CRC increments with kernel USB/UAS reset records
+  instead of treating old nonzero counters as an active problem.
+- Compare hashed secondary model+serial and WWN across USB replug/reorder
+  cycles, then verify no wrong SMART history is joined.
+- Confirm missing serials and synthetic USB-bridge identifiers remain
+  explicitly path-only or unknown; verify with full hardware evidence.
