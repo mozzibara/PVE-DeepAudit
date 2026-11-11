@@ -102,8 +102,19 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
                 str(d.get("identity", "")).startswith(("serial-sha256:", "wwn-sha256:"))}
     old_disks, new_disks = indexed(previous), indexed(current)
     changes = []
+    identity_conflicts = []
     for key in sorted(set(old_disks) & set(new_disks)):
         old, now = old_disks[key], new_disks[key]
+        secondary_before = old.get("identity_secondary")
+        secondary_after = now.get("identity_secondary")
+        if secondary_before and secondary_after and secondary_before != secondary_after:
+            identity_conflicts.append({
+                "identity": key,
+                "reason": "Same WWN/serial primary identity, but hashed model+serial changed; do not compare device counters",
+                "previous_device": old.get("device"),
+                "current_device": now.get("device"),
+            })
+            continue
         for group in ("ata_attributes", "nvme", "scsi"):
             before = old.get(group, {})
             after = now.get(group, {})
@@ -142,6 +153,7 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
             "warning": "A two-point difference is not a reliable capacity forecast",
         })
     return {
+        "disk_identity_conflicts": identity_conflicts,
         "storage_usage_deltas": storage_changes,
         "disk_metric_increases": changes,
         "previous_created_at": previous.get("created_at"),

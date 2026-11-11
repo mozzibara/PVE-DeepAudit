@@ -116,7 +116,35 @@ read or that there are no conceivable future enhancements.
 - Regression evidence: tests/test_smartctl_exporter_shapes.py.
 - CI and main integration: verify before declaring accepted.
 
-## Next source: AnalogJ/scrutiny
+## Pass 6: AnalogJ/scrutiny
+
+- Source: https://github.com/AnalogJ/scrutiny
+- Observed HEAD: 79bf60e4fce50f2a241676682f33aa037bbc2882.
+- Tree enumerated: 640 files. Reviewed collector/pkg/detect/wwn.go,
+  scrutiny_uuid.go, devices_linux.go, devices_linux_test.go, wwn_test.go,
+  webapp/backend/pkg/models/collector/smartctl_exit_status.go and its
+  unit tests. This is targeted, not a claim to have read all 640 files.
+- Accepted: smartctl bitmask interpretation: bit 0/1 fatal/unknown even
+  when partial JSON is returned, bit 2 SMART command/checksum issue
+  nonfatal, bit 3 failing disk (existing), bit 4 current prefail (existing),
+  bit 5 past prefail, bit 6 historical error-log contents, bit 7 historical
+  self-test-log failures. Distinct stable rule IDs preserve evidence.
+- Accepted: secondary hashed model+serial fingerprint guards against
+  joining SMART time series when a bridge or disk reports the same WWN
+  across different physical devices, without disclosing raw serials.
+- Deferred: arbitrary smartctl -d controller variants and on-device
+  polling; these would widen device-access policy and require physical
+  RAID bridge/SAS verification. Scrutiny's database/predictive machinery
+  is not run or installed in the single-shot read-only audit.
+- Evidence: tests/test_scrutiny_safety.py and existing SMART collision
+  and longitudinal regression tests.
+- Exact-head Python CI and main CI: verify before marking merged.
+
+## Next source: CISOfy/lynis
+
+Scope: already-supported offline report adapter; inspect real report.dat
+and parser robustness, trust level, duplicate findings, and missing input.
+
 
 Scope: USB/SATA device discovery, WWN/serial trust, SMART JSON failure
 classification, and controller-specific device types. Keep fixed safe argv.

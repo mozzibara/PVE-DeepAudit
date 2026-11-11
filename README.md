@@ -326,3 +326,18 @@ FAILING_NOW attributes remain critical.
 
 No SMART long/short self-test is initiated, and reading a drive may cause a
 USB bridge to wake it despite the best-effort standby guard.
+
+
+## v0.4.5: stronger SMART exit status and disk identity provenance
+
+- Interpret all eight smartctl exit-status bits independently.
+  Device/command access failure (bits 0-1) invalidates a healthy result,
+  even if a partial SMART JSON document is present.
+- Nonfatal command/checksum issues and historical prefail, device-error
+  and failed self-test history are tracked separately. They never trigger
+  a SMART test or remediation operation.
+- Store a secondary hashed model+serial identity when possible.
+  If the primary WWN remains constant but secondary identity changes,
+  historical counter comparison is suspended and a disk_identity_conflicts
+  entry is added to the offline compare JSON. Legacy reports without
+  secondary identifiers remain compatible, but lack this protection.
