@@ -73,7 +73,6 @@ class CapacitySnapshotTests(unittest.TestCase):
         md = render_markdown(r)
         html = render_html(r)
         self.assertIn("PVE storage capacity snapshots", md)
-        self.assertIn("pve-storage", md) if False else None
         self.assertIn("PVE storage capacity", html)
         self.assertIn("evidence/0003.json", html)
 

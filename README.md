@@ -250,3 +250,19 @@ These rules do not run backups, prune data, restore guests or change storage.
 LVM-thin pools are additionally checked from existing `lvs --reportformat json`
 for data/metadata usage at 90% (warning) and 95% (critical). Missing
 thin-pool metadata is unknown, never a pass. No LVM write operation runs.
+
+
+## v0.4.1 PVE capacity and historical trend reporting
+
+The existing PVE node-storage GET now supplies evidence-linked per-storage
+total/used bytes and capacity warnings at >=85% (warning) / >=95% (critical).
+Storage reporting also distinguishes inactive and unverified capacity.
+
+    pve-deepaudit compare /path/old/report.json /path/new/report.json
+    pve-deepaudit trends /path/older/report.json /path/middle/report.json /path/latest/report.json
+
+Two-run comparison reports observed signed used-byte delta only. The trends
+command uses offline regression across 3+ valid reports spanning >=48h.
+It emits no days-to-full estimate unless storage capacity is unchanged and
+observed positive growth fits R² >=0.80. This remains a rough forecast,
+never proof that backups or the storage are healthy.
