@@ -313,8 +313,67 @@ def security_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return found
 
 
+
+
+def runtime_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    for key, rec in records.items():
+        if key not in ("host-docker",) and not re.fullmatch(
+            r"lxc-[0-9]+-docker", key):
+            continue
+        if rec.get("status") != "ok":
+            # Docker is optional on PVE and in LXC; coverage records the probe state.
+            continue
+        for line in rec.get("_stdout", "").splitlines():
+            try:
+                container = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(container, dict):
+                continue
+            state = str(container.get("State", "")).lower()
+            status = str(container.get("Status", "")).lower()
+            name = str(container.get("Names", "unknown"))[:80]
+            if "unhealthy" in status:
+                found.append(_finding("DOCKER_UNHEALTHY", "warning",
+                    "Docker container unhealthy",
+                    f"{key}: {name} has unhealthy healthcheck status",
+                    [rec["id"]], f"{key}/{name}"))
+            elif state == "restarting" or status.startswith("restarting"):
+                found.append(_finding("DOCKER_RESTART_LOOP", "warning",
+                    "Docker container restarting",
+                    f"{key}: {name} restart state observed",
+                    [rec["id"]], f"{key}/{name}"))
+    for log_key in ("kernel-warnings", "journal"):
+        rec = records.get(log_key)
+        if not rec or rec.get("status") != "ok" or rec.get("truncated"):
+            continue
+        lines = rec.get("_stdout", "").splitlines()
+        patterns = (
+            ("KERNEL_IO_ERROR", r"(?i)\b(?:Buffer I/O error|blk_update_request: I/O error|EXT4-fs error|ZFS:.*I/O error|nvme.*(?:timeout|I/O error))\b",
+             "Storage I/O or filesystem error observed"),
+            ("USB_LINK_RESET", r"(?i)(?:reset\s+(?:SuperSpeed|high-speed|full-speed)\s+USB device|uas_eh_abort_handler|uas_eh_device_reset_handler)",
+             "USB transport reset or UAS recovery observed"),
+        )
+        for code, pattern, title in patterns:
+            hits = sum(bool(re.search(pattern, line)) for line in lines)
+            if hits:
+                found.append(_finding(code, "warning", title,
+                    f"{log_key}: {hits} matching log lines in limited warning window",
+                    [rec["id"]], "kernel"))
+    zfs = records.get("zpool-status-verbose")
+    if zfs and zfs.get("status") == "ok":
+        text = zfs.get("_stdout", "")
+        if re.search(r"(?im)^\s*errors:\s*[1-9][0-9]*\s+data errors\b", text):
+            found.append(_finding("ZFS_DATA_ERRORS", "critical",
+                "ZFS data errors reported",
+                "zpool status -v reports one or more data errors",
+                [zfs["id"]], "zfs"))
+    return found
+
+
 def assess(collector: Any) -> list[dict[str, Any]]:
     records = collector.collected
     return (smart_checks(records) + storage_checks(records) +
             guest_checks(collector.guests) + backup_checks(records, collector.guests) +
-            security_checks(records))
+            security_checks(records) + runtime_checks(records))
