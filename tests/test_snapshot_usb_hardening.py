@@ -89,7 +89,9 @@ class DiskIdentifierTests(unittest.TestCase):
                 "smart_status": {"passed": True}}),
         }
         disks = disk_metrics(records)
-        self.assertEqual(disks[0]["identity"], disks[1]["identity"])
+        # Matching complete WWNs must trigger collision safeguards; the final
+        # fallback identities are intentionally different device-local paths.
+        self.assertNotEqual(disks[0]["identity"], disks[1]["identity"])
         self.assertEqual([d["identity_confidence"] for d in disks],
                          ["collision", "collision"])
         self.assertTrue(all(d["identity"].startswith("device:") for d in disks))
