@@ -129,6 +129,8 @@ class Collector:
             ("cluster-firewall-rules", ("pvesh", "get", "/cluster/firewall/rules", "--output-format", "json")),
             ("pve-users", ("pvesh", "get", "/access/users", "--output-format", "json")),
             ("pve-acls", ("pvesh", "get", "/access/acl", "--output-format", "json")),
+            ("pve-effective-permissions", ("pvesh", "get", "/access/permissions", "--output-format", "json")),
+            ("cluster-storage-config", ("pvesh", "get", "/storage", "--output-format", "json")),
             ("failed-services", ("systemctl", "--failed", "--no-pager", "--plain")),
             ("services", ("systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain")),
             ("pve-firewall-status", ("pve-firewall", "status")),
