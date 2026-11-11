@@ -83,7 +83,8 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         wwn = _canonical_wwn(dev.get("wwn")) or _smart_wwn(raw)
         stable = (("wwn-sha256:", wwn) if wwn else
                   ("serial-sha256:", serial) if serial else None)
-        model = str(raw.get("model_name", "") if isinstance(raw, dict) else "") or str(dev.get("model") or "")
+        model = ((str(raw.get("model_name") or raw.get("scsi_model_name") or "")
+                  if isinstance(raw, dict) else "") or str(dev.get("model") or ""))
         entry: dict[str, Any] = {
             "device": f"/dev/{name}",
             "identity": (stable[0] + hashlib.sha256(stable[1].encode()).hexdigest()[:24]
@@ -93,8 +94,20 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             "size_bytes": _int(dev.get("size")),
             "evidence_id": current.get("id") if current else (records["lsblk"]["id"]),
             "smart_status": "unknown", "ata_attributes": {}, "nvme": {},
+            "scsi": {}, "smart_protocol": "unknown", "firmware": "",
         }
         if isinstance(raw, dict):
+            smartdev = raw.get("device")
+            if isinstance(smartdev, dict):
+                entry["smart_protocol"] = str(smartdev.get("protocol") or smartdev.get("type") or "unknown")[:40]
+            entry["firmware"] = str(raw.get("firmware_version") or "")[:80]
+            for src, field in (("rotation_rate", "rotation_rpm"),
+                               ("power_cycle_count", "power_cycle_count"),
+                               ("logical_block_size", "logical_block_bytes"),
+                               ("physical_block_size", "physical_block_bytes")):
+                number = _int(raw.get(src))
+                if number is not None:
+                    entry[field] = number
             status = raw.get("smart_status", {})
             if isinstance(status, dict) and isinstance(status.get("passed"), bool):
                 entry["smart_status"] = "passed" if status["passed"] else "failed"
@@ -111,11 +124,24 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             nv = raw.get("nvme_smart_health_information_log", {})
             if isinstance(nv, dict):
                 for key in ("media_errors", "percentage_used", "unsafe_shutdowns",
+                            "num_err_log_entries", "data_units_read", "data_units_written",
                             "available_spare", "available_spare_threshold", "critical_warning",
                             "temperature", "power_on_hours"):
                     v = _int(nv.get(key))
                     if v is not None:
                         entry["nvme"][key] = v
+            scsi_defects = _int(raw.get("scsi_grown_defect_list"))
+            if scsi_defects is not None:
+                entry["scsi"]["grown_defect_list"] = scsi_defects
+            scsi_log = raw.get("scsi_error_counter_log")
+            if isinstance(scsi_log, dict):
+                for operation in ("read", "write", "verify"):
+                    obj = scsi_log.get(operation)
+                    if not isinstance(obj, dict):
+                        continue
+                    count = _int(obj.get("total_uncorrected_errors"))
+                    if count is not None:
+                        entry["scsi"][f"{operation}_uncorrected"] = count
             for key in ("temperature", "power_on_time"):
                 data = raw.get(key, {})
                 if isinstance(data, dict):

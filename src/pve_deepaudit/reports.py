@@ -62,15 +62,18 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"{_markdown(guest.get('internal_probe', 'not checked'))}")
     disks = report.get("metrics", {}).get("disks", [])
     lines.extend(["", "## Disk health snapshots", "",
-                  "| Device | Model | Bus | SMART | ATA 5 / 197 / 198 | Evidence |",
-                  "| --- | --- | --- | --- | --- | --- |"])
+                  "| Device | Model | Firmware | RPM | Power-on h | Power cycles | Bus | SMART | ATA 5 / 197 / 198 | SCSI defects | Evidence |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"])
     for disk in disks:
         attrs = disk.get("ata_attributes", {})
         numbers = " / ".join(str(attrs.get(n, "?")) for n in ("5", "197", "198"))
         lines.append(
             f"| {_markdown(disk.get('device'))} | {_markdown(disk.get('model', ''))} | "
+            f"{_markdown(disk.get('firmware', '?'))} | {_markdown(disk.get('rotation_rpm', '?'))} | "
+            f"{_markdown(disk.get('power_on_hours', '?'))} | {_markdown(disk.get('power_cycle_count', '?'))} | "
             f"{_markdown(disk.get('transport'))} | {_markdown(disk.get('smart_status'))} | "
-            f"{numbers} | {_markdown(disk.get('evidence_id'))} |")
+            f"{_markdown(numbers)} | {_markdown(disk.get('scsi', {}).get('grown_defect_list', '?'))} | "
+            f"{_markdown(disk.get('evidence_id'))} |")
     storages = report.get("metrics", {}).get("storages", [])
     lines.extend(["", "## PVE storage capacity snapshots", "",
                   "| Storage | Node | Status | Used / total bytes | Usage % | Evidence |",
@@ -123,9 +126,14 @@ def render_html(report: dict[str, Any]) -> str:
         for g in report.get("summary", {}).get("guests", []))
     disk_rows = "\n".join(
         "<tr><td>" + esc(d.get("device", "")) + "</td><td>" +
-        esc(d.get("model", "")) + "</td><td>" + esc(d.get("transport", "")) +
-        "</td><td>" + esc(d.get("smart_status", "unknown")) + "</td><td>" +
-        esc(str(d.get("ata_attributes", {}).get("197", "?"))) +
+        esc(d.get("model", "")) + "</td><td>" + esc(d.get("firmware", "")) +
+        "</td><td>" + esc(d.get("rotation_rpm", "?")) + "</td><td>" +
+        esc(d.get("power_on_hours", "?")) + "</td><td>" +
+        esc(d.get("power_cycle_count", "?")) + "</td><td>" +
+        esc(d.get("transport", "")) + "</td><td>" +
+        esc(d.get("smart_status", "unknown")) + "</td><td>" +
+        esc(str(d.get("ata_attributes", {}).get("197", "?"))) + "</td><td>" +
+        esc(d.get("scsi", {}).get("grown_defect_list", "?")) +
         "</td><td>" + _evidence_link(d.get("evidence_id", "")) + "</td></tr>"
         for d in report.get("metrics", {}).get("disks", []))
     storage_rows = "\n".join(
@@ -165,7 +173,8 @@ small{color:#586474}a{color:#1859a9}"""
         '<h2>Guests</h2><table><thead><tr><th>Kind</th><th>ID</th><th>State</th>'
         '<th>Internal</th></tr></thead><tbody>' + guests + '</tbody></table>'
         '<h2>Disk SMART</h2><table><thead><tr><th>Device</th><th>Model</th>'
-        '<th>Transport</th><th>Health</th><th>Pending sector count</th><th>Evidence</th>'
+        '<th>Firmware</th><th>RPM</th><th>Power-on h</th><th>Power cycles</th>'
+        '<th>Transport</th><th>Health</th><th>Pending sector count</th><th>SCSI defects</th><th>Evidence</th>'
         '</tr></thead><tbody>' + disk_rows + '</tbody></table>'
         '<h2>PVE storage capacity</h2><table><thead><tr><th>Storage</th><th>Node</th>'
         '<th>Status</th><th>Used bytes</th><th>Total bytes</th><th>Usage %</th><th>Evidence</th>'

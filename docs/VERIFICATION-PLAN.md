@@ -96,3 +96,14 @@ Ordinary GitHub Actions runners do not prove actual Proxmox host compatibility.
 - Confirm current pseudo-snapshot excluded before optional count thresholds.
 - Ensure shell command allowlist forbids arbitrary cat paths and any
   state-changing storage/guest commands.
+
+
+## v0.4.4 controller-model data validation
+
+- Compare raw smartctl -j -a ATA/SAT, SCSI/SAS and NVMe JSON shapes with the
+  evidence-linked metrics; test real USB bridge fallback and standby behavior.
+- Track device firmware, hours, power cycles, SCSI grown defects and actual
+  increases in read/write uncorrected errors over at least two scans.
+- Do not treat old ATA UDMA CRC totals as proof of ongoing USB errors.
+- Do not assume all device types provide SMART health or that unknown means
+  good; preserve stderr, exit bitmask and unavailable status.

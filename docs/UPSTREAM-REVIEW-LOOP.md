@@ -95,10 +95,32 @@ read or that there are no conceivable future enhancements.
 - Evidence: tests/test_pve_health_psi.py + historical snapshot tests.
 - CI: verify full 3.11/3.13 matrix and merged main run.
 
-## Next source: prometheus-community/smartctl_exporter
+## Pass 5: prometheus-community/smartctl_exporter
 
-Review disk identity, SMART standby behavior, transport-specific metrics and
-monitoring correctness. Avoid running tests or device state changes.
+- Source: https://github.com/prometheus-community/smartctl_exporter
+- Reviewed HEAD: 9ddc80bfea2cc39bd3fe39f3dbd970818b7fcc7f.
+- Full tree enumerated: 207 files; reviewed smartctl.go, smartctl_test.go,
+  smartctlinfo.go, device_filter.go and selected real SMART JSON testdata:
+  HGST HUS726040ALE614 SAT, WDC WD20EFRX ATA SAT, SEAGATE ST373453LC
+  SCSI and Intel SSDPE2KX020T7 NVMe.
+- Accepted: firmware revision, block sizes, interface protocol,
+  power cycles, RPM and model fallback; SCSI grown defects and uncorr.
+  read/write/verify errors; NVMe error-log/data-unit counters;
+  explicit ATA FAILING_NOW and a separate *historical* ATA 199 CRC signal.
+- Historical comparison monitors SCSI defect/uncorrected deltas and NVMe
+  err-log entry deltas, without claiming a nonzero CRC proves current
+  transport failure. SMART self-tests are never triggered.
+- Deferred: export to Prometheus, continuously scheduled polling, all
+  smartmontools transport overrides (SAS RAID, megaraid, cciss) and
+  multi-namespace NVMe mapping until live device-access verification.
+- Regression evidence: tests/test_smartctl_exporter_shapes.py.
+- CI and main integration: verify before declaring accepted.
+
+## Next source: AnalogJ/scrutiny
+
+Scope: USB/SATA device discovery, WWN/serial trust, SMART JSON failure
+classification, and controller-specific device types. Keep fixed safe argv.
+
 
 
 The shell-based monitor has only three tracked files. Inspect its check
