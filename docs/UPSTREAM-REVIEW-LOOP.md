@@ -38,7 +38,20 @@ read or that there are no conceivable future enhancements.
   tests/test_cv4pve_storage.py and existing backup/coverage tests.
 - CI: to be filled after exact merged commit validation.
 
-## Next source: Corsinvest/cv4pve-report
+## Pass 2: Corsinvest/cv4pve-report
+
+- HEAD reviewed: d2c1d51e83ceeb2c6f7635dd43b8b124e6752220.
+- Full tree enumerated: 160 files; relevant Engine.CapacityPlanning,
+  Storage, StorageContent, Disks and CapacityPlanningTests modules inspected.
+- Applied: evidence-linked storage-by-storage total/used/availability,
+  85/95% thresholds, two-run signed usage delta and a separate offline
+  three-or-more-sample OLS trend model (minimum 48h history, stable reported
+  capacity, positive slope and R² >= 0.8 for days-to-full estimates).
+- Revisit: RRD data and unallocated disks require live PVE collection; do not
+  infer reliable time series from only two runs. No unverified forecast.
+- Evidence: tests/test_cv4pve_report_capacity.py and existing CI.
+
+## Next source: lidless-labs/proxguard
 
 Focus: inventory integrity, per-storage capacity models, topology links,
 and export semantics. Do not treat read-only report sections as evidence of

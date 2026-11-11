@@ -10,7 +10,7 @@ DOMAINS = {
     "compute": ["pveversion", "node-status", "resources", "cpu"],
     "hardware": ["sensors", "lsusb", "mdstat", "mdadm-", "node-disks", "udev-"],
     "memory": ["free"],
-    "storage": ["df", "lsblk", "pvesm"],
+    "storage": ["df", "lsblk", "pvesm", "node-storage"],
     "smart": ["smart-"],
     "zfs": ["zpool-status", "zpool-list", "zfs-list"],
     "lvm": ["pvs", "vgs", "lvs"],

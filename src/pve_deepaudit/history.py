@@ -27,7 +27,8 @@ def _read(path: Path) -> dict[str, Any]:
     if (not isinstance(raw.get("findings", []), list) or
             not isinstance(raw.get("coverage", {}), dict) or
             not isinstance(raw.get("metrics", {}), dict) or
-            not isinstance(raw.get("metrics", {}).get("disks", []), list)):
+            not isinstance(raw.get("metrics", {}).get("disks", []), list) or
+            not isinstance(raw.get("metrics", {}).get("storages", []), list)):
         raise ValueError("Malformed report fields; cannot compare safely")
     if any(not isinstance(x, dict) for x in raw.get("coverage", {}).values()):
         raise ValueError("Malformed coverage entries")
@@ -119,7 +120,27 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
                         "current": curr_value, "increase": curr_value - prev_value,
                         "evidence_id": now.get("evidence_id"),
                     })
+    old_storage = {(s.get("node"), s.get("storage")): s
+                   for s in previous.get("metrics", {}).get("storages", [])
+                   if isinstance(s, dict) and s.get("status") == "observed"}
+    new_storage = {(s.get("node"), s.get("storage")): s
+                   for s in current.get("metrics", {}).get("storages", [])
+                   if isinstance(s, dict) and s.get("status") == "observed"}
+    storage_changes = []
+    for key in sorted(old_storage.keys() & new_storage.keys()):
+        before, after = old_storage[key], new_storage[key]
+        old_used, new_used = before.get("used_bytes"), after.get("used_bytes")
+        if type(old_used) is not int or type(new_used) is not int:
+            continue
+        storage_changes.append({
+            "node": key[0], "storage": key[1],
+            "before_used_bytes": old_used, "current_used_bytes": new_used,
+            "delta_used_bytes": new_used - old_used,
+            "current_evidence_id": after.get("evidence_id"),
+            "warning": "A two-point difference is not a reliable capacity forecast",
+        })
     return {
+        "storage_usage_deltas": storage_changes,
         "disk_metric_increases": changes,
         "previous_created_at": previous.get("created_at"),
         "current_created_at": current.get("created_at"),

@@ -90,6 +90,7 @@ class Collector:
         self.runner = runner
         self.collected: dict[str, dict[str, Any]] = {}
         self.guests: list[dict[str, Any]] = []
+        self.node_name = ""
 
     def take(self, key: str, args: tuple[str, ...], category: str = "host") -> dict[str, Any]:
         rec = self.runner.run(category, key, args)
@@ -147,6 +148,7 @@ class Collector:
             if hostname not in valid_nodes and hostname.split(".")[0] in valid_nodes:
                 hostname = hostname.split(".")[0]
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", hostname):
+            self.node_name = hostname
             self._node(hostname)
         else:
             self.collected["node-error"] = {

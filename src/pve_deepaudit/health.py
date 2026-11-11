@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 from .backup import backup_checks
+from .capacity import storage_metrics, storage_capacity_checks
 from .metrics import disk_metrics
 from .topology import build_topology, topology_checks
 
@@ -472,6 +473,7 @@ def runtime_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def assess(collector: Any) -> list[dict[str, Any]]:
     records = collector.collected
     return (smart_checks(records) + storage_checks(records) +
+            storage_capacity_checks(storage_metrics(records, getattr(collector, "node_name", ""))) +
             lvm_thin_checks(records) +
             storage_dependency_checks(records, collector.guests) +
             guest_checks(collector.guests,
