@@ -90,6 +90,24 @@ def smart_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                 f"{key}: smartctl exit bit 4", evidence, target))
         if not isinstance(obj, dict):
             continue
+        # smartctl encodes multiple independent conditions into its exit
+        # code. Bit 2 (a failed SMART command or checksum) is NOT a fatal
+        # collection failure when the JSON payload is otherwise usable.
+        for bit, code, severity, title in (
+            (0x04, "SMART_COMMAND_CHECKSUM_ISSUE", "warning",
+             "SMART command or data checksum reported a problem"),
+            (0x20, "SMART_PAST_PREFAIL", "warning",
+             "SMART attribute crossed a failure threshold in the past"),
+            (0x40, "SMART_ERROR_LOG_HISTORY", "info",
+             "SMART error log contains historical entries"),
+            (0x80, "SMART_SELFTEST_LOG_HISTORY", "warning",
+             "SMART self-test log contains failed or interrupted tests"),
+        ):
+            if bitmask is not None and bitmask & bit:
+                found.append(_finding(code, severity, title,
+                    f"{key}: smartctl status bit {bit.bit_length() - 1} is set; "
+                    "correlate historical events with current SMART health",
+                    evidence, target))
         table = obj.get("ata_smart_attributes", {})
         if isinstance(table, dict):
             for attr in table.get("table", []):
