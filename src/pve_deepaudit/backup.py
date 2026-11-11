@@ -105,6 +105,13 @@ def _parse_retention(value: Any, maxfiles: Any = None) -> bool | None:
 
 def _job_retention(job: dict[str, Any], configs: Any) -> bool | None:
     own = _parse_retention(job.get("prune-backups"), job.get("maxfiles"))
+    # A PBS datastore may prune independently of PVE even if PVE says keep-all.
+    target = str(job.get("storage") or "local")
+    storage = (next((x for x in configs if isinstance(x, dict) and
+                     str(x.get("storage")) == target), None)
+               if isinstance(configs, list) else None)
+    if storage and str(storage.get("type", "")).lower() == "pbs" and own is False:
+        return None
     if own is not None:
         return own
     if not isinstance(configs, list):
@@ -216,11 +223,11 @@ def _task_results(records: dict[str, dict[str, Any]]):
     task_rec = records.get("backup-tasks")
     data = _get(task_rec)
     if not isinstance(data, list):
-        return None, [task_rec["id"]] if task_rec else [], 0, 0, {}
+        return None, [task_rec["id"]] if task_rec else [], 0, 0, 0, {}
     tasks = sorted((t for t in data if isinstance(t, dict)),
                    key=lambda x: _int(x.get("starttime")) or 0, reverse=True)
     refs = [task_rec["id"]]
-    failed = succeeded = 0
+    failed = succeeded = warnings = 0
     guest_runs: dict[str, str] = {}
     examined = 0
     for task in tasks:
@@ -243,10 +250,14 @@ def _task_results(records: dict[str, dict[str, Any]]):
         exitstr = str(exitstatus).upper() if exitstatus is not None else ""
         if exitstr == "OK":
             succeeded += 1
+        elif exitstr.startswith("WARNINGS:"):
+            succeeded += 1
+            warnings += 1
         elif exitstr.startswith(("ERROR", "FAIL", "ABORT", "TASK ERROR")):
             failed += 1
         # A stopped task with no exit status is unknown, NOT a success.
         log = _get(log_rec)
+        task_outcomes: dict[str, str] = {}
         if isinstance(log, list):
             if log_rec:
                 refs.append(log_rec["id"])
@@ -257,10 +268,13 @@ def _task_results(records: dict[str, dict[str, Any]]):
                 ok = re.search(r"(?i)\bFinished Backup of (?:VM|CT)\s+(\d+)\b", line)
                 bad = re.search(r"(?i)\b(?:ERROR:\s*)?Backup of (?:VM|CT)\s+(\d+)\s+failed\b", line)
                 if ok:
-                    guest_runs.setdefault(ok.group(1), "finished")
+                    task_outcomes.setdefault(ok.group(1), "finished")
                 if bad:
-                    guest_runs[bad.group(1)] = "failed"
-    return tasks, refs, failed, succeeded, guest_runs
+                    task_outcomes[bad.group(1)] = "failed"
+        # Newest task wins; an older failure must not replace a newer success.
+        for vmid, result in task_outcomes.items():
+            guest_runs.setdefault(vmid, result)
+    return tasks, refs, failed, succeeded, warnings, guest_runs
 
 
 def backup_checks(
@@ -330,12 +344,17 @@ def backup_checks(
             "Backup storage inventory incomplete",
             f"Enumerated {storage_count} candidate backup storages; unavailable/offline storage or missing metadata may hide recovery points",
             artifact_refs, "backup"))
-    tasks, task_refs, failures, successes, guest_runs = _task_results(records)
+    tasks, task_refs, failures, successes, warnings, guest_runs = _task_results(records)
     if tasks is None:
         findings.append(_emit("BACKUP_HISTORY_UNKNOWN", "unknown",
             "Recent vzdump execution history unavailable",
             "Task query failed; backup success cannot be inferred", task_refs, "backup"))
     else:
+        if warnings:
+            findings.append(_emit("BACKUP_TASK_WARNINGS", "warning",
+                "Recent backup tasks completed with warnings",
+                f"{warnings} task(s) ended with WARNINGS status; review per-guest logs",
+                task_refs, "backup"))
         if failures:
             findings.append(_emit("BACKUP_RECENT_FAILURE", "warning",
                 "Recent vzdump tasks failed",
