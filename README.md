@@ -116,6 +116,10 @@ pve-deepaudit --version
 
 CI runs tests on Python 3.11 and 3.13. CI does not connect to Proxmox or ChatGPT. Real PVE collection and Codex OAuth must be validated on the target environment without production-changing commands.
 
+## Research catalog
+
+The complete list of **27 third-party candidates and six official references**, with adoption tiers and explicit verification gates, is maintained in [docs/UPSTREAM-CATALOG.md](docs/UPSTREAM-CATALOG.md).
+
 ## Safety and limitations
 
 - Read-only is enforced by a strict command allowlist with subprocess shell disabled, never by prompt instructions alone.
