@@ -16,9 +16,9 @@ from .evidence import EvidenceStore
 from .reports import write_reports
 from .verify import verify_run
 from .attest import seal_run, verify_seal
-from .history import compare_files
+from .history import compare_files, _read as read_audit_report
 from .metrics import disk_metrics
-from .capacity import storage_metrics
+from .capacity import storage_metrics, storage_trends
 from .topology import build_topology
 
 def scan(args: argparse.Namespace) -> int:
@@ -149,6 +149,11 @@ def main(argv: list[str] | None = None) -> int:
     p_compare.add_argument("current", type=Path)
     p_compare.set_defaults(func=lambda a: print(json.dumps(
         compare_files(a.previous, a.current), ensure_ascii=False, indent=2)) or 0)
+    p_trend = commands.add_parser("trends", help="Offline storage trends from 3+ saved reports")
+    p_trend.add_argument("reports", nargs="+", type=Path)
+    p_trend.set_defaults(func=lambda a: print(json.dumps(
+        storage_trends([read_audit_report(p) for p in a.reports]),
+        ensure_ascii=False, indent=2)) or 0)
     p_seal = commands.add_parser("attest", help="HMAC-sign finished report with an external key")
     p_seal.add_argument("run_dir", type=Path)
     p_seal.add_argument("--key-file", type=Path, required=True)
