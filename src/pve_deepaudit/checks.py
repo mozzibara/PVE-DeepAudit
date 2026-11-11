@@ -4,22 +4,23 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+from .health import assess
 
 DOMAINS = {
     "compute": ["pveversion", "node-status", "resources", "cpu"],
-    "hardware": ["sensors", "lsusb", "mdstat", "mdadm-"],
+    "hardware": ["sensors", "lsusb", "mdstat", "mdadm-", "node-disks"],
     "memory": ["free"],
     "storage": ["df", "lsblk", "pvesm"],
     "smart": ["smart-"],
     "zfs": ["zpool-status", "zpool-list", "zfs-list"],
     "lvm": ["pvs", "vgs", "lvs"],
-    "network": ["ip-address", "ip-route", "sockets"],
-    "security": ["firewall", "pve-firewall-status"],
+    "network": ["ip-address", "ip-route", "sockets", "node-network"],
+    "security": ["firewall", "pve-firewall-status", "node-firewall", "cluster-firewall", "pve-users", "pve-acls", "sshd-effective", "legacy-firewall-unit", "nft-firewall-unit"],
     "services": ["failed-services", "services"],
-    "logs": ["journal"],
+    "logs": ["journal", "kernel-warnings"],
     "docker": ["host-docker", "lxc-"],
     "backup": ["backup-jobs", "backup-tasks"],
-    "guests": ["resources", "qm-list", "pct-list"],
+    "guests": ["resources", "qm-list", "pct-list", "qemu-", "lxc-"],
 }
 
 
@@ -46,71 +47,36 @@ def findings_for(collector: Any) -> dict[str, Any]:
                 elif used >= 85:
                     add("warning", "Filesystem capacity pressure",
                         f"{parts[5]}: {used}% used", [df["id"]])
-    mdstat = get("mdstat")
-    if mdstat and mdstat["status"] == "ok":
-        for unit in re.findall(r"\\[[U_]+\\]", mdstat["_stdout"]):
-            if "_" in unit:
-                add("critical", "Degraded md RAID member reported",
-                    f"/proc/mdstat reports member state {unit}", [mdstat["id"]])
-    for key, rec in records.items():
-        if key.startswith("smart-") and rec["status"] in ("ok", "error") and not rec.get("truncated", False):
-            # smartctl EXIT BIT 3 means SMART reports disk failure; exit code may
-            # be nonzero precisely when the disk is unhealthy.
-            text = rec.get("_stdout", "")
-            rc = rec.get("returncode")
-            failing_text = bool(re.search(
-                r"SMART overall-health self-assessment test result:\s*FAILED",
-                text, re.I) or re.search(
-                r"SMART Health Status:\s*(?:FAILED|BAD)", text, re.I))
-            if failing_text or (isinstance(rc, int) and rc >= 0 and (rc & 0x08)):
-                add("critical", "Disk SMART reports failure",
-                    f"{key}: SMART failure text or smartctl exit bit 3", [rec["id"]])
-            elif isinstance(rc, int) and rc >= 0 and (rc & 0x10):
-                add("warning", "Disk SMART prefail threshold reported",
-                    f"{key}: smartctl exit bit 4", [rec["id"]])
-        if key == "zpool-list" and rec["status"] == "ok":
-            for line in rec["_stdout"].splitlines():
-                cols = line.split()
-                if len(cols) >= 5 and cols[-1] not in ("ONLINE", "HEALTH", "-"):
-                    if cols[-1] in ("DEGRADED", "FAULTED", "OFFLINE", "UNAVAIL"):
-                        add("critical", "ZFS pool unhealthy",
-                            f"{cols[0]}: {cols[-1]}", [rec["id"]])
+    # Separate deterministic modules use stable rule IDs and evidence references.
+    findings.extend(assess(collector))
     service = get("failed-services")
     if service and service["status"] == "ok":
         match = re.search(r"([1-9][0-9]*) loaded units listed", service["_stdout"])
         if match:
             add("warning", "Failed systemd units reported",
                 f"{match.group(1)} failed unit(s); inspect evidence", [service["id"]])
-    tasks = get("backup-tasks")
-    if tasks and tasks["status"] == "ok" and not tasks["truncated"]:
+    res, qm, pct = (get("resources"), get("qm-list"), get("pct-list"))
+    inventory_successes = sum(bool(x and x["status"] == "ok") for x in (res, qm, pct))
+    if inventory_successes < 3:
+        add("unknown", "Guest inventory incomplete",
+            f"Only {inventory_successes}/3 guest inventory sources succeeded; zero guests is not verified",
+            [x["id"] for x in (res, qm, pct) if x])
+    if res and res["status"] == "ok" and qm and pct:
         try:
-            value = json.loads(tasks["_stdout"])
-            if isinstance(value, dict):
-                value = value.get("data", [])
-            if isinstance(value, list):
-                failed = [str(v.get("upid", ""))[:150] for v in value
-                          if isinstance(v, dict)
-                          and str(v.get("status", "")).upper().startswith(
-                              ("ERROR", "FAIL", "ABORT"))]
-                if failed:
-                    add("critical", "Failed backup task reported",
-                        f"{len(failed)} failed task(s) in task query window",
-                        [tasks["id"]])
-        except ValueError:
+            from .collect import as_json, list_table
+            resources = as_json(res)
+            if isinstance(resources, list) and qm["status"] == pct["status"] == "ok":
+                api_ids = {(str(x.get("type")), str(x.get("vmid")))
+                           for x in resources if isinstance(x, dict)
+                           and x.get("type") in ("qemu", "lxc")}
+                cli_ids = {("qemu", x["vmid"]) for x in list_table(qm["_stdout"])}
+                cli_ids |= {("lxc", x["vmid"]) for x in list_table(pct["_stdout"])}
+                if api_ids != cli_ids:
+                    add("unknown", "Guest inventory source mismatch",
+                        f"API={len(api_ids)}, qm/pct={len(cli_ids)}; reconcile before claiming complete inventory",
+                        [res["id"], qm["id"], pct["id"]])
+        except (TypeError, ValueError, KeyError):
             pass
-    if not collector.guests:
-        res = get("resources")
-        qm = get("qm-list")
-        pct = get("pct-list")
-        if not any(x and x["status"] == "ok" for x in (res, qm, pct)):
-            add("unknown", "Guest inventory incomplete",
-                "Proxmox API and fallback listings did not provide a verified inventory",
-                [x["id"] for x in (res, qm, pct) if x])
-    for guest in collector.guests:
-        if guest.get("config_status") != "ok":
-            add("unknown", "Guest configuration not verified",
-                f"{guest['type']}/{guest['vmid']}: configuration collection failed",
-                [guest.get("config_evidence", "")])
     coverage: dict[str, dict[str, Any]] = {}
     for domain, prefixes in DOMAINS.items():
         matched = [v for key, v in records.items()
@@ -123,6 +89,9 @@ def findings_for(collector: Any) -> dict[str, Any]:
                        else "partial" if count_ok else "unavailable"),
             "successful": count_ok, "attempted": len(matched),
             "evidence_ids": [v["id"] for v in matched],
+            "scope": "attempted-probes-only",
+            "unverified": [v.get("name", "unknown") for v in matched
+                           if v["status"] != "ok" or v.get("truncated", False)],
         }
     running_guests = [g for g in collector.guests if g.get("status") == "running"]
     full = 0
@@ -139,6 +108,11 @@ def findings_for(collector: Any) -> dict[str, Any]:
     internal_status = ("not-applicable" if not running_guests
                        else "complete" if full == len(running_guests)
                        else "partial" if full or partial else "not-collected")
+    coverage["guest-inventory"] = {
+        "status": "complete" if inventory_successes == 3 else "partial" if inventory_successes else "unavailable",
+        "successful": inventory_successes, "attempted": 3,
+        "source": "cluster/resources, qm list, pct list; cross-source disagreements create findings"
+    }
     coverage["guest-internal"] = {
         "status": internal_status,
         "successful": full,
