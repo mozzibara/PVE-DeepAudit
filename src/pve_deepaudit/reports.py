@@ -71,6 +71,18 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"| {_markdown(disk.get('device'))} | {_markdown(disk.get('model', ''))} | "
             f"{_markdown(disk.get('transport'))} | {_markdown(disk.get('smart_status'))} | "
             f"{numbers} | {_markdown(disk.get('evidence_id'))} |")
+    storages = report.get("metrics", {}).get("storages", [])
+    lines.extend(["", "## PVE storage capacity snapshots", "",
+                  "| Storage | Node | Status | Used / total bytes | Usage % | Evidence |",
+                  "| --- | --- | --- | --- | --- | --- |"])
+    for item in storages:
+        capacity = (f"{item.get('used_bytes', '?')} / {item.get('total_bytes', '?')}"
+                    if item.get("status") == "observed" else "unverified")
+        lines.append(
+            f"| {_markdown(item.get('storage'))} | {_markdown(item.get('node'))} | "
+            f"{_markdown(item.get('status'))} | {_markdown(capacity)} | "
+            f"{_markdown(item.get('usage_pct') if item.get('usage_pct') is not None else '?')} | "
+            f"{_markdown(item.get('evidence_id'))} |")
     topology = report.get("topology", {})
     lines.extend(["", "## Storage topology (observed only)", "",
                   f"State: {_markdown(topology.get('status', 'unavailable'))}",
@@ -116,6 +128,14 @@ def render_html(report: dict[str, Any]) -> str:
         esc(str(d.get("ata_attributes", {}).get("197", "?"))) +
         "</td><td>" + _evidence_link(d.get("evidence_id", "")) + "</td></tr>"
         for d in report.get("metrics", {}).get("disks", []))
+    storage_rows = "\n".join(
+        "<tr><td>" + esc(item.get("storage", "")) + "</td><td>" +
+        esc(item.get("node", "")) + "</td><td>" + esc(item.get("status", "unknown")) +
+        "</td><td>" + esc(item.get("used_bytes")) + "</td><td>" +
+        esc(item.get("total_bytes")) + "</td><td>" +
+        esc(item.get("usage_pct")) + "</td><td>" +
+        _evidence_link(item.get("evidence_id", "")) + "</td></tr>"
+        for item in report.get("metrics", {}).get("storages", []))
     topology = report.get("topology", {})
     topology_summary = (f"Observed block nodes: {len(topology.get('nodes', []))}; "
                         f"relationships: {len(topology.get('edges', []))}; "
@@ -147,6 +167,9 @@ small{color:#586474}a{color:#1859a9}"""
         '<h2>Disk SMART</h2><table><thead><tr><th>Device</th><th>Model</th>'
         '<th>Transport</th><th>Health</th><th>Pending sector count</th><th>Evidence</th>'
         '</tr></thead><tbody>' + disk_rows + '</tbody></table>'
+        '<h2>PVE storage capacity</h2><table><thead><tr><th>Storage</th><th>Node</th>'
+        '<th>Status</th><th>Used bytes</th><th>Total bytes</th><th>Usage %</th><th>Evidence</th>'
+        '</tr></thead><tbody>' + storage_rows + '</tbody></table>'
         '<h2>Storage topology</h2><p>' + topology_summary + '</p>'
         '<small>Inferred topology, not proof of physical connections. Review original evidence.</small>'
         '</body></html>'
