@@ -81,7 +81,7 @@ class DiskIdentifierTests(unittest.TestCase):
                 {"type": "disk", "name": "sdb", "wwn": "0x5000c50000000001"}]}),
             "smart-sda": rec("2", {
                 "serial_number": "PRIVATE-A",
-                "wwn": {"naa": 5, "oui": 0xc500, "id": 1},
+                "wwn": {"naa": 5, "oui": 0x0c50, "id": 1},
                 "smart_status": {"passed": True}}),
             "smart-sdb": rec("3", {
                 "serial_number": "PRIVATE-B",
