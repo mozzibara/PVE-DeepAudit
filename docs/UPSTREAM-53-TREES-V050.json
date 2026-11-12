@@ -1,0 +1,538 @@
+{
+  "audit_date": "2026-11-12",
+  "target": "mozzibara/PVE-DeepAudit",
+  "target_commit": "c78f8811e807030255136ba39a27a1e60de5243d",
+  "method": "get_repo metadata and default-branch root git tree; selected README and implementation source reviewed",
+  "snapshots": [
+    {
+      "index": 1,
+      "group": "PVE",
+      "repo": "Corsinvest/cv4pve-diag",
+      "branch": "master",
+      "root_tree_sha": "1a14d80a15cfc409a11cd5a5ec9d68f97dd38d90",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 2,
+      "group": "PVE",
+      "repo": "Corsinvest/cv4pve-report",
+      "branch": "master",
+      "root_tree_sha": "d2c1d51e83ceeb2c6f7635dd43b8b124e6752220",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 3,
+      "group": "PVE",
+      "repo": "mlab-sh/mlab-proxmox",
+      "branch": "main",
+      "root_tree_sha": "35a6b699c4c7c91c2293d48a69817e425bc50244",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 4,
+      "group": "PVE",
+      "repo": "lidless-labs/proxguard",
+      "branch": "main",
+      "root_tree_sha": "e3efbee328603c5f6234d4f2ed44963d4e27f0fe",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 5,
+      "group": "PVE",
+      "repo": "ascii42/check_pve_health",
+      "branch": "main",
+      "root_tree_sha": "03901fafc24fb66bebc80cbee7ceed3194dd2b7e",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 6,
+      "group": "MCP",
+      "repo": "3kirt/proxmox-mcp",
+      "branch": "main",
+      "root_tree_sha": "90c762d44a3419b6273e74126eb42d9738ee0449",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 7,
+      "group": "MCP",
+      "repo": "edymol/proxmox-mcp",
+      "branch": "master",
+      "root_tree_sha": "8d5cba0d4498247b2ab72e8de07aa2dfc72a0e6c",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 8,
+      "group": "MCP",
+      "repo": "akmalovaa/proxmox-mcp",
+      "branch": "main",
+      "root_tree_sha": "ff252d4d82d1d740685ceeddfe5bfd3087167f8b",
+      "status": "design",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 9,
+      "group": "MCP",
+      "repo": "RekklesNA/ProxmoxMCP-Plus",
+      "branch": "main",
+      "root_tree_sha": "c5236e28f5588b1de2609590a379210b0e74dcdd",
+      "status": "design",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 10,
+      "group": "MCP",
+      "repo": "ahmetem/homelab-proxmox-mcp",
+      "branch": "main",
+      "root_tree_sha": "75cb70b97de4251b444e2065c33618f7da152dcf",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 11,
+      "group": "MCP",
+      "repo": "lidless-labs/proxmox-mcp",
+      "branch": "master",
+      "root_tree_sha": "d4528888f9298cd5b2d273deaa491c7661c54ca2",
+      "status": "design",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 12,
+      "group": "MCP",
+      "repo": "NANDI-Services/proxmox-mcp",
+      "branch": "main",
+      "root_tree_sha": "2ab28dfa893ef7d9f2c5707b36b7451680c30e43",
+      "status": "excluded",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 13,
+      "group": "MCP",
+      "repo": "Bldg-7/proxmox-mcp",
+      "branch": "main",
+      "root_tree_sha": "f0a60edc68a8c3778c819c34f7dc109d6e5202e0",
+      "status": "design",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 14,
+      "group": "MCP",
+      "repo": "ry-ops/proxmox-mcp-server",
+      "branch": "main",
+      "root_tree_sha": "fead98516d20d903e576cb0e1bda51cfa90655be",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 15,
+      "group": "Skill",
+      "repo": "Sunwood-ai-labs/proxmox-skill",
+      "branch": "main",
+      "root_tree_sha": "beb81e570f0ac6ca5832e671cc5d14870ff7873b",
+      "status": "design",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 16,
+      "group": "Skill",
+      "repo": "kevwillow/proxmox-manager-agent-skill",
+      "branch": "main",
+      "root_tree_sha": "ebad4085ff6eeb9d695640e2f5e24a0595531ca7",
+      "status": "design",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 17,
+      "group": "Skill",
+      "repo": "eddygk/proxmox-ops",
+      "branch": "main",
+      "root_tree_sha": "2bb80ee9e68fce182c1f503a68336e56b75eff14",
+      "status": "design",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 18,
+      "group": "Skill",
+      "repo": "Enzojol/claude-homelab-skills",
+      "branch": "main",
+      "root_tree_sha": "864f57b0ffcde30dee56066d5880f3ab12bbb685",
+      "status": "design",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 19,
+      "group": "Skill",
+      "repo": "danielrosehill/Proxmox-Mgmt-Plugin",
+      "branch": "master",
+      "root_tree_sha": "b4c23ab9d52a9a856c37ad0913b153ce054e153d",
+      "status": "design",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 20,
+      "group": "Monitor",
+      "repo": "Lazarev-Cloud/proxmox-prometheus-exporter",
+      "branch": "main",
+      "root_tree_sha": "56fbde135c65ee6d7293a7f97ff5bb4bd420aa36",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 21,
+      "group": "Monitor",
+      "repo": "prometheus-pve/prometheus-pve-exporter",
+      "branch": "main",
+      "root_tree_sha": "19ac2e2b1c6972dea7a629142ebce9cc2498b793",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 22,
+      "group": "Monitor",
+      "repo": "Techdox/trove",
+      "branch": "main",
+      "root_tree_sha": "00afae3166a8ecdd0482477aa3b24fcedd1ae991",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 23,
+      "group": "Security",
+      "repo": "CISOfy/lynis",
+      "branch": "master",
+      "root_tree_sha": "9319416fa0726369ab0a48f686155a90363f3f9c",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 24,
+      "group": "Security",
+      "repo": "HomeSecExplorer/Proxmox-Hardening-Guide",
+      "branch": "main",
+      "root_tree_sha": "d630ff29ca5f89db2a9b416e88634d385fa7f708",
+      "status": "design",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 25,
+      "group": "Backup",
+      "repo": "didimozg/proxmox-maintenance-scripts",
+      "branch": "main",
+      "root_tree_sha": "37d17e02c64e8fce45a0f37f1a19f008bc1489fc",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 26,
+      "group": "Backup",
+      "repo": "tis24dev/proxsave",
+      "branch": "main",
+      "root_tree_sha": "fbdde79cf142f20b9696cfdbc1afaaddc8482b92",
+      "status": "unimplemented",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 27,
+      "group": "Backup",
+      "repo": "Palleri/Proxmox-restore-test",
+      "branch": "main",
+      "root_tree_sha": "9e339f85b595111a2b6ba77d75dfba6269c81064",
+      "status": "excluded",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 28,
+      "group": "SMART",
+      "repo": "prometheus-community/smartctl_exporter",
+      "branch": "master",
+      "root_tree_sha": "9ddc80bfea2cc39bd3fe39f3dbd970818b7fcc7f",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 29,
+      "group": "SMART",
+      "repo": "AnalogJ/scrutiny",
+      "branch": "master",
+      "root_tree_sha": "79bf60e4fce50f2a241676682f33aa037bbc2882",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 30,
+      "group": "API",
+      "repo": "proxmoxer/proxmoxer",
+      "branch": "develop",
+      "root_tree_sha": "9b6c4f6b6268e6220f5ee3d63fdca86ffe7d6aa4",
+      "status": "excluded",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 31,
+      "group": "Monitor",
+      "repo": "prometheus/node_exporter",
+      "branch": "master",
+      "root_tree_sha": "8b576ba992d5ccfe0012f889138b9c8a594f91a7",
+      "status": "unimplemented",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 32,
+      "group": "Monitor",
+      "repo": "prometheus/blackbox_exporter",
+      "branch": "master",
+      "root_tree_sha": "655fd7785bd2921b436c7b9e829e4c0dc4586259",
+      "status": "unimplemented",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 33,
+      "group": "Security",
+      "repo": "osquery/osquery",
+      "branch": "master",
+      "root_tree_sha": "27d1ee08e2c87facb0fbae044390726e4f9dff6e",
+      "status": "unimplemented",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 34,
+      "group": "Security",
+      "repo": "aquasecurity/trivy",
+      "branch": "main",
+      "root_tree_sha": "a2a154d75f577508ff4b5f1312bc0f621806e428",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 35,
+      "group": "Security",
+      "repo": "wazuh/wazuh",
+      "branch": "main",
+      "root_tree_sha": "c5fe976ec7d86de3b457e7d2daf069ce3e86f4c1",
+      "status": "excluded",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 36,
+      "group": "Monitor",
+      "repo": "netdata/netdata",
+      "branch": "master",
+      "root_tree_sha": "4dcfa4c9302b61ccc157f5b9414949ee118efcda",
+      "status": "excluded",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 37,
+      "group": "Monitor",
+      "repo": "influxdata/telegraf",
+      "branch": "master",
+      "root_tree_sha": "ce33063e11d7532e9967fa66d501963bc142f19a",
+      "status": "excluded",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 38,
+      "group": "Security",
+      "repo": "OpenSCAP/openscap",
+      "branch": "main",
+      "root_tree_sha": "98a7a7b6b818ea67869c76bd99b4fce284804e9d",
+      "status": "unimplemented",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 39,
+      "group": "Security",
+      "repo": "ComplianceAsCode/content",
+      "branch": "master",
+      "root_tree_sha": "e9fe3aaac49379c45303e0fa6b71f2513311a428",
+      "status": "unimplemented",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 40,
+      "group": "Monitor",
+      "repo": "healthchecks/healthchecks",
+      "branch": "master",
+      "root_tree_sha": "255075ce65ee0997fd9d3b8dd04e4829a87fad5d",
+      "status": "unimplemented",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 41,
+      "group": "Network",
+      "repo": "ytti/oxidized",
+      "branch": "master",
+      "root_tree_sha": "0752afef8f3c054f25bfb8fb394c3b97050663bc",
+      "status": "excluded",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 42,
+      "group": "Security",
+      "repo": "google/osv-scanner",
+      "branch": "main",
+      "root_tree_sha": "df2703f955253a804203e78217d245add39d6637",
+      "status": "unimplemented",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 43,
+      "group": "Security",
+      "repo": "anchore/grype",
+      "branch": "main",
+      "root_tree_sha": "cd1f23eb50dfb52647090158f453c7359172591f",
+      "status": "unimplemented",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 44,
+      "group": "Network",
+      "repo": "netbox-community/netbox",
+      "branch": "main",
+      "root_tree_sha": "cf6d3f0319fade2fa0f1c51155f1c11330e58ff3",
+      "status": "excluded",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 45,
+      "group": "Test",
+      "repo": "pytest-dev/pytest-testinfra",
+      "branch": "main",
+      "root_tree_sha": "04cccc3969ab786e88e2d67462c409c8778005e8",
+      "status": "design",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 46,
+      "group": "Backup",
+      "repo": "rcourtman/Pulse",
+      "branch": "main",
+      "root_tree_sha": "d2a5e6b1fcf89292311091e7863c812029bdd78d",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 47,
+      "group": "Backup",
+      "repo": "Breadth-Security/PVE-Backup-Proofing",
+      "branch": "main",
+      "root_tree_sha": "d9a70f5beea29b636e3e607cd14c0bfe5a018d9e",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 48,
+      "group": "Backup",
+      "repo": "wvogel/backup-sentinel",
+      "branch": "main",
+      "root_tree_sha": "0cd654b9270a9344f538b3218fc5ac4683811bc6",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 49,
+      "group": "Official",
+      "repo": "proxmox/pve-manager",
+      "branch": "master",
+      "root_tree_sha": "59c704fe844ad8027a46551ae58a3082f837db15",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 50,
+      "group": "Official",
+      "repo": "proxmox/qemu-server",
+      "branch": "master",
+      "root_tree_sha": "49ab5913f068fe3abff3d57f7137714ea203ddf7",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 51,
+      "group": "Official",
+      "repo": "proxmox/pve-container",
+      "branch": "master",
+      "root_tree_sha": "15eb5c70bb55bade872f4e794ab3c68ed86b404a",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 52,
+      "group": "Official",
+      "repo": "openai/codex",
+      "branch": "main",
+      "root_tree_sha": "5c3ff1dabf644169f4bd74b215719f381e4fdb3f",
+      "status": "partial",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    },
+    {
+      "index": 53,
+      "group": "Official",
+      "repo": "proxmox/proxmox-backup",
+      "branch": "master",
+      "root_tree_sha": "4940514b0f05d6cd6a5f711edfdd47c1fa41b537",
+      "status": "unimplemented",
+      "archived": false,
+      "verification": "GitHub get_repo + root tree; related README/source selectively read"
+    }
+  ]
+}

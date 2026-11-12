@@ -25,8 +25,8 @@ References are design candidates, **not** integrated upstream executables, verif
 | Generic findings JSON | Implemented |
 | cv4pve-diag raw output | Planned |
 | cv4pve-report raw output | Planned |
-| Lynis raw report | Planned |
-| Prometheus PVE exporter metric stream | Planned |
+| Lynis raw report (lynis-report.dat) | Implemented: data-only opt-in parser, version/format limitations apply |
+| Trivy JSON results | Implemented: data-only opt-in adapter; secrets excluded |\n| Prometheus PVE exporter metric stream | Planned |
 | Proxmox MCP transport | Not installed; deliberately excluded from scanner |
 | Optional remote guest agent | Not implemented |
 
