@@ -4,6 +4,24 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## P1 staged read-only source-accuracy improvements (v0.5.15)
+
+- **P1-07 / F08:** new bounded `guest_backup_log_samples` report and
+  `BACKUP_SAMPLED_GUEST_LOG_FAILURE`. Only samples whose task UPID digest
+  matches the projected log are associated with a QEMU/LXC guest. A
+  `Finished Backup` line is never an artifact or successful restore proof.
+  Conflicting lines and absent task terminal status remain uncertain.
+- **P1-08 / F05:** PVE node/guest config, Linux bridge VLAN membership,
+  nftables structural data, and effective firewall/packet forwarding are
+  independent evidence layers. A VNet whose zone is absent from the
+  caller-visible SDN view produces an UNKNOWN warning, not an asserted
+  broken network. No rule simulation, packet injection or VM modification.
+
+The diagnostic remains read-only and does not claim complete task coverage,
+effective firewall enforcement, SDN dataplane success, or restored backups.
+[Regression tests](tests/test_p1_f08_f05_followups.py) use synthetic data
+and do not run physical PVE/USB/SDN acceptance.
+
 ## P1 evidence-correctness wave 1 (v0.5.14)
 
 P1 development began from the v0.5.13 pinned upstream re-audit.
