@@ -1,6 +1,12 @@
 # Research and upstream integration catalog (27 third-party candidates + official references)
 
 
+## v0.5.14 P1 re-prioritization and first code wave
+
+- [14개 잔여 P1 기능 우선순위 및 1차 구현 보고서](P1-REPRIORITIZATION-V0514.md): F03/F04/F08/F09 source-backed implementations; 10 pending code/live acceptance items
+- [P1 machine-readable priority data](P1-REPRIORITIZATION-V0514.json): risk/operational value/feasibility/source confidence scoring and explicit status
+- P1 priority scores are planning heuristics, not feature completeness or vendor safety certifications. No live host mutation or automatic restore.
+
 ## P0 seven-project pinned upstream source re-audit (v0.5.13)
 
 - [함수·데이터 모델·원본 테스트별 재대조](P0-SEVEN-UPSTREAM-SOURCE-PARITY-V0513.md): 7개 P0 기능의 실제 상류 소스와 현재 DeepAudit 동작, 오류 수정과 미검증 관문
