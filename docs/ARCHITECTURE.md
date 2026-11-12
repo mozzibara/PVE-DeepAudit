@@ -46,3 +46,15 @@ Separate **observed evidence**, **rule-based finding**, **coverage/uncertainty**
 ### Version compatibility and unverified fields
 
 The CI test matrix runs on generic Ubuntu runners, not PVE. Some `pvesh` endpoints differ across Proxmox VE versions or require privileges. All such exceptions remain unknown/unavailable until a disposable node validates the exact commands. The API/qm/pct inventory comparison is a cross-check, not a mathematical proof that no guest is hidden. `pct exec` creates a process inside running LXC and requires explicit opt-in.
+
+## v0.5.1 evidence and external provenance
+
+The task collector reads at most five 200-row history pages since 90 days
+ago, deduplicates UPIDs and reports insufficient pages and permission scope
+as UNKNOWN. Proxmox certificate PEM and nft ruleset are projected into
+bounded scalar metadata before writing any evidence; a separate localhost
+TLS handshake compares served certificate fingerprints. TFA enabled/disabled
+states are distinct. The data-only recovery assurance schema accepts
+operator-supplied PBS verify/GC/prune, host config archive and restore-drill
+statuses without executing those operations; the resulting trust remains
+`external-unverified`.

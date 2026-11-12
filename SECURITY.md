@@ -3,7 +3,7 @@
 ## Trust boundaries
 
 1. **Collector:** runs fixed host-side read commands only, without shell, on an explicitly trusted PVE host. Running it with root privileges exposes root-readable system metadata, so audit the source first. VM/LXC lifecycle and configuration writes are not implemented.
-2. **Guest inspection:** default disabled for LXC command execution. --guest-probes only executes a fixed command set inside already-running LXC. It creates short-lived processes and may be logged. Running QEMU guests are queried through Guest Agent OS-info only; arbitrary QGA shell execution is intentionally not included.
+2. **Guest inspection:** default disabled for LXC command execution. --guest-probes only executes a fixed command set inside already-running LXC. It creates short-lived processes and may be logged. Running QEMU guests are queried only through fixed Guest Agent OS, filesystem and network metadata endpoints; arbitrary QGA shell execution is intentionally not included.
 3. **Third-party findings:** imported through data-only JSON. External tools are neither installed nor executed by the adapter. Treat claims as unverified until independently confirmed.
 4. **Codex AI:** MUST run as a different, no-sudo unprivileged OS account. Running as root is programmatically blocked. Only compact summary fields are transmitted; raw command evidence is not supplied.
 5. **Artifacts:** scan output is private by default (0700 directory; 0600 files). Reports may contain network, storage, service and hostname metadata. Do not publish, upload to untrusted services, or put in Git.
@@ -42,3 +42,26 @@ Use a private security report in the repository; avoid posting secrets, full aud
 - HMAC keys must remain external to the run and protected by mode 0600.
 - Neither key attestation nor read-only backup artifact inspection proves
   a successful restore.
+
+## v0.5.1 security boundaries
+
+- The Proxmox certificate-info endpoint can return full PEM. DeepAudit accepts
+  it into bounded process memory but saves only SHA-256, validity, public-key
+  size, SAN count and an optional Boolean expected-host match. Subject, issuer,
+  SAN strings and PEM are discarded at the collection boundary.
+- A TCP/TLS handshake is attempted only to 127.0.0.1:8006; it hashes the served
+  DER certificate without issuing an HTTP request. This cannot prove a
+  remote client trusts the chain or can reach the management interface.
+- nft ruleset and table output is reduced before writing evidence to
+  structural counts, with no rule expressions, IP addresses or comments.
+  Neither presence nor running status alone proves effective packet filtering.
+- Backup history is bounded to five 200-row pages within a 90-day query window.
+  Concurrent task creation can reorder pages; duplicates and truncation are
+  reported as unknown/incomplete, not certified complete.
+- The recovery metadata importer never contacts PBS or restores data. Strict
+  schema validation rejects unknown/free-text fields. Source timestamps,
+  verification outcomes, encryption and restore-drill dates remain **external
+  assertions**, even when the source hash is preserved.
+- Per-user token and TFA data is permission-filtered; masked output does not
+  imply exhaustive global security coverage. Optional management DNS/IP is
+  compared before evidence persistence and only a Boolean result is saved.

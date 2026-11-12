@@ -9,6 +9,7 @@ import sys
 from . import __version__
 from .adapters import import_findings, import_lynis_report, import_trivy_report
 from .ai import analyze
+from .recovery_assurance import import_recovery_evidence
 from .checks import findings_for
 from .collect import Collector
 from .command import SafeRunner
@@ -32,6 +33,11 @@ def scan(args: argparse.Namespace) -> int:
     runner.wake_disks = args.wake_disks
     if args.backup_max_age_hours < 0 or args.backup_max_age_hours > 8760:
         raise ValueError("Backup max age must be from 0 to 8760 hours")
+    import re
+    host = getattr(args, "management_host", "")
+    if host and (len(host) > 253 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*", host)):
+        raise ValueError("Invalid management-host value")
+    runner.expected_management_host = host
     collector = Collector(runner)
     if not 0 <= args.vcpu_warn_ratio <= 64 or not 0 <= args.vcpu_critical_ratio <= 64:
         raise ValueError("vCPU ratio thresholds must be between 0 and 64 (0 disables)")
@@ -97,6 +103,37 @@ def scan(args: argparse.Namespace) -> int:
                 "severity": "unknown", "title": "Trivy report unavailable",
                 "detail": str(exc)[:200], "evidence_ids": [failure["id"]],
                 "source": "adapter:trivy"})
+    recovery_metrics = []
+    recovery_imported = 0
+    recovery_rejected = 0
+    for spec in getattr(args, "recovery_evidence", []):
+        try:
+            extra, meta, projected = import_recovery_evidence(spec, store)
+            result["findings"].extend(extra)
+            adapters.append(meta)
+            recovery_metrics.append(projected)
+            recovery_imported += 1
+        except (ValueError, OSError, json.JSONDecodeError):
+            # Do not persist raw source content, input paths or exception repr.
+            failure = store.record("adapter", "recovery-evidence-rejected",
+                                   ["import-recovery-evidence"], "error", "",
+                                   "Invalid or unavailable recovery evidence input",
+                                   None, 0.0, 1000)
+            result["findings"].append({
+                "rule_id": "RECOVERY_EVIDENCE_IMPORT_FAILED", "severity": "unknown",
+                "title": "Recovery metadata import failed",
+                "detail": "Schema/path/size validation failed; no recovery status may be inferred",
+                "evidence_ids": [failure["id"]],
+                "source": "adapter:recovery-assurance"})
+            recovery_rejected += 1
+    result["coverage"]["recovery-assurance"] = {
+        "status": ("not-collected" if not recovery_imported and not recovery_rejected
+                   else "partial" if recovery_rejected else "partial"),
+        "successful": recovery_imported,
+        "attempted": recovery_imported + recovery_rejected,
+        "scope": "externally-supplied-unverified-only",
+        "note": "Never claims a restore was executed or PBS APIs were queried"
+    }
     report = {
         "schema_version": "1", "tool_version": __version__,
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -113,7 +150,8 @@ def scan(args: argparse.Namespace) -> int:
                     "vcpu_allocation": vcpu_allocation(collector.collected, summary.get("node", "")),
                     "cluster": cluster_status(collector.collected),
                     "mdraid": mdraid_metrics(collector.collected),
-                    "docker": docker_inventory(collector.collected)},
+                    "docker": docker_inventory(collector.collected),
+                    "recovery_assurance": recovery_metrics},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
@@ -155,6 +193,11 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--trivy-report", action="append", default=[],
                         metavar="NAME=/absolute/trivy.json",
                         help="Import existing Trivy vulnerability/misconfiguration JSON only")
+    p_scan.add_argument("--recovery-evidence", action="append", default=[],
+                        metavar="LABEL=/absolute/recovery.json",
+                        help="Import pre-existing allowlisted PBS/host-config/restore-test metadata; never run restores")
+    p_scan.add_argument("--management-host", default="",
+                        help="Optional DNS/IP name expected in served PVE TLS certificate SAN; only Boolean match persisted")
     p_scan.add_argument("--timeout", type=int, default=20)
     p_scan.add_argument("--snapshot-max-age-days", type=int, default=30,
                         help="Warn about guest snapshots older than N days; 0 disables age checks")
@@ -184,11 +227,23 @@ def main(argv: list[str] | None = None) -> int:
     p_accept.add_argument("--expect-pve-major", type=int, choices=(8, 9), required=True)
     p_accept.add_argument("--require-mixed-guests", action="store_true")
     p_accept.add_argument("--require-usb", action="store_true")
+    p_accept.add_argument("--require-usb-smart", action="store_true",
+                          help="Require USB disk SMART passed and distinct serial/WWN-derived identities")
+    p_accept.add_argument("--require-sys-audit", action="store_true",
+                          help="Require evidence of effective node-wide Sys.Audit for task history")
+    p_accept.add_argument("--require-live-tls", action="store_true",
+                          help="Require locally observed TLS fingerprint to match a PVE cert candidate")
+    p_accept.add_argument("--require-tls-san-match", action="store_true",
+                          help="Require observed TLS certificate SAN to match scan --management-host")
     def do_acceptance(a: argparse.Namespace) -> int:
         verdict = evaluate_run(
             a.run_dir, expected_major=a.expect_pve_major,
             require_mixed_guests=a.require_mixed_guests,
-            require_usb=a.require_usb)
+            require_usb=a.require_usb,
+            require_usb_smart=a.require_usb_smart,
+            require_sys_audit=a.require_sys_audit,
+            require_live_tls=a.require_live_tls,
+            require_tls_san_match=a.require_tls_san_match)
         print(json.dumps(verdict, ensure_ascii=False, indent=2))
         return 1 if verdict["state"] == "rejected" else 0
     p_accept.set_defaults(func=do_acceptance)

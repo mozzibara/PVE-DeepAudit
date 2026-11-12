@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from .command import allowed
+from .backup import _permission_at
 from .verify import verify_run
 
 MANDATORY = (
@@ -20,12 +21,18 @@ MANDATORY = (
     "pve-effective-permissions", "time-sync", "pve-tfa-metadata",
     "pve-default-cert", "pve-custom-cert", "pve-custom-cert-key-present",
     "legacy-firewall-unit", "nft-firewall-unit",
+    "legacy-firewall-active", "nft-firewall-active", "nft-tables",
+    "pve-certificates-info", "pve-live-tls", "nft-ruleset",
 )
 
 
 def evaluate_run(run_dir: Path, *, expected_major: int,
                  require_mixed_guests: bool = False,
-                 require_usb: bool = False) -> dict[str, Any]:
+                 require_usb: bool = False,
+                 require_usb_smart: bool = False,
+                 require_sys_audit: bool = False,
+                 require_live_tls: bool = False,
+                 require_tls_san_match: bool = False) -> dict[str, Any]:
     """Hash-verify a saved run, then check evidence presence and commands.
 
     Exit-0-worthy output is still "needs-operator-review", not a claim
@@ -101,6 +108,45 @@ def evaluate_run(run_dir: Path, *, expected_major: int,
     result["checks"]["usb_disk_count"] = usb_count
     if require_usb and usb_count == 0:
         result["blockers"].append("Requested USB bridge test fixture was not observed")
+    if require_usb_smart:
+        usb = [d for d in disks if isinstance(d, dict) and
+               str(d.get("transport", "")).lower() == "usb"]
+        if not usb or any(d.get("smart_status") != "passed" or
+                          d.get("identity_confidence") not in ("wwn", "serial")
+                          for d in usb):
+            result["blockers"].append(
+                "USB SMART success and non-colliding hardware identities are not proven for every observed USB disk")
+    if require_sys_audit:
+        node = report.get("summary", {}).get("node")
+        perm = evidence.get("pve-effective-permissions", {})
+        try:
+            permissions = json.loads(perm.get("stdout", ""))
+        except (TypeError, ValueError):
+            permissions = None
+        if (not isinstance(node, str) or not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", node) or
+                not _permission_at(permissions, f"/nodes/{node}", "Sys.Audit")):
+            result["blockers"].append(
+                "Effective node Sys.Audit was not established; task history may be caller-filtered")
+    if require_live_tls or require_tls_san_match:
+        try:
+            local_tls = json.loads(evidence.get("pve-live-tls", {}).get("stdout", ""))
+            certs = json.loads(evidence.get("pve-certificates-info", {}).get("stdout", ""))
+        except (TypeError, ValueError):
+            local_tls, certs = None, None
+        fingerprint = local_tls.get("sha256") if isinstance(local_tls, dict) else None
+        matches = ([x for x in certs if isinstance(x, dict) and x.get("sha256") == fingerprint
+                    and x.get("file") != "pve-root-ca.pem"]
+                   if isinstance(certs, list) and isinstance(fingerprint, str) and
+                   re.fullmatch(r"[a-f0-9]{64}", fingerprint) else [])
+        result["checks"]["loopback_tls_candidate_matched"] = bool(matches)
+        if not matches:
+            result["blockers"].append(
+                "Observed localhost TLS fingerprint did not match safely projected PVE candidate certificate metadata")
+        elif require_tls_san_match and not any(
+                x.get("san_matches_requested_host") is True for x in matches):
+            result["blockers"].append(
+                "Expected management hostname SAN was not confirmed for the localhost-served TLS certificate")
     findings = report.get("findings", [])
     rules = {f.get("rule_id") for f in findings if isinstance(f, dict)}
     if rules & {"BACKUP_HISTORY_VISIBILITY_UNKNOWN", "BACKUP_HISTORY_WINDOW_LIMIT"}:

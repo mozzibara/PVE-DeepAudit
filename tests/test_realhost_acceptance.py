@@ -29,6 +29,14 @@ class RealHostAcceptanceTests(unittest.TestCase):
             ("pve-custom-cert-key-present", ["test", "-f", "/etc/pve/local/pveproxy-ssl.key"], ""),
             ("legacy-firewall-unit", ["systemctl", "is-enabled", "pve-firewall"], "disabled"),
             ("nft-firewall-unit", ["systemctl", "is-enabled", "proxmox-firewall"], "enabled"),
+            ("legacy-firewall-active", ["systemctl", "is-active", "pve-firewall"], "inactive"),
+            ("nft-firewall-active", ["systemctl", "is-active", "proxmox-firewall"], "active"),
+            ("nft-tables", ["nft", "-j", "list", "tables"], '{"total_tables":1,"proxmox_tables":1}'),
+            ("nft-ruleset", ["nft", "-j", "list", "ruleset"], '{"hook_chains":1,"rule_count":12}'),
+            ("pve-live-tls", ["tls-local", "127.0.0.1:8006"],
+             '{"state":"observed","sha256":"' + "a" * 64 + '"}'),
+            ("pve-certificates-info", ["pvesh", "get",
+                                      "/nodes/pve/certificates/info", "--output-format", "json"], "[]"),
         ]
         if bad_command:
             entries.append(("unexpected", ["pvesh", "delete", "/nodes/pve"], "oops"))
@@ -63,6 +71,15 @@ class RealHostAcceptanceTests(unittest.TestCase):
             result = evaluate_run(run, expected_major=9)
             self.assertEqual(result["state"], "rejected")
             self.assertTrue(result["integrity_ok"])
+
+    def test_strict_live_host_gates_reject_unverified_context(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self._run(root, 9)
+            for flags in ({"require_usb_smart": True}, {"require_sys_audit": True},
+                          {"require_live_tls": True}, {"require_tls_san_match": True}):
+                verdict = evaluate_run(run, expected_major=9, **flags)
+                self.assertEqual(verdict["state"], "rejected", flags)
+                self.assertTrue(verdict["blockers"])
 
     def test_requested_mixed_guest_fixture_is_not_faked(self):
         with tempfile.TemporaryDirectory() as root:

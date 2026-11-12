@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .command import SafeRunner
+from .smart_state import is_explicit_standby
 
 
 def as_json(rec: dict[str, Any]) -> Any | None:
@@ -91,6 +93,7 @@ class Collector:
         self.collected: dict[str, dict[str, Any]] = {}
         self.guests: list[dict[str, Any]] = []
         self.node_name = ""
+        self.backup_task_since: int | None = None
 
     def take(self, key: str, args: tuple[str, ...], category: str = "host") -> dict[str, Any]:
         rec = self.runner.run(category, key, args)
@@ -177,9 +180,20 @@ class Collector:
         ):
             self.take(key, ("pvesh", "get", f"/nodes/{node}/{suffix}",
                             "--output-format", "json"))
-        self.take("backup-tasks", ("pvesh", "get", f"/nodes/{node}/tasks",
-                                   "--typefilter", "vzdump", "--source", "all",
-                                   "--limit", "200", "--output-format", "json"))
+        # Fixed 90-day history, at most five pages. The server can reorder
+        # concurrent tasks; downstream analysis deduplicates UPIDs and treats
+        # page errors/full final pages as incomplete.
+        self.backup_task_since = int((datetime.now(timezone.utc) -
+                                      timedelta(days=90)).timestamp())
+        for page in range(5):
+            key = "backup-tasks" if page == 0 else f"backup-task-page-{page}"
+            rec = self.take(key, ("pvesh", "get", f"/nodes/{node}/tasks",
+                "--typefilter", "vzdump", "--source", "all",
+                "--limit", "200", "--start", str(page * 200),
+                "--since", str(self.backup_task_since), "--output-format", "json"))
+            data = as_json(rec)
+            if not isinstance(data, list) or len(data) != 200:
+                break
         # Cap task log/status GETs: a long-running host must remain responsive.
         tasks = as_json(self.collected["backup-tasks"])
         if isinstance(tasks, list):
@@ -355,7 +369,16 @@ class Collector:
                        "--output-format", "json"), "security")
 
     def _management_metadata(self) -> None:
+        if self.node_name:
+            self.take("pve-certificates-info",
+                      ("pvesh", "get", f"/nodes/{self.node_name}/certificates/info",
+                       "--output-format", "json"), "security")
         for key, args in (
+            ("pve-live-tls", ("tls-local", "127.0.0.1:8006")),
+            ("nft-tables", ("nft", "-j", "list", "tables")),
+            ("nft-ruleset", ("nft", "-j", "list", "ruleset")),
+            ("legacy-firewall-active", ("systemctl", "is-active", "pve-firewall")),
+            ("nft-firewall-active", ("systemctl", "is-active", "proxmox-firewall")),
             ("time-sync", ("timedatectl", "show", "--property=NTP",
                            "--property=NTPSynchronized")),
             ("pve-service-pveproxy", ("systemctl", "is-active", "pveproxy")),
@@ -395,8 +418,10 @@ class Collector:
                 base += ("-n", "standby")
             smart = self.take(f"smart-{name}", (*base, f"/dev/{name}"))
             rc = smart.get("returncode")
-            needs_bridge_fallback = (name.startswith("sd") and isinstance(rc, int)
-                                     and bool(rc & 0x03) and not as_json(smart))
+            needs_bridge_fallback = (name.startswith("sd")
+                                     and str(disk.get("tran") or "").lower() == "usb"
+                                     and isinstance(rc, int) and bool(rc & 0x03)
+                                     and not is_explicit_standby(as_json(smart)))
             if needs_bridge_fallback:
                 self.take(f"smart-sat-{name}", (*base, "-d", "sat", f"/dev/{name}"))
             if name.startswith("nvme"):

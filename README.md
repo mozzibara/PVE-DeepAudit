@@ -4,18 +4,18 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.5)
+## Implemented scope (v0.5.1)
 
 | Area | Native collection |
 | --- | --- |
 | CPU / RAM | PVE node status, lscpu, uname, free, sensors (if installed) |
 | Disk / storage | lsblk, df, pvesm, SMART by discovered device |
 | NVMe / ZFS / LVM / RAID | nvme smart-log, zpool/zfs, pvs/vgs/lvs, md RAID resync/recovery state and SMART standby separation |
-| Network / USB | ip address/route, listening sockets, lsusb -t |
+| Network / USB | ip address/route, listening sockets, lsusb -t, UAS provenance limits, USB disk identity and observed md RAID member ancestry |
 | Errors / services | journal warnings, failed systemd units |
 | Docker | host docker ps -a, opt-in running LXC docker ps -a |
-| PVE security | legacy/nft firewall unit state, certificate file expiry/SAN/key length, time sync, core services, projected TFA/API token metadata |
-| Backups | backup jobs, artifacts, per-guest states, Sys.Audit-scoped tasks and 200-entry limit awareness |
+| PVE security | legacy/nft service and sanitized nft table/hook/rule counts, certificate file and GET metadata, loopback TLS SHA-256, optional expected SAN match, time sync, core services, projected active/disabled TFA and token scope |
+| Backups | jobs and artifacts, Sys.Audit-scoped tasks with 90-day bounded pagination (5 × 200), duplicate UPID/incomplete page detection, optional offline PBS/host configuration/restore assurance |
 | Guests | cluster resources + qm/pct fallback, guest configs |
 | VM internal | QEMU Guest Agent OS, filesystem and network metadata if running and accessible |
 | LXC internal | fixed read-only os-release, uname, df, services, Docker probes (opt-in) |
@@ -76,8 +76,23 @@ sudo .venv/bin/pve-deepaudit acceptance \
 The command rechecks saved evidence hashes, reported version, read-only
 command consistency and required probe presence. A successful result has
 state=needs-operator-review: it is **not** an actual PVE integration pass.
-Physical USB/UASP, served TLS, permission-scoped task visibility and
-backup recovery require operator validation. See docs/VERIFICATION-PLAN.md.
+Physical USB/UASP, externally served TLS, permission-scoped task visibility and
+backup recovery require operator validation. v0.5.1 adds stricter optional
+offline gates:
+
+~~~bash
+# Scan on an actual PVE host; use the name used in its browser URL.
+sudo .venv/bin/pve-deepaudit scan --output /var/lib/pve-deepaudit/runs \
+  --management-host pve.example.invalid
+
+# Check exact report_dir returned by scan:
+sudo .venv/bin/pve-deepaudit acceptance /var/lib/pve-deepaudit/runs/YOUR-RUN-ID \
+  --expect-pve-major 9 --require-sys-audit --require-live-tls \
+  --require-tls-san-match --require-usb --require-usb-smart
+~~~
+
+These flags reject insufficient evidence, not grant a real-host certificate.
+See docs/VERIFICATION-PLAN.md.
 
 ## Codex OAuth analysis (separate unprivileged account)
 
@@ -97,6 +112,26 @@ pve-deepaudit analyze /home/pveaudit-ai/reports/report.json
 The wrapper invokes codex exec with read-only sandboxing, no user config, an ephemeral session, and only a bounded summary on stdin. Authentication comes from local Codex CLI ChatGPT OAuth: no OPENAI_API_KEY is required or passed. The LLM receives a redacted, limited report summary over the network; review it before transmitting. Codex sandboxing alone is **not an operating-system privilege boundary**; enforce the dedicated unprivileged user.
 
 The result is ai-analysis.md and should be interpreted as a *proposal*, not an independently validated fact. Results never trigger a modifying action.
+
+## Optional offline PBS, host-configuration and restore evidence
+
+The read-only scanner never invokes PBS authentication, backup creation,
+verification jobs, garbage collection, pruning or restore. If independently
+collected status records exist, they can be supplied using a **strict,
+data-only, unverified operator schema**:
+
+~~~bash
+sudo .venv/bin/pve-deepaudit scan \
+  --output /var/lib/pve-deepaudit/runs \
+  --recovery-evidence nas=/absolute/private/recovery-status.json
+~~~
+
+The input is limited to 256KB and a fixed allowlist of fields; free-text,
+credentials, notes and arbitrary nested values are rejected. It stores a
+SHA-256 source digest and projected status, **not the original file**. A
+reported restore-test success is an external claim and never an assertion
+that DeepAudit ran or independently verified a restore. See
+[the recovery evidence specification](docs/RECOVERY-ASSURANCE-V051.md).
 
 ## Optional adapters
 

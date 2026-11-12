@@ -28,6 +28,11 @@ STATIC = {
     ("sshd", "-T"),
     ("systemctl", "is-enabled", "pve-firewall"),
     ("systemctl", "is-enabled", "proxmox-firewall"),
+    ("systemctl", "is-active", "pve-firewall"),
+    ("systemctl", "is-active", "proxmox-firewall"),
+    ("nft", "-j", "list", "tables"),
+    ("nft", "-j", "list", "ruleset"),
+    ("tls-local", "127.0.0.1:8006"),
     ("journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200"),
     ("lscpu", "-J"),
     ("sensors", "-j"),
@@ -83,6 +88,7 @@ PVE_PATHS = (
     r"/cluster/firewall/options",
     r"/cluster/firewall/rules",
     r"/access/users",
+    rf"/nodes/{NODE}/certificates/info",
     r"/access/tfa",
     r"/access/users/[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}/token",
     r"/access/permissions",
@@ -114,6 +120,23 @@ PVE_OPTIONS = {
     ("--content", "backup", "--output-format", "json"),
     ("--start", "0", "--limit", "3000", "--output-format", "json"),
 }
+
+
+def _bounded_task_page_options(options: tuple[str, ...]) -> bool:
+    """Only 90-day, five-page vzdump task queries; no arbitrary API kwargs."""
+    if len(options) != 12:
+        return False
+    if options[:6] != ("--typefilter", "vzdump", "--source", "all", "--limit", "200"):
+        return False
+    if options[6] != "--start" or options[8] != "--since":
+        return False
+    if options[10:] != ("--output-format", "json"):
+        return False
+    offset, since = options[7], options[9]
+    return (offset in {"0", "200", "400", "600", "800"}
+            and bool(re.fullmatch(r"[12][0-9]{9}", since))
+            and 1420070400 <= int(since) <= 4102444800)
+
 
 
 def _safe_proxy_excerpt(raw: str) -> str:
@@ -158,7 +181,9 @@ def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
         return bool(re.fullmatch(r"/dev/nvme[0-9]+n[0-9]+", argv[2]))
     if len(argv) >= 4 and argv[0:2] == ("pvesh", "get"):
         return (any(re.fullmatch(p, argv[2]) for p in PVE_PATHS)
-                and argv[3:] in PVE_OPTIONS)
+                and (argv[3:] in PVE_OPTIONS or (
+                    bool(re.fullmatch(rf"/nodes/{NODE}/tasks", argv[2]))
+                    and _bounded_task_page_options(argv[3:]))))
     if len(argv) >= 5 and argv[:2] == ("pct", "exec") and guest_enabled:
         return (bool(re.fullmatch(VMID, argv[2]))
                 and argv[3] == "--" and argv[4:] in GUEST_PROBES)
@@ -271,10 +296,13 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
                 items.append({"userid": userid,
                               "enable": enabled if enabled in (0, 1, "0", "1", True, False) else None,
                               "expire": expires if type(expires) is int and expires >= 0 else None})
+            else:
+                return None
         return json.dumps(items)
     if name == "pve-tfa-metadata":
         methods: dict[str, int] = {}
-        total = 0
+        active_methods: dict[str, int] = {}
+        total = enabled_count = disabled_count = uncertain_count = 0
         for item in data:
             if not isinstance(item, dict) or not isinstance(item.get("entries"), list):
                 return None
@@ -285,11 +313,21 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
                 if kind not in ("totp", "webauthn", "u2f", "yubico", "recovery"):
                     kind = "unknown"
                 methods[kind] = methods.get(kind, 0) + 1
+                state = entry.get("enable")
+                if state is True or state in (1, "1") and type(state) is not bool:
+                    enabled_count += 1
+                    active_methods[kind] = active_methods.get(kind, 0) + 1
+                elif state is False or state in (0, "0") and type(state) is not bool:
+                    disabled_count += 1
+                else:
+                    uncertain_count += 1
                 total += 1
                 if total > 1000:
                     return None
         return json.dumps({"visible_users": len(data), "entries_total": total,
-                           "methods": methods, "scope": "caller-permissions"})
+                           "enabled_total": enabled_count, "disabled_total": disabled_count,
+                           "uncertain_total": uncertain_count, "methods": methods,
+                           "enabled_methods": active_methods, "scope": "caller-permissions"})
     if name.startswith("token-metadata-"):
         unrestricted = no_expiry = uncertain = 0
         for item in data:
@@ -309,6 +347,134 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
     return None
 
 
+def _safe_certificate_response(stdout: str, expected_host: str = "") -> str | None:
+    """PVE returns *PEM* in certificates/info; never store it.
+
+    Project only official certificate scalar metadata, excluding subject,
+    issuer, SAN values, and the raw certificate to protect hostnames/IPs.
+    """
+    try:
+        data = json.loads(stdout)
+        if isinstance(data, dict) and set(data) == {"data"}:
+            data = data["data"]
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, list) or len(data) > 16:
+        return None
+    output = []
+    for item in data:
+        if not isinstance(item, dict):
+            return None
+        filename = str(item.get("filename") or "").rsplit("/", 1)[-1]
+        if filename not in ("pve-root-ca.pem", "pve-ssl.pem", "pveproxy-ssl.pem"):
+            return None
+        fp = str(item.get("fingerprint") or "").replace(":", "").lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", fp):
+            return None
+        before, after, bits = (item.get("notbefore"),
+                               item.get("notafter"), item.get("public-key-bits"))
+        if any(x is not None and (type(x) is not int or x < 0)
+               for x in (before, after, bits)):
+            return None
+        san = item.get("san")
+        if san is not None and (not isinstance(san, list)
+                                or any(not isinstance(x, str) for x in san)
+                                or len(san) > 500):
+            return None
+        san_matches = None
+        if expected_host and san is not None:
+            query = expected_host.casefold().rstrip(".")
+            candidates = [x.casefold().rstrip(".") for x in san]
+            san_matches = any(x == query or (
+                x.startswith("*.") and query.endswith(x[1:]) and
+                query.count(".") == x.count(".")) for x in candidates)
+        type_name = str(item.get("public-key-type") or "").lower()
+        if not re.fullmatch(r"[a-z0-9_.-]{1,40}", type_name):
+            type_name = "unknown"
+        output.append({"file": filename, "sha256": fp,
+                       "notbefore": before, "notafter": after,
+                       "san_entries": len(san) if san is not None else None,
+                       "key_bits": bits, "key_type": type_name,
+                       "san_matches_requested_host": san_matches})
+    return json.dumps(output)
+
+
+def _safe_nft_tables(stdout: str) -> str | None:
+    """Keep only nft family counts and presence of Proxmox-named tables."""
+    try:
+        data = json.loads(stdout)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("nftables"), list):
+        return None
+    tables = data["nftables"]
+    if len(tables) > 4096:
+        return None
+    families = {}
+    proxmox = 0
+    for entry in tables:
+        if not isinstance(entry, dict):
+            return None
+        if "metainfo" in entry:
+            continue
+        table = entry.get("table")
+        if not isinstance(table, dict):
+            return None
+        family = table.get("family")
+        name = table.get("name")
+        if family not in ("inet", "ip", "ip6", "bridge", "arp", "netdev"):
+            return None
+        if not isinstance(name, str) or len(name) > 120:
+            return None
+        families[family] = families.get(family, 0) + 1
+        if "proxmox" in name.casefold() or name.casefold().startswith("pve"):
+            proxmox += 1
+    return json.dumps({"family_counts": families, "total_tables": sum(families.values()),
+                       "proxmox_tables": proxmox})
+
+
+def _safe_nft_ruleset(stdout: str) -> str | None:
+    """Read-only structural projection of nft rules; never keep match details."""
+    try:
+        data = json.loads(stdout)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("nftables"), list):
+        return None
+    entries = data["nftables"]
+    if len(entries) > 20000:
+        return None
+    hooks = 0
+    drop_hooks = 0
+    rules = 0
+    tables: set[tuple[str, str]] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        for kind in ("table", "chain", "rule"):
+            obj = entry.get(kind)
+            if not isinstance(obj, dict):
+                continue
+            name = obj.get("name") if kind == "table" else obj.get("table")
+            family = obj.get("family")
+            if not isinstance(name, str) or len(name) > 120 or family not in (
+                    "ip", "ip6", "inet", "bridge", "arp", "netdev"):
+                return None
+            if "proxmox" not in name.casefold() and not name.casefold().startswith("pve"):
+                continue
+            if kind == "table":
+                tables.add((family, name.casefold()))
+            elif kind == "chain" and obj.get("hook") in ("input", "forward", "output"):
+                hooks += 1
+                if obj.get("policy") == "drop":
+                    drop_hooks += 1
+            elif kind == "rule":
+                rules += 1
+    return json.dumps({"proxmox_tables": len(tables), "hook_chains": hooks,
+                       "drop_policy_hooks": drop_hooks, "rule_count": rules,
+                       "scope": "observed-nft-structure-not-packet-effectiveness"})
+
+
 class SafeRunner:
     def __init__(self, store: Any, *, guest_enabled: bool = False,
                  timeout: int = TIMEOUT) -> None:
@@ -319,6 +485,13 @@ class SafeRunner:
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         if not allowed(args, guest_enabled=self.guest_enabled):
             raise ValueError("Command rejected by immutable read-only policy")
+        if args == ("tls-local", "127.0.0.1:8006"):
+            from .tls_probe import local_tls_fingerprint
+            data = local_tls_fingerprint()
+            state = "ok" if data.get("sha256") else "error"
+            return self.store.record(
+                category, name, list(args), state,
+                json.dumps(data), "", 0 if state == "ok" else 1, 0.0, OUTPUT_LIMIT)
         binary = shutil.which(args[0], path=SAFE_PATH)
         status, stdout, stderr, rc = "unavailable", "", "", None
         started = time.monotonic()
@@ -345,7 +518,30 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Access metadata unavailable or permission denied"
+        elif name == "pve-certificates-info":
+            if status == "ok":
+                projected = _safe_certificate_response(
+                    stdout, getattr(self, "expected_management_host", ""))
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Certificate metadata projection failed"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "Certificate metadata unavailable"
+        elif name in ("nft-tables", "nft-ruleset"):
+            if status == "ok":
+                projected = (_safe_nft_tables(stdout) if name == "nft-tables"
+                             else _safe_nft_ruleset(stdout))
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Firewall metadata projection failed"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "Firewall metadata unavailable"
+        # Never allow a later generic exception logger to reintroduce raw
+        # certificate PEM, auth data, or nft rule comments.
         return self.store.record(
             category, name, list(args), status, stdout, stderr, rc,
             round(time.monotonic() - started, 3), OUTPUT_LIMIT
         )
+

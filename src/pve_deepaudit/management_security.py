@@ -100,6 +100,76 @@ def management_security_checks(records: dict[str, dict[str, Any]],
                     "Candidate TLS certificate has a weak public key",
                     f"Public key: {key_alg} {nbits} bits; no private key accessed",
                     [cert["id"]], "pveproxy/tls"))
+    # Official GET metadata omits the PEM on the evidence boundary. The
+    # loopback TLS fingerprint proves only what localhost:8006 serves now,
+    # not browser CA trust or WAN accessibility.
+    api_cert = _rec(records, "pve-certificates-info")
+    projected = _json(api_cert)
+    live = _rec(records, "pve-live-tls")
+    live_info = _json(live)
+    if not isinstance(projected, list):
+        result.append(_emit("PVE_CERT_API_UNKNOWN", "unknown",
+            "PVE certificate metadata GET unavailable",
+            "Certificate information was not safely projected or API denied access",
+            [api_cert["id"]] if api_cert and api_cert.get("id") else [], "pveproxy/tls"))
+    else:
+        for item in projected:
+            if not isinstance(item, dict) or item.get("file") == "pve-root-ca.pem":
+                continue
+            exp = item.get("notafter")
+            if type(exp) is not int:
+                result.append(_emit("PVE_CERT_API_EXPIRY_UNKNOWN", "unknown",
+                    "API certificate validity unavailable", "Certificate expiry missing in safe projection",
+                    [api_cert["id"]], "pveproxy/tls"))
+                continue
+            remaining = (exp - current.timestamp()) / 86400
+            if remaining < 0:
+                result.append(_emit("PVE_CERT_API_EXPIRED", "critical",
+                    "PVE certificate metadata expired",
+                    f"{item['file']}: expired candidate; served certificate compared separately",
+                    [api_cert["id"]], "pveproxy/tls"))
+            elif remaining <= 30:
+                result.append(_emit("PVE_CERT_API_EXPIRING", "warning",
+                    "PVE certificate metadata expires within 30 days",
+                    f"{item['file']}: expiry in {remaining:.1f} days",
+                    [api_cert["id"]], "pveproxy/tls"))
+            if item.get("san_entries") == 0:
+                result.append(_emit("PVE_CERT_API_NO_SAN", "info",
+                    "Certificate without SAN entries",
+                    f"{item['file']}: certificate does not expose SAN entries",
+                    [api_cert["id"]], "pveproxy/tls"))
+            bits = item.get("key_bits")
+            alg = str(item.get("key_type") or "").lower()
+            if type(bits) is int and ((alg in ("rsa", "rsaencryption") and bits < 2048)
+                                      or (alg in ("ec", "id-ecpublickey") and bits < 224)):
+                result.append(_emit("PVE_CERT_API_WEAK_KEY", "warning",
+                    "Certificate weak public key (API)",
+                    f"{item['file']}: key type={alg} bits={bits}",
+                    [api_cert["id"]], "pveproxy/tls"))
+    if not isinstance(live_info, dict) or not re.fullmatch(
+            r"[0-9a-f]{64}", str(live_info.get("sha256") or "")):
+        result.append(_emit("PVE_TLS_LIVE_UNKNOWN", "unknown",
+            "Loopback TLS serving certificate not verified",
+            "127.0.0.1:8006 may not be listening or handshake failed; remote TLS remains unmeasured",
+            [live["id"]] if live and live.get("id") else [], "pveproxy/tls"))
+    elif isinstance(projected, list):
+        matched = [x for x in projected if isinstance(x, dict)
+                   and x.get("sha256") == live_info["sha256"]]
+        if not matched:
+            result.append(_emit("PVE_TLS_CERT_MISMATCH", "warning",
+                "Served TLS certificate does not match PVE API candidates",
+                "Localhost listener SHA-256 fingerprint does not match enumerated PVE certificates; investigate overrides or proxying",
+                [x["id"] for x in (live, api_cert) if x and x.get("id")], "pveproxy/tls"))
+        elif type(matched[0].get("notafter")) is int and matched[0]["notafter"] < current.timestamp():
+            result.append(_emit("PVE_TLS_LIVE_EXPIRED", "critical",
+                "Loopback TLS served certificate is expired",
+                "Served certificate fingerprint matched expired PVE certificate metadata",
+                [x["id"] for x in (live, api_cert) if x and x.get("id")], "pveproxy/tls"))
+        if matched and matched[0].get("san_matches_requested_host") is False:
+            result.append(_emit("PVE_CERT_SAN_HOST_MISMATCH", "warning",
+                "Served TLS certificate does not include expected management host",
+                "User-specified management-host is not in the served certificate SAN; name is not persisted",
+                [x["id"] for x in (live, api_cert) if x and x.get("id")], "pveproxy/tls"))
     time = _rec(records, "time-sync")
     if not _valid(time):
         result.append(_emit("PVE_TIME_SYNC_UNKNOWN", "unknown",
@@ -148,6 +218,41 @@ def management_security_checks(records: dict[str, dict[str, Any]],
             "Both PVE firewall services appear enabled",
             "Review effective backend migration; both enabled does not prove either service active",
             fw_refs, "firewall"))
+    enabled_backends = dict(zip(("legacy", "nft"), observed))
+    for backend, unit in (("legacy", "legacy-firewall-active"),
+                          ("nft", "nft-firewall-active")):
+        active_rec = _rec(records, unit)
+        state = (active_rec.get("_stdout", "").strip().lower()
+                 if active_rec and active_rec.get("status") in ("ok", "error")
+                 and not active_rec.get("truncated") else "unknown")
+        if enabled_backends[backend] == "enabled" and state != "active":
+            result.append(_emit("PVE_FIREWALL_UNIT_NOT_RUNNING",
+                "unknown" if state == "unknown" else "warning",
+                "Configured PVE firewall service not confirmed active",
+                f"{backend}: systemd is-enabled=enabled, is-active={state}; upstream filters may still apply",
+                [x["id"] for x in ((fw_legacy if backend == "legacy" else fw_nft), active_rec)
+                 if x and x.get("id")], f"firewall/{backend}"))
+    nft_record = _rec(records, "nft-tables")
+    nft_data = _json(nft_record)
+    nft_active = _rec(records, "nft-firewall-active")
+    if (nft_active and nft_active.get("_stdout", "").strip() == "active" and
+            (not isinstance(nft_data, dict) or not nft_data.get("proxmox_tables"))):
+        result.append(_emit("PVE_NFT_TABLES_UNVERIFIED", "unknown",
+            "Active nft firewall has no verified Proxmox table inventory",
+            "nft list tables is a structural observation, not proof of effective traffic filtering",
+            [x["id"] for x in (nft_record, nft_active) if x and x.get("id")],
+            "firewall/nft"))
+    runtime_nft = _rec(records, "nft-ruleset")
+    runtime_stats = _json(runtime_nft)
+    if nft_active and nft_active.get("_stdout", "").strip() == "active":
+        if (not isinstance(runtime_stats, dict) or
+                type(runtime_stats.get("hook_chains")) is not int or
+                runtime_stats["hook_chains"] == 0):
+            result.append(_emit("PVE_NFT_HOOKS_UNVERIFIED", "unknown",
+                "Active nft firewall has no confirmed Proxmox hook chains",
+                "Bounded nft ruleset projection did not confirm an input/forward/output Proxmox hook; actual filtering still needs independent review",
+                [x["id"] for x in (runtime_nft, nft_active) if x and x.get("id")],
+                "firewall/nft"))
     user_rec = _rec(records, "pve-users")
     users = _json(user_rec)
     tokens = [v for k, v in records.items()
@@ -186,4 +291,39 @@ def management_security_checks(records: dict[str, dict[str, Any]],
             "No TFA entries visible to current caller",
             "Permission-filtered API results do not prove that MFA is absent",
             [tfa["id"]], "pve-auth/tfa"))
+    elif isinstance(tfa_summary, dict):
+        active = tfa_summary.get("enabled_total")
+        disabled_count = tfa_summary.get("disabled_total")
+        uncertain = tfa_summary.get("uncertain_total")
+        if any(type(x) is not int or x < 0 for x in
+               (active, disabled_count, uncertain)) or (
+                active + disabled_count + uncertain != tfa_summary.get("entries_total")):
+            result.append(_emit("PVE_TFA_COVERAGE_UNKNOWN", "unknown",
+                "TFA activation metadata malformed",
+                "TFA entries could not be safely classified into enabled, disabled and unknown",
+                [tfa["id"]], "pve-auth/tfa"))
+        else:
+            if disabled_count:
+                result.append(_emit("PVE_TFA_DISABLED_ENTRIES", "info",
+                    "Disabled TFA entries observed",
+                    f"{disabled_count} second-factor entries are explicitly disabled",
+                    [tfa["id"]], "pve-auth/tfa"))
+            if uncertain:
+                result.append(_emit("PVE_TFA_ACTIVATION_UNKNOWN", "unknown",
+                    "TFA activation flags incomplete",
+                    f"{uncertain} entries have no verified enable flag; enrollment is not proof of active MFA",
+                    [tfa["id"]], "pve-auth/tfa"))
+            if not active:
+                result.append(_emit("PVE_TFA_NO_ACTIVE_VISIBLE", "unknown",
+                    "No confirmed active TFA entries visible",
+                    "Permission-filtered results or disabled/unknown factors cannot prove user MFA posture",
+                    [tfa["id"]], "pve-auth/tfa"))
+    # Even successful per-user token GETs do not prove the entire PVE user
+    # population is visible to the current principal.
+    if isinstance(users, list):
+        result.append(_emit("PVE_TOKEN_SCOPE_UNVERIFIED", "unknown",
+            "Global API-token coverage not established",
+            "The users list and per-user token GETs are permission-scoped; successful calls are not a global audit",
+            [user_rec["id"]] if user_rec and user_rec.get("id") else [],
+            "pve-auth/tokens"))
     return result

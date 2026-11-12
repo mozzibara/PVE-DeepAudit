@@ -19,6 +19,7 @@ from .mdraid_state import mdraid_metrics, mdraid_checks
 from .smart_state import is_explicit_standby
 from .metrics import disk_metrics
 from .topology import build_topology, topology_checks
+from .usb_assurance import usb_checks
 
 
 def _decoded(rec: dict[str, Any] | None) -> Any:
@@ -561,7 +562,8 @@ def assess(collector: Any) -> list[dict[str, Any]]:
                          critical_snapshot_count=getattr(collector, "snapshot_critical_count", 0)) +
             backup_checks(records, collector.guests,
                           max_age_hours=getattr(collector, "backup_max_age_hours", 336),
-                          node_name=getattr(collector, "node_name", "")) +
+                          node_name=getattr(collector, "node_name", ""),
+                          history_since=getattr(collector, "backup_task_since", None)) +
             cluster_checks(cluster_status(records)) + guest_lock_checks(collector.guests) +
             security_checks(records) + extended_security_checks(records) +
             pressure_checks(pressure_metrics(records)) +
@@ -569,4 +571,5 @@ def assess(collector: Any) -> list[dict[str, Any]]:
                 warn=getattr(collector, "vcpu_warn_ratio", 0.0),
                 critical=getattr(collector, "vcpu_critical_ratio", 0.0)) +
             docker_inventory_checks(docker_inventory(records)) + runtime_checks(records) +
-            topology_checks(build_topology(records, disk_metrics(records))))
+            topology_checks(build_topology(records, disk_metrics(records))) +
+            usb_checks(records))

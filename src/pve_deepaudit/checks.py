@@ -16,12 +16,12 @@ DOMAINS = {
     "zfs": ["zpool-status", "zpool-list", "zfs-list"],
     "lvm": ["pvs", "vgs", "lvs"],
     "network": ["ip-address", "ip-route", "sockets", "node-network"],
-    "security": ["pveproxy-defaults", "pve-effective-permissions", "firewall", "pve-firewall-status", "node-firewall", "cluster-firewall", "pve-users", "pve-acls", "sshd-effective", "legacy-firewall-unit", "nft-firewall-unit", "time-sync", "pve-custom-cert", "pve-default-cert", "pve-custom-cert-key-present", "pve-tfa-metadata", "token-metadata-", "pve-service-"],
+    "security": ["pveproxy-defaults", "pve-effective-permissions", "firewall", "pve-firewall-status", "node-firewall", "cluster-firewall", "pve-users", "pve-acls", "sshd-effective", "legacy-firewall-unit", "nft-firewall-unit", "time-sync", "pve-custom-cert", "pve-default-cert", "pve-custom-cert-key-present", "pve-tfa-metadata", "token-metadata-", "pve-service-", "pve-certificates-info", "pve-live-tls", "nft-tables", "nft-ruleset", "legacy-firewall-active", "nft-firewall-active"],
     "services": ["failed-services", "services"],
     "logs": ["journal", "kernel-warnings"],
     "docker": ["host-docker"],
     "backup": ["backup-policy-not-backed-up", "cluster-storage-config", "backup-jobs", "backup-tasks", "backup-content-",
-               "backup-task-status-", "backup-task-log-", "node-storage"],
+               "backup-task-status-", "backup-task-log-", "backup-task-page-", "node-storage"],
     "guests": ["resources", "qm-list", "pct-list"],
     "guest-snapshots": [],
 }
@@ -107,7 +107,8 @@ def findings_for(collector: Any) -> dict[str, Any]:
     # uncertainty in coverage instead of describing backup as complete.
     backup_uncertain = {
         "BACKUP_HISTORY_UNKNOWN", "BACKUP_HISTORY_VISIBILITY_UNKNOWN",
-        "BACKUP_HISTORY_WINDOW_LIMIT", "BACKUP_ARTIFACT_COVERAGE_UNKNOWN",
+        "BACKUP_HISTORY_WINDOW_LIMIT", "BACKUP_HISTORY_PAGE_INCOMPLETE",
+        "BACKUP_HISTORY_PAGE_DRIFT", "BACKUP_ARTIFACT_COVERAGE_UNKNOWN",
         "BACKUP_VISIBILITY_UNKNOWN", "BACKUP_POLICY_BACKEND_UNKNOWN",
     }
     observed_unknowns = sorted({
