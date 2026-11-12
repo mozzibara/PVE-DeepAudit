@@ -751,6 +751,16 @@ class SafeRunner:
                 status, stderr = "error", str(exc)
         else:
             stderr = "Executable not installed or not found on safe system PATH"
+        if name == "zpool-status-verbose":
+            if status == "ok":
+                from .storage_risk_assurance import project_zpool_status
+                projected = project_zpool_status(stdout, self._volume_join_key)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "ZFS status projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "ZFS pool status unavailable"
         if name == "bridge-vlan-runtime":
             if status == "ok":
                 from .bridge_vlan_runtime import project_bridge_vlans
