@@ -427,14 +427,14 @@ class Collector:
         self.take("pve-tfa-metadata",
                   ("pvesh", "get", "/access/tfa", "--output-format", "json"),
                   "security")
-        users = as_json(self.collected.get("pve-users", {"status": "error", "truncated": True}))
+        user_record = self.collected.get("pve-users", {})
+        users = user_record.get("_private_user_index") if isinstance(user_record, dict) else None
+        # Production identifiers are transient; legacy fixtures without private
+        # selectors do not justify per-account token GETs.
         if not isinstance(users, list):
             return
         # Never expand beyond 32 users: mark incomplete coverage in checks.
-        for user in users[:32]:
-            if not isinstance(user, dict):
-                continue
-            userid = user.get("userid")
+        for userid in users[:32]:
             if not isinstance(userid, str) or not re.fullmatch(
                     r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}", userid):
                 continue
