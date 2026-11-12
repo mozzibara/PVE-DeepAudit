@@ -243,16 +243,17 @@ def _task_history_scope(records: dict[str, dict[str, Any]], node: str) -> tuple[
     return True, "Node-wide Sys.Audit was verified"
 
 
-def _task_results(records: dict[str, dict[str, Any]]):
+def _task_results(records: dict[str, dict[str, Any]], *, with_quality: bool = False):
     first = records.get("backup-tasks")
     data = _get(first)
     if not isinstance(data, list):
-        return None, [first["id"]] if first else [], 0, 0, 0, {}, {
-            "incomplete": True, "bounded": False, "duplicates": 0, "pages": 0,
-        }
+        result = (None, [first["id"]] if first else [], 0, 0, 0, {})
+        quality = {"incomplete": True, "bounded": False,
+                   "duplicates": 0, "pages": 0}
+        return (*result, quality) if with_quality else result
     refs = [first["id"]]
-    pages: list[list[dict[str, Any]]] = [data]
-    incomplete = False
+    incomplete = len(data) > 200
+    pages: list[list[dict[str, Any]]] = [data[:200]]
     for page in range(1, 5):
         if len(pages[-1]) < 200:
             break
@@ -318,18 +319,18 @@ def _task_results(records: dict[str, dict[str, Any]]):
                 if not isinstance(entry, dict):
                     continue
                 line = str(entry.get("t") or "")
-                ok = re.search(r"(?i)\\bFinished Backup of (?:VM|CT)\\s+(\\d+)\\b", line)
-                bad = re.search(r"(?i)\\b(?:ERROR:\\s*)?Backup of (?:VM|CT)\\s+(\\d+)\\s+failed\\b", line)
+                ok = re.search(r"(?i)\bFinished Backup of (?:VM|CT)\s+(\d+)\b", line)
+                bad = re.search(r"(?i)\b(?:ERROR:\s*)?Backup of (?:VM|CT)\s+(\d+)\s+failed\b", line)
                 if ok:
                     task_outcomes.setdefault(ok.group(1), "finished")
                 if bad:
                     task_outcomes[bad.group(1)] = "failed"
         for vmid, outcome in task_outcomes.items():
             guest_runs.setdefault(vmid, outcome)
-    return tasks, refs, failed, succeeded, warnings, guest_runs, {
-        "incomplete": incomplete, "bounded": bounded,
-        "duplicates": duplicate_count, "pages": len(pages),
-    }
+    result = (tasks, refs, failed, succeeded, warnings, guest_runs)
+    quality = {"incomplete": incomplete, "bounded": bounded,
+               "duplicates": duplicate_count, "pages": len(pages)}
+    return (*result, quality) if with_quality else result
 
 def backup_checks(
     records: dict[str, dict[str, Any]],
@@ -418,7 +419,7 @@ def backup_checks(
             "PVE native backup-policy scope incomplete",
             "Native not-backed-up endpoint unavailable, truncated or contains invalid entries",
             [backend_rec["id"]] if backend_rec else [], "backup/policy"))
-    tasks, task_refs, failures, successes, warnings, guest_runs, quality = _task_results(records)
+    tasks, task_refs, failures, successes, warnings, guest_runs, quality = _task_results(records, with_quality=True)
     scope_ok, scope_detail = _task_history_scope(records, node_name)
     permission_rec = records.get("pve-effective-permissions")
     scope_refs = task_refs + ([permission_rec["id"]] if permission_rec else [])
