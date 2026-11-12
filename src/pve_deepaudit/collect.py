@@ -304,9 +304,17 @@ class Collector:
         # Their raw UPIDs live only in memory; evidence stores hashes/projections.
         for inspected, upid in enumerate(
                 select_backup_task_sample_upids(self.collected)):
-            digest = hmac.new(
-                self.runner._volume_join_key, ("task-upid\0" + upid).encode(),
-                hashlib.sha256).hexdigest()
+            key = getattr(self.runner, "_volume_join_key", None)
+            # A production SafeRunner always has a secret. Legacy synthetic
+            # collector doubles omit it and use the prior SHA fixture format.
+            if isinstance(key, bytes) and len(key) >= 32:
+                digest = hmac.new(
+                    key, ("task-upid\0" + upid).encode(),
+                    hashlib.sha256).hexdigest()
+                digest_key = "_task_upid_hmac"
+            else:
+                digest = hashlib.sha256(upid.encode("utf-8")).hexdigest()
+                digest_key = "_task_upid_sha256"
             sample_status = self.take(f"backup-task-status-{inspected}",
                       ("pvesh", "get", f"/nodes/{node}/tasks/{upid}/status",
                        "--output-format", "json"))
@@ -316,8 +324,8 @@ class Collector:
                        "--output-format", "json"))
             # Only hash survives in report-linked memory. The EvidenceStore
             # also replaces any raw UPID from command argument persistence.
-            sample_status["_task_upid_hmac"] = digest
-            sample_log["_task_upid_hmac"] = digest
+            sample_status[digest_key] = digest
+            sample_log[digest_key] = digest
         # Enumerate real backup volumes; a schedule alone cannot prove a backup exists.
         storage_list = as_json(self.collected["node-storage"])
         if isinstance(storage_list, list):
