@@ -1,0 +1,79 @@
+"""F09: schedule intent versus permission-scoped execution/recovery evidence.
+
+Calendar expressions are configuration intent, not proof of scheduled firing.
+Only fixed, bounded PVE evidence is consumed; no daemon, notification push or
+automatic backup is started.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+from .backup import _get, _selection, _task_results, _latest_artifacts
+
+
+def schedule_execution_assurance(
+    records: dict[str, dict[str, Any]],
+    guests: list[dict[str, Any]],
+    expected: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    raw_jobs = _get(records.get("backup-jobs"))
+    tasks, task_refs, _, _, _, guest_runs, quality = _task_results(records, with_quality=True)
+    backups, backups_complete, backup_refs, _ = _latest_artifacts(records)
+    selected = (expected.get("policies", []) if isinstance(expected, dict) else [])
+    policy = {row.get("guest"): row for row in selected
+              if isinstance(row, dict) and isinstance(row.get("guest"), str)}
+    result = {
+        "status": "unknown", "guests": [], "scheduled_jobs_visible": None,
+        "task_sample_coverage": "unknown", "backup_artifacts_scope_complete": backups_complete,
+        "missing_schedule_execution_proven": False,
+        "notification_delivered_proven": False,
+        "evidence_ids": task_refs + backup_refs,
+        "scope": "schedule-declaration-versus-sampled-vzdump-task-and-artifact-evidence",
+    }
+    if not isinstance(raw_jobs, list) or len(raw_jobs) > 500:
+        return result, []
+    jobs = [j for j in raw_jobs if isinstance(j, dict)]
+    result["scheduled_jobs_visible"] = len(jobs)
+    task_reliable = bool(tasks is not None and
+                         not quality.get("incomplete") and not quality.get("bounded") and
+                         not quality.get("duplicates"))
+    result["task_sample_coverage"] = "bounded-observed" if tasks is not None else "unknown"
+    result["status"] = "observed-intent-with-uncertain-execution"
+    if not isinstance(guests, list) or len(guests) > 1024:
+        return result, []
+    for guest in guests:
+        if not isinstance(guest, dict) or guest.get("type") not in ("qemu", "lxc"):
+            continue
+        vmid = str(guest.get("vmid") or "")
+        if not re.fullmatch(r"[1-9][0-9]{1,9}", vmid):
+            continue
+        target = f"{guest['type']}/{vmid}"
+        choices = [_selection(j, vmid) for j in jobs]
+        scheduled = ("declared" if "yes" in choices else
+                     "uncertain" if "unknown" in choices else "not-declared-visible")
+        guest_report = policy.get(target)
+        artifact_status = (guest_report.get("status") if isinstance(guest_report, dict)
+                           else "not-evaluated-no-private-policy")
+        result["guests"].append({
+            "guest": target, "job_selection": scheduled,
+            "sampled_backup_log": guest_runs.get(vmid, "not-observed"),
+            "recovery_point_freshness": artifact_status,
+            "artifact_listed": bool(backups.get((guest["type"], vmid))),
+            "execution_schedule_missed_proven": False,
+            "task_history_complete": task_reliable,
+            "restore_proven": False,
+        })
+    findings = []
+    if any(row["job_selection"] == "declared" and
+           row["sampled_backup_log"] == "not-observed" and
+           row["recovery_point_freshness"] in (
+               "not-evaluated-no-private-policy", "unknown")
+           for row in result["guests"]) and not task_reliable:
+        findings.append({
+            "rule_id": "BACKUP_SCHEDULE_EXECUTION_UNCONFIRMED", "severity": "unknown",
+            "title": "Scheduled backup execution not fully corroborated",
+            "detail": "At least one visible schedule has neither sampled per-guest task proof nor operator policy freshness confirmation; bounded task history cannot prove a missed run",
+            "target": "backup/schedule-evidence", "evidence_ids": result["evidence_ids"][:128],
+            "source": "native:p0-schedule-assurance",
+        })
+    return result, findings
