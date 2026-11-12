@@ -13,8 +13,10 @@ class BackupHistoryQualityTests(unittest.TestCase):
     def test_empty_but_authorized_window_not_lifetime(self):
         data = {"backup-tasks": r("1", []),
                 "pve-effective-permissions": r("2", {"/nodes/pve": {"Sys.Audit": 1}})}
-        q = backup_history_quality(data, "pve", 1790000000)
+        # v0.5.11 requires a pinned until boundary for observed-window.
+        q = backup_history_quality(data, "pve", 1790000000, 1790000100)
         self.assertEqual(q["status"], "observed-window")
+        self.assertFalse(q["gap_free_proven"])
         self.assertFalse(q["lifetime_history_complete"])
         self.assertFalse(q["restore_proven"])
 
