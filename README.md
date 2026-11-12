@@ -4,7 +4,29 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.5.11)
+## Implemented scope (v0.5.12)
+
+**P0 assurance release:** This version adds seven bounded native diagnostics:
+(1) backup schedule/task/artifact/PBS verify/restore proof ladder;
+(2) optional HMAC-minimized PVE image/rootdir volume-reference candidates;
+(3) VLAN guest port membership and explicit firewall configuration contradictions;
+(4) ZFS vdev historical counters with md RAID/LVM context;
+(5) backup task pagination order, range and total-hint uncertainty;
+(6) per-guest backup schedule versus sampled execution/freshness evidence;
+(7) SMART device-reported normalized thresholds, collision warning and
+model/firmware-gated ATA raw trend comparisons.
+
+The scanner remains **read-only**. Storage volume inventory is **disabled by
+default** because even a read-only API metadata enumeration may wake sleeping
+USB DAS drives. To explicitly opt in, use `--volume-inventory`. Any
+unreferenced volume is only an **unknown-risk candidate**, never a safe deletion
+target. ZFS reported vdev error-row sums may double count parent/pool counters;
+backup verification and restore, network reachability, real kernel isolation,
+and PVE 8/9/USB acceptance remain unproven.
+
+See [v0.5.12 P0 implementation and regression audit](docs/P0-SEVEN-IMPLEMENTATION-V0512.md).
+
+## Previously implemented scope (v0.5.11)
 
 **Upstream function-level implementation:** The [v0.5.11 Top-10 implementation ledger](docs/UPSTREAM-TOP10-IMPLEMENTATION-V0511.md) records 40 source-inspired behavioral regression transpositions and their live acceptance limitations. This release adds strict backup task response validation and frozen cutoffs; caller-visible per-account MFA correlation with ephemeral HMAC; SMART normalized/raw/threshold and same-firmware history observations; static LXC ID-map checks; sanitized QGA metadata; and configuration-only SDN/VNet/trunk observations. A passing CI suite does **not** prove real backup integrity, restore success, complete task/user inventory, actual guest mount permissions, network reachability or Codex kernel sandbox enforcement.
 

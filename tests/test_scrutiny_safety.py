@@ -31,6 +31,7 @@ def disk(serial, count):
         }]}),
         "smart-sda": record("0002", {
             "model_name": "WD Purple", "serial_number": serial,
+            "firmware_version": "FW1",
             "smart_status": {"passed": True},
             "ata_smart_attributes": {"table": [
                 {"id": 197, "raw": {"value": count}},
@@ -131,7 +132,7 @@ class IdentityRegressionTests(unittest.TestCase):
             "model-serial-sha256:"))
         self.assertNotIn("PRIVATE-SECRET-SERIAL", json.dumps(value))
 
-    def test_missing_secondary_in_legacy_report_compatible(self):
+    def test_missing_secondary_in_legacy_report_disables_raw_delta(self):
         first = disk_metrics(disk("SERIAL-A", 1))[0]
         second = disk_metrics(disk("SERIAL-B", 4))[0]
         first.pop("identity_secondary")
@@ -140,7 +141,8 @@ class IdentityRegressionTests(unittest.TestCase):
                                {"findings": [], "coverage": {},
                                 "metrics": {"disks": [second]}})
         self.assertEqual(history["disk_identity_conflicts"], [])
-        self.assertEqual(len(history["disk_metric_increases"]), 1)
+        self.assertEqual(history["disk_metric_increases"], [])
+        self.assertEqual(len(history["disk_ata_trend_uncertainties"]), 1)
 
 
 if __name__ == "__main__":

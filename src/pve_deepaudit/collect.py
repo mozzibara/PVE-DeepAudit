@@ -311,6 +311,28 @@ class Collector:
                 self.take(f"backup-content-{identifier}",
                           ("pvesh", "get", f"/nodes/{node}/storage/{identifier}/content",
                            "--content", "backup", "--output-format", "json"))
+        # F04: fixed read-only image/rootdir inventory, HMAC projected
+        # before persistence. This does NOT authorize orphan deletion.
+        if getattr(self, "enable_volume_inventory", False) and isinstance(storage_list, list):
+            selected = 0
+            for storage in storage_list[:128]:
+                if not isinstance(storage, dict):
+                    continue
+                ident = storage.get("storage")
+                if not isinstance(ident, str) or not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", ident):
+                    continue
+                if str(storage.get("active", "1")).lower() in ("0", "false"):
+                    continue
+                kinds = {v.strip() for v in str(storage.get("content") or "").split(",")}
+                if not kinds.intersection({"images", "rootdir"}):
+                    continue
+                if selected >= 64:
+                    break
+                selected += 1
+                self.take(f"volume-content-{ident}",
+                          ("pvesh", "get", f"/nodes/{node}/storage/{ident}/content",
+                           "--content", "images,rootdir", "--output-format", "json"))
         resources = self.take("resources", ("pvesh", "get", "/cluster/resources",
                                             "--type", "vm", "--output-format", "json"))
         qm = self.take("qm-list", ("qm", "list"))
@@ -376,7 +398,7 @@ class Collector:
                     key: str(value)[:500]
                     for key, value in config_data.items()
                     if (key in safe_keys or re.fullmatch(
-                        r"(?:scsi|sata|virtio|ide|mp)\d+|rootfs", key))
+                        r"(?:scsi|sata|virtio|ide|mp|unused)\d+|rootfs|efidisk0|tpmstate0", key))
                     and isinstance(value, (str, int, bool))
                 }
                 # Network details are limited to topology/firewall knobs, not MAC/IP.

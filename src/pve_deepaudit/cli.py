@@ -43,6 +43,12 @@ from .lxc_mount_assurance import lxc_mount_inventory
 from .root_token_assurance import root_token_metrics
 from .backup_expectations import load_backup_expectations, evaluate_backup_freshness
 from .feature_priority import load_priorities, select_priorities, render_priorities
+from .backup_proof_chain import build_backup_proof_chain
+from .storage_risk_assurance import evaluate_storage_correlations
+from .volume_assurance import assess_volume_references
+from .network_runtime_assurance import network_runtime_assurance
+from .schedule_execution_assurance import schedule_execution_assurance
+from .smart_model_assurance import smart_model_assurance
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -56,6 +62,7 @@ def scan(args: argparse.Namespace) -> int:
         raise ValueError("Invalid management-host value")
     runner.expected_management_host = host
     collector = Collector(runner)
+    collector.enable_volume_inventory = bool(getattr(args, "volume_inventory", False))
     if not 0 <= args.vcpu_warn_ratio <= 64 or not 0 <= args.vcpu_critical_ratio <= 64:
         raise ValueError("vCPU ratio thresholds must be between 0 and 64 (0 disables)")
     if args.vcpu_warn_ratio and args.vcpu_critical_ratio and args.vcpu_warn_ratio > args.vcpu_critical_ratio:
@@ -410,23 +417,94 @@ def scan(args: argparse.Namespace) -> int:
         "evidence_ids": expected_backups["evidence_ids"],
         "scope": "operator-specified-freshness-never-restore-proof",
     }
+    # Seven P0 read-only, evidence-bounded assurance modules. None prove
+    # hardware recovery, guest reachability, or hidden PVE resources.
+    disks_p0 = disk_metrics(collector.collected)
+    md_p0 = mdraid_metrics(collector.collected)
+    storage_p0, storage_p0_findings = evaluate_storage_correlations(
+        collector.collected, disks_p0, md_p0)
+    if getattr(args, "volume_inventory", False):
+        volumes_p0, volumes_p0_findings = assess_volume_references(
+            collector.collected, collector.guests,
+            secret=runner._volume_join_key)
+    else:
+        volumes_p0, volumes_p0_findings = ({
+            "status": "not-collected", "volume_inventory_enabled": False,
+            "deletion_safe": False, "evidence_ids": [],
+            "scope": "operator-opt-in-disabled-to-avoid-waking-idle-storage",
+        }, [])
+    network_p0, network_p0_findings = network_runtime_assurance(
+        network, collector.collected, collector.guests)
+    schedule_p0, schedule_p0_findings = schedule_execution_assurance(
+        collector.collected, collector.guests, expected_backups)
+    smart_p0, smart_p0_findings = smart_model_assurance(disks_p0)
+    chain_p0, chain_p0_findings = build_backup_proof_chain(
+        collector.collected, collector.guests, pbs_live, recovery_metrics,
+        expected_backups)
+    for findings_p0 in (
+            storage_p0_findings, volumes_p0_findings, network_p0_findings,
+            schedule_p0_findings, smart_p0_findings, chain_p0_findings):
+        result["findings"].extend(findings_p0)
+    continuity = task_quality.get("page_continuity", {})
+    if (continuity.get("inverted_boundaries") or
+            continuity.get("out_of_order_rows") or
+            continuity.get("outside_window_rows") or
+            continuity.get("inconsistent_total_hints")):
+        result["findings"].append({
+            "rule_id": "BACKUP_TASK_PAGE_CONTINUITY_UNCERTAIN",
+            "severity": "unknown",
+            "title": "Backup task pages show inconsistent ordering or window",
+            "detail": "Frozen since/until does not prevent concurrent offset drift; tasks cannot be considered gap-free",
+            "target": "backup/task-history",
+            "evidence_ids": task_quality.get("evidence_ids", []),
+            "source": "native:p0-task-continuity",
+        })
+    for domain, output, ids in (
+        ("p0-storage-correlation", storage_p0, storage_p0.get("evidence_ids", [])),
+        ("p0-volume-references", volumes_p0, volumes_p0.get("evidence_ids", [])),
+        ("p0-network-policy", network_p0, network_p0.get("evidence_ids", [])),
+        ("p0-backup-proof", chain_p0, chain_p0.get("evidence_ids", [])),
+        ("p0-backup-schedule", schedule_p0, schedule_p0.get("evidence_ids", [])),
+        ("p0-smart-model", smart_p0, [])):
+        source_state = output.get("status")
+        result["coverage"][domain] = {
+            "status": ("not-collected" if source_state == "not-collected"
+                       else "unavailable" if source_state == "unknown" else "partial"),
+            "successful": int(source_state not in ("unknown", "not-collected")),
+            "attempted": 0 if source_state == "not-collected" else 1,
+            "evidence_ids": ids,
+            "scope": "selected read-only evidence; never global/restore/packet proof",
+        }
+    result["coverage"]["p0-task-continuity"] = {
+        "status": "partial" if continuity.get("status") != "unknown" else "unavailable",
+        "successful": int(continuity.get("status") != "unknown"), "attempted": 1,
+        "evidence_ids": task_quality.get("evidence_ids", []),
+        "scope": "observed-page-order-only-not-gap-free-proven",
+    }
     report = {
         "schema_version": "1", "tool_version": __version__,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "read_only_policy": True, "guest_probes_enabled": args.guest_probes,
         "wake_disks_enabled": args.wake_disks,
+        "volume_inventory_enabled": bool(getattr(args, "volume_inventory", False)),
         "backup_max_age_hours": args.backup_max_age_hours,
         "snapshot_max_age_days": args.snapshot_max_age_days,
         "snapshot_warn_count": args.snapshot_warn_count,
         "snapshot_critical_count": args.snapshot_critical_count,
         "summary": summary, "findings": result["findings"],
-        "metrics": {"disks": disk_metrics(collector.collected),
+        "metrics": {"disks": disks_p0,
                     "storages": storage_metrics(collector.collected, summary.get("node", "")),
                     "pressure": pressure_metrics(collector.collected),
                     "vcpu_allocation": vcpu_allocation(collector.collected, summary.get("node", "")),
                     "cluster": cluster_status(collector.collected),
                     "resilience": resilience,
-                    "mdraid": mdraid_metrics(collector.collected),
+                    "mdraid": md_p0,
+                    "storage_correlations": storage_p0,
+                    "volume_references": volumes_p0,
+                    "network_policy_assurance": network_p0,
+                    "backup_proof_chain": chain_p0,
+                    "backup_schedule_assurance": schedule_p0,
+                    "smart_model_assurance": smart_p0,
                     "lxc_mounts": lxc_mount_inventory(collector.guests),
                     "root_token_policy": root_token_metrics(collector.collected),
                     "docker": docker_inventory(collector.collected),
@@ -569,6 +647,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Optional warning for visible running QEMU vCPU / physical logical CPU ratio; 0 disables")
     p_scan.add_argument("--vcpu-critical-ratio", type=float, default=0.0,
                         help="Optional critical vCPU allocation ratio; 0 disables")
+    p_scan.add_argument("--volume-inventory", action="store_true",
+                        help="Opt-in: read storage image/rootdir metadata; may wake sleeping storage, never delete")
     p_scan.add_argument("--wake-disks", action="store_true",
                         help="Opt-in: SMART collection may wake sleeping HDDs")
     p_scan.set_defaults(func=scan)

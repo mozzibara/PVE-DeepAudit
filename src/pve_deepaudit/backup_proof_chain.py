@@ -1,0 +1,69 @@
+"""F03: evidence ladder from schedule -> task -> backup artifact -> verification -> restore.
+
+A successful backup task, job last-run flag, backup list, or operator-supplied
+restore assertion proves only its own step. Never promote one into another.
+"""
+from __future__ import annotations
+
+from typing import Any
+from .backup import _latest_artifacts, _task_results, _get, _enabled
+
+
+def build_backup_proof_chain(records: dict[str, dict[str, Any]],
+                             guests: list[dict[str, Any]],
+                             pbs: dict[str, Any],
+                             recovery: list[dict[str, Any]],
+                             expectations: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    artifacts, all_visible, refs, stores = _latest_artifacts(records)
+    tasks, task_refs, failures, successes, warnings, _, q = _task_results(records, with_quality=True)
+    jobs = _get(records.get("backup-jobs"))
+    scheduled = sum(isinstance(j, dict) and _enabled(j)
+                    and bool(str(j.get("schedule") or "").strip()) for j in jobs) if isinstance(jobs, list) else None
+    verify = pbs.get("jobs", {}).get("verify") if isinstance(pbs, dict) else None
+    verified_job_count = (verify.get("last_run_state_counts", {}).get("ok")
+                          if isinstance(verify, dict) else None)
+    points = sum(len(rows) for rows in artifacts.values())
+    source_scope = ("partial" if not all_visible or tasks is None or
+                    q.get("incomplete") or q.get("bounded") else "observed-scoped")
+    mapped = []
+    for guest in guests[:1024]:
+        if not isinstance(guest, dict):
+            continue
+        guest_key = (guest.get("type"), str(guest.get("vmid")))
+        if guest_key[0] not in ("qemu", "lxc"):
+            continue
+        present = artifacts.get(guest_key)
+        mapped.append({"guest": f"{guest_key[0]}/{guest_key[1]}",
+                       "artifact_observation": "listed" if present else
+                       "unknown" if not all_visible else "not-listed-in-visible-scope",
+                       "snapshot_verification": "unknown",
+                       "restore_proven": False})
+    chain = {
+        "status": source_scope, "scope": "single-node-visible-PVE/PBS-and-optional-external-evidence",
+        "enabled_scheduled_jobs_visible": scheduled,
+        "task_results": {"successful": successes, "failed": failures, "warnings": warnings,
+                         "source_complete": tasks is not None and not q.get("incomplete")
+                         and not q.get("bounded")},
+        "artifacts_listed": points, "storage_inventories_attempted": stores,
+        "artifact_inventory_complete": all_visible,
+        "pbs_verify_jobs_last_run_ok": verified_job_count,
+        "pbs_snapshot_manifest_verification": "unknown",
+        "pbs_chunk_integrity_verified": False,
+        "external_recovery_reports": len(recovery),
+        "external_recovery_trust": "unverified-operator-supplied",
+        "independently_verified_restore": False,
+        "guests": mapped,
+        "evidence_ids": list(dict.fromkeys(refs + task_refs + (pbs.get("evidence_ids", [])
+            if isinstance(pbs, dict) else [])))[:128],
+        "note": "A PBS verify job last-run OK is NOT snapshot-by-snapshot verification and an external restore claim is NOT a locally witnessed restore",
+    }
+    findings: list[dict[str, Any]] = []
+    if points or successes or verified_job_count:
+        findings.append({
+            "rule_id": "BACKUP_PROOF_CHAIN_RESTORE_UNVERIFIED", "severity": "unknown",
+            "title": "Backup evidence cannot establish independent recoverability",
+            "detail": "Tasks, storage artifacts and PBS verification jobs are distinct evidence levels; snapshot manifest/chunk verification and a witnessed restore remain unproven",
+            "target": "backup/recoverability", "evidence_ids": chain["evidence_ids"],
+            "source": "native:p0-proof-chain",
+        })
+    return chain, findings
