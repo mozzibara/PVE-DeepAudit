@@ -149,7 +149,10 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
                                    and old.get("firmware") == now.get("firmware")
                                    and isinstance(old.get("model"), str)
                                    and bool(old.get("model"))
-                                   and old.get("model") == now.get("model"))
+                                   and old.get("model") == now.get("model")
+                                   and isinstance(secondary_before, str)
+                                   and bool(secondary_before)
+                                   and secondary_before == secondary_after)
         if not comparable_ata_firmware and (
                 old.get("ata_attributes") or now.get("ata_attributes")):
             ata_trend_uncertainties.append({
