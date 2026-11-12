@@ -11,6 +11,26 @@ from typing import Any
 from .backup import _get, _selection, _enabled, _task_results, _latest_artifacts
 
 
+def _selection_on_node(job: dict[str, Any], vmid: str, node: Any) -> str:
+    """Follow PVE vzdump_guest_included_test.pl node-limited selection.
+
+    A backup job limited to a different node is not an expected local
+    execution. Unknown node identity must stay UNKNOWN, not scheduled=yes.
+    Pool selection remains unknown until membership is independently observed.
+    """
+    if not _enabled(job):
+        return "no"
+    only = job.get("node")
+    if only is not None and only != "":
+        if not isinstance(only, str) or len(only) > 100:
+            return "unknown"
+        if not isinstance(node, str) or not node:
+            return "unknown"
+        if only != node:
+            return "no"
+    return _selection(job, vmid)
+
+
 def schedule_execution_assurance(
     records: dict[str, dict[str, Any]],
     guests: list[dict[str, Any]],
@@ -49,7 +69,7 @@ def schedule_execution_assurance(
         if not re.fullmatch(r"[1-9][0-9]{1,9}", vmid):
             continue
         target = f"{guest['type']}/{vmid}"
-        choices = [_selection(j, vmid) for j in jobs]
+        choices = [_selection_on_node(j, vmid, guest.get("node")) for j in jobs]
         scheduled = ("declared" if "yes" in choices else
                      "uncertain" if "unknown" in choices else "not-declared-visible")
         guest_report = policy.get(target)
