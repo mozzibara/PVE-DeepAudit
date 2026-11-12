@@ -42,14 +42,14 @@ class F04VolumeInventoryTests(unittest.TestCase):
             {"volid": "local-lvm:vm-102-disk-0", "content": "images",
              "vmid": 102},
         ]
-        projected = project_volume_inventory(json.dumps(raw), "local-lvm", KEY)
+        projected = project_volume_inventory(json.dumps(raw), "local-lvm", KEY, "images")
         self.assertIsNotNone(projected)
         self.assertNotIn("SECRET-DO-NOT-STORE", projected)
         self.assertNotIn("vm-101-disk-0", projected)
         records = {
             "node-storage": rec("1", [{"storage": "local-lvm",
-                                       "content": "images,rootdir", "active": 1}]),
-            "volume-content-local-lvm": rec("2", json.loads(projected)),
+                                       "content": "images", "active": 1}]),
+            "volume-content-images-local-lvm": rec("2", json.loads(projected)),
         }
         guests = [{"type": "qemu", "vmid": "101", "config_status": "ok",
                    "config": {"scsi0": "local-lvm:vm-101-disk-0,size=32G"}}]
@@ -64,11 +64,11 @@ class F04VolumeInventoryTests(unittest.TestCase):
 
     def test_missing_config_or_denied_storage_is_never_comprehensive(self):
         proj = project_volume_inventory(json.dumps([
-            {"volid": "local:100/rootfs", "content": "rootdir"}]), "local", KEY)
+            {"volid": "local:100/rootfs", "content": "rootdir"}]), "local", KEY, "rootdir")
         self.assertIsNotNone(proj)
         records = {"node-storage": rec("1", [
             {"storage": "local", "content": "rootdir"}]),
-            "volume-content-local": rec("2", {}, status="error")}
+            "volume-content-rootdir-local": rec("2", {}, status="error")}
         state, _ = assess_volume_references(records, [
             {"type": "lxc", "vmid": "100", "config": None}], secret=KEY)
         self.assertEqual(state["status"], "partial")
@@ -85,7 +85,7 @@ class F04VolumeInventoryTests(unittest.TestCase):
         ):
             with self.subTest(payload=payload):
                 self.assertIsNone(project_volume_inventory(
-                    json.dumps(payload), "local-lvm", KEY))
+                    json.dumps(payload), "local-lvm", KEY, "images"))
 
     @patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/pvesh")
     @patch("pve_deepaudit.command.bounded_capture")
@@ -95,12 +95,12 @@ class F04VolumeInventoryTests(unittest.TestCase):
              "secret_note": "PRIVATE-IN-RAW"}
         ]), "", 0, False, False)
         args = ("pvesh", "get", "/nodes/pve/storage/local-lvm/content",
-                "--content", "images,rootdir", "--output-format", "json")
+                "--content", "images", "--output-format", "json")
         self.assertTrue(allowed(args))
         self.assertFalse(allowed(("pvesh", "set", *args[2:])))
         with tempfile.TemporaryDirectory() as temp:
             store = EvidenceStore(Path(temp))
-            row = SafeRunner(store).run("host", "volume-content-local-lvm", args)
+            row = SafeRunner(store).run("host", "volume-content-images-local-lvm", args)
             self.assertEqual(row["status"], "ok")
             body = (store.path / store.manifest()[0]["path"]).read_text()
             self.assertNotIn("vm-101-disk-0", body)
@@ -315,11 +315,11 @@ class P0AdditionalSafetyTests(unittest.TestCase):
 
     def test_unused_disk_is_not_an_orphan_candidate(self):
         contents = project_volume_inventory(json.dumps([
-            {"volid": "local:100/vm-100-disk-0.qcow2", "content": "images"}]), "local", KEY)
+            {"volid": "local:100/vm-100-disk-0.qcow2", "content": "images"}]), "local", KEY, "images")
         self.assertIsNotNone(contents)
         source = {
             "node-storage": rec("A", [{"storage": "local", "content": "images"}]),
-            "volume-content-local": rec("B", json.loads(contents)),
+            "volume-content-images-local": rec("B", json.loads(contents)),
         }
         guests = [{"type": "qemu", "vmid": "100", "config_status": "ok",
                    "config": {"unused0": "local:100/vm-100-disk-0.qcow2"}}]
@@ -364,10 +364,10 @@ class P0AdditionalSafetyTests(unittest.TestCase):
 
     def test_unprojected_volume_api_get_is_denied_before_execution(self):
         args = ("pvesh", "get", "/nodes/pve/storage/local/content",
-                "--content", "images,rootdir", "--output-format", "json")
+                "--content", "images", "--output-format", "json")
         self.assertTrue(allowed(args))
         self.assertFalse(allowed(("pvesh", "get", "/access/users",
-                                  "--content", "images,rootdir",
+                                  "--content", "images",
                                   "--output-format", "json")))
         with tempfile.TemporaryDirectory() as temp:
             store = EvidenceStore(Path(temp))
@@ -377,8 +377,8 @@ class P0AdditionalSafetyTests(unittest.TestCase):
 
     def test_volume_hashes_use_private_per_run_key(self):
         source = json.dumps([{"volid": "local:100/vm-100-disk-0.raw", "content": "images"}])
-        first = project_volume_inventory(source, "local", b"A" * 32)
-        second = project_volume_inventory(source, "local", b"B" * 32)
+        first = project_volume_inventory(source, "local", b"A" * 32, "images")
+        second = project_volume_inventory(source, "local", b"B" * 32, "images")
         self.assertNotEqual(json.loads(first)["items"][0]["volume_hash"],
                             json.loads(second)["items"][0]["volume_hash"])
 
@@ -392,9 +392,9 @@ class P0AdditionalSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             store = EvidenceStore(Path(temp))
             row = SafeRunner(store).run(
-                "host", "volume-content-local",
+                "host", "volume-content-images-local",
                 ("pvesh", "get", "/nodes/pve/storage/local/content",
-                 "--content", "images,rootdir", "--output-format", "json"))
+                 "--content", "images", "--output-format", "json"))
             self.assertEqual(row["status"], "error")
             artifact = (store.path / store.manifest()[0]["path"]).read_text()
             self.assertNotIn("RAW-SECRET-NOTE", artifact)

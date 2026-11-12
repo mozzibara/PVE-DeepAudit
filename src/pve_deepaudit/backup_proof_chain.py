@@ -26,6 +26,14 @@ def build_backup_proof_chain(records: dict[str, dict[str, Any]],
     source_scope = ("partial" if not all_visible or tasks is None or
                     q.get("incomplete") or q.get("bounded") else "observed-scoped")
     mapped = []
+    observed_verifications = {"ok": 0, "failed": 0, "unknown": 0, "absent": 0}
+    for rows in artifacts.values():
+        for item in rows:
+            state = item.get("verification_state")
+            if state in ("ok", "failed", "unknown"):
+                observed_verifications[state] += 1
+            else:
+                observed_verifications["absent"] += 1
     for guest in guests[:1024]:
         if not isinstance(guest, dict):
             continue
@@ -33,9 +41,15 @@ def build_backup_proof_chain(records: dict[str, dict[str, Any]],
         if guest_key[0] not in ("qemu", "lxc"):
             continue
         present = artifacts.get(guest_key)
+        states = [x.get("verification_state") for x in present or []]
+        observation = ("reported-failure-on-visible-artifact" if "failed" in states
+                       else "reported-ok-on-all-visible-artifacts"
+                       if states and all(x == "ok" for x in states)
+                       else "partial-or-unknown")
         mapped.append({"guest": f"{guest_key[0]}/{guest_key[1]}",
                        "artifact_observation": "listed" if present else
                        "unknown" if not all_visible else "not-listed-in-visible-scope",
+                       "pve_pbs_last_verification_observation": observation,
                        "snapshot_verification": "unknown",
                        "restore_proven": False})
     chain = {
@@ -47,6 +61,8 @@ def build_backup_proof_chain(records: dict[str, dict[str, Any]],
         "artifacts_listed": points, "storage_inventories_attempted": stores,
         "artifact_inventory_complete": all_visible,
         "pbs_verify_jobs_last_run_ok": verified_job_count,
+        "pve_pbs_visible_artifact_verification_state_counts": observed_verifications,
+        "pve_reported_verification_not_independent_restore": True,
         "pbs_snapshot_manifest_verification": "unknown",
         "pbs_chunk_integrity_verified": False,
         "external_recovery_reports": len(recovery),

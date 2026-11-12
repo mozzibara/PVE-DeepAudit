@@ -4,7 +4,23 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.5.12)
+## Source-audited P0 semantics (v0.5.13)
+
+Seven P0 features were re-audited against **pinned Proxmox official source,
+selected upstream functions, data models, and upstream test cases**.
+Four material corrections resulted: single-content PVE storage inventory
+GETs for `images` and `rootdir` (never the invalid comma-joined filter);
+sanitized PBS backup-per-artifact last-verification state without a restore
+claim; node-constrained vzdump guest selection; independent OpenZFS
+`errors: N data errors` detection and **pre-persistence removal of raw
+ZFS error-file paths and opaque vdev identifiers**. The former P0 read-only
+policy and opt-in `--volume-inventory` remain unchanged.
+
+[Full pinned function/data model/test source comparison](docs/P0-SEVEN-UPSTREAM-SOURCE-PARITY-V0513.md).
+No upstream Perl/Rust/Go tests or physical PVE/PBS/USB acceptance was
+executed; generic CI exercises synthetic evidence fixtures only.
+
+## Previously implemented scope (v0.5.12)
 
 **P0 assurance release:** This version adds seven bounded native diagnostics:
 (1) backup schedule/task/artifact/PBS verify/restore proof ladder;

@@ -7,6 +7,7 @@ evidence never means a healthy pool or a recoverable filesystem.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
 from typing import Any
@@ -16,6 +17,53 @@ _VDEV = re.compile(
     r"\s+([0-9]{1,18})\s+([0-9]{1,18})\s+([0-9]{1,18})(?:\s|$)")
 _POOL = re.compile(r"^\s*pool:\s*([^\s]{1,128})\s*$")
 _SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+
+
+def project_zpool_status(raw: str, secret: bytes) -> str | None:
+    """Drop filesystem paths, pool names and opaque vdev identifiers BEFORE disk.
+
+    OpenZFS zpool status -v can emit affected filenames, by-id serials and
+    free-form status/action text. Keep only numerical device-error rows and
+    bounded permanent data-error summaries; HMAC pool and opaque vdev names.
+    The projected text is intentionally not a complete zpool status.
+    """
+    if (not isinstance(raw, str) or len(raw) > 300000 or
+            not isinstance(secret, bytes) or len(secret) < 16):
+        return None
+    safe: list[str] = []
+    lines = raw.splitlines()
+    if len(lines) > 4000:
+        return None
+    for line in lines:
+        pool = _POOL.match(line)
+        if pool:
+            name = pool.group(1)
+            digest = hmac.new(secret, ("pool:" + name).encode(),
+                              hashlib.sha256).hexdigest()[:24]
+            safe.append("pool: pool-" + digest)
+            continue
+        vdev = _VDEV.match(line)
+        if vdev:
+            name, state, read, write, checksum = vdev.groups()
+            if any(int(v) > 10 ** 15 for v in (read, write, checksum)):
+                continue
+            # A bare sdX/nvmeNnM maps directly to a Linux disk path; any
+            # other vdev name (including by-id paths) stays confidential.
+            if not re.fullmatch(r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name):
+                digest = hmac.new(secret, ("vdev:" + name).encode(),
+                                  hashlib.sha256).hexdigest()[:24]
+                name = "vdev-" + digest
+            safe.append(f"  {name} {state} {read} {write} {checksum}")
+            continue
+        if line.lstrip().startswith("errors:"):
+            match = re.match(r"^\s*errors:\s*([0-9]{1,15})\s+data errors?\b", line)
+            if match:
+                safe.append(f"errors: {int(match.group(1))} data errors")
+            elif re.match(r"^\s*errors:\s*No known data errors\b", line, re.I):
+                safe.append("errors: No known data errors")
+            else:
+                safe.append("errors: unrecognized summary")
+    return "\n".join(safe)
 
 
 def _rec(records: dict[str, dict[str, Any]], key: str) -> dict[str, Any] | None:
@@ -40,6 +88,9 @@ def evaluate_storage_correlations(records: dict[str, dict[str, Any]],
         "zfs_counter_sum_unique_physical_errors_proven": False,
         "zfs_counter_semantics": "reported-row-sums-may-double-count-parent-vdev-and-pool",
         "zfs_direct_disk_matches": 0, "zfs_unmapped_vdev_rows": 0,
+        "zfs_reported_data_errors": None,
+        "zfs_data_error_pools": None,
+        "zfs_error_summary_complete": False,
         "md_arrays": None, "md_degraded_observed": None,
         "lvm_thin_pools_observed": None,
         "zfs_error_history_not_live_failure": True,
@@ -77,12 +128,22 @@ def evaluate_storage_correlations(records: dict[str, dict[str, Any]],
             valid = 0
             bad = 0
             counted = set()
+            data_error_by_pool: dict[str, int] = {}
             for line in text.splitlines()[:4000]:
                 pm = _POOL.match(line)
                 if pm:
                     pool = pm.group(1) if _SAFE.fullmatch(pm.group(1)) else None
                     if pool:
                         pools.add(pool)
+                    continue
+                if pool is not None and line.lstrip().startswith("errors:"):
+                    match_count = re.match(r"^\s*errors:\s*(\d{1,15})\s+data errors?\b", line)
+                    if match_count:
+                        data_error_by_pool[pool] = int(match_count.group(1))
+                    elif re.match(r"^\s*errors:\s*No known data errors\b", line, re.I):
+                        data_error_by_pool[pool] = 0
+                    else:
+                        bad += 1
                     continue
                 match = _VDEV.match(line)
                 if not match or pool is None:
@@ -109,6 +170,25 @@ def evaluate_storage_correlations(records: dict[str, dict[str, Any]],
                     result["zfs_direct_disk_matches"] += 1
                 else:
                     result["zfs_unmapped_vdev_rows"] += 1
+            if data_error_by_pool:
+                result["zfs_reported_data_errors"] = sum(data_error_by_pool.values())
+                result["zfs_data_error_pools"] = sum(
+                    n > 0 for n in data_error_by_pool.values())
+                result["zfs_error_summary_complete"] = (
+                    len(data_error_by_pool) == len(pools) and bad == 0)
+                if result["zfs_reported_data_errors"] > 0:
+                    findings.append({
+                        "rule_id": "ZFS_REPORTED_DATA_ERRORS",
+                        "severity": "critical",
+                        "title": "ZFS reports unrecovered data errors in pool status",
+                        "detail": (f"{result['zfs_data_error_pools']} pools report"
+                                   " nonzero data-error counts; failed file names are"
+                                   " not included; per-file recoverability must be"
+                                   " examined separately by the operator"),
+                        "target": "storage/zfs-data-errors",
+                        "evidence_ids": refs,
+                        "source": "native:p0-storage-correlation",
+                    })
             if valid:
                 result["zfs_pool_count"] = len(pools)
                 result["zfs_vdev_rows"] = valid
