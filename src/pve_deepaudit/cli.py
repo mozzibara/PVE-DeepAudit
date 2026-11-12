@@ -356,7 +356,8 @@ def scan(args: argparse.Namespace) -> int:
         _security_json(collector.collected.get("pve-users")),
         _security_json(collector.collected.get("pve-tfa-metadata")))
     task_quality = backup_history_quality(
-        collector.collected, collector.node_name, collector.backup_task_since)
+        collector.collected, collector.node_name, collector.backup_task_since,
+        getattr(collector, "backup_task_until", None))
     result["coverage"]["backup-history-quality"] = {
         "status": "partial",
         "successful": int(task_quality["window_source_readable"]),
