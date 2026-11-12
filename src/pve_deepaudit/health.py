@@ -551,7 +551,8 @@ def assess(collector: Any) -> list[dict[str, Any]]:
                          warn_snapshot_count=getattr(collector, "snapshot_warn_count", 0),
                          critical_snapshot_count=getattr(collector, "snapshot_critical_count", 0)) +
             backup_checks(records, collector.guests,
-                          max_age_hours=getattr(collector, "backup_max_age_hours", 336)) +
+                          max_age_hours=getattr(collector, "backup_max_age_hours", 336),
+                          node_name=getattr(collector, "node_name", "")) +
             cluster_checks(cluster_status(records)) + guest_lock_checks(collector.guests) +
             security_checks(records) + extended_security_checks(records) +
             pressure_checks(pressure_metrics(records)) +
