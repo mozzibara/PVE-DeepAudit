@@ -582,6 +582,44 @@ def _safe_auth_response(name: str, stdout: str, *, principal_key: bytes | None =
     return None
 
 
+def _safe_acl_response(raw: str, secret: bytes) -> str | None:
+    """Minimize sensitive PVE ACL principal and resource path before evidence.
+
+    Preserve only non-root administrator grants needed by security_checks.
+    The default root@pam marker is intentionally retained for role semantics,
+    while every other principal and resource path is run-specific HMACed.
+    """
+    if not isinstance(raw, str) or len(raw) > 120000 or not isinstance(secret, bytes) or len(secret) < 32:
+        return None
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict) and set(data) == {"data"}:
+            data = data["data"]
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, list) or len(data) > 2000:
+        return None
+    output: list[dict[str, str]] = []
+    for row in data:
+        if not isinstance(row, dict):
+            return None
+        role = row.get("roleid")
+        if role != "Administrator":
+            continue
+        entity, path = row.get("ugid"), row.get("path")
+        if not isinstance(entity, str) or not entity or len(entity) > 200:
+            return None
+        if not isinstance(path, str) or not path.startswith("/") or len(path) > 512:
+            return None
+        principal = ("root@pam" if entity == "root@pam"
+                     else "principal-hmac:" + hmac.new(
+                         secret, ("principal:" + entity).encode(), hashlib.sha256).hexdigest()[:24])
+        resource = "resource-hmac:" + hmac.new(
+            secret, ("resource:" + path).encode(), hashlib.sha256).hexdigest()[:24]
+        output.append({"roleid": "Administrator", "ugid": principal, "path": resource})
+    return json.dumps(output, separators=(",", ":"))
+
+
 def _safe_certificate_response(stdout: str, expected_host: str = "") -> str | None:
     """PVE returns *PEM* in certificates/info; never store it.
 
@@ -959,6 +997,15 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 status, stdout, stderr = "error", "", "Backup inventory not observed"
+        if name == "pve-acls":
+            if status == "ok":
+                projected = _safe_acl_response(stdout, self._auth_join_key)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "PVE ACL projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "PVE ACL visibility unavailable or denied"
         private_auth_users: list[str] | None = None
         if name in ("pve-users", "pve-tfa-metadata") or name.startswith("token-metadata-"):
             if status == "ok":
