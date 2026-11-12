@@ -376,11 +376,12 @@ class P0AdditionalSafetyTests(unittest.TestCase):
         self.assertEqual(findings, [])
 
     def test_zfs_vdev_error_row_sums_do_not_prove_unique_events(self):
-        src = {"zpool-status-verbose": rec("Z",
-            "  pool: tank\\n state: ONLINE\\n"
-            "    tank ONLINE 0 0 1\\n"
-            "      mirror-0 ONLINE 0 0 1\\n"
-            "        sda ONLINE 0 0 1\\n")}
+        src = {"zpool-status-verbose": rec("Z", """  pool: tank
+ state: ONLINE
+    tank ONLINE 0 0 1
+      mirror-0 ONLINE 0 0 1
+        sda ONLINE 0 0 1
+""")}
         status, _ = evaluate_storage_correlations(src, [], {})
         self.assertEqual(status["zfs_vdev_error_counters"]["checksum"], 3)
         self.assertFalse(status["zfs_counter_sum_unique_physical_errors_proven"])
