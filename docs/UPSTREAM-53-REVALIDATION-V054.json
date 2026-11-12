@@ -1,0 +1,505 @@
+{
+  "schema": "pve-upstream-root-revalidation-v054",
+  "date": "2026-11-12",
+  "base_target_commit": "e34483185110597c0151f0a3ae5e85fb855e2743",
+  "branch": "feat/v0.5.4-source-revalidation-20261112",
+  "method": "53/53 live GitHub default-branch root tree SHA reads against pinned v0.5.1 recursive tree inventory. Changed root directories partly investigated; do not infer all source lines or feature parity.",
+  "counts": {
+    "checked": 53,
+    "unchanged": 50,
+    "changed": 3,
+    "failures": 0
+  },
+  "findings": {
+    "source_drift": [
+      41,
+      46,
+      52
+    ],
+    "feature_state": "34 partial / 11 design / 8 excluded / 0 with no selected-feature start; v0.5.2 matrix; v0.5.4 is a focused correctness increment, not parity",
+    "changes": [
+      "Ceph source: consistent OSD total/up/in observation and down/out warnings with UNKNOWN for contradictions",
+      "cv4pve-report source: conservative bridge/bond physical uplink candidate and VLAN declaration projection"
+    ]
+  },
+  "runtime_acceptance": "PENDING: physical PVE 8/9, USB SAT/UASP, PBS restore, OAuth on actual host",
+  "items": [
+    {
+      "index": 1,
+      "repository": "Corsinvest/cv4pve-diag",
+      "default_branch": "master",
+      "previous_tree_sha": "1a14d80a15cfc409a11cd5a5ec9d68f97dd38d90",
+      "observed_tree_sha": "1a14d80a15cfc409a11cd5a5ec9d68f97dd38d90",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 2,
+      "repository": "Corsinvest/cv4pve-report",
+      "default_branch": "master",
+      "previous_tree_sha": "d2c1d51e83ceeb2c6f7635dd43b8b124e6752220",
+      "observed_tree_sha": "d2c1d51e83ceeb2c6f7635dd43b8b124e6752220",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 3,
+      "repository": "mlab-sh/mlab-proxmox",
+      "default_branch": "main",
+      "previous_tree_sha": "35a6b699c4c7c91c2293d48a69817e425bc50244",
+      "observed_tree_sha": "35a6b699c4c7c91c2293d48a69817e425bc50244",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 4,
+      "repository": "lidless-labs/proxguard",
+      "default_branch": "main",
+      "previous_tree_sha": "e3efbee328603c5f6234d4f2ed44963d4e27f0fe",
+      "observed_tree_sha": "e3efbee328603c5f6234d4f2ed44963d4e27f0fe",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 5,
+      "repository": "ascii42/check_pve_health",
+      "default_branch": "main",
+      "previous_tree_sha": "03901fafc24fb66bebc80cbee7ceed3194dd2b7e",
+      "observed_tree_sha": "03901fafc24fb66bebc80cbee7ceed3194dd2b7e",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 6,
+      "repository": "3kirt/proxmox-mcp",
+      "default_branch": "main",
+      "previous_tree_sha": "90c762d44a3419b6273e74126eb42d9738ee0449",
+      "observed_tree_sha": "90c762d44a3419b6273e74126eb42d9738ee0449",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 7,
+      "repository": "edymol/proxmox-mcp",
+      "default_branch": "master",
+      "previous_tree_sha": "8d5cba0d4498247b2ab72e8de07aa2dfc72a0e6c",
+      "observed_tree_sha": "8d5cba0d4498247b2ab72e8de07aa2dfc72a0e6c",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 8,
+      "repository": "akmalovaa/proxmox-mcp",
+      "default_branch": "main",
+      "previous_tree_sha": "ff252d4d82d1d740685ceeddfe5bfd3087167f8b",
+      "observed_tree_sha": "ff252d4d82d1d740685ceeddfe5bfd3087167f8b",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 9,
+      "repository": "RekklesNA/ProxmoxMCP-Plus",
+      "default_branch": "main",
+      "previous_tree_sha": "c5236e28f5588b1de2609590a379210b0e74dcdd",
+      "observed_tree_sha": "c5236e28f5588b1de2609590a379210b0e74dcdd",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 10,
+      "repository": "ahmetem/homelab-proxmox-mcp",
+      "default_branch": "main",
+      "previous_tree_sha": "75cb70b97de4251b444e2065c33618f7da152dcf",
+      "observed_tree_sha": "75cb70b97de4251b444e2065c33618f7da152dcf",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 11,
+      "repository": "lidless-labs/proxmox-mcp",
+      "default_branch": "master",
+      "previous_tree_sha": "d4528888f9298cd5b2d273deaa491c7661c54ca2",
+      "observed_tree_sha": "d4528888f9298cd5b2d273deaa491c7661c54ca2",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 12,
+      "repository": "NANDI-Services/proxmox-mcp",
+      "default_branch": "main",
+      "previous_tree_sha": "2ab28dfa893ef7d9f2c5707b36b7451680c30e43",
+      "observed_tree_sha": "2ab28dfa893ef7d9f2c5707b36b7451680c30e43",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 13,
+      "repository": "Bldg-7/proxmox-mcp",
+      "default_branch": "main",
+      "previous_tree_sha": "f0a60edc68a8c3778c819c34f7dc109d6e5202e0",
+      "observed_tree_sha": "f0a60edc68a8c3778c819c34f7dc109d6e5202e0",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 14,
+      "repository": "ry-ops/proxmox-mcp-server",
+      "default_branch": "main",
+      "previous_tree_sha": "fead98516d20d903e576cb0e1bda51cfa90655be",
+      "observed_tree_sha": "fead98516d20d903e576cb0e1bda51cfa90655be",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 15,
+      "repository": "Sunwood-ai-labs/proxmox-skill",
+      "default_branch": "main",
+      "previous_tree_sha": "beb81e570f0ac6ca5832e671cc5d14870ff7873b",
+      "observed_tree_sha": "beb81e570f0ac6ca5832e671cc5d14870ff7873b",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 16,
+      "repository": "kevwillow/proxmox-manager-agent-skill",
+      "default_branch": "main",
+      "previous_tree_sha": "ebad4085ff6eeb9d695640e2f5e24a0595531ca7",
+      "observed_tree_sha": "ebad4085ff6eeb9d695640e2f5e24a0595531ca7",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 17,
+      "repository": "eddygk/proxmox-ops",
+      "default_branch": "main",
+      "previous_tree_sha": "2bb80ee9e68fce182c1f503a68336e56b75eff14",
+      "observed_tree_sha": "2bb80ee9e68fce182c1f503a68336e56b75eff14",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 18,
+      "repository": "Enzojol/claude-homelab-skills",
+      "default_branch": "main",
+      "previous_tree_sha": "864f57b0ffcde30dee56066d5880f3ab12bbb685",
+      "observed_tree_sha": "864f57b0ffcde30dee56066d5880f3ab12bbb685",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 19,
+      "repository": "danielrosehill/Proxmox-Mgmt-Plugin",
+      "default_branch": "master",
+      "previous_tree_sha": "b4c23ab9d52a9a856c37ad0913b153ce054e153d",
+      "observed_tree_sha": "b4c23ab9d52a9a856c37ad0913b153ce054e153d",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 20,
+      "repository": "Lazarev-Cloud/proxmox-prometheus-exporter",
+      "default_branch": "main",
+      "previous_tree_sha": "56fbde135c65ee6d7293a7f97ff5bb4bd420aa36",
+      "observed_tree_sha": "56fbde135c65ee6d7293a7f97ff5bb4bd420aa36",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 21,
+      "repository": "prometheus-pve/prometheus-pve-exporter",
+      "default_branch": "main",
+      "previous_tree_sha": "19ac2e2b1c6972dea7a629142ebce9cc2498b793",
+      "observed_tree_sha": "19ac2e2b1c6972dea7a629142ebce9cc2498b793",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 22,
+      "repository": "Techdox/trove",
+      "default_branch": "main",
+      "previous_tree_sha": "00afae3166a8ecdd0482477aa3b24fcedd1ae991",
+      "observed_tree_sha": "00afae3166a8ecdd0482477aa3b24fcedd1ae991",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 23,
+      "repository": "CISOfy/lynis",
+      "default_branch": "master",
+      "previous_tree_sha": "9319416fa0726369ab0a48f686155a90363f3f9c",
+      "observed_tree_sha": "9319416fa0726369ab0a48f686155a90363f3f9c",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 24,
+      "repository": "HomeSecExplorer/Proxmox-Hardening-Guide",
+      "default_branch": "main",
+      "previous_tree_sha": "d630ff29ca5f89db2a9b416e88634d385fa7f708",
+      "observed_tree_sha": "d630ff29ca5f89db2a9b416e88634d385fa7f708",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 25,
+      "repository": "didimozg/proxmox-maintenance-scripts",
+      "default_branch": "main",
+      "previous_tree_sha": "37d17e02c64e8fce45a0f37f1a19f008bc1489fc",
+      "observed_tree_sha": "37d17e02c64e8fce45a0f37f1a19f008bc1489fc",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 26,
+      "repository": "tis24dev/proxsave",
+      "default_branch": "main",
+      "previous_tree_sha": "fbdde79cf142f20b9696cfdbc1afaaddc8482b92",
+      "observed_tree_sha": "fbdde79cf142f20b9696cfdbc1afaaddc8482b92",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 27,
+      "repository": "Palleri/Proxmox-restore-test",
+      "default_branch": "main",
+      "previous_tree_sha": "9e339f85b595111a2b6ba77d75dfba6269c81064",
+      "observed_tree_sha": "9e339f85b595111a2b6ba77d75dfba6269c81064",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 28,
+      "repository": "prometheus-community/smartctl_exporter",
+      "default_branch": "master",
+      "previous_tree_sha": "9ddc80bfea2cc39bd3fe39f3dbd970818b7fcc7f",
+      "observed_tree_sha": "9ddc80bfea2cc39bd3fe39f3dbd970818b7fcc7f",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 29,
+      "repository": "AnalogJ/scrutiny",
+      "default_branch": "master",
+      "previous_tree_sha": "79bf60e4fce50f2a241676682f33aa037bbc2882",
+      "observed_tree_sha": "79bf60e4fce50f2a241676682f33aa037bbc2882",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 30,
+      "repository": "proxmoxer/proxmoxer",
+      "default_branch": "develop",
+      "previous_tree_sha": "9b6c4f6b6268e6220f5ee3d63fdca86ffe7d6aa4",
+      "observed_tree_sha": "9b6c4f6b6268e6220f5ee3d63fdca86ffe7d6aa4",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 31,
+      "repository": "prometheus/node_exporter",
+      "default_branch": "master",
+      "previous_tree_sha": "8b576ba992d5ccfe0012f889138b9c8a594f91a7",
+      "observed_tree_sha": "8b576ba992d5ccfe0012f889138b9c8a594f91a7",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 32,
+      "repository": "prometheus/blackbox_exporter",
+      "default_branch": "master",
+      "previous_tree_sha": "655fd7785bd2921b436c7b9e829e4c0dc4586259",
+      "observed_tree_sha": "655fd7785bd2921b436c7b9e829e4c0dc4586259",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 33,
+      "repository": "osquery/osquery",
+      "default_branch": "master",
+      "previous_tree_sha": "2d52c0cc1eb5631b4c1986821472afcc3eb394b4",
+      "observed_tree_sha": "2d52c0cc1eb5631b4c1986821472afcc3eb394b4",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 34,
+      "repository": "aquasecurity/trivy",
+      "default_branch": "main",
+      "previous_tree_sha": "a2a154d75f577508ff4b5f1312bc0f621806e428",
+      "observed_tree_sha": "a2a154d75f577508ff4b5f1312bc0f621806e428",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 35,
+      "repository": "wazuh/wazuh",
+      "default_branch": "main",
+      "previous_tree_sha": "c5fe976ec7d86de3b457e7d2daf069ce3e86f4c1",
+      "observed_tree_sha": "c5fe976ec7d86de3b457e7d2daf069ce3e86f4c1",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 36,
+      "repository": "netdata/netdata",
+      "default_branch": "master",
+      "previous_tree_sha": "4dcfa4c9302b61ccc157f5b9414949ee118efcda",
+      "observed_tree_sha": "4dcfa4c9302b61ccc157f5b9414949ee118efcda",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 37,
+      "repository": "influxdata/telegraf",
+      "default_branch": "master",
+      "previous_tree_sha": "ce33063e11d7532e9967fa66d501963bc142f19a",
+      "observed_tree_sha": "ce33063e11d7532e9967fa66d501963bc142f19a",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 38,
+      "repository": "OpenSCAP/openscap",
+      "default_branch": "main",
+      "previous_tree_sha": "98a7a7b6b818ea67869c76bd99b4fce284804e9d",
+      "observed_tree_sha": "98a7a7b6b818ea67869c76bd99b4fce284804e9d",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 39,
+      "repository": "ComplianceAsCode/content",
+      "default_branch": "master",
+      "previous_tree_sha": "e9fe3aaac49379c45303e0fa6b71f2513311a428",
+      "observed_tree_sha": "e9fe3aaac49379c45303e0fa6b71f2513311a428",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 40,
+      "repository": "healthchecks/healthchecks",
+      "default_branch": "master",
+      "previous_tree_sha": "255075ce65ee0997fd9d3b8dd04e4829a87fad5d",
+      "observed_tree_sha": "255075ce65ee0997fd9d3b8dd04e4829a87fad5d",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 41,
+      "repository": "ytti/oxidized",
+      "default_branch": "master",
+      "previous_tree_sha": "0752afef8f3c054f25bfb8fb394c3b97050663bc",
+      "observed_tree_sha": "466e8ac2f6cf21636f0b3118e9db61db670299de",
+      "changed": true,
+      "classification_at_v052": null
+    },
+    {
+      "index": 42,
+      "repository": "google/osv-scanner",
+      "default_branch": "main",
+      "previous_tree_sha": "80fe50567a5d6e0ec408353e2ceacca1561b91be",
+      "observed_tree_sha": "80fe50567a5d6e0ec408353e2ceacca1561b91be",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 43,
+      "repository": "anchore/grype",
+      "default_branch": "main",
+      "previous_tree_sha": "cd1f23eb50dfb52647090158f453c7359172591f",
+      "observed_tree_sha": "cd1f23eb50dfb52647090158f453c7359172591f",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 44,
+      "repository": "netbox-community/netbox",
+      "default_branch": "main",
+      "previous_tree_sha": "cf6d3f0319fade2fa0f1c51155f1c11330e58ff3",
+      "observed_tree_sha": "cf6d3f0319fade2fa0f1c51155f1c11330e58ff3",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 45,
+      "repository": "pytest-dev/pytest-testinfra",
+      "default_branch": "main",
+      "previous_tree_sha": "04cccc3969ab786e88e2d67462c409c8778005e8",
+      "observed_tree_sha": "04cccc3969ab786e88e2d67462c409c8778005e8",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 46,
+      "repository": "rcourtman/Pulse",
+      "default_branch": "main",
+      "previous_tree_sha": "5697a003dd7dfa29d0996492895fd89041506f8c",
+      "observed_tree_sha": "c5a0fa930d351a6661e200d4556e16cbe0898e8a",
+      "changed": true,
+      "classification_at_v052": null
+    },
+    {
+      "index": 47,
+      "repository": "Breadth-Security/PVE-Backup-Proofing",
+      "default_branch": "main",
+      "previous_tree_sha": "d9a70f5beea29b636e3e607cd14c0bfe5a018d9e",
+      "observed_tree_sha": "d9a70f5beea29b636e3e607cd14c0bfe5a018d9e",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 48,
+      "repository": "wvogel/backup-sentinel",
+      "default_branch": "main",
+      "previous_tree_sha": "0cd654b9270a9344f538b3218fc5ac4683811bc6",
+      "observed_tree_sha": "0cd654b9270a9344f538b3218fc5ac4683811bc6",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 49,
+      "repository": "proxmox/pve-manager",
+      "default_branch": "master",
+      "previous_tree_sha": "59c704fe844ad8027a46551ae58a3082f837db15",
+      "observed_tree_sha": "59c704fe844ad8027a46551ae58a3082f837db15",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 50,
+      "repository": "proxmox/qemu-server",
+      "default_branch": "master",
+      "previous_tree_sha": "49ab5913f068fe3abff3d57f7137714ea203ddf7",
+      "observed_tree_sha": "49ab5913f068fe3abff3d57f7137714ea203ddf7",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 51,
+      "repository": "proxmox/pve-container",
+      "default_branch": "master",
+      "previous_tree_sha": "15eb5c70bb55bade872f4e794ab3c68ed86b404a",
+      "observed_tree_sha": "15eb5c70bb55bade872f4e794ab3c68ed86b404a",
+      "changed": false,
+      "classification_at_v052": null
+    },
+    {
+      "index": 52,
+      "repository": "openai/codex",
+      "default_branch": "main",
+      "previous_tree_sha": "88c58562580aa4abe2da6ce4d7676bf171682230",
+      "observed_tree_sha": "c0cc9fc820f62e4dbdde68214dd6d792d6c8a7ee",
+      "changed": true,
+      "classification_at_v052": null
+    },
+    {
+      "index": 53,
+      "repository": "proxmox/proxmox-backup",
+      "default_branch": "master",
+      "previous_tree_sha": "4940514b0f05d6cd6a5f711edfdd47c1fa41b537",
+      "observed_tree_sha": "4940514b0f05d6cd6a5f711edfdd47c1fa41b537",
+      "changed": false,
+      "classification_at_v052": null
+    }
+  ]
+}
