@@ -4,7 +4,7 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.5.5)
+## Implemented scope (v0.5.6)
 
 | Area | Native collection |
 | --- | --- |
@@ -532,3 +532,15 @@ limitations remain in force. Never upload old pre-v0.5.5 evidence directories
 without independently checking for raw UPIDs.
 
 See [v0.5.5 task evidence security boundary](docs/TASK-EVIDENCE-V055.md).
+
+## v0.5.6 — md RAID progress change between offline reports
+
+The existing `compare` command now returns `mdraid_progress` from two
+read-only `/proc/mdstat` snapshots. It compares only the same named
+node, `/dev/mdN`, supported RAID level, required-member count and
+active operation over 60 seconds to 24 hours. The result shows percentage-point
+change without estimating an ETA or asserting a stalled, recovered or healthy
+array. md names can be reassigned; `identity_verified` remains false.
+No SMART self-test, RAID rebuild/scrub or guest action is invoked.
+
+Details: [v0.5.6 md RAID observation limitations](docs/MDRAID-HISTORY-V056.md).
