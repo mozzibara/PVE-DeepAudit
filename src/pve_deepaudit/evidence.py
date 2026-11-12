@@ -116,6 +116,14 @@ def _scrub_value(value: Any, budget: list[int], depth: int = 0) -> Any:
     return _B64.sub(_encoded_secret, value)
 
 
+_UPID = re.compile(r"UPID:[A-Za-z0-9_.:@!-]{8,240}")
+
+
+def _minimize_task_identifiers(text: str) -> str:
+    """Task IDs include node, VM ID, user realm and timing metadata."""
+    return _UPID.sub("[REDACTED: task identifier]", text)
+
+
 def redact(text: str) -> str:
     """Fail closed on nested JSON and recognized encoded credentials.
 
@@ -157,15 +165,15 @@ class EvidenceStore:
     def record(self, category: str, name: str, argv: list[str],
                status: str, stdout: str, stderr: str,
                rc: int | None, elapsed: float, cap: int) -> dict[str, Any]:
-        out = redact(stdout[:cap])
-        err = redact(stderr[:cap])
+        out = redact(_minimize_task_identifiers(stdout[:cap]))
+        err = redact(_minimize_task_identifiers(stderr[:cap]))
         truncated = len(stdout) > cap or len(stderr) > cap
         eid = f"{len(self.records) + 1:04d}"
         rel = f"evidence/{eid}.json"
         # Metadata can also carry credentials; the evidence manifest must never
         # reference unredacted command arguments or exception strings.
         safe_category, safe_name = redact(category), redact(name)
-        safe_argv = [redact(str(item)) for item in argv][:64]
+        safe_argv = [redact(_minimize_task_identifiers(str(item))) for item in argv][:64]
         body = {"id": eid, "category": safe_category, "name": safe_name,
                 "argv": safe_argv, "status": status, "returncode": rc,
                 "elapsed_seconds": elapsed, "stdout": out, "stderr": err,
