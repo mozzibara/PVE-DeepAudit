@@ -613,3 +613,21 @@ Feature `UP02-vlan-semantics` remains partially implemented pending actual
 PVE 8/9 bridge/veth and SDN checks. Priority ledger still tracks all 70
 open features (37 bounded, 21 partial, 36 missing, 13 external blockers,
 34 policy exclusions).
+
+## Source-level audit: 10 largest functional gaps (v0.5.10 baseline)
+
+The [top-10 upstream function/data-model/test gap report](docs/UPSTREAM-TOP10-CODE-MODEL-TEST-AUDIT-V0510.md)
+compares **selected confirmed code symbols and tests** from 10 of the
+34 previously partially adopted sources against the pinned v0.5.10 main
+commit, including exact upstream commit links and DeepAudit locations.
+A [machine-readable audit ledger](docs/UPSTREAM-TOP10-CODE-MODEL-TEST-AUDIT-V0510.json)
+contains 10 ranked, evidence-linked entries and **40 proposed regression
+fixtures with expected outcomes**.
+
+Ranking reflects expert-judged read-only functional divergence, data-model
+gaps, test gaps, single-node impact and adoption risk. It is **not** a
+computed LOC/code-similarity diff or proof of full source-code parity.
+The 40 proposed cases are not yet implemented or executed. The upstream
+projects' tests and actual PVE 8/9/PBS/Codex/USB integration remain outside
+this documentation-only audit; mutating source behaviors are intentionally
+excluded from automatic DeepAudit execution.
