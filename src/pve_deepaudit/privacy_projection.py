@@ -248,6 +248,90 @@ def project_smartctl(raw: str, secret: bytes) -> str | None:
         return None
 
 
+
+def project_udev(raw: str, secret: bytes) -> str | None:
+    """Preserve transport/driver observations without ID_SERIAL/ID_PATH leakage."""
+    if not isinstance(raw, str) or len(raw) > 120000:
+        return None
+    rows = raw.splitlines()
+    if len(rows) > 2500:
+        return None
+    result = {}
+    for line in rows:
+        name, sep, value = line.partition("=")
+        if not sep or len(name) > 80 or len(value) > 2048:
+            continue
+        if name == "ID_PATH" and value:
+            result["ID_PATH_HMAC"] = token(secret, "udev-path", value)
+        elif name in ("ID_BUS", "ID_USB_DRIVER"):
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.+-]{1,40}", value):
+                result[name] = value
+        elif name == "ID_USB_INTERFACES":
+            if re.fullmatch(r"(?::[0-9a-fA-F]{6}){1,20}:?", value):
+                result[name] = value[:140]
+        elif name in ("ID_SERIAL", "ID_SERIAL_SHORT", "ID_WWN") and value:
+            result[name + "_HMAC"] = token(secret, name, value)
+    return "\n".join(key + "=" + str(result[key]) for key in sorted(result))
+
+
+def project_node_disks(raw: str, secret: bytes) -> str | None:
+    """PVE node disk GET has direct serial numbers, paths and model labels."""
+    try:
+        body = _json(raw)
+        if isinstance(body, dict) and set(body) == {"data"}:
+            body = body["data"]
+        if not isinstance(body, list) or len(body) > 512:
+            return None
+        out = []
+        for row in body:
+            if not isinstance(row, dict):
+                return None
+            record = {}
+            for key in ("type", "model", "vendor", "health"):
+                value = _simple(row.get(key))
+                if value:
+                    record[key] = value
+            for key in ("size", "wearout", "rpm"):
+                value = _number(row.get(key))
+                if value is not None:
+                    record[key] = value
+            path = row.get("devpath")
+            if isinstance(path, str) and re.fullmatch(
+                    r"/dev/(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", path):
+                record["devpath"] = path
+            for key in ("serial", "wwn"):
+                val = _id(row.get(key))
+                if val:
+                    record[key + "_hmac"] = token(secret, key, val)
+            out.append(record)
+        return json.dumps(out, separators=(",", ":"))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def project_nvme_cli(raw: str, secret: bytes) -> str | None:
+    """Permit only numeric CLI smart-log counters; no device headers or ID text."""
+    if not isinstance(raw, str) or len(raw) > 120000:
+        return None
+    fields = {"critical_warning", "temperature", "available_spare",
+              "available_spare_threshold", "percentage_used", "data_units_read",
+              "data_units_written", "host_read_commands", "host_write_commands",
+              "controller_busy_time", "power_cycles", "power_on_hours",
+              "unsafe_shutdowns", "media_errors", "num_err_log_entries"}
+    out = {}
+    for line in raw.splitlines()[:2000]:
+        key, sep, value = line.partition(":")
+        key = key.strip().lower()
+        if not sep or key not in fields:
+            continue
+        clean = value.strip().replace(",", "")
+        match = re.fullmatch(r"([0-9]{1,20})(?:\s*(?:K|C|%))?", clean)
+        if match and (num := _number(match.group(1))) is not None:
+            out[key] = num
+    return json.dumps({"counters": out, "scope": "numeric-nvme-cli-only"},
+                      separators=(",", ":"))
+
+
 def _hmac_selector(value: str, secret: bytes) -> str:
     if value.startswith("/dev/"):
         return "/dev/by-hmac/" + token(secret, "device-path", value)
@@ -414,6 +498,10 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
                 mount = item.get("mountpoint")
                 if isinstance(mount, str) and mount and mount not in _STANDARD_MOUNTS:
                     item["mountpoint"] = "mount-hmac:" + token(secret, "mount", mount)
+                path_hash = item.get("physical_path_hash")
+                if isinstance(path_hash, str) and path_hash:
+                    item["physical_path_hash"] = "udev-path-hmac:" + token(
+                        secret, "physical-path-digest", path_hash)
                 for key in ("identity", "identity_secondary"):
                     value = item.get(key)
                     if isinstance(value, str) and value.startswith(
