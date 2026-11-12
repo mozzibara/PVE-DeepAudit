@@ -23,7 +23,7 @@ from pve_deepaudit.evidence import EvidenceStore
 from pve_deepaudit.network_runtime_assurance import network_runtime_assurance
 from pve_deepaudit.schedule_execution_assurance import schedule_execution_assurance
 from pve_deepaudit.smart_model_assurance import smart_model_assurance
-from pve_deepaudit.storage_risk_assurance import evaluate_storage_correlations
+from pve_deepaudit.storage_risk_assurance import evaluate_storage_correlations, project_zpool_status
 from pve_deepaudit.volume_assurance import (
     project_backup_content, project_volume_inventory, assess_volume_references,
 )
@@ -197,6 +197,47 @@ errors: 2 data errors
         self.assertEqual(len(matches), 1)
         self.assertEqual(matches[0]["severity"], "critical")
         self.assertNotIn("secret-filename", json.dumps(model) + json.dumps(findings))
+
+    def test_zpool_status_projection_drops_file_paths_and_by_id_serial(self):
+        raw = """  pool: personal-pool-name
+ state: DEGRADED
+config:
+  NAME STATE READ WRITE CKSUM
+  personal-pool-name ONLINE 0 0 0
+  /dev/disk/by-id/ata-SUPER-PRIVATE-SERIAL ONLINE 2 0 0
+errors: 1 data errors
+ /tank/private/financial-records
+"""
+        minimized = project_zpool_status(raw, KEY)
+        self.assertIsNotNone(minimized)
+        self.assertNotIn("personal-pool-name", minimized)
+        self.assertNotIn("SUPER-PRIVATE-SERIAL", minimized)
+        self.assertNotIn("financial-records", minimized)
+        state, findings = evaluate_storage_correlations(
+            {"zpool-status-verbose": r("Z", minimized)}, [], {})
+        self.assertEqual(state["zfs_reported_data_errors"], 1)
+        self.assertEqual(state["zfs_vdev_nonzero_error_rows"], 1)
+        self.assertEqual({f["rule_id"] for f in findings}, {
+            "ZFS_VDEV_HISTORICAL_IO_ERRORS", "ZFS_REPORTED_DATA_ERRORS"})
+
+    @patch("pve_deepaudit.command.shutil.which", return_value="/usr/sbin/zpool")
+    @patch("pve_deepaudit.command.bounded_capture")
+    def test_runner_zpool_drops_raw_file_paths_before_evidence(self, capture, which):
+        capture.return_value = (
+            "  pool: secret-zpool\\n"
+            "  /dev/disk/by-id/ata-PRIVATE-SERIAL ONLINE 0 1 0\\n"
+            "errors: 3 data errors\\n"
+            "  secret-zpool/private/private-file-name\\n",
+            "", 0, False, False)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            result = SafeRunner(store).run(
+                "host", "zpool-status-verbose", ("zpool", "status", "-v"))
+            self.assertEqual(result["status"], "ok")
+            body = (store.path / store.manifest()[0]["path"]).read_text()
+            for hidden in ("secret-zpool", "PRIVATE-SERIAL", "private-file-name"):
+                self.assertNotIn(hidden, body)
+            self.assertIn("errors: 3 data errors", body)
 
     def test_no_known_error_is_not_full_integrity_proof(self):
         raw = """  pool: tank
