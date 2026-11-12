@@ -28,7 +28,8 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
         raise ValueError("Invalid audit report manifest")
     expected_types = {
         "findings": list, "coverage": dict, "summary": dict,
-        "metrics": dict, "topology": dict, "adapters": list,
+        "metrics": dict, "topology": dict, "network_topology": dict,
+        "adapters": list,
     }
     for field, expected_type in expected_types.items():
         if field in report and not isinstance(report[field], expected_type):
@@ -159,6 +160,14 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
             problems.append("topology: malformed evidence references")
         for eid in topology.get("evidence_ids", []) if isinstance(topology.get("evidence_ids", []), list) else []:
             check_ref(eid, "topology")
+    network = report.get("network_topology", {})
+    if isinstance(network, dict):
+        refs = network.get("evidence_ids", [])
+        if not isinstance(refs, list):
+            problems.append("network_topology: malformed evidence references")
+        else:
+            for eid in refs:
+                check_ref(eid, "network_topology")
     for index, adapter in enumerate(report.get("adapters", [])):
         if not isinstance(adapter, dict):
             problems.append(f"adapter[{index}]: malformed")

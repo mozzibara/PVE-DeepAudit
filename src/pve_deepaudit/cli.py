@@ -26,6 +26,7 @@ from .pve_status import cluster_status
 from .docker_inventory import docker_inventory
 from .mdraid_state import mdraid_metrics
 from .topology import build_topology
+from .network_topology import build_network_topology, network_topology_checks
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -59,6 +60,15 @@ def scan(args: argparse.Namespace) -> int:
     collector.snapshot_critical_count = args.snapshot_critical_count
     summary = collector.scan()
     result = findings_for(collector)
+    network = build_network_topology(collector.collected, collector.guests)
+    result["findings"].extend(network_topology_checks(network))
+    result["coverage"]["network-topology"] = {
+        "status": "partial" if network["status"] != "observed" else "complete",
+        "successful": len(network["interfaces"]),
+        "attempted": len(network["interfaces"]) + len(network["missing"]),
+        "evidence_ids": network["evidence_ids"],
+        "scope": "observed-node-network-and-minimized-guest-config",
+        "note": "does not prove packets, VLAN connectivity, or external exposure"}
     adapters = []
     for spec in args.adapter:
         try:
@@ -153,6 +163,7 @@ def scan(args: argparse.Namespace) -> int:
                     "docker": docker_inventory(collector.collected),
                     "recovery_assurance": recovery_metrics},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
+        "network_topology": network,
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
     }
