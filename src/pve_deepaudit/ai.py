@@ -158,7 +158,7 @@ def analyze(report_file: Path, *, timeout: int = 240) -> Path:
     with tempfile.TemporaryDirectory(prefix="pve-ai-") as temp_dir:
         stdout, stderr, returncode = _bounded_codex(
             [cli, "exec", "--sandbox", "read-only",
-             "--ignore-user-config", "--ephemeral",
+             "--ignore-user-config", "--ignore-rules", "--ephemeral",
              "--skip-git-repo-check", "-"],
             prompt, cwd=temp_dir, env=env,
             timeout=min(max(10, timeout), 600))

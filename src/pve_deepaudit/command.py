@@ -140,24 +140,51 @@ def _bounded_task_page_options(options: tuple[str, ...]) -> bool:
 
 
 def _safe_proxy_excerpt(raw: str) -> str:
-    """Persist only pveproxy access directives, never unrelated env secrets.
+    """Project only literal PVE access settings; never persist shell content.
 
-    A sourced/dynamic script cannot be evaluated by an evidence-only audit.
-    Mark it as unverified without reading or persisting its content.
+    /etc/default/pveproxy is sourced by the service. The audit must neither
+    evaluate shell nor persist untrusted expansions as literal IP policies.
+    Anything dynamic becomes UNKNOWN with no original text retained.
     """
-    selected = []
+    selected: list[str] = []
+    unsupported = False
     for line in raw.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if re.match(r"^(?:export\s+)?(?:ALLOW_FROM|DENY_FROM|POLICY|LISTEN_IP)\s*=", stripped):
-            selected.append(stripped)
-        elif re.match(r"^(?:source\b|\.\s|eval\b)", stripped):
-            selected.append("PVE_DEEPAUDIT_UNSUPPORTED_CONFIG=1")
+        match = re.fullmatch(
+            r"(?:export\s+)?(ALLOW_FROM|DENY_FROM|POLICY|LISTEN_IP)\s*=\s*(.*)",
+            stripped,
+        )
+        if match:
+            name, rhs = match.groups()
+            rhs = rhs.strip()
+            if rhs.startswith(("'", '"')):
+                quote = rhs[0]
+                end = rhs.find(quote, 1)
+                if end < 0 or (rhs[end + 1:].strip() and
+                               not rhs[end + 1:].strip().startswith("#")):
+                    unsupported = True
+                    continue
+                literal = rhs[1:end]
+            else:
+                literal = rhs.split("#", 1)[0].strip()
+            # CIDR, IPv4/IPv6, comma-separated lists and all/allow/deny
+            # are supported literals. Shell substitutions and assignments,
+            # unbalanced quoting and invisible/control characters are not.
+            if len(literal) > 256 or not re.fullmatch(
+                    r"[A-Za-z0-9_ .,:/\-\[\]*]*", literal):
+                unsupported = True
+                continue
+            selected.append(f'{name}="{literal}"')
+        elif re.match(r"^(?:source\b|\.\s|eval\b|if\b|case\b|for\b|while\b|function\b)", stripped):
+            unsupported = True
+        # Unknown static environment settings are intentionally omitted.
     if re.search(r"(?m)^(?:export\s+)?TLS_KEY_FILE\s*=", raw):
         selected.append("PVE_DEEPAUDIT_TLS_KEY_OVERRIDE=1")
+    if unsupported:
+        selected.append("PVE_DEEPAUDIT_UNSUPPORTED_CONFIG=1")
     return "\n".join(selected)
-
 
 def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
     if argv in STATIC:
