@@ -128,7 +128,8 @@ def assess_volume_references(records: dict[str, dict[str, Any]],
     """HMAC the in-memory guest selectors with the same per-run private key."""
     out: dict[str, Any] = {
         "status": "unknown", "volumes_visible": 0, "guest_disk_references": 0,
-        "unreferenced_candidates": [], "detached_config_references": 0,
+        "unreferenced_candidates": [], "unreferenced_candidate_total": None,
+        "detached_config_references": 0,
         "storage_inventories_observed": 0, "storage_inventories_expected": 0,
         "reference_coverage": "unknown", "deletion_safe": False,
         "cross_node_visibility_proven": False, "snapshot_visibility_proven": False,
@@ -158,6 +159,9 @@ def assess_volume_references(records: dict[str, dict[str, Any]],
         if set(contents.split(",")) & {"images", "rootdir"}:
             names.add(name)
     out["storage_inventories_expected"] = len(names)
+    if not names:
+        out["reference_coverage"] = "no-eligible-active-storages-observed"
+        return out, []
     out["evidence_ids"].append(storage_rec["id"])
     seen: set[str] = set()
     for guest in guests[:1024]:
@@ -201,11 +205,13 @@ def assess_volume_references(records: dict[str, dict[str, Any]],
                 continue
             observed[item["volume_hash"]] = item
     out["volumes_visible"] = len(observed)
-    out["unreferenced_candidates"] = sorted(
+    candidates = sorted(
         [{"volume_hash": h[:16], "content": obj.get("content"),
           "reason": "not-listed-in-visible-guest-disk-config"}
          for h, obj in observed.items() if h not in seen],
-        key=lambda x: x["volume_hash"])[:100]
+        key=lambda x: x["volume_hash"])
+    out["unreferenced_candidate_total"] = len(candidates)
+    out["unreferenced_candidates"] = candidates[:100]
     out["status"] = "partial" if partial else "observed-local-only"
     out["reference_coverage"] = "partial" if partial else "visible-local-configs"
     findings = []
@@ -213,7 +219,7 @@ def assess_volume_references(records: dict[str, dict[str, Any]],
         findings.append({
             "rule_id": "PVE_UNREFERENCED_VOLUME_CANDIDATE", "severity": "unknown",
             "title": "Visible storage volumes without matching visible guest disk references",
-            "detail": f"{len(out['unreferenced_candidates'])} candidates (max 100 shown); may belong to snapshots, replicas, hidden guests or other nodes; NEVER delete from this finding",
+            "detail": f"{out['unreferenced_candidate_total']} candidates (max 100 shown); may belong to snapshots, replicas, hidden guests or other nodes; NEVER delete from this finding",
             "target": "storage/volume-reference-audit",
             "evidence_ids": out["evidence_ids"][:128], "source": "native:p0-volume-assurance",
         })
