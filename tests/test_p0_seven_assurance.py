@@ -303,5 +303,89 @@ class F14SmartAssuranceTests(unittest.TestCase):
         self.assertEqual(report["disk_metric_increases"][0]["increase"], 8)
 
 
+class P0AdditionalSafetyTests(unittest.TestCase):
+    def test_volume_opt_in_flag_is_disabled_by_default(self):
+        from pve_deepaudit import cli
+        with patch("pve_deepaudit.cli.scan", return_value=0) as scan:
+            self.assertEqual(cli.main(["scan", "--output", "./audits"]), 0)
+            self.assertFalse(scan.call_args[0][0].volume_inventory)
+            self.assertEqual(cli.main(["scan", "--volume-inventory",
+                                       "--output", "./audits"]), 0)
+            self.assertTrue(scan.call_args[0][0].volume_inventory)
+
+    def test_unused_disk_is_not_an_orphan_candidate(self):
+        contents = project_volume_inventory(json.dumps([
+            {"volid": "local:100/vm-100-disk-0.qcow2", "content": "images"}]), "local", KEY)
+        self.assertIsNotNone(contents)
+        source = {
+            "node-storage": rec("A", [{"storage": "local", "content": "images"}]),
+            "volume-content-local": rec("B", json.loads(contents)),
+        }
+        guests = [{"type": "qemu", "vmid": "100", "config_status": "ok",
+                   "config": {"unused0": "local:100/vm-100-disk-0.qcow2"}}]
+        status, findings = assess_volume_references(source, guests, secret=KEY)
+        self.assertEqual(status["detached_config_references"], 1)
+        self.assertEqual(status["unreferenced_candidates"], [])
+        self.assertEqual(findings, [])
+
+    def test_volume_hashes_use_private_per_run_key(self):
+        source = json.dumps([{"volid": "local:100/vm-100-disk-0.raw", "content": "images"}])
+        first = project_volume_inventory(source, "local", b"A" * 32)
+        second = project_volume_inventory(source, "local", b"B" * 32)
+        self.assertNotEqual(json.loads(first)["items"][0]["volume_hash"],
+                            json.loads(second)["items"][0]["volume_hash"])
+
+    @patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/pvesh")
+    @patch("pve_deepaudit.command.bounded_capture")
+    def test_rejected_storage_response_does_not_persist_secret_stderr(self, capture, which):
+        capture.return_value = (
+            json.dumps([{"volid": "local:../secret-volume", "content": "images",
+                         "note": "RAW-SECRET-NOTE"}]),
+            "RAW-SECRET-STDERR", 0, False, False)
+        with tempfile.TemporaryDirectory() as temp:
+            store = EvidenceStore(Path(temp))
+            row = SafeRunner(store).run(
+                "host", "volume-content-local",
+                ("pvesh", "get", "/nodes/pve/storage/local/content",
+                 "--content", "images,rootdir", "--output-format", "json"))
+            self.assertEqual(row["status"], "error")
+            artifact = (store.path / store.manifest()[0]["path"]).read_text()
+            self.assertNotIn("RAW-SECRET-NOTE", artifact)
+            self.assertNotIn("RAW-SECRET-STDERR", artifact)
+
+    def test_disabled_schedule_is_not_counted_as_expected_execution(self):
+        inputs = {"backup-jobs": rec("J", [
+            {"vmid": "101", "enabled": 0, "schedule": "daily"},
+            {"vmid": "102", "enabled": 1, "schedule": "daily"}]),
+            "backup-tasks": rec("T", [])}
+        state, _ = schedule_execution_assurance(inputs, [
+            {"type": "qemu", "vmid": "101"}, {"type": "qemu", "vmid": "102"}], {})
+        self.assertEqual(state["scheduled_jobs_visible"], 1)
+        self.assertEqual(state["guests"][0]["job_selection"], "not-declared-visible")
+        self.assertEqual(state["guests"][1]["job_selection"], "declared")
+
+    def test_firewall_unknown_does_not_create_disabled_warning(self):
+        graph = {"guest_links": [{
+            "guest": "qemu/101", "nic": "net0", "firewall_enabled": True}],
+            "runtime_vlan": {"status": "unavailable"}, "evidence_ids": []}
+        status, findings = network_runtime_assurance(
+            graph, {}, [{"type": "qemu", "vmid": "101", "status": "running"}])
+        self.assertIsNone(status["cluster_firewall_enabled"])
+        self.assertIsNone(status["node_firewall_enabled"])
+        self.assertEqual(status["firewall_declared_disabled_with_guest_requests"], 0)
+        self.assertEqual(findings, [])
+
+    def test_zfs_vdev_error_row_sums_do_not_prove_unique_events(self):
+        src = {"zpool-status-verbose": rec("Z",
+            "  pool: tank\\n state: ONLINE\\n"
+            "    tank ONLINE 0 0 1\\n"
+            "      mirror-0 ONLINE 0 0 1\\n"
+            "        sda ONLINE 0 0 1\\n")}
+        status, _ = evaluate_storage_correlations(src, [], {})
+        self.assertEqual(status["zfs_vdev_error_counters"]["checksum"], 3)
+        self.assertFalse(status["zfs_counter_sum_unique_physical_errors_proven"])
+        self.assertIn("double-count", status["zfs_counter_semantics"])
+
+
 if __name__ == "__main__":
     unittest.main()
