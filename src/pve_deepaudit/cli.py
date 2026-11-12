@@ -15,6 +15,7 @@ from .command import SafeRunner
 from .evidence import EvidenceStore
 from .reports import write_reports
 from .verify import verify_run
+from .realhost import evaluate_run
 from .attest import seal_run, verify_seal
 from .history import compare_files, _read as read_audit_report
 from .metrics import disk_metrics
@@ -22,6 +23,7 @@ from .capacity import storage_metrics, storage_trends
 from .pressure import pressure_metrics, vcpu_allocation
 from .pve_status import cluster_status
 from .docker_inventory import docker_inventory
+from .mdraid_state import mdraid_metrics
 from .topology import build_topology
 
 def scan(args: argparse.Namespace) -> int:
@@ -110,6 +112,7 @@ def scan(args: argparse.Namespace) -> int:
                     "pressure": pressure_metrics(collector.collected),
                     "vcpu_allocation": vcpu_allocation(collector.collected, summary.get("node", "")),
                     "cluster": cluster_status(collector.collected),
+                    "mdraid": mdraid_metrics(collector.collected),
                     "docker": docker_inventory(collector.collected)},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
         "coverage": result["coverage"], "adapters": adapters,
@@ -128,7 +131,7 @@ def scan(args: argparse.Namespace) -> int:
 def doctor(_: argparse.Namespace) -> int:
     from .command import SAFE_PATH
     names = ("pvesh", "qm", "pct", "lsblk", "smartctl", "nvme",
-             "zpool", "pvs", "journalctl", "codex")
+             "zpool", "pvs", "journalctl", "openssl", "timedatectl", "codex")
     print(json.dumps({key: bool(shutil.which(key, path=SAFE_PATH))
                       if key != "codex" else bool(shutil.which(key))
                       for key in names}, indent=2))
@@ -175,6 +178,20 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(verdict, ensure_ascii=False, indent=2))
         return 0 if verdict["ok"] else 1
     p_verify.set_defaults(func=do_verify)
+    p_accept = commands.add_parser(
+        "acceptance", help="Offline PVE 8/9 report consistency and operator acceptance gate")
+    p_accept.add_argument("run_dir", type=Path)
+    p_accept.add_argument("--expect-pve-major", type=int, choices=(8, 9), required=True)
+    p_accept.add_argument("--require-mixed-guests", action="store_true")
+    p_accept.add_argument("--require-usb", action="store_true")
+    def do_acceptance(a: argparse.Namespace) -> int:
+        verdict = evaluate_run(
+            a.run_dir, expected_major=a.expect_pve_major,
+            require_mixed_guests=a.require_mixed_guests,
+            require_usb=a.require_usb)
+        print(json.dumps(verdict, ensure_ascii=False, indent=2))
+        return 1 if verdict["state"] == "rejected" else 0
+    p_accept.set_defaults(func=do_acceptance)
     p_compare = commands.add_parser("compare", help="Offline history comparison; no remediation claims")
     p_compare.add_argument("previous", type=Path)
     p_compare.add_argument("current", type=Path)

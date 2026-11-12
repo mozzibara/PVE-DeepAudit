@@ -38,6 +38,19 @@ class BackupsTests(unittest.TestCase):
             "backup-tasks": r("4", tasks or []),
         }
 
+    def test_scoped_task_get_downgrades_backup_coverage(self):
+        from pve_deepaudit.checks import findings_for
+        class Collector:
+            collected = self.sources([], [{"type": "vzdump", "exitstatus": "OK"}])
+            guests = []
+            node_name = "pve"
+        result = findings_for(Collector())
+        self.assertIn("BACKUP_HISTORY_VISIBILITY_UNKNOWN",
+                      {f.get("rule_id") for f in result["findings"]})
+        self.assertEqual(result["coverage"]["backup"]["status"], "partial")
+        self.assertEqual(result["coverage"]["backup"]["semantic_scope"],
+                         "permission-scoped-or-bounded")
+
     def test_real_guest_artifact_confirmed_and_no_missing_finding(self):
         records = self.sources([
             {"vmid": "101", "subtype": "qemu", "ctime": NOW_TS - 3600,

@@ -29,6 +29,7 @@ jobs:
         run: |
           pve-deepaudit --version
           pve-deepaudit doctor
+          pve-deepaudit acceptance --help
           pve-deepaudit attest --help
           pve-deepaudit verify-attestation --help
       - name: Unprivileged mock-environment collection smoke

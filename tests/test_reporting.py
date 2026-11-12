@@ -27,6 +27,24 @@ class ReportingTests(unittest.TestCase):
             write_reports(Path(d), report)
             self.assertTrue((Path(d) / "report.json").exists())
 
+    def test_portable_reports_redact_untrusted_findings_and_guest_labels(self):
+        secret = "password=do-not-leak-report-123"
+        report = {
+            "created_at": "2026-11-12",
+            "summary": {"node": "pve", "guests": [
+                {"type": "qemu", "vmid": 101, "status": "stopped",
+                 "name": secret}]},
+            "findings": [{"severity": "warning", "title": "Imported finding",
+                          "detail": secret, "evidence_ids": []}],
+            "metrics": {"disks": []}, "topology": {}, "coverage": {},
+            "adapters": [], "evidence_manifest": [],
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            write_reports(Path(temp), report)
+            for name in ("report.json", "report.md", "report.html"):
+                self.assertNotIn("do-not-leak-report-123",
+                                 (Path(temp) / name).read_text())
+
     def test_adapter_import_has_provenance_and_no_execution(self):
         with tempfile.TemporaryDirectory() as d:
             store = EvidenceStore(Path(d))

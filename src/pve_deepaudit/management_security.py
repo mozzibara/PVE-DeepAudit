@@ -1,0 +1,189 @@
+"""Fail-closed, read-only observations of the PVE management plane.
+
+TLS files are candidates, not a network observation of the certificate in use.
+TFA lists are caller-scoped; no visible records never means MFA is absent.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import json
+import re
+from typing import Any
+
+
+def _emit(code: str, severity: str, title: str, detail: str,
+          refs: list[str], target: str) -> dict[str, Any]:
+    return {"rule_id": code, "severity": severity, "title": title,
+            "detail": detail[:1000], "evidence_ids": list(dict.fromkeys(refs)),
+            "target": target, "source": "native:deterministic"}
+
+
+def _rec(records: dict[str, dict[str, Any]], key: str) -> dict[str, Any] | None:
+    value = records.get(key)
+    return value if isinstance(value, dict) else None
+
+
+def _valid(item: dict[str, Any] | None) -> bool:
+    return bool(item and item.get("status") == "ok" and not item.get("truncated"))
+
+
+def _json(item: dict[str, Any] | None) -> Any:
+    if not _valid(item):
+        return None
+    try:
+        return json.loads(item["_stdout"])
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def management_security_checks(records: dict[str, dict[str, Any]],
+                               *, now: datetime | None = None) -> list[dict[str, Any]]:
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    result: list[dict[str, Any]] = []
+    custom = _rec(records, "pve-custom-cert")
+    default = _rec(records, "pve-default-cert")
+    key = _rec(records, "pve-custom-cert-key-present")
+    proxy = _rec(records, "pveproxy-defaults")
+    overridden = bool(proxy and "PVE_DEEPAUDIT_TLS_KEY_OVERRIDE=1" in
+                      proxy.get("_stdout", ""))
+    refs = [v["id"] for v in (custom, default, key, proxy) if v and v.get("id")]
+    # Custom certificate and key must both exist. TLS_KEY_FILE points to an
+    # arbitrary uninspected key path, so its presence blocks selection claims.
+    cert = (None if overridden else custom if _valid(custom) and _valid(key)
+            else default if _valid(default) else None)
+    if cert is None:
+        result.append(_emit("PVE_CERT_UNVERIFIED", "unknown",
+            "Management TLS certificate source is unverified",
+            "On-disk cert/key unavailable or overridden; active served TLS is not measured",
+            refs, "pveproxy/tls"))
+    else:
+        body = cert.get("_stdout", "")
+        expiry = re.search(r"(?m)^\s*Not After\s*:\s*(.+?)\s*$", body)
+        try:
+            dt = parsedate_to_datetime(expiry.group(1)) if expiry else None
+            if dt is not None and dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+        except (ValueError, TypeError, IndexError):
+            dt = None
+        if dt is None:
+            result.append(_emit("PVE_CERT_EXPIRY_UNKNOWN", "unknown",
+                "Candidate TLS certificate expiry is unverified",
+                "No parseable Not After value in the candidate certificate",
+                [cert["id"]], "pveproxy/tls"))
+        else:
+            remaining = (dt - current).total_seconds() / 86400
+            if remaining < 0:
+                result.append(_emit("PVE_CERT_EXPIRED", "critical",
+                    "Candidate TLS certificate has expired",
+                    "Selected certificate file expired; inspect actual served certificate",
+                    [cert["id"]], "pveproxy/tls"))
+            elif remaining <= 30:
+                result.append(_emit("PVE_CERT_EXPIRING", "warning",
+                    "Candidate TLS certificate expires within 30 days",
+                    f"Candidate certificate expiry in {remaining:.1f} days; served TLS not checked",
+                    [cert["id"]], "pveproxy/tls"))
+        if "X509v3 Subject Alternative Name" not in body:
+            result.append(_emit("PVE_CERT_SAN_UNKNOWN", "info",
+                "No SAN observed in candidate certificate",
+                "The certificate file lacks an observed Subject Alternative Name extension",
+                [cert["id"]], "pveproxy/tls"))
+        alg = re.search(r"Public Key Algorithm:\s*(\S+)", body)
+        bits = re.search(r"Public-Key:\s*\((\d+)\s+bit\)", body)
+        if alg and bits:
+            key_alg, nbits = alg.group(1).lower(), int(bits.group(1))
+            if ((key_alg == "rsaencryption" and nbits < 2048) or
+                    (key_alg == "id-ecpublickey" and nbits < 224)):
+                result.append(_emit("PVE_CERT_WEAK_KEY", "warning",
+                    "Candidate TLS certificate has a weak public key",
+                    f"Public key: {key_alg} {nbits} bits; no private key accessed",
+                    [cert["id"]], "pveproxy/tls"))
+    time = _rec(records, "time-sync")
+    if not _valid(time):
+        result.append(_emit("PVE_TIME_SYNC_UNKNOWN", "unknown",
+            "Time synchronization status unavailable",
+            "timedatectl unavailable; alternate chrony/ntp service not ruled out",
+            [time["id"]] if time and time.get("id") else [], "time"))
+    elif not re.search(r"(?m)^NTPSynchronized=yes\s*$", time.get("_stdout", "")):
+        result.append(_emit("PVE_TIME_SYNC_UNVERIFIED", "unknown",
+            "Host time synchronization is not established",
+            "timedatectl does not report synchronized; check alternative NTP clients",
+            [time["id"]], "time"))
+    for service in ("pveproxy", "pvedaemon", "pve-cluster", "pvestatd"):
+        rec = _rec(records, "pve-service-" + service)
+        if not rec or rec.get("status") not in ("ok", "error") or rec.get("truncated"):
+            result.append(_emit("PVE_SERVICE_UNKNOWN", "unknown",
+                "Core PVE service status unavailable", f"{service}: no reliable systemctl result",
+                [rec["id"]] if rec and rec.get("id") else [], "service/" + service))
+        elif rec.get("_stdout", "").strip() != "active":
+            result.append(_emit("PVE_SERVICE_INACTIVE", "warning",
+                "Core PVE service is not active", f"{service}: systemctl is-active is not active",
+                [rec["id"]], "service/" + service))
+    # Unit enablement is configuration, not proof that a firewall is
+    # enforcing packet filters. PVE 8 (legacy) and PVE 9 (nft) may differ.
+    fw_legacy = _rec(records, "legacy-firewall-unit")
+    fw_nft = _rec(records, "nft-firewall-unit")
+    fw = (fw_legacy, fw_nft)
+    observed = [
+        rec.get("_stdout", "").strip().lower()
+        if rec and rec.get("status") in ("ok", "error") and not rec.get("truncated")
+        else None for rec in fw
+    ]
+    fw_refs = [rec["id"] for rec in fw if rec and rec.get("id")]
+    disabled = {"disabled", "masked"}
+    if all(x is None for x in observed):
+        result.append(_emit("PVE_FIREWALL_BACKEND_UNKNOWN", "unknown",
+            "Firewall backend service state unavailable",
+            "Neither pve-firewall nor proxmox-firewall unit enablement was readable",
+            fw_refs, "firewall"))
+    elif all(x in disabled for x in observed):
+        result.append(_emit("PVE_FIREWALL_UNITS_DISABLED", "info",
+            "Both PVE firewall services are disabled",
+            "Unit enablement only; external host nftables or upstream firewall may still apply",
+            fw_refs, "firewall"))
+    elif all(x == "enabled" for x in observed):
+        result.append(_emit("PVE_FIREWALL_DUAL_BACKEND", "info",
+            "Both PVE firewall services appear enabled",
+            "Review effective backend migration; both enabled does not prove either service active",
+            fw_refs, "firewall"))
+    user_rec = _rec(records, "pve-users")
+    users = _json(user_rec)
+    tokens = [v for k, v in records.items()
+              if k.startswith("token-metadata-") and isinstance(v, dict)]
+    if (not isinstance(users, list) or len(users) > 32 or len(tokens) < len(users)
+            or any(not isinstance(_json(x), dict) for x in tokens)):
+        result.append(_emit("PVE_TOKEN_COVERAGE_UNKNOWN", "unknown",
+            "API token metadata coverage is incomplete",
+            "User inventory or token list is bounded, inaccessible or malformed",
+            [x["id"] for x in tokens if x.get("id")] +
+            ([user_rec["id"]] if user_rec and user_rec.get("id") else []),
+            "pve-auth/tokens"))
+    for rec in tokens:
+        val = _json(rec)
+        if not isinstance(val, dict):
+            continue
+        if type(val.get("unrestricted")) is int and val["unrestricted"] > 0:
+            result.append(_emit("PVE_TOKEN_PRIVSEP_OFF", "warning",
+                "API tokens without privilege separation",
+                f"{val['unrestricted']} token(s) with privsep=0 in one visible account",
+                [rec["id"]], "pve-auth/tokens"))
+        if type(val.get("no_expiry")) is int and val["no_expiry"] > 0:
+            result.append(_emit("PVE_TOKEN_NO_EXPIRY", "info",
+                "Non-expiring API tokens observed",
+                f"{val['no_expiry']} token(s) with expire=0",
+                [rec["id"]], "pve-auth/tokens"))
+    tfa = _rec(records, "pve-tfa-metadata")
+    tfa_summary = _json(tfa)
+    if not isinstance(tfa_summary, dict):
+        result.append(_emit("PVE_TFA_COVERAGE_UNKNOWN", "unknown",
+            "TFA inventory unavailable",
+            "Scoped TFA endpoint failed or response was not safely projected",
+            [tfa["id"]] if tfa and tfa.get("id") else [], "pve-auth/tfa"))
+    elif tfa_summary.get("entries_total") == 0:
+        result.append(_emit("PVE_TFA_ZERO_VISIBLE", "unknown",
+            "No TFA entries visible to current caller",
+            "Permission-filtered API results do not prove that MFA is absent",
+            [tfa["id"]], "pve-auth/tfa"))
+    return result

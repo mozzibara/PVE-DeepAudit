@@ -6,6 +6,7 @@ about WAN reachability. A missing or malformed input is UNKNOWN, not secure.
 from __future__ import annotations
 
 import ipaddress
+from .management_security import management_security_checks
 import re
 from typing import Any
 
@@ -146,4 +147,5 @@ def ssh_extended_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, An
 
 
 def extended_security_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    return ssh_extended_checks(records) + pveproxy_checks(records)
+    return (ssh_extended_checks(records) + pveproxy_checks(records) +
+            management_security_checks(records))

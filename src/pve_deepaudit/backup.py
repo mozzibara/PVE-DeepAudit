@@ -227,6 +227,22 @@ def _latest_artifacts(records: dict[str, dict[str, Any]]):
     return observed, complete, refs, len(expected) + disabled
 
 
+def _task_history_scope(records: dict[str, dict[str, Any]], node: str) -> tuple[bool, str]:
+    """An API response may contain only the caller's tasks without Sys.Audit.
+
+    The node-wide privilege is needed independently of backup-storage access.
+    Even when granted, this collector's 200-entry window is never full history.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", node or ""):
+        return False, "The PVE node identity could not be verified"
+    permissions = _get(records.get("pve-effective-permissions"))
+    if not isinstance(permissions, dict):
+        return False, "Effective PVE permissions were not available"
+    if not _permission_at(permissions, f"/nodes/{node}", "Sys.Audit"):
+        return False, f"Sys.Audit on /nodes/{node} was not established; only caller-owned tasks may be visible"
+    return True, "Node-wide Sys.Audit was verified"
+
+
 def _task_results(records: dict[str, dict[str, Any]]):
     task_rec = records.get("backup-tasks")
     data = _get(task_rec)
@@ -289,6 +305,7 @@ def backup_checks(
     records: dict[str, dict[str, Any]],
     guests: list[dict[str, Any]],
     *, max_age_hours: int = 336, now: datetime | None = None,
+    node_name: str = "",
 ) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     current = now or datetime.now(timezone.utc)
@@ -372,6 +389,19 @@ def backup_checks(
             "Native not-backed-up endpoint unavailable, truncated or contains invalid entries",
             [backend_rec["id"]] if backend_rec else [], "backup/policy"))
     tasks, task_refs, failures, successes, warnings, guest_runs = _task_results(records)
+    scope_ok, scope_detail = _task_history_scope(records, node_name)
+    permission_rec = records.get("pve-effective-permissions")
+    scope_refs = task_refs + ([permission_rec["id"]] if permission_rec else [])
+    if tasks is not None and not scope_ok:
+        findings.append(_emit("BACKUP_HISTORY_VISIBILITY_UNKNOWN", "unknown",
+            "Backup task visibility is permission-scoped",
+            scope_detail + "; successful API requests do not establish node-wide history",
+            scope_refs, "backup/history"))
+    if tasks is not None and len(tasks) >= 200:
+        findings.append(_emit("BACKUP_HISTORY_WINDOW_LIMIT", "unknown",
+            "Backup task history reached the bounded query limit",
+            "200 task records returned; earlier records may be omitted even with Sys.Audit",
+            task_refs, "backup/history"))
     if tasks is None:
         findings.append(_emit("BACKUP_HISTORY_UNKNOWN", "unknown",
             "Recent vzdump execution history unavailable",

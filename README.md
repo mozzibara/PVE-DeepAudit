@@ -4,18 +4,18 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.4)
+## Implemented scope (v0.5)
 
 | Area | Native collection |
 | --- | --- |
 | CPU / RAM | PVE node status, lscpu, uname, free, sensors (if installed) |
 | Disk / storage | lsblk, df, pvesm, SMART by discovered device |
-| NVMe / ZFS / LVM / RAID | nvme smart-log, zpool/zfs, pvs/vgs/lvs, /proc/mdstat and mdadm |
+| NVMe / ZFS / LVM / RAID | nvme smart-log, zpool/zfs, pvs/vgs/lvs, md RAID resync/recovery state and SMART standby separation |
 | Network / USB | ip address/route, listening sockets, lsusb -t |
 | Errors / services | journal warnings, failed systemd units |
 | Docker | host docker ps -a, opt-in running LXC docker ps -a |
-| PVE security | cluster firewall options, version |
-| Backups | backup jobs and recent vzdump tasks |
+| PVE security | legacy/nft firewall unit state, certificate file expiry/SAN/key length, time sync, core services, projected TFA/API token metadata |
+| Backups | backup jobs, artifacts, per-guest states, Sys.Audit-scoped tasks and 200-entry limit awareness |
 | Guests | cluster resources + qm/pct fallback, guest configs |
 | VM internal | QEMU Guest Agent OS, filesystem and network metadata if running and accessible |
 | LXC internal | fixed read-only os-release, uname, df, services, Docker probes (opt-in) |
@@ -62,6 +62,22 @@ sudo .venv/bin/pve-deepaudit verify /var/lib/pve-deepaudit/runs/YOUR-RUN-ID
 ~~~
 
 This checks the integrity of **saved, redacted** evidence only; it is not a signature of the original machine state. It does not assert that any diagnostic is healthy.
+
+## PVE 8/9 acceptance (real hardware pending)
+
+After scanning independently on each real PVE 8 and PVE 9 host, run:
+
+~~~bash
+sudo .venv/bin/pve-deepaudit acceptance \
+  /var/lib/pve-deepaudit/runs/YOUR-RUN-ID --expect-pve-major 8
+# Change 8 to 9 for the PVE 9 host.
+~~~
+
+The command rechecks saved evidence hashes, reported version, read-only
+command consistency and required probe presence. A successful result has
+state=needs-operator-review: it is **not** an actual PVE integration pass.
+Physical USB/UASP, served TLS, permission-scoped task visibility and
+backup recovery require operator validation. See docs/VERIFICATION-PLAN.md.
 
 ## Codex OAuth analysis (separate unprivileged account)
 

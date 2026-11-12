@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 from typing import Any
+from .evidence import redact
 
 
 def _markdown(value: Any) -> str:
@@ -215,10 +216,16 @@ small{color:#586474}a{color:#1859a9}"""
 
 
 def write_reports(folder: Path, report: dict[str, Any]) -> None:
+    # Findings, guest labels, topology, and adapter summaries can contain
+    # untrusted strings that did not pass through evidence.record().
+    # Sanitize before generating *any* portable report format.
+    sanitized = json.loads(redact(json.dumps(report, ensure_ascii=False)))
+    if not isinstance(sanitized, dict):
+        raise ValueError("Report could not be safely redacted")
     for name, content in (
-        ("report.json", json.dumps(report, ensure_ascii=False, indent=2)),
-        ("report.md", render_markdown(report)),
-        ("report.html", render_html(report)),
+        ("report.json", json.dumps(sanitized, ensure_ascii=False, indent=2)),
+        ("report.md", render_markdown(sanitized)),
+        ("report.html", render_html(sanitized)),
     ):
         target = folder / name
         with target.open("x", encoding="utf-8") as fp:
