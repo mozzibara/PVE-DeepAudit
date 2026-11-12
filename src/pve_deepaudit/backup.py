@@ -223,6 +223,8 @@ def _latest_artifacts(records: dict[str, dict[str, Any]]):
                 "size": _int(item.get("size")),
                 "protected": item.get("protected"),
                 "encrypted": item.get("encrypted"),
+                "verification_state": item.get("verification_state")
+                    if item.get("verification_state") in ("ok", "failed", "unknown") else None,
                 "evidence_id": rec["id"],
             })
     return observed, complete, refs, len(expected) + disabled
