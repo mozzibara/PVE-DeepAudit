@@ -32,6 +32,9 @@ jobs:
           pve-deepaudit acceptance --help
           pve-deepaudit attest --help
           pve-deepaudit verify-attestation --help
+          pve-deepaudit feature-gaps --open-only --priority P0 --format markdown
+          pve-deepaudit feature-gaps --format json > "$RUNNER_TEMP/upstream-feature-gaps.json"
+          python -c 'import json,sys; j=json.load(open(sys.argv[1])); assert j["summary"]["feature_count"]==141 and j["summary"]["open_count"]==70' "$RUNNER_TEMP/upstream-feature-gaps.json"
       - name: Unprivileged mock-environment collection smoke
         run: |
           pve-deepaudit scan --output "$RUNNER_TEMP/pve-audit"
