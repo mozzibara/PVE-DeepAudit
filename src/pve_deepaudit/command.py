@@ -722,6 +722,14 @@ class SafeRunner:
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         if not allowed(args, guest_enabled=self.guest_enabled):
             raise ValueError("Command rejected by immutable read-only policy")
+        # Fixed commands can still leak sensitive stdout if a caller chooses
+        # a different probe name and bypasses its pre-persistence projector.
+        for fixed, bound_name in (
+            (("ls", "-l", "/dev/disk/by-id"), "zfs-device-aliases"),
+            (("zpool", "status", "-v"), "zpool-status-verbose"),
+        ):
+            if args == fixed and name != bound_name:
+                raise ValueError("Sensitive fixed probe requires its projection-bound name")
         if (len(args) == 7 and args[:2] == ("pvesh", "get")
                 and args[3:] in {
                     ("--content", "images", "--output-format", "json"),
