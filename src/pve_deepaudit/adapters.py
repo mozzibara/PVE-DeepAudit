@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 from .safeio import read_regular_bounded
@@ -15,7 +16,7 @@ def import_findings(spec: str, store: Any) -> tuple[list[dict[str, Any]], dict[s
     if "=" not in spec:
         raise ValueError("Adapter must be NAME=/absolute/path.json")
     name, path = spec.split("=", 1)
-    if not name.replace("-", "").replace("_", "").isalnum() or not name:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
         raise ValueError("Invalid adapter name")
     source = Path(path)
     raw = read_regular_bounded(source, MAX_ADAPTER)

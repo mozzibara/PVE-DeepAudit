@@ -42,8 +42,10 @@ def read_regular_bounded(path: Path, maximum: int, *,
             raise ValueError("Input changed size or exceeded limit while reading")
         # A file that was concurrently modified is not considered trustworthy.
         end_meta = os.fstat(descriptor)
-        if (meta.st_dev, meta.st_ino) != (end_meta.st_dev, end_meta.st_ino):
-            raise ValueError("Input changed identity during reading")
+        if ((meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns) !=
+                (end_meta.st_dev, end_meta.st_ino, end_meta.st_size,
+                 end_meta.st_mtime_ns)):
+            raise ValueError("Input changed during reading")
         return data
     finally:
         os.close(descriptor)
