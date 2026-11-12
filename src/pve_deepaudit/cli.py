@@ -14,6 +14,7 @@ from .external_security_adapters import import_security_scan
 from .osquery_adapter import import_osquery_packages
 from .compliance_profiles import import_compliance_benchmark
 from .backup_history_quality import backup_history_quality
+from .auth_assurance import tfa_principal_coverage
 from .checks import findings_for
 from .collect import Collector
 from .command import SafeRunner
@@ -350,6 +351,10 @@ def scan(args: argparse.Namespace) -> int:
                          if k in collector.collected],
         "scope": "cumulative counters only; rates require two timestamped reports",
     }
+    from .management_security import _json as _security_json
+    tfa_principal_metrics = tfa_principal_coverage(
+        _security_json(collector.collected.get("pve-users")),
+        _security_json(collector.collected.get("pve-tfa-metadata")))
     task_quality = backup_history_quality(
         collector.collected, collector.node_name, collector.backup_task_since)
     result["coverage"]["backup-history-quality"] = {
@@ -428,6 +433,7 @@ def scan(args: argparse.Namespace) -> int:
                     "pbs_readonly": pbs_live,
                     "host_config_integrity": host_archive,
                     "backup_history_quality": task_quality,
+                    "tfa_principal_coverage": tfa_principal_metrics,
                     "backup_expectations": expected_backups,
                     "osquery_packages": osquery_results,
                     "compliance_profiles": compliance_profiles,
