@@ -12,6 +12,8 @@ import json
 import re
 from typing import Any
 
+from .zfs_disk_aliases import alias_to_disk_candidates
+
 _VDEV = re.compile(
     r"^\s+([^\s]{1,128})\s+(ONLINE|DEGRADED|FAULTED|OFFLINE|UNAVAIL|REMOVED)"
     r"\s+([0-9]{1,18})\s+([0-9]{1,18})\s+([0-9]{1,18})(?:\s|$)")
@@ -73,7 +75,8 @@ def _rec(records: dict[str, dict[str, Any]], key: str) -> dict[str, Any] | None:
 
 def _refs(records: dict[str, dict[str, Any]]) -> list[str]:
     return list(dict.fromkeys(row["id"] for key in (
-        "zpool-status-verbose", "zpool-list", "lvs", "mdstat", "lsblk")
+        "zpool-status-verbose", "zpool-list", "lvs", "mdstat", "lsblk",
+        "zfs-device-aliases")
         if isinstance((row := records.get(key)), dict) and isinstance(row.get("id"), str)))
 
 
@@ -88,6 +91,10 @@ def evaluate_storage_correlations(records: dict[str, dict[str, Any]],
         "zfs_counter_sum_unique_physical_errors_proven": False,
         "zfs_counter_semantics": "reported-row-sums-may-double-count-parent-vdev-and-pool",
         "zfs_direct_disk_matches": 0, "zfs_unmapped_vdev_rows": 0,
+        "zfs_byid_unique_alias_matches": 0,
+        "zfs_byid_aliases_observed": None,
+        "zfs_byid_alias_collisions": None,
+        "zfs_byid_mapping_scope": "unknown",
         "zfs_reported_data_errors": None,
         "zfs_data_error_pools": None,
         "zfs_error_summary_complete": False,
@@ -123,6 +130,12 @@ def evaluate_storage_correlations(records: dict[str, dict[str, Any]],
                 d.get("device", "").rsplit("/", 1)[-1]: d for d in disks[:512]
                 if isinstance(d, dict) and d.get("identity_confidence") in ("serial", "wwn")
                 and isinstance(d.get("device"), str)}
+            aliases = alias_to_disk_candidates(records, known_disks)
+            if aliases["status"] != "unknown":
+                result["zfs_byid_mapping_scope"] = aliases["status"]
+                result["zfs_byid_aliases_observed"] = aliases["aliases_observed"]
+                result["zfs_byid_alias_collisions"] = aliases["ambiguous_alias_hashes"]
+            alias_targets = aliases["matching_aliases"]
             pool = None
             pools: set[str] = set()
             valid = 0
@@ -168,6 +181,8 @@ def evaluate_storage_correlations(records: dict[str, dict[str, Any]],
                 name_tail = name.rsplit("/", 1)[-1]
                 if name_tail in known_disks and _SAFE.fullmatch(name_tail):
                     result["zfs_direct_disk_matches"] += 1
+                elif name.startswith("vdev-") and name[5:] in alias_targets:
+                    result["zfs_byid_unique_alias_matches"] += 1
                 else:
                     result["zfs_unmapped_vdev_rows"] += 1
             if data_error_by_pool:

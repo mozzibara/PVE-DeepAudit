@@ -4,6 +4,29 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## P1 ZFS by-id and Pool.Audit evidence (v0.5.16)
+
+Two additional **bounded, read-only** P1 capabilities:
+- **P1-09 / F07:** fixed `ls -l /dev/disk/by-id` directory-metadata
+  probe with per-run HMAC minimization of WWN/serial symlink aliases.
+  Correlates ZFS HMAC vdev aliases with uniquely corroborated SMART disk
+  identities; collisions or missing identity remain UNKNOWN. It does
+  **not** prove replug stability, pool integrity or restore success.
+- **P1-10 / F09:** authenticated Proxmox `GET /pools --poolid ...`
+  capped to 16 job-referenced pools; Pool.Audit-denied results stay UNKNOWN.
+  Exact command options and per-run pool HMAC binding are mandatory.
+  Raw pool names, member names, comments, and storage metadata are
+  discarded before evidence persistence. The selected member list can
+  qualify guest **schedule intent**, never prove backup execution.
+
+The scanner does not automatically run ZFS scrub/repair or spin up disks
+for SMART tests. `--volume-inventory` remains disabled by default.
+OpenZFS `-j` JSON schema parity, stable by-id aliases across UASP
+replug, PVE calendar/DST parity, and real PVE/PBS verification remain
+outstanding.
+
+[Source-backed P1 iteration 2–3 report](docs/P1-ITERATIONS-V0516.md).
+
 ## P1 staged read-only source-accuracy improvements (v0.5.15)
 
 - **P1-07 / F08:** new bounded `guest_backup_log_samples` report and

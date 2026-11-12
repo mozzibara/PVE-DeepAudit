@@ -184,6 +184,9 @@ class Collector:
         self.take("cpu", ("lscpu", "-J"))
         self.take("sensors", ("sensors", "-j"))
         self.take("lsusb", ("lsusb", "-t"))
+        # Directory metadata only: no opening disks, SMART spin-up, or resets.
+        # Raw by-id labels are HMAC projected by SafeRunner before persistence.
+        self.take("zfs-device-aliases", ("ls", "-l", "/dev/disk/by-id"))
         self.take("mdstat", ("cat", "/proc/mdstat"))
         self.take("host-netdev", ("cat", "/proc/net/dev"))
         self.take("host-diskstats", ("cat", "/proc/diskstats"))
@@ -228,6 +231,9 @@ class Collector:
             ("ceph-health", ("pvesh", "get", "/cluster/ceph/status", "--output-format", "json")),
         ):
             self.take(key, args)
+        # Only pools explicitly referenced by observed backup jobs; GET
+        # requires Pool.Audit and is HMAC-minimized before disk persistence.
+        self._pool_members()
         hostname = self.collected["hostname"]["_stdout"].strip().split("\n")[0]
         self.take("nodes-list", ("pvesh", "get", "/nodes", "--output-format", "json"))
         listed = as_json(self.collected["nodes-list"])
@@ -248,6 +254,22 @@ class Collector:
         self._smart()
         self._mdadm()
         return {"node": hostname, "guests": self.guests}
+
+    def _pool_members(self) -> None:
+        from .pool_membership_assurance import POOL, pool_hash
+        jobs = as_json(self.collected.get("backup-jobs", {}))
+        if not isinstance(jobs, list) or len(jobs) > 500:
+            return
+        pools = sorted({
+            j["pool"] for j in jobs if isinstance(j, dict)
+            and isinstance(j.get("pool"), str) and POOL.fullmatch(j["pool"])
+            and str(j.get("enabled", "1")).lower() not in ("0", "false")
+            and str(j.get("disable", "0")).lower() not in ("1", "true")
+        })
+        for pool in pools[:16]:
+            selector = "pool-members-" + pool_hash(self.runner._volume_join_key, pool)
+            self.take(selector, ("pvesh", "get", "/pools", "--poolid", pool,
+                                 "--output-format", "json"))
 
     def _node(self, node: str) -> None:
         self.take("node-status", ("pvesh", "get", f"/nodes/{node}/status",

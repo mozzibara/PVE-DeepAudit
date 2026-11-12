@@ -1,6 +1,12 @@
 # Research and upstream integration catalog (27 third-party candidates + official references)
 
 
+## P1 implementation iterations v0.5.15–v0.5.16
+
+- [Second and third P1 iteration evidence report](P1-ITERATIONS-V0516.md): UPID-bound per-guest vzdump result, SDN/nft policy proof layers, ZFS hashed by-id correlation, permission-scoped PVE pool memberships
+- [Current 14-item priority JSON](P1-REPRIORITIZATION-V0514.json): scoped implementations vs live, hardware and calendar semantic blockers
+- No raw disk by-id alias or pool selector may persist; no raw by-id or ZFS -v command execution under an unprojected probe name.
+
 ## v0.5.14 P1 re-prioritization and first code wave
 
 - [14개 잔여 P1 기능 우선순위 및 1차 구현 보고서](P1-REPRIORITIZATION-V0514.md): F03/F04/F08/F09 source-backed implementations; 10 pending code/live acceptance items

@@ -437,7 +437,8 @@ def scan(args: argparse.Namespace) -> int:
     network_p0, network_p0_findings = network_runtime_assurance(
         network, collector.collected, collector.guests)
     schedule_p0, schedule_p0_findings = schedule_execution_assurance(
-        collector.collected, collector.guests, expected_backups)
+        collector.collected, collector.guests, expected_backups,
+        pool_secret=runner._volume_join_key)
     smart_p0, smart_p0_findings = smart_model_assurance(disks_p0)
     chain_p0, chain_p0_findings = build_backup_proof_chain(
         collector.collected, collector.guests, pbs_live, recovery_metrics,

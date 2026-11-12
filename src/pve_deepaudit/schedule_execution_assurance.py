@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 from .backup import _get, _selection, _enabled, _task_results, _latest_artifacts
+from .pool_membership_assurance import pool_guest_membership
 
 
 def _selection_on_node(job: dict[str, Any], vmid: str, node: Any) -> str:
@@ -34,7 +35,8 @@ def _selection_on_node(job: dict[str, Any], vmid: str, node: Any) -> str:
 def schedule_execution_assurance(
     records: dict[str, dict[str, Any]],
     guests: list[dict[str, Any]],
-    expected: dict[str, Any],
+    expected: dict[str, Any], *,
+    pool_secret: bytes | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     raw_jobs = _get(records.get("backup-jobs"))
     tasks, task_refs, _, _, _, guest_runs, quality = _task_results(records, with_quality=True)
@@ -49,10 +51,18 @@ def schedule_execution_assurance(
         "notification_delivered_proven": False,
         "evidence_ids": task_refs + backup_refs,
         "scope": "schedule-declaration-versus-sampled-vzdump-task-and-artifact-evidence",
+        "pool_membership_audit_scope": "Pool.Audit-specific-read-only-GET-or-unknown",
+        "pool_membership_cluster_wide_proven": False,
     }
     if not isinstance(raw_jobs, list) or len(raw_jobs) > 500:
         return result, []
     jobs = [j for j in raw_jobs if isinstance(j, dict)]
+    pool_refs = [
+        row["id"] for key, row in records.items()
+        if key.startswith("pool-members-") and isinstance(row, dict)
+        and isinstance(row.get("id"), str)]
+    result["evidence_ids"] = list(dict.fromkeys(
+        result["evidence_ids"] + pool_refs))[:128]
     result["scheduled_jobs_visible"] = sum(
         _enabled(job) and bool(str(job.get("schedule") or "").strip()) for job in jobs)
     # These are PVE calendar *declarations*, not observed fires. Constrain
@@ -84,7 +94,22 @@ def schedule_execution_assurance(
         if not re.fullmatch(r"[1-9][0-9]{1,9}", vmid):
             continue
         target = f"{guest['type']}/{vmid}"
-        choices = [_selection_on_node(j, vmid, guest.get("node")) for j in jobs]
+        choices = []
+        for job in jobs:
+            base = _selection_on_node(job, vmid, guest.get("node"))
+            pool = job.get("pool")
+            if pool and base != "no":
+                membership = pool_guest_membership(
+                    records, pool, guest["type"], vmid, pool_secret)
+                if base == "unknown":
+                    # Pool-only mode: membership can resolve yes/no, but
+                    # unavailable permission or response stays UNKNOWN.
+                    base = membership
+                elif membership == "no":
+                    # Contradictory selectors (pool plus explicit VMIDs/all)
+                    # are not a definitive selection exclusion.
+                    base = "unknown"
+            choices.append(base)
         scheduled = ("declared" if "yes" in choices else
                      "uncertain" if "unknown" in choices else "not-declared-visible")
         covered_jobs = [job for job, choice in zip(jobs, choices)
