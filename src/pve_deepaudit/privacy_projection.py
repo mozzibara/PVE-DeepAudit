@@ -32,7 +32,7 @@ _STORAGE_OPTS = {"backup", "ro", "size", "replicate", "discard", "cache",
                  "acl", "mountoptions"}
 _CONFIG_TOGGLES = {"backup", "ro", "replicate", "discard", "ssd", "iothread",
                    "quota", "acl"}
-_JOB_FIELDS = {"all", "exclude", "enabled", "disable", "vmid", "schedule",
+_JOB_FIELDS = {"all", "enabled", "disable", "schedule",
                "next-run", "repeat-missed", "maxfiles", "selection-mode",
                "prune-backups", "starttime", "dow", "compress", "mode",
                "mailnotification", "remove"}
@@ -431,6 +431,14 @@ def project_backup_jobs(raw: str, secret: bytes) -> str | None:
                     out[field] = {key: num for key, num_raw in val.items()
                                   if re.fullmatch(r"keep-(?:last|daily|weekly|monthly|yearly|hourly)", str(key))
                                   if (num := _number(num_raw)) is not None}
+            for selector in ("vmid", "exclude"):
+                val = job.get(selector)
+                if isinstance(val, str) and val:
+                    ids = re.split(r"[\s,;]+", val.strip())
+                    if len(ids) > 256 or not all(re.fullmatch(r"[1-9][0-9]{0,9}", v) for v in ids):
+                        return None
+                    out[selector + "_hmac"] = [
+                        token(secret, "backup-guest-id", v) for v in ids]
             for field in _JOB_IDENTIFIERS:
                 val = job.get(field)
                 if isinstance(val, str) and val:
