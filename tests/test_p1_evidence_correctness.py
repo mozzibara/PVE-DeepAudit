@@ -61,6 +61,8 @@ class PBSArtifactVerificationP1(unittest.TestCase):
         self.assertIn("PBS_VISIBLE_ARTIFACT_LAST_VERIFY_FAILED", ids(findings))
         self.assertFalse(state["independently_verified_restore"])
         self.assertFalse(state["pbs_chunk_integrity_verified"])
+        self.assertFalse(state["task_results"]["source_complete"])
+        self.assertTrue(state["task_results"]["observed_page_sample_readable"])
         self.assertNotIn("SENSITIVE-UPID", json.dumps(state) + json.dumps(findings))
 
     def test_success_is_only_storage_report_not_restore(self):
@@ -201,6 +203,9 @@ class ScheduleMetadataP1(unittest.TestCase):
         self.assertFalse(state["calendar_timezone_dst_validation_proven"])
         self.assertFalse(state["notification_delivered_proven"])
         self.assertFalse(state["guests"][0]["execution_schedule_missed_proven"])
+        self.assertFalse(state["guests"][0]["task_history_complete"])
+        self.assertFalse(state["guests"][0]["task_history_gap_free_proven"])
+        self.assertTrue(state["guests"][0]["task_page_sample_consistent"])
 
     def test_disabled_jobs_never_qualify_for_next_run(self):
         records = {"backup-jobs": record("J", [
