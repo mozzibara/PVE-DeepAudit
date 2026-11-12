@@ -328,6 +328,19 @@ class P0AdditionalSafetyTests(unittest.TestCase):
         self.assertEqual(status["unreferenced_candidates"], [])
         self.assertEqual(findings, [])
 
+    def test_unprojected_volume_api_get_is_denied_before_execution(self):
+        args = ("pvesh", "get", "/nodes/pve/storage/local/content",
+                "--content", "images,rootdir", "--output-format", "json")
+        self.assertTrue(allowed(args))
+        self.assertFalse(allowed(("pvesh", "get", "/access/users",
+                                  "--content", "images,rootdir",
+                                  "--output-format", "json")))
+        with tempfile.TemporaryDirectory() as temp:
+            store = EvidenceStore(Path(temp))
+            with self.assertRaises(ValueError):
+                SafeRunner(store).run("host", "unprojected-content", args)
+            self.assertEqual(store.manifest(), [])
+
     def test_volume_hashes_use_private_per_run_key(self):
         source = json.dumps([{"volid": "local:100/vm-100-disk-0.raw", "content": "images"}])
         first = project_volume_inventory(source, "local", b"A" * 32)
