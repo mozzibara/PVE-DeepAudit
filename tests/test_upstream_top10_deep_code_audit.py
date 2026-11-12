@@ -106,7 +106,7 @@ class Top10DeepCodeAuditTests(unittest.TestCase):
     def test_no_fake_runtime_or_upstream_test_claim_and_report_has_10_sections(self):
         self.assertEqual(self.audit["status"],
                          "analytical_audit_only_no_live_hardware_or_upstream_test_execution")
-        self.assertIn("제안 테스트", self.report)
+        self.assertIn("회귀 테스트 후보", self.report)
         self.assertIn("실행·통과 아님", self.report)
         self.assertEqual(
             sum(f"## {i}." in self.report for i in range(1, 11)), 10)
