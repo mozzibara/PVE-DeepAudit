@@ -13,6 +13,7 @@ from unittest.mock import patch
 from pve_deepaudit.command import SafeRunner, allowed
 from pve_deepaudit.evidence import EvidenceStore
 from pve_deepaudit.health import security_checks
+from pve_deepaudit.verify import verify_run
 from pve_deepaudit.pool_membership_assurance import pool_hash, project_pool_members
 from pve_deepaudit.schedule_execution_assurance import schedule_execution_assurance
 
@@ -185,6 +186,59 @@ class CrossModuleRegressions(unittest.TestCase):
         self.assertEqual(report["guests"][0]["job_selection"], "declared")
         self.assertFalse(report["guests"][0]["execution_schedule_missed_proven"])
         self.assertFalse(report["guests"][0]["restore_proven"])
+
+
+
+class NewP0P1EvidenceIntegrityTests(unittest.TestCase):
+    def test_new_metrics_missing_refs_fail_offline_verify(self):
+        report = {
+            "evidence_manifest": [],
+            "findings": [],
+            "metrics": {
+                "storage_correlations": {"evidence_ids": ["9998"]},
+                "volume_references": {"evidence_ids": ["9997"]},
+                "network_policy_assurance": {"evidence_ids": ["9996"]},
+                "backup_proof_chain": {"guests": [{
+                    "guest": "qemu/101", "evidence_ids": ["9995"]}]},
+                "guest_backup_log_samples": {"evidence_ids": ["9994"]},
+                "backup_schedule_assurance": {"evidence_ids": ["9993"]},
+                "smart_model_assurance": {"evidence_ids": ["9992"]},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "evidence").mkdir()
+            (root / "report.json").write_text(json.dumps(report))
+            result = verify_run(root)
+            self.assertFalse(result["ok"])
+            for missing in ("9998", "9997", "9996", "9995", "9994", "9993", "9992"):
+                self.assertTrue(any(missing in x for x in result["problems"]), missing)
+
+    def test_bad_nested_evidence_id_container_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "evidence").mkdir()
+            (root / "report.json").write_text(json.dumps({
+                "evidence_manifest": [], "findings": [],
+                "metrics": {"guest_backup_log_samples": {"evidence_ids": "9999"},
+                            "backup_proof_chain": {"guests": [{
+                                "evidence_id": "9998"}]}}
+            }))
+            outcome = verify_run(root)
+            self.assertFalse(outcome["ok"])
+            self.assertTrue(any("must be a list" in x for x in outcome["problems"]))
+            self.assertTrue(any("9998" in x for x in outcome["problems"]))
+
+    def test_absent_optional_metric_refs_remain_backwards_compatible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "evidence").mkdir()
+            (root / "report.json").write_text(json.dumps({
+                "evidence_manifest": [], "findings": [],
+                "metrics": {"backup_proof_chain": {"status": "unknown"},
+                            "guest_backup_log_samples": {"per_guest_verdicts": []}},
+            }))
+            self.assertTrue(verify_run(root)["ok"])
 
 
 if __name__ == "__main__":
