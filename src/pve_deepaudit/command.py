@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import json
+import hashlib
 import re
 import selectors
 import shutil
@@ -301,6 +302,97 @@ def bounded_capture(argv: list[str], timeout: int, cap: int = OUTPUT_LIMIT) -> t
     return (chunks["stdout"].decode("utf-8", "replace"),
             chunks["stderr"].decode("utf-8", "replace"),
             rc, overflow, expired)
+
+
+_RAW_UPID = re.compile(r"UPID:[A-Za-z0-9_.:@!-]{8,240}\Z")
+_TASK_INDEX = re.compile(r"backup-tasks|backup-task-page-[1-4]\Z")
+_TASK_DETAIL = re.compile(r"backup-task-(?:status|log)-[0-7]\Z")
+
+
+def _task_state(value: Any) -> str | None:
+    """Only preserve recognized outcomes; arbitrary PVE exception text is dropped."""
+    if not isinstance(value, str) or len(value) > 1024:
+        return None
+    state = value.strip().upper()
+    if state in {"OK", "RUNNING", "STOPPED"}:
+        return state
+    if re.fullmatch(r"WARNINGS:\s*[0-9]{1,5}", state):
+        return "WARNINGS:" + str(int(state.split(":", 1)[1]))
+    if state.startswith(("ERROR", "FAIL", "ABORT", "TASK ERROR")):
+        return "ERROR"  # no arbitrary failure message, URL or token
+    return None
+
+
+def _safe_task_index(stdout: str) -> tuple[str, list[dict[str, Any]]] | None:
+    """Projection before evidence persistence; raw UPIDs remain ephemeral."""
+    try:
+        document = json.loads(stdout)
+        if isinstance(document, dict) and set(document) == {"data"}:
+            document = document["data"]
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(document, list) or len(document) > 200:
+        return None
+    visible: list[dict[str, Any]] = []
+    private: list[dict[str, Any]] = []
+    for row in document:
+        if not isinstance(row, dict):
+            return None
+        upid = row.get("upid")
+        normalized: dict[str, Any] = {}
+        if isinstance(upid, str) and _RAW_UPID.fullmatch(upid):
+            digest = hashlib.sha256(upid.encode("utf-8")).hexdigest()
+            normalized["upid_sha256"] = digest
+            private.append({"upid": upid, "starttime": row.get("starttime")})
+        elif upid is not None:
+            # Unrecognized identifiers cannot be used for detail requests.
+            normalized["invalid_upid"] = True
+        raw_type = row.get("type")
+        normalized["type"] = raw_type if raw_type in ("vzdump",) else "unknown"
+        stamp = row.get("starttime")
+        if type(stamp) is int and 0 < stamp < 4_102_444_800:
+            normalized["starttime"] = stamp
+        elif isinstance(stamp, str) and re.fullmatch(r"[0-9]{1,10}", stamp):
+            normalized["starttime"] = int(stamp) if int(stamp) < 4_102_444_800 else None
+        else:
+            normalized["starttime"] = None
+        for field in ("status", "exitstatus"):
+            if field in row:
+                normalized[field] = _task_state(row[field])
+        visible.append(normalized)
+    return json.dumps(visible, separators=(",", ":")), private
+
+
+def _safe_task_detail(name: str, stdout: str) -> str | None:
+    try:
+        document = json.loads(stdout)
+        if isinstance(document, dict) and set(document) == {"data"}:
+            document = document["data"]
+    except (ValueError, TypeError):
+        return None
+    if name.startswith("backup-task-status-"):
+        if not isinstance(document, dict):
+            return None
+        return json.dumps({
+            "exitstatus": _task_state(document.get("exitstatus")),
+            "status": _task_state(document.get("status")),
+        }, separators=(",", ":"))
+    if not isinstance(document, list) or len(document) > 3000:
+        return None
+    safe: list[dict[str, str]] = []
+    for item in document:
+        if not isinstance(item, dict) or not isinstance(item.get("t"), str):
+            return None
+        text = item["t"][:4096]
+        finished = re.search(r"(?i)\bFinished Backup of (VM|CT)\s+([1-9][0-9]{0,9})\b", text)
+        failed = re.search(r"(?i)\bBackup of (VM|CT)\s+([1-9][0-9]{0,9})\s+failed\b", text)
+        if finished:
+            safe.append({"t": f"Finished Backup of {finished[1].upper()} {finished[2]}"})
+        if failed:
+            safe.append({"t": f"Backup of {failed[1].upper()} {failed[2]} failed"})
+        if len(safe) >= 128:
+            break
+    return json.dumps(safe, separators=(",", ":"))
 
 
 def _safe_docker_response(stdout: str) -> str | None:
@@ -631,6 +723,26 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Firewall metadata unavailable"
+        private_tasks: list[dict[str, Any]] | None = None
+        if _TASK_INDEX.fullmatch(name):
+            if status == "ok":
+                indexed = _safe_task_index(stdout)
+                if indexed is None:
+                    status, stdout, stderr = "error", "", "PVE task page projection rejected"
+                else:
+                    stdout, private_tasks = indexed
+                    stderr = ""
+            else:
+                stdout, stderr = "", "PVE task page unavailable"
+        elif _TASK_DETAIL.fullmatch(name):
+            if status == "ok":
+                detail = _safe_task_detail(name, stdout)
+                if detail is None:
+                    status, stdout, stderr = "error", "", "PVE task detail projection rejected"
+                else:
+                    stdout, stderr = detail, ""
+            else:
+                stdout, stderr = "", "PVE task detail unavailable"
         if name in ("ha-current", "ha-resources", "replication-status", "ceph-health"):
             if status == "ok":
                 from .pve_resilience import project_resilience_source
@@ -643,8 +755,13 @@ class SafeRunner:
                 stdout, stderr = "", "PVE resilience GET unavailable"
         # Never allow a later generic exception logger to reintroduce raw
         # certificate PEM, auth data, or nft rule comments.
-        return self.store.record(
+        record = self.store.record(
             category, name, list(args), status, stdout, stderr, rc,
             round(time.monotonic() - started, 3), OUTPUT_LIMIT
         )
+        if private_tasks is not None:
+            # Used only for immediate GET detail selection; never in manifest,
+            # report, evidence JSON or saved probe stdout.
+            record["_private_task_index"] = private_tasks
+        return record
 
