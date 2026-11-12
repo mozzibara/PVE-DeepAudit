@@ -6,6 +6,8 @@ about WAN reachability. A missing or malformed input is UNKNOWN, not secure.
 from __future__ import annotations
 
 import ipaddress
+import hashlib
+import json
 from .management_security import management_security_checks
 import re
 from typing import Any
@@ -146,6 +148,69 @@ def ssh_extended_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, An
     return findings
 
 
+def scoped_storage_auth_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """ProxGuard-inspired risk observations, with no implied admin coverage.
+
+    NFS no_root_squash is primarily server-side; only explicitly observed
+    flags can be flagged, never infer a server export policy from missing
+    PVE client options or an absent storage entry.
+    """
+    findings: list[dict[str, Any]] = []
+    rec = _as_record(records, "cluster-storage-config")
+    if rec and rec.get("status") == "ok" and not rec.get("truncated"):
+        try:
+            storages = json.loads(rec.get("_stdout", ""))
+            if isinstance(storages, dict) and set(storages) == {"data"}:
+                storages = storages["data"]
+        except (ValueError, TypeError):
+            storages = None
+        if isinstance(storages, list) and len(storages) <= 1000:
+            for row in storages:
+                if not isinstance(row, dict):
+                    continue
+                kind = str(row.get("type") or "").lower()
+                if kind not in ("cifs", "nfs"):
+                    continue
+                ident = row.get("storage")
+                if not isinstance(ident, str) or not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", ident):
+                    continue
+                opts = row.get("options")
+                if not isinstance(opts, str) or len(opts) > 2048:
+                    continue
+                flags = {x.strip().lower() for x in opts.split(",")}
+                ref = [rec["id"]] if rec.get("id") else []
+                if kind == "nfs" and "no_root_squash" in flags:
+                    findings.append(_finding("NFS_NO_ROOT_SQUASH_OBSERVED", "warning",
+                        "NFS option reports no_root_squash",
+                        "Observed client-visible option explicitly mentions no_root_squash; confirm actual NFS server export configuration",
+                        ref, f"storage/{ident}"))
+                if kind == "cifs":
+                    broad = any(x in flags for x in (
+                        "file_mode=0777", "dir_mode=0777", "file_mode=777", "dir_mode=777",
+                    ))
+                    if broad:
+                        findings.append(_finding("CIFS_BROAD_MODE_OBSERVED", "warning",
+                            "CIFS mount explicitly requests world-accessible file modes",
+                            "PVE storage options include a 0777 file/dir mode; actual mount and server ACLs were not examined",
+                            ref, f"storage/{ident}"))
+    root = "root@pam"
+    hashed = hashlib.sha256(root.encode()).hexdigest()[:16]
+    token = _as_record(records, "token-metadata-" + hashed)
+    if token and token.get("status") == "ok" and not token.get("truncated"):
+        try:
+            data = json.loads(token.get("_stdout", ""))
+        except (ValueError, TypeError):
+            data = None
+        if isinstance(data, dict) and type(data.get("count")) is int and data["count"] > 0:
+            findings.append(_finding("PVE_ROOT_TOKEN_VISIBLE", "warning",
+                "Root account has visible API tokens",
+                f"{data['count']} root@pam token(s) observed; privilege scope and unseen tokens remain unverified",
+                [token["id"]], "pve-auth/tokens"))
+    return findings
+
+
 def extended_security_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return (ssh_extended_checks(records) + pveproxy_checks(records) +
-            management_security_checks(records))
+            management_security_checks(records) +
+            scoped_storage_auth_checks(records))
