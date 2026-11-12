@@ -4,7 +4,7 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.5.9)
+## Implemented scope (v0.5.10)
 
 | Area | Native collection |
 | --- | --- |
@@ -596,3 +596,20 @@ The tracker now records 37 bounded implemented, **21 partial**, **36 missing**,
 13 external blocked, 34 excluded: **70 open feature IDs**. The weighted scoring
 file retains all 70 prior scores, and UP48-sentinel-dates now has a concrete,
 still-partial data-only implementation.
+
+## v0.5.10 — opt-in-free, read-only Linux bridge VLAN cross-observation
+
+The native scan now runs a single fixed `bridge -j vlan show` read-only
+command. JSON fields are projected to interface names and VLAN ranges
+**before evidence storage**. The topology report compares a guest NIC's
+declared PVE VLAN tag against observed kernel bridge self-membership when
+both are available; it does **not** prove guest tap forwarding, VLAN
+reachability or packet filtering. Missing/unsupported `bridge` output
+remains unavailable, and even a successful runtime probe has **partial**
+coverage.
+
+[Runtime VLAN source, safety model and remaining acceptance](docs/LINUX-BRIDGE-VLAN-V0510.md).
+Feature `UP02-vlan-semantics` remains partially implemented pending actual
+PVE 8/9 bridge/veth and SDN checks. Priority ledger still tracks all 70
+open features (37 bounded, 21 partial, 36 missing, 13 external blockers,
+34 policy exclusions).
