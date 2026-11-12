@@ -16,7 +16,7 @@ DOMAINS = {
     "zfs": ["zpool-status", "zpool-list", "zfs-list"],
     "lvm": ["pvs", "vgs", "lvs"],
     "network": ["ip-address", "ip-route", "sockets", "node-network"],
-    "security": ["pveproxy-defaults", "pve-effective-permissions", "firewall", "pve-firewall-status", "node-firewall", "cluster-firewall", "pve-users", "pve-acls", "sshd-effective", "legacy-firewall-unit", "nft-firewall-unit", "time-sync", "pve-custom-cert", "pve-default-cert", "pve-custom-cert-key-present", "pve-tfa-metadata", "token-metadata-", "pve-service-"],
+    "security": ["pveproxy-defaults", "pve-effective-permissions", "firewall", "pve-firewall-status", "node-firewall", "cluster-firewall", "pve-users", "pve-acls", "sshd-effective", "legacy-firewall-unit", "nft-firewall-unit", "time-sync", "pve-custom-cert", "pve-default-cert", "pve-custom-cert-key-present", "pve-tfa-metadata", "token-metadata-", "pve-service-", "pve-certificates-info", "pve-live-tls", "nft-tables", "legacy-firewall-active", "nft-firewall-active"],
     "services": ["failed-services", "services"],
     "logs": ["journal", "kernel-warnings"],
     "docker": ["host-docker"],

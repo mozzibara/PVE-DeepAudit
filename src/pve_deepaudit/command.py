@@ -28,6 +28,10 @@ STATIC = {
     ("sshd", "-T"),
     ("systemctl", "is-enabled", "pve-firewall"),
     ("systemctl", "is-enabled", "proxmox-firewall"),
+    ("systemctl", "is-active", "pve-firewall"),
+    ("systemctl", "is-active", "proxmox-firewall"),
+    ("nft", "-j", "list", "tables"),
+    ("tls-local", "127.0.0.1:8006"),
     ("journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200"),
     ("lscpu", "-J"),
     ("sensors", "-j"),
@@ -83,6 +87,7 @@ PVE_PATHS = (
     r"/cluster/firewall/options",
     r"/cluster/firewall/rules",
     r"/access/users",
+    rf"/nodes/{NODE}/certificates/info",
     r"/access/tfa",
     r"/access/users/[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}/token",
     r"/access/permissions",
@@ -341,6 +346,81 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
     return None
 
 
+def _safe_certificate_response(stdout: str) -> str | None:
+    """PVE returns *PEM* in certificates/info; never store it.
+
+    Project only official certificate scalar metadata, excluding subject,
+    issuer, SAN values, and the raw certificate to protect hostnames/IPs.
+    """
+    try:
+        data = json.loads(stdout)
+        if isinstance(data, dict) and set(data) == {"data"}:
+            data = data["data"]
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, list) or len(data) > 16:
+        return None
+    output = []
+    for item in data:
+        if not isinstance(item, dict):
+            return None
+        filename = str(item.get("filename") or "").rsplit("/", 1)[-1]
+        if filename not in ("pve-root-ca.pem", "pve-ssl.pem", "pveproxy-ssl.pem"):
+            return None
+        fp = str(item.get("fingerprint") or "").replace(":", "").lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", fp):
+            return None
+        before, after, bits = (item.get("notbefore"),
+                               item.get("notafter"), item.get("public-key-bits"))
+        if any(type(x) is not int or x < 0 for x in (before, after, bits)):
+            return None
+        san = item.get("san")
+        if san is not None and not isinstance(san, list):
+            return None
+        type_name = str(item.get("public-key-type") or "").lower()
+        if not re.fullmatch(r"[a-z0-9_.-]{1,40}", type_name):
+            type_name = "unknown"
+        output.append({"file": filename, "sha256": fp,
+                       "notbefore": before, "notafter": after,
+                       "san_entries": len(san) if san is not None else None,
+                       "key_bits": bits, "key_type": type_name})
+    return json.dumps(output)
+
+
+def _safe_nft_tables(stdout: str) -> str | None:
+    """Keep only nft family counts and presence of Proxmox-named tables."""
+    try:
+        data = json.loads(stdout)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("nftables"), list):
+        return None
+    tables = data["nftables"]
+    if len(tables) > 4096:
+        return None
+    families = {}
+    proxmox = 0
+    for entry in tables:
+        if not isinstance(entry, dict):
+            return None
+        if "metainfo" in entry:
+            continue
+        table = entry.get("table")
+        if not isinstance(table, dict):
+            return None
+        family = table.get("family")
+        name = table.get("name")
+        if family not in ("inet", "ip", "ip6", "bridge", "arp", "netdev"):
+            return None
+        if not isinstance(name, str) or len(name) > 120:
+            return None
+        families[family] = families.get(family, 0) + 1
+        if "proxmox" in name.casefold() or name.casefold().startswith("pve"):
+            proxmox += 1
+    return json.dumps({"family_counts": families, "total_tables": sum(families.values()),
+                       "proxmox_tables": proxmox})
+
+
 class SafeRunner:
     def __init__(self, store: Any, *, guest_enabled: bool = False,
                  timeout: int = TIMEOUT) -> None:
@@ -351,6 +431,13 @@ class SafeRunner:
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         if not allowed(args, guest_enabled=self.guest_enabled):
             raise ValueError("Command rejected by immutable read-only policy")
+        if args == ("tls-local", "127.0.0.1:8006"):
+            from .tls_probe import local_tls_fingerprint
+            data = local_tls_fingerprint()
+            state = "ok" if data.get("sha256") else "error"
+            return self.store.record(
+                category, name, list(args), state,
+                json.dumps(data), "", 0 if state == "ok" else 1, 0.0, OUTPUT_LIMIT)
         binary = shutil.which(args[0], path=SAFE_PATH)
         status, stdout, stderr, rc = "unavailable", "", "", None
         started = time.monotonic()
@@ -377,7 +464,28 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Access metadata unavailable or permission denied"
+        elif name == "pve-certificates-info":
+            if status == "ok":
+                projected = _safe_certificate_response(stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Certificate metadata projection failed"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "Certificate metadata unavailable"
+        elif name == "nft-tables":
+            if status == "ok":
+                projected = _safe_nft_tables(stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Firewall metadata projection failed"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "Firewall metadata unavailable"
+        # Never allow a later generic exception logger to reintroduce raw
+        # certificate PEM, auth data, or nft rule comments.
         return self.store.record(
             category, name, list(args), status, stdout, stderr, rc,
             round(time.monotonic() - started, 3), OUTPUT_LIMIT
         )
+

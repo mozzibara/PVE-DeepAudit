@@ -20,6 +20,8 @@ MANDATORY = (
     "pve-effective-permissions", "time-sync", "pve-tfa-metadata",
     "pve-default-cert", "pve-custom-cert", "pve-custom-cert-key-present",
     "legacy-firewall-unit", "nft-firewall-unit",
+    "legacy-firewall-active", "nft-firewall-active", "nft-tables",
+    "pve-certificates-info", "pve-live-tls",
 )
 
 

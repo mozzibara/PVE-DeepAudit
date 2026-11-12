@@ -368,7 +368,15 @@ class Collector:
                        "--output-format", "json"), "security")
 
     def _management_metadata(self) -> None:
+        if self.node_name:
+            self.take("pve-certificates-info",
+                      ("pvesh", "get", f"/nodes/{self.node_name}/certificates/info",
+                       "--output-format", "json"), "security")
         for key, args in (
+            ("pve-live-tls", ("tls-local", "127.0.0.1:8006")),
+            ("nft-tables", ("nft", "-j", "list", "tables")),
+            ("legacy-firewall-active", ("systemctl", "is-active", "pve-firewall")),
+            ("nft-firewall-active", ("systemctl", "is-active", "proxmox-firewall")),
             ("time-sync", ("timedatectl", "show", "--property=NTP",
                            "--property=NTPSynchronized")),
             ("pve-service-pveproxy", ("systemctl", "is-active", "pveproxy")),
