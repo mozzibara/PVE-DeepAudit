@@ -313,7 +313,7 @@ class Collector:
                            "--content", "backup", "--output-format", "json"))
         # F04: fixed read-only image/rootdir inventory, HMAC projected
         # before persistence. This does NOT authorize orphan deletion.
-        if isinstance(storage_list, list):
+        if getattr(self, "enable_volume_inventory", False) and isinstance(storage_list, list):
             selected = 0
             for storage in storage_list[:128]:
                 if not isinstance(storage, dict):
