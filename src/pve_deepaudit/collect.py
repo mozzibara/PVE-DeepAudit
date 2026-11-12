@@ -210,6 +210,8 @@ class Collector:
             ("firewall", ("pvesh", "get", "/cluster/firewall/options", "--output-format", "json")),
             ("cluster-firewall-rules", ("pvesh", "get", "/cluster/firewall/rules", "--output-format", "json")),
             ("pve-users", ("pvesh", "get", "/access/users", "--output-format", "json")),
+            ("sdn-zones", ("pvesh", "get", "/cluster/sdn/zones", "--output-format", "json")),
+            ("sdn-vnets", ("pvesh", "get", "/cluster/sdn/vnets", "--output-format", "json")),
             ("pve-acls", ("pvesh", "get", "/access/acl", "--output-format", "json")),
             ("pve-effective-permissions", ("pvesh", "get", "/access/permissions", "--output-format", "json")),
             ("cluster-storage-config", ("pvesh", "get", "/storage", "--output-format", "json")),
