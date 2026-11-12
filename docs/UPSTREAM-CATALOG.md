@@ -1,6 +1,12 @@
 # Research and upstream integration catalog (27 third-party candidates + official references)
 
 
+## P0 seven-project pinned upstream source re-audit (v0.5.13)
+
+- [함수·데이터 모델·원본 테스트별 재대조](P0-SEVEN-UPSTREAM-SOURCE-PARITY-V0513.md): 7개 P0 기능의 실제 상류 소스와 현재 DeepAudit 동작, 오류 수정과 미검증 관문
+- [고정 SHA·함수·검수 케이스 JSON](P0-SEVEN-UPSTREAM-SOURCE-PARITY-V0513.json): 공식 Proxmox/PBS, ZFS, Pulse, Scrutiny, smartctl_exporter 등 소스 근거
+- 공식 PBS GitHub mirror는 과거 스냅샷이다. 최신 PBS 릴리스 API 호환성 또는 실제 하드웨어 복원은 본 감사에서 검증하지 않았다.
+
 ## Upstream-to-DeepAudit 100-project feature comparison (2026-11-12)
 
 - [100개 전수 기능 대응표·우선순위](UPSTREAM-100-FEATURE-PRIORITY-2026-11-12.md): 100개 저장소별 현재 코드, 잔여 기능 차이, 신규 개발 후보 27개와 안전 범위.
