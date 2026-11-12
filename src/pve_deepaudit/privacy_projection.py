@@ -612,10 +612,35 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
     # report. Do not silently truncate the substitution table and leak the
     # 257th pool, serial or volume when an installation grows.
     serialized = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-    if any(raw in serialized and re.search(
-            r"(?<![A-Za-z0-9_.-])" + re.escape(raw) + r"(?![A-Za-z0-9_.-])",
-            serialized) for raw, _ in masks):
-        raise ValueError("Portable report contains an unminimized sensitive selector")
+    for raw, label in masks:
+        if raw not in serialized:
+            continue
+        pattern = re.compile(
+            r"(?<![A-Za-z0-9_.-])" + re.escape(raw) + r"(?![A-Za-z0-9_.-])")
+        if not pattern.search(serialized):
+            continue
+        def where(obj: Any, path: str = "report", depth: int = 0) -> str | None:
+            if depth > 32:
+                return None
+            if isinstance(obj, str):
+                return path if pattern.search(obj) else None
+            if isinstance(obj, dict):
+                for key, val in obj.items():
+                    segment = str(key) if re.fullmatch(
+                        r"[A-Za-z_][A-Za-z_0-9]{0,60}", str(key)) else "[dynamic]"
+                    located = where(val, path + "." + segment, depth + 1)
+                    if located:
+                        return located
+            if isinstance(obj, list):
+                for val in obj:
+                    located = where(val, path + "[]", depth + 1)
+                    if located:
+                        return located
+            return None
+        # Report the *schema path only*, not the sensitive value or HMAC.
+        raise ValueError(
+            "Portable report contains unminimized sensitive selector at " +
+            str(where(result) or "opaque-serialized-field"))
     result["privacy_projection"] = {
         "mode": "pre-persistence-allowlist-and-per-run-hmac",
         "source_evidence_minimized": [
