@@ -107,6 +107,7 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
                 str(d.get("identity", "")).startswith(("serial-sha256:", "wwn-sha256:"))}
     old_disks, new_disks = indexed(previous), indexed(current)
     changes = []
+    normalized_changes = []
     identity_conflicts = []
     for key in sorted(set(old_disks) & set(new_disks)):
         old, now = old_disks[key], new_disks[key]
@@ -120,6 +121,28 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
                 "current_device": now.get("device"),
             })
             continue
+        # Historical normalized ATA values are observational only. Compare
+        # only stable identities with equal, nonempty firmware; a firmware
+        # change may redefine attribute scaling without hardware degradation.
+        if (isinstance(old.get("firmware"), str) and old.get("firmware")
+                and old.get("firmware") == now.get("firmware")):
+            before_details = old.get("ata_attribute_details", {})
+            after_details = now.get("ata_attribute_details", {})
+            if isinstance(before_details, dict) and isinstance(after_details, dict):
+                for aid in sorted(set(before_details) & set(after_details)):
+                    before_row, after_row = before_details[aid], after_details[aid]
+                    if not isinstance(before_row, dict) or not isinstance(after_row, dict):
+                        continue
+                    before_num = before_row.get("normalized_value")
+                    after_num = after_row.get("normalized_value")
+                    if type(before_num) is int and type(after_num) is int and before_num != after_num:
+                        normalized_changes.append({
+                            "device_identity": key, "attribute": aid,
+                            "before": before_num, "after": after_num,
+                            "delta": after_num - before_num,
+                            "trend": "observed-only-vendor-meaning-unverified",
+                            "evidence_id": now.get("evidence_id"),
+                        })
         for group in ("ata_attributes", "nvme", "scsi"):
             before = old.get(group, {})
             after = now.get(group, {})
@@ -207,6 +230,7 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
         "disk_identity_conflicts": identity_conflicts,
         "storage_usage_deltas": storage_changes,
         "disk_metric_increases": changes,
+        "disk_ata_normalized_changes": normalized_changes,
         "previous_created_at": previous.get("created_at"),
         "current_created_at": current.get("created_at"),
         "new_findings": new,
