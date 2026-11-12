@@ -263,14 +263,15 @@ class Collector:
         # Fixed 90-day history, at most five pages. The server can reorder
         # concurrent tasks; downstream analysis deduplicates UPIDs and treats
         # page errors/full final pages as incomplete.
-        self.backup_task_since = int((datetime.now(timezone.utc) -
-                                      timedelta(days=90)).timestamp())
+        self.backup_task_until = int(datetime.now(timezone.utc).timestamp())
+        self.backup_task_since = self.backup_task_until - 90 * 86400
         for page in range(5):
             key = "backup-tasks" if page == 0 else f"backup-task-page-{page}"
             rec = self.take(key, ("pvesh", "get", f"/nodes/{node}/tasks",
                 "--typefilter", "vzdump", "--source", "all",
                 "--limit", "200", "--start", str(page * 200),
-                "--since", str(self.backup_task_since), "--output-format", "json"))
+                "--since", str(self.backup_task_since), "--until",
+                str(self.backup_task_until), "--output-format", "json"))
             data = as_json(rec)
             if not isinstance(data, list) or len(data) != 200:
                 break
