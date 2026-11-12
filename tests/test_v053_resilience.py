@@ -89,5 +89,45 @@ class ResilienceTests(unittest.TestCase):
         self.assertIn("PVE_RESILIENCE_SOURCE_UNKNOWN",
                       {f["rule_id"] for f in resilience_checks(meta)})
 
+
+    def test_ceph_osd_down_out_require_consistent_counters(self):
+        data = project_resilience_source("ceph-health", json.dumps({
+            "health": {"status": "HEALTH_OK", "detail": "hidden-private-detail"},
+            "fsid": "hidden-fsid",
+            "osdmap": {"osdmap": {"num_osds": 4, "num_up_osds": 2,
+                                   "num_in_osds": 3}}}))
+        self.assertNotIn("hidden", data)
+        metrics = resilience_metrics({"ceph-health": rec("1", data)})
+        ceph = metrics["probes"]["ceph-health"]
+        self.assertTrue(ceph["osd_counts_coherent"])
+        self.assertEqual((ceph["osd_down"], ceph["osd_out"]), (2, 1))
+        codes = {item["rule_id"] for item in resilience_checks(metrics)}
+        self.assertIn("PVE_CEPH_OSDS_DOWN", codes)
+        self.assertIn("PVE_CEPH_OSDS_OUT", codes)
+
+    def test_ceph_inconsistent_counts_fail_closed(self):
+        data = project_resilience_source("ceph-health", json.dumps({
+            "health": {"status": "HEALTH_OK"},
+            "osdmap": {"num_osds": 2, "num_up_osds": 5, "num_in_osds": 1}}))
+        metrics = resilience_metrics({"ceph-health": rec("2", data)})
+        ceph = metrics["probes"]["ceph-health"]
+        self.assertIs(ceph["osd_counts_coherent"], False)
+        self.assertIsNone(ceph["osd_down"])
+        codes = {item["rule_id"] for item in resilience_checks(metrics)}
+        self.assertIn("PVE_CEPH_OSD_COUNTER_CONTRADICTION", codes)
+        self.assertNotIn("PVE_CEPH_OSDS_DOWN", codes)
+        self.assertNotIn("PVE_CEPH_OSDS_OUT", codes)
+
+    def test_ceph_missing_osd_counter_never_claims_no_down_osds(self):
+        data = project_resilience_source("ceph-health", json.dumps({
+            "health": {"status": "HEALTH_OK"}, "osdmap": {"num_osds": 2}}))
+        metrics = resilience_metrics({"ceph-health": rec("3", data)})
+        ceph = metrics["probes"]["ceph-health"]
+        self.assertIsNone(ceph["osd_counts_coherent"])
+        self.assertIsNone(ceph["osd_down"])
+        self.assertNotIn("PVE_CEPH_OSDS_DOWN",
+                         {item["rule_id"] for item in resilience_checks(metrics)})
+
+
 if __name__ == "__main__":
     unittest.main()

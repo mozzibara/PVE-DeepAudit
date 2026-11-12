@@ -4,7 +4,7 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.5.3)
+## Implemented scope (v0.5.4)
 
 | Area | Native collection |
 | --- | --- |
@@ -509,3 +509,11 @@ sudo .venv/bin/pve-deepaudit scan --management-probe-host pve.example.invalid:80
 Four fixed Proxmox API GET calls now observe caller-visible `/cluster/ha/status/current`, `/cluster/ha/resources`, `/nodes/{node}/replication`, and `/cluster/ceph/status`. The probe never enables HA, starts/stops guests, triggers replication, initializes Ceph, alters firewall rules, or modifies the host. A missing optional service or insufficient ACL returns `PVE_RESILIENCE_SOURCE_UNKNOWN`, **not healthy**; a successful GET never claims complete cluster scope. Only structured counts and explicit HEALTH_WARN/HEALTH_ERR are saved, not raw Ceph FSID, resource names, node names or task errors. To see the new result, inspect `metrics.resilience` and `coverage.resilience` in `report.json` after an authorized scan. Actual PVE 8/9 integration remains pending.
 
 Details: [v0.5.3 read-only resilience verification](docs/RESILIENCE-ASSURANCE-V053.md).
+
+## v0.5.4 — source-tree revalidation and bounded network/Ceph correctness
+
+All 53 pinned upstream default-branch root tree SHAs were queried again: 50 unchanged, three updated (Oxidized, Pulse agent identity, Codex internals). Detailed source-by-source gaps, immutable tree evidence, and retained limits are in [v0.5.4 53-source revalidation](docs/UPSTREAM-53-REVALIDATION-V054.md) and [machine-readable matrix](docs/UPSTREAM-53-REVALIDATION-V054.json).
+
+The native network graph now projects **configuration-only** bridge VLAN declaration ranges, guest VLAN-tag declaration consistency and bounded bridge→bond→physical-NIC uplink candidates; it never claims actual VLAN forwarding or network reachability. Incorrect declarations and cyclic dependencies are **UNKNOWN/partial**, not host outage proof. The Ceph health projection compares reported total/up/in OSD counts, warns for explicitly down/out OSDs and marks contradictory counters as UNKNOWN without persisting Ceph identifiers. No cluster, storage or guest state is changed.
+
+Physical PVE 8/9, USB SAT/UASP and recovery acceptance is still required. Successful Python fixture CI does not establish live correctness.
