@@ -839,6 +839,8 @@ class SafeRunner:
         self.timeout = max(1, min(timeout, 120))
         self._auth_join_key = os.urandom(32)
         self._volume_join_key = os.urandom(32)
+        # Run-local reporting substitutions, never included in persisted evidence.
+        self._privacy_values: dict[str, str] = {}
 
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         if not allowed(args, guest_enabled=self.guest_enabled):
@@ -857,6 +859,15 @@ class SafeRunner:
                      and re.fullmatch(re.escape(expected) + r"[0-7]", name))
                 ):
                     raise ValueError("PVE GET path/evidence name binding rejected")
+        lsblk_args = ("lsblk", "-b", "-J", "-o",
+                       "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL,TRAN,SERIAL,WWN,RM,RO,PKNAME")
+        if args == lsblk_args and name != "lsblk":
+            raise ValueError("lsblk output requires pre-persistence privacy projection")
+        if args and args[0] == "smartctl":
+            disk = args[-1].removeprefix("/dev/")
+            expected = ("smart-sat-" if "-d" in args else "smart-") + disk
+            if name != expected:
+                raise ValueError("smartctl output requires pre-persistence privacy projection")
         for fixed, bound in (
             (("bridge", "-j", "vlan", "show"), "bridge-vlan-runtime"),
             (("nft", "-j", "list", "tables"), "nft-tables"),
@@ -916,6 +927,78 @@ class SafeRunner:
                 status, stderr = "error", str(exc)
         else:
             stderr = "Executable not installed or not found on safe system PATH"
+        # The raw stdout may be consumed by in-process analytic routines to
+        # preserve historical topology/SMART/backup behavior, but must NEVER
+        # reach EvidenceStore. Persist a bounded schema allowlist instead.
+        private_raw_stdout: str | None = None
+        source_sensitive = (
+            name == "lsblk" or bool(re.fullmatch(
+                r"smart-(?:sat-)?(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
+            or bool(re.fullmatch(r"(?:qemu|lxc)-[1-9][0-9]{1,9}-config", name))
+            or name == "backup-jobs"
+        )
+        if source_sensitive:
+            if status in ("ok", "error") and stdout:
+                from .privacy_projection import (
+                    project_lsblk, project_smartctl, project_guest_config,
+                    project_backup_jobs, token,
+                )
+                if name == "lsblk":
+                    projected = project_lsblk(stdout, self._volume_join_key)
+                elif name.startswith("smart-"):
+                    projected = project_smartctl(stdout, self._volume_join_key)
+                elif name == "backup-jobs":
+                    projected = project_backup_jobs(stdout, self._volume_join_key)
+                else:
+                    projected = project_guest_config(stdout, self._volume_join_key)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Sensitive evidence projection rejected"
+                else:
+                    private_raw_stdout = stdout
+                    stdout, stderr = projected, ""
+                    # Register optional report-only substitutions. Never
+                    # persist this dictionary or any raw selector.
+                    try:
+                        obj = json.loads(private_raw_stdout)
+                        if isinstance(obj, dict) and set(obj) == {"data"}:
+                            obj = obj["data"]
+                        sensitive_strings: list[tuple[str, str]] = []
+                        if name == "lsblk" and isinstance(obj, dict):
+                            def walk(items, depth=0):
+                                if not isinstance(items, list) or depth > 6:
+                                    return
+                                for item in items[:512]:
+                                    if isinstance(item, dict):
+                                        for key in ("serial", "wwn", "mountpoint"):
+                                            v = item.get(key)
+                                            if isinstance(v, str) and v:
+                                                sensitive_strings.append((key, v))
+                                        walk(item.get("children"), depth + 1)
+                            walk(obj.get("blockdevices"))
+                        elif name.startswith("smart-") and isinstance(obj, dict):
+                            for key in ("serial_number",):
+                                if isinstance(obj.get(key), str):
+                                    sensitive_strings.append((key, obj[key]))
+                        elif name == "backup-jobs" and isinstance(obj, list):
+                            for job in obj[:500]:
+                                if isinstance(job, dict):
+                                    for key in ("id", "pool", "storage"):
+                                        if isinstance(job.get(key), str):
+                                            sensitive_strings.append(("backup-" + key, job[key]))
+                        elif isinstance(obj, dict):
+                            for key, value in obj.items():
+                                if re.fullmatch(
+                                        r"(?:scsi|sata|virtio|ide|mp|unused)[0-9]{1,3}|rootfs|efidisk0|tpmstate0",
+                                        str(key)) and isinstance(value, str):
+                                    sensitive_strings.append(("volume-selector", value.split(",", 1)[0]))
+                        for field, value in sensitive_strings[:4096]:
+                            if len(value) >= 4 and len(value) <= 512 and len(self._privacy_values) < 4096:
+                                self._privacy_values[value] = (
+                                    field + "-hmac:" + token(self._volume_join_key, field, value))
+                    except (ValueError, TypeError, RecursionError):
+                        pass  # successful allowlisted projection remains authoritative
+            else:
+                stdout, stderr = "", "Sensitive source unavailable or returned malformed data"
         if pool_selector:
             if status == "ok":
                 from .pool_membership_assurance import project_pool_members
@@ -1127,5 +1210,10 @@ class SafeRunner:
             # Used only for immediate GET detail selection; never in manifest,
             # report, evidence JSON or saved probe stdout.
             record["_private_task_index"] = private_tasks
+        if private_raw_stdout is not None:
+            # This transient in-memory analysis view restores historical
+            # parser compatibility without writing raw source bytes to disk.
+            record["_stdout"] = private_raw_stdout
+            record["_privacy_projected"] = True
         return record
 
