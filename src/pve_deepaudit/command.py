@@ -40,6 +40,7 @@ STATIC = {
     ("lscpu", "-J"),
     ("sensors", "-j"),
     ("lsusb", "-t"),
+    ("ls", "-l", "/dev/disk/by-id"),
     ("cat", "/proc/mdstat"),
     ("cat", "/proc/net/dev"),
     ("cat", "/proc/diskstats"),
@@ -751,6 +752,18 @@ class SafeRunner:
                 status, stderr = "error", str(exc)
         else:
             stderr = "Executable not installed or not found on safe system PATH"
+        if name == "zfs-device-aliases":
+            if args != ("ls", "-l", "/dev/disk/by-id"):
+                raise ValueError("ZFS by-id alias probe requires fixed read-only command")
+            if status == "ok":
+                from .zfs_disk_aliases import project_disk_by_id_aliases
+                projected = project_disk_by_id_aliases(stdout, self._volume_join_key)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Disk alias projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "Disk symlink directory unavailable"
         if name == "zpool-status-verbose":
             if status == "ok":
                 from .storage_risk_assurance import project_zpool_status
