@@ -197,21 +197,34 @@ class Collector:
         # Cap task log/status GETs: a long-running host must remain responsive.
         tasks = as_json(self.collected["backup-tasks"])
         if isinstance(tasks, list):
+            def safe_starttime(item: dict[str, Any]) -> int:
+                raw = item.get("starttime")
+                if type(raw) is int and 0 < raw < 4_102_444_800:
+                    return raw
+                if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,10}", raw):
+                    number = int(raw)
+                    return number if number < 4_102_444_800 else 0
+                return 0
             ordered = sorted((x for x in tasks if isinstance(x, dict)),
-                             key=lambda x: int(x.get("starttime") or 0), reverse=True)
+                             key=safe_starttime, reverse=True)
             inspected = 0
             for task in ordered:
                 upid = task.get("upid", "")
                 if not isinstance(upid, str) or not re.fullmatch(
                         r"UPID:[A-Za-z0-9_.:@!-]{8,240}", upid):
                     continue
-                self.take(f"backup-task-status-{inspected}",
+                digest = hashlib.sha256(upid.encode("utf-8")).hexdigest()
+                sample_status = self.take(f"backup-task-status-{inspected}",
                           ("pvesh", "get", f"/nodes/{node}/tasks/{upid}/status",
                            "--output-format", "json"))
-                self.take(f"backup-task-log-{inspected}",
+                sample_log = self.take(f"backup-task-log-{inspected}",
                           ("pvesh", "get", f"/nodes/{node}/tasks/{upid}/log",
                            "--start", "0", "--limit", "3000",
                            "--output-format", "json"))
+                # Private in-memory linking only; the evidence records and
+                # persisted manifest never gain credentials or raw UPIDs.
+                sample_status["_task_upid_sha256"] = digest
+                sample_log["_task_upid_sha256"] = digest
                 inspected += 1
                 if inspected >= 8:
                     break
