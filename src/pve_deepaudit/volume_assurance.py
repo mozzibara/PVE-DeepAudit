@@ -44,6 +44,8 @@ def project_volume_inventory(raw: str, storage: str, secret: bytes) -> str | Non
         volid = item.get("volid")
         if not isinstance(volid, str) or not VOLID.fullmatch(volid) or not volid.startswith(storage + ":"):
             return None
+        if any(part in ("", ".", "..") for part in volid.split(":", 1)[1].split("/")):
+            return None
         digest = _fingerprint(secret, volid)
         if digest in seen:
             return None
