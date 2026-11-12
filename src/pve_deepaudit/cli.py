@@ -227,11 +227,23 @@ def main(argv: list[str] | None = None) -> int:
     p_accept.add_argument("--expect-pve-major", type=int, choices=(8, 9), required=True)
     p_accept.add_argument("--require-mixed-guests", action="store_true")
     p_accept.add_argument("--require-usb", action="store_true")
+    p_accept.add_argument("--require-usb-smart", action="store_true",
+                          help="Require USB disk SMART passed and distinct serial/WWN-derived identities")
+    p_accept.add_argument("--require-sys-audit", action="store_true",
+                          help="Require evidence of effective node-wide Sys.Audit for task history")
+    p_accept.add_argument("--require-live-tls", action="store_true",
+                          help="Require locally observed TLS fingerprint to match a PVE cert candidate")
+    p_accept.add_argument("--require-tls-san-match", action="store_true",
+                          help="Require observed TLS certificate SAN to match scan --management-host")
     def do_acceptance(a: argparse.Namespace) -> int:
         verdict = evaluate_run(
             a.run_dir, expected_major=a.expect_pve_major,
             require_mixed_guests=a.require_mixed_guests,
-            require_usb=a.require_usb)
+            require_usb=a.require_usb,
+            require_usb_smart=a.require_usb_smart,
+            require_sys_audit=a.require_sys_audit,
+            require_live_tls=a.require_live_tls,
+            require_tls_san_match=a.require_tls_san_match)
         print(json.dumps(verdict, ensure_ascii=False, indent=2))
         return 1 if verdict["state"] == "rejected" else 0
     p_accept.set_defaults(func=do_acceptance)

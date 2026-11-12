@@ -72,6 +72,15 @@ class RealHostAcceptanceTests(unittest.TestCase):
             self.assertEqual(result["state"], "rejected")
             self.assertTrue(result["integrity_ok"])
 
+    def test_strict_live_host_gates_reject_unverified_context(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self._run(root, 9)
+            for flags in ({"require_usb_smart": True}, {"require_sys_audit": True},
+                          {"require_live_tls": True}, {"require_tls_san_match": True}):
+                verdict = evaluate_run(run, expected_major=9, **flags)
+                self.assertEqual(verdict["state"], "rejected", flags)
+                self.assertTrue(verdict["blockers"])
+
     def test_requested_mixed_guest_fixture_is_not_faked(self):
         with tempfile.TemporaryDirectory() as root:
             run = self._run(root, 9)
