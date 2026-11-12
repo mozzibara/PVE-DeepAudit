@@ -390,6 +390,10 @@ class Collector:
                 guest["config"] = None
             if guest["status"] != "running":
                 guest["internal_probe"] = "skipped:not-running"
+                if kind == "qemu":
+                    guest["agent_probes"] = {x: {"status": "not-observed-stopped",
+                                               "evidence_id": None}
+                                             for x in ("os", "filesystems", "interfaces")}
             elif kind == "qemu":
                 osinfo = self.take(
                     f"qemu-{vmid}-agent-os",
@@ -398,6 +402,8 @@ class Collector:
                      "--output-format", "json"), "guest")
                 guest["internal_probe"] = "agent-os-info:" + osinfo["status"]
                 guest["internal_evidence"] = [osinfo["id"]]
+                guest["agent_probes"] = {
+                    "os": {"status": osinfo["status"], "evidence_id": osinfo["id"]}}
                 for label, suffix in (("filesystems", "get-fsinfo"),
                                       ("interfaces", "network-get-interfaces")):
                     detail = self.take(
@@ -406,6 +412,8 @@ class Collector:
                          f"/nodes/{node}/qemu/{vmid}/agent/{suffix}",
                          "--output-format", "json"), "guest")
                     guest["internal_evidence"].append(detail["id"])
+                    guest["agent_probes"][label] = {
+                        "status": detail["status"], "evidence_id": detail["id"]}
                 guest["deep_probe"] = "skipped:no-safe-qga-shell-execution"
             elif self.runner.guest_enabled:
                 ids = []
