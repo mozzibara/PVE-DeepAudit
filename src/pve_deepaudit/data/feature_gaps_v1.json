@@ -1,0 +1,2866 @@
+{
+  "schema": "pve-deepaudit-feature-gaps-v1",
+  "baseline_version": "0.5.6",
+  "baseline_commit": "3578abd6401c048f427894d14766a272ee1c93c7",
+  "generated_date": "2026-11-12",
+  "source_matrix": "docs/UPSTREAM-53-IMPLEMENTATION-LOOP-V052.json",
+  "source_root_revalidation": "docs/UPSTREAM-53-REVALIDATION-V054.json",
+  "intended_project_scope": "safe, single-node, evidence-first, read-only PVE diagnostics and explicitly opt-in passive probes",
+  "status_definitions": {
+    "implemented_bounded": "A selected and test-mapped read-only subset exists; NOT full upstream parity or live-hardware acceptance.",
+    "partial": "Some related local code and regression coverage exist; acceptance criteria for the named capability remain unmet.",
+    "missing": "No feature-level implementation evidence currently identified in baseline; proposed safe work, not automatic implementation mandate.",
+    "blocked_external": "Requires actual PVE 8/9, USB/SAT/UASP, PBS restore or operator environment/approval; simulated tests cannot close.",
+    "excluded_policy": "Deliberate excluded capability (mutation, daemon, arbitrary remote execution, sensitive secrets); not an open gap."
+  },
+  "evidence_limit": "Upstream root SHA comparison 53/53 and prior selected source-path audits; individual feature assertions are curated gap hypotheses, not all upstream source files or dynamic behavior verified. Code/test path existence is mechanically checked, not proof of semantics.",
+  "scope_limit": "No automatic guest lifecycle, RAID rebuild, SMART self-test, cluster mutations, backup restore, persistent exporter, or write-enabled MCP.",
+  "tracked_partial_repositories": 34,
+  "feature_count": 141,
+  "status_counts": {
+    "implemented_bounded": 37,
+    "missing": 38,
+    "partial": 19,
+    "blocked_external": 13,
+    "excluded_policy": 34
+  },
+  "references": [
+    {
+      "source_index": 1,
+      "repository": "Corsinvest/cv4pve-diag",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/Corsinvest/cv4pve-diag/blob/master/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "1a14d80a15cfc409a11cd5a5ec9d68f97dd38d90",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "전수 규칙·kernel pending reboot·고아 이미지·HA/Ceph·컴플라이언스 매핑 없음; 단일 노드에서 효과 있는 정적 감지부터 적용",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP01-reboot-sentinel",
+          "title": "Static /run/reboot-required probe",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/health.py",
+            "src/pve_deepaudit/collect.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_reboot_sentinel.py"
+          ],
+          "next_action": "Retain fixed read-only probe",
+          "acceptance_criteria": "Sentinel exists/missing/unreadable fixtures distinguish presence from UNKNOWN",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP01-kernel-reboot",
+          "title": "Installed-vs-running kernel reboot assessment",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Design version-aware kernel metadata probe",
+          "acceptance_criteria": "Prove version comparison on PVE 8/9 without guessing pending reboot",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP01-orphan-volume",
+          "title": "Orphaned backup/image and unattached storage detection",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Correlate permission-scoped storage content with guest references",
+          "acceptance_criteria": "Show missing privileges as UNKNOWN and only flag observed orphan candidates",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP01-diagnostic-catalog",
+          "title": "Broader upstream diagnostic ruleset mapping",
+          "status": "partial",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/health.py",
+            "src/pve_deepaudit/collect.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_reboot_sentinel.py"
+          ],
+          "next_action": "Map each upstream rule to evidence-based local applicability",
+          "acceptance_criteria": "Rule-by-rule matrix with automated regression; unsupported checks explicitly excluded",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP01-live-pve8-pve9",
+          "title": "Real PVE 8/9 diagnostic acceptance",
+          "status": "blocked_external",
+          "priority": "P0",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Perform operator-controlled read-only scans on both versions",
+          "acceptance_criteria": "Two private verify+acceptance records with permissions and negative cases",
+          "requires_real_host": true,
+          "carries_source_drift": false,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        }
+      ]
+    },
+    {
+      "source_index": 2,
+      "repository": "Corsinvest/cv4pve-report",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/Corsinvest/cv4pve-report/blob/master/src/Corsinvest.ProxmoxVE.Report/Engine/ReportEngine.Network.cs",
+      "upstream_reference_path": "src/Corsinvest.ProxmoxVE.Report/Engine/ReportEngine.Network.cs",
+      "pinned_upstream_tree_sha": "d2c1d51e83ceeb2c6f7635dd43b8b124e6752220",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "브리지-본딩-게스트 NIC의 종단 연결, VLAN/SDN 및 RRD 장기 추세/Excel/SVG 출력 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP02-network-graph",
+          "title": "Configured bridge/bond/guest-NIC graph",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/network_topology.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_network_topology.py"
+          ],
+          "next_action": "Maintain conservative bounded adjacency traversal",
+          "acceptance_criteria": "VM/LXC NIC and uplink candidate fixtures pass without IP/MAC leak",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP02-vlan-semantics",
+          "title": "Declared VLAN ranges vs effective bridge VLAN filtering",
+          "status": "partial",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/network_topology.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_network_topology.py"
+          ],
+          "next_action": "Add offline bridge-vlan kernel state import if safe",
+          "acceptance_criteria": "Distinguish configuration declaration from actual kernel forwarding",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP02-sdn-vnets",
+          "title": "SDN zone/VNet mapping and tenant-aware validation",
+          "status": "missing",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Research official fixed GET endpoints for SDN",
+          "acceptance_criteria": "Resolve enabled VNet-to-zone edges without configuration writes",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP02-historical-network",
+          "title": "Long-term NIC trends and RRD comparison",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Design bounded offline RRD export adapter",
+          "acceptance_criteria": "Historical units, time base and coverage certified before trends",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP02-report-exports",
+          "title": "Upstream Excel/SVG inventory output",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Keep JSON/Markdown/HTML as primary outputs",
+          "acceptance_criteria": "Only reconsider if a genuinely read-only operator reporting need arises",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 3,
+      "repository": "mlab-sh/mlab-proxmox",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/mlab-sh/mlab-proxmox/blob/main/src/checks/backup.rs",
+      "upstream_reference_path": "src/checks/backup.rs",
+      "pinned_upstream_tree_sha": "35a6b699c4c7c91c2293d48a69817e425bc50244",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "백업 snapshot verification·권한별 필드·TLS 원격 체인·노드 API 스키마 실증 일부 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP03-remote-tls",
+          "title": "Strict CA and hostname-checked PVE management TLS probe",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/management_remote_tls.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_management_remote_tls.py"
+          ],
+          "next_action": "Retain opt-in trust boundary and no-redirect behavior",
+          "acceptance_criteria": "Certificate mismatch, CA failure and timeout fixtures remain UNKNOWN",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP03-chain-context",
+          "title": "Full served TLS chain and external-client reachability",
+          "status": "partial",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/management_remote_tls.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_management_remote_tls.py"
+          ],
+          "next_action": "Compare operator-supplied external TLS attestation to host",
+          "acceptance_criteria": "Fail on chain/hostname mismatch; never infer public internet access",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP03-backup-snapshot",
+          "title": "Backup/snapshot verification across destinations",
+          "status": "missing",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Cross-reference artifacts and independently signed recovery metadata",
+          "acceptance_criteria": "Separate policy, completed job, verified content and restored result",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP03-acl-schema",
+          "title": "PVE version/ACL-specific API result mapping",
+          "status": "blocked_external",
+          "priority": "P0",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Run low privilege and admin read-only fixtures on PVE 8/9",
+          "acceptance_criteria": "Explicitly show permission-filtered fields and unknown coverage",
+          "requires_real_host": true,
+          "carries_source_drift": false,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        }
+      ]
+    },
+    {
+      "source_index": 4,
+      "repository": "lidless-labs/proxguard",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/lidless-labs/proxguard/blob/main/src/rules/auth.ts",
+      "upstream_reference_path": "src/rules/auth.ts",
+      "pinned_upstream_tree_sha": "e3efbee328603c5f6234d4f2ed44963d4e27f0fe",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "활성 TFA 총계만 부분 제공, root 계정 토큰 존재와 사용자별 정책 귀속·NFS/CIFS 심화 불가; 자동 조치 제외",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP04-root-and-mount",
+          "title": "Observed root token and NFS/CIFS insecure-option flags",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/security_extensions.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_proxguard_scope.py"
+          ],
+          "next_action": "Retain only explicit configuration evidence",
+          "acceptance_criteria": "Secret-free fixtures distinguish no_root_squash/0777 presence and unknown",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP04-tfa-by-user",
+          "title": "User-specific enabled TFA and coverage map",
+          "status": "partial",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/security_extensions.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_proxguard_scope.py"
+          ],
+          "next_action": "Correlate hashed caller-visible user metadata and TFA flags",
+          "acceptance_criteria": "No raw usernames or recovery secrets; disabled vs absent differentiated",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP04-token-policy",
+          "title": "Root-scoped token provenance and expiration coverage",
+          "status": "missing",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Add safe role- and user-scope attribution without IDs",
+          "acceptance_criteria": "Report token policy coverage and ACL limits, no secret storage",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP04-remote-remediation",
+          "title": "Automatic auth/firewall/NFS hardening changes",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Preserve immutable read-only boundary",
+          "acceptance_criteria": "No file edits, API mutations, or remote shell remediation",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 5,
+      "repository": "ascii42/check_pve_health",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/ascii42/check_pve_health/blob/main/check_pve_health.sh",
+      "upstream_reference_path": "check_pve_health.sh",
+      "pinned_upstream_tree_sha": "03901fafc24fb66bebc80cbee7ceed3194dd2b7e",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "일회성 수집이라 누적 네트워크 I/O, replication·HA·Ceph와 다중 노드 비교 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP05-host-counters",
+          "title": "Linux disk/network instantaneous cumulative counters",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/system_counters.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_counter_rates.py"
+          ],
+          "next_action": "Retain bounded procfs parser",
+          "acceptance_criteria": "Counter reset/malformed input and cross-report identity tests pass",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP05-ha-replication-ceph",
+          "title": "HA, replication and Ceph caller-visible GET signals",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/pve_resilience.py"
+          ],
+          "test_paths": [
+            "tests/test_v053_resilience.py"
+          ],
+          "next_action": "Keep fixed GET allowlist and UNKNOWN when unavailable",
+          "acceptance_criteria": "Counts/error status only with source permission and no identifier leakage",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP05-cross-node",
+          "title": "Multi-node comparison and quorum topological consistency",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Specify signed offline imports for other nodes",
+          "acceptance_criteria": "Never infer cluster-wide health from one local node",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP05-continuous-alert",
+          "title": "Live exporter-style metrics and recurring health checks",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Keep offline comparison model by default",
+          "acceptance_criteria": "No inbound service, daemon or hidden scheduling added",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 6,
+      "repository": "3kirt/proxmox-mcp",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/3kirt/proxmox-mcp/blob/main/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "90c762d44a3419b6273e74126eb42d9738ee0449",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "동일 MCP 프로토콜/원격 토큰 제어 평면은 미구현; DeepAudit은 로컬 pvesh 고정 allowlist",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP06-fixed-readonly",
+          "title": "Fixed read-only PVE GET command allowlist",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/command.py"
+          ],
+          "test_paths": [
+            "tests/test_command.py"
+          ],
+          "next_action": "Maintain command policy with negative mutation tests",
+          "acceptance_criteria": "No POST/PUT/DELETE or arbitrary shell accepted",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP06-mcp-interface",
+          "title": "MCP protocol server and access-control wrapper",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Do not expose external privileged tool plane",
+          "acceptance_criteria": "Remote API/credential server stays intentionally absent",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        },
+        {
+          "id": "UP06-token-remote",
+          "title": "Token delegation and remote authorization policy",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Avoid credential distribution in audit scope",
+          "acceptance_criteria": "No saved Proxmox token or remote mutation capability",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        },
+        {
+          "id": "UP06-read-scope",
+          "title": "Broader authenticated PVE GET source coverage",
+          "status": "partial",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/command.py"
+          ],
+          "test_paths": [
+            "tests/test_command.py"
+          ],
+          "next_action": "Add bounded selected endpoints only after source/ACL review",
+          "acceptance_criteria": "Endpoint-specific schema, redaction and fixture required",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        }
+      ]
+    },
+    {
+      "source_index": 7,
+      "repository": "edymol/proxmox-mcp",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/edymol/proxmox-mcp/blob/master/src/proxmoxmcp/redaction.py",
+      "upstream_reference_path": "src/proxmoxmcp/redaction.py",
+      "pinned_upstream_tree_sha": "8d5cba0d4498247b2ab72e8de07aa2dfc72a0e6c",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "알 수 없는 비밀 인코딩의 완전 차단 불가능; Compose·inspect 건강 상태·정교한 unavailable reason 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP07-docker-redaction",
+          "title": "Pre-persistence Docker labels and Compose identifiers projection",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/command.py",
+            "src/pve_deepaudit/docker_inventory.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_docker_projection.py"
+          ],
+          "next_action": "Retain hashed Compose project/service and allowlisted keys",
+          "acceptance_criteria": "Credential-bearing labels never enter evidence files",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP07-compose-health",
+          "title": "Compose group lifecycle and container health semantics",
+          "status": "partial",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/command.py",
+            "src/pve_deepaudit/docker_inventory.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_docker_projection.py"
+          ],
+          "next_action": "Normalize health/unavailable states from bounded Docker ps output",
+          "acceptance_criteria": "Health indicators cannot be promoted to restart-policy proof",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP07-inspect-readonly",
+          "title": "Safe Docker inspect health-check status import",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Define fixed read-only inspect fields and limit count",
+          "acceptance_criteria": "No arbitrary labels, env, mounts, secrets, or execution",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP07-secret-encodings",
+          "title": "All unknown secret encodings blocked categorically",
+          "status": "excluded_policy",
+          "priority": "P1",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Preserve fail-closed known inputs rather than absolute claim",
+          "acceptance_criteria": "Documentation says best-effort; disallowed opaque formats rejected",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 10,
+      "repository": "ahmetem/homelab-proxmox-mcp",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/ahmetem/homelab-proxmox-mcp/blob/main/proxmox_mcp.py",
+      "upstream_reference_path": "proxmox_mcp.py",
+      "pinned_upstream_tree_sha": "75cb70b97de4251b444e2065c33618f7da152dcf",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "PBS·고급 ZFS 상태 및 원격 API 토큰 보호 없는 직접 호스트 관찰 일부만 반영",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP10-local-pve-get",
+          "title": "Fixed local PVE and PBS read-only status collection",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/collect.py",
+            "src/pve_deepaudit/pbs_readonly.py"
+          ],
+          "test_paths": [
+            "tests/test_collect.py",
+            "tests/test_upstream_pbs_readonly.py"
+          ],
+          "next_action": "Maintain hardcoded ACL-limited probe set",
+          "acceptance_criteria": "Unsupported optional service remains UNKNOWN",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP10-zfs-advanced",
+          "title": "ZFS ARC/IOPS/errors per vdev in time series",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Introduce bounded host-only zpool ARC projection",
+          "acceptance_criteria": "Validate units and stable vdev identity before comparison",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP10-pbs-provenance",
+          "title": "PBS datastore visibility and trust granularity",
+          "status": "partial",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/pbs_readonly.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_pbs_readonly.py"
+          ],
+          "next_action": "Add explicitly scoped datastore/namespace GET metadata",
+          "acceptance_criteria": "Caller-visible jobs never imply all backup stores healthy",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP10-mcp-remote",
+          "title": "General remote MCP controller and token propagation",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "No new write-capable remote controller",
+          "acceptance_criteria": "No privileged credential store or PVE mutation",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 14,
+      "repository": "ry-ops/proxmox-mcp-server",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/ry-ops/proxmox-mcp-server/blob/main/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "fead98516d20d903e576cb0e1bda51cfa90655be",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "허용된 PVE GET 일부만 사용; SDN/HA/task wait·network API 전 범위 제외",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP14-pve-get",
+          "title": "Task/HA/replication/network selected GET observations",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/collect.py",
+            "src/pve_deepaudit/pve_resilience.py"
+          ],
+          "test_paths": [
+            "tests/test_v053_resilience.py"
+          ],
+          "next_action": "Keep fixed native GET allowlist",
+          "acceptance_criteria": "Permission-denied outcomes remain unknown and payload sanitized",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP14-sdn-network",
+          "title": "Fixed SDN API and detailed virtual network inventory",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Map official SDN GETs to safe schema",
+          "acceptance_criteria": "No IP/MAC leaks or SDN configuration changes",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP14-task-wait",
+          "title": "Long-poll task wait or lifecycle action orchestration",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Keep bounded offline task histories",
+          "acceptance_criteria": "No task-trigger/start/stop/wait control plane",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        },
+        {
+          "id": "UP14-api-exhaustive",
+          "title": "All PVE REST endpoint equivalence",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Avoid blanket parity promise",
+          "acceptance_criteria": "Only selected GETs considered independently safe",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 20,
+      "repository": "Lazarev-Cloud/proxmox-prometheus-exporter",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/Lazarev-Cloud/proxmox-prometheus-exporter/blob/main/src/proxmox_node_exporter/collectors/mdadm.py",
+      "upstream_reference_path": "src/proxmox_node_exporter/collectors/mdadm.py",
+      "pinned_upstream_tree_sha": "56fbde135c65ee6d7293a7f97ff5bb4bd420aa36",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "USB 2-bay 실전 SAT/UASP, UPS/ARC, 시간 기반 md 진행 추적·NIC 카운터 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP20-host-md-snapshot",
+          "title": "Read-only md RAID and disk/network counter snapshot",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/mdraid_state.py",
+            "src/pve_deepaudit/mdraid_history.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_mdraid_progress_window.py"
+          ],
+          "next_action": "Retain procfs source and bounds",
+          "acceptance_criteria": "No storage mutation or RAID resync initiation",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP20-md-delta",
+          "title": "Two-report md operation percentage-point comparison",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/mdraid_history.py",
+            "src/pve_deepaudit/history.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_mdraid_progress_window.py"
+          ],
+          "next_action": "Preserve identity-uncertain offline interpretation",
+          "acceptance_criteria": "No ETA/stall/recovery certification from two points",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP20-usb-sat-uasp",
+          "title": "Two-bay USB SAT/UASP and disk identity on actual hardware",
+          "status": "blocked_external",
+          "priority": "P0",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Run operator-assisted physical bridge/replug observations",
+          "acceptance_criteria": "Distinct drive ID, driver, USB reset and SMART independently verified",
+          "requires_real_host": true,
+          "carries_source_drift": false,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        },
+        {
+          "id": "UP20-ups-arc",
+          "title": "UPS and ZFS ARC/vdev metrics",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Specify optional isolated data-only inputs",
+          "acceptance_criteria": "Display unknown on absent devices, no control commands",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP20-persistent-metrics",
+          "title": "Exporter daemon and Prometheus scrape endpoint",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Keep offline diagnostic design",
+          "acceptance_criteria": "No long-running listener required for audit",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 21,
+      "repository": "prometheus-pve/prometheus-pve-exporter",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/prometheus-pve/prometheus-pve-exporter/blob/main/README.rst",
+      "upstream_reference_path": "README.rst",
+      "pinned_upstream_tree_sha": "19ac2e2b1c6972dea7a629142ebce9cc2498b793",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "상주 Prometheus 지표/카디널리티·장기 시계열 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP21-pve-counters",
+          "title": "PVE inventory and limited offline point comparisons",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/system_counters.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_counter_rates.py"
+          ],
+          "next_action": "Maintain bounded counters and evidence provenance",
+          "acceptance_criteria": "No PVE full exporter parity asserted",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP21-timeseries",
+          "title": "Longitudinal monitoring over full host life",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Define offline historical records and retention limits",
+          "acceptance_criteria": "Stable schema, identity and provenance for each sample",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP21-cardinality",
+          "title": "Prometheus labels/cardinality and exporter semantics",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Avoid persistent Prometheus ingestion endpoint",
+          "acceptance_criteria": "No unsolicited metrics listener or unbounded label collection",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        },
+        {
+          "id": "UP21-acl-metrics",
+          "title": "Per-ACL missing metric explanation",
+          "status": "partial",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/system_counters.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_counter_rates.py"
+          ],
+          "next_action": "Connect GET failures to permission-scoped coverage",
+          "acceptance_criteria": "No signal reported healthy solely because invisible",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        }
+      ]
+    },
+    {
+      "source_index": 22,
+      "repository": "Techdox/trove",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/Techdox/trove/blob/main/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "00afae3166a8ecdd0482477aa3b24fcedd1ae991",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "docker ps 기반 상태만, Compose project·heartbeat·에이전트/컨테이너 건강 판정 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP22-compose-hash",
+          "title": "Hashed Compose inventory from Docker ps",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/docker_inventory.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_docker_projection.py"
+          ],
+          "next_action": "Maintain pre-persistence label minimization",
+          "acceptance_criteria": "No unfiltered Docker Labels persisted",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP22-runtime-health",
+          "title": "Docker health and per-service state interpretation",
+          "status": "partial",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/docker_inventory.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_docker_projection.py"
+          ],
+          "next_action": "Compare observed status to explicit expectation",
+          "acceptance_criteria": "Absent healthcheck is unknown rather than healthy",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP22-agent-heartbeat",
+          "title": "Trove-style agent heartbeat and fleet online status",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Design offline operator-exported heartbeat mapping",
+          "acceptance_criteria": "Timestamp/identity/coverage verified; no remote agent introduced",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP22-orchestrator",
+          "title": "Remote Docker management and restart actions",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Leave execution out of scope",
+          "acceptance_criteria": "No restart, exec, or Compose changes",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 23,
+      "repository": "CISOfy/lynis",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/CISOfy/lynis/blob/master/README",
+      "upstream_reference_path": "README",
+      "pinned_upstream_tree_sha": "9319416fa0726369ab0a48f686155a90363f3f9c",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "Lynis 실행/전체 설정 검사는 하지 않으며 lynis-report.dat 일부만 안전하게 파싱",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP23-lynis-import",
+          "title": "Bounded Lynis report import",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/adapters.py"
+          ],
+          "test_paths": [
+            "tests/test_lynis.py"
+          ],
+          "next_action": "Keep external report as unverified",
+          "acceptance_criteria": "No claim that Lynis was run by DeepAudit",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP23-full-audit",
+          "title": "Complete Lynis host configuration/control inventory",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Classify missing Lynis fields by control ID",
+          "acceptance_criteria": "No blanket compliant verdict on absent keys",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP23-benchmark-trace",
+          "title": "Debian/PVE applicability and rule provenance",
+          "status": "partial",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/adapters.py"
+          ],
+          "test_paths": [
+            "tests/test_lynis.py"
+          ],
+          "next_action": "Link imported rules to approved policy/version",
+          "acceptance_criteria": "Explicit UNKNOWN when platform or score semantics unproven",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP23-run-lynis",
+          "title": "Invoking Lynis system audit or hardening",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Keep external scanner execution out of scope",
+          "acceptance_criteria": "No shell execution or auto-fix",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 25,
+      "repository": "didimozg/proxmox-maintenance-scripts",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/didimozg/proxmox-maintenance-scripts/blob/main/backup-health-check.sh",
+      "upstream_reference_path": "backup-health-check.sh",
+      "pinned_upstream_tree_sha": "37d17e02c64e8fce45a0f37f1a19f008bc1489fc",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "노드별 일자/경보 및 Telegram 자동 알림 없음, 90일 상한·5페이지 특성 다름",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP25-task-window",
+          "title": "90-day bounded local-node backup history quality",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/backup_history_quality.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_backup_history_quality.py"
+          ],
+          "next_action": "Preserve 5x200 coverage and hashed task IDs",
+          "acceptance_criteria": "Duplicate/missing page/untrusted timestamp flags remain visible",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP25-per-node-alert",
+          "title": "Backup schedule-date trend and local warning policy",
+          "status": "partial",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/backup_history_quality.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_backup_history_quality.py"
+          ],
+          "next_action": "Link expected schedule to observed backup events",
+          "acceptance_criteria": "Do not certify snapshots or all nodes from selected tasks",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP25-telegram",
+          "title": "Telegram outbound alert sender",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Provide offline findings only",
+          "acceptance_criteria": "No bot credentials/webhook required by core audit",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        },
+        {
+          "id": "UP25-history-exhaustive",
+          "title": "Lifetime historical backup task collection",
+          "status": "blocked_external",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Require operator-approved offline export beyond API cap",
+          "acceptance_criteria": "Explicitly record cutoff/pagination drift and incomplete coverage",
+          "requires_real_host": true,
+          "carries_source_drift": false,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        }
+      ]
+    },
+    {
+      "source_index": 26,
+      "repository": "tis24dev/proxsave",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/tis24dev/proxsave/blob/main/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "fbdde79cf142f20b9696cfdbc1afaaddc8482b92",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "실제 호스트 아카이브 생성·파일 해시/복원 실행은 없음; 외부 operator-attested 시각과 상태만 기록",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP26-archive-hash",
+          "title": "Private existing host archive and second copy SHA-256",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/config_archive.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_config_archive.py"
+          ],
+          "next_action": "Keep opt-in bounded local file checks",
+          "acceptance_criteria": "No archive contents placed in evidence",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP26-archive-create",
+          "title": "Host configuration archive generation and rotation",
+          "status": "excluded_policy",
+          "priority": "P1",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Preserve no-change/no-backup-creation policy",
+          "acceptance_criteria": "Archive provisioning remains external operator action",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        },
+        {
+          "id": "UP26-restore-run",
+          "title": "Isolated archive restore rehearsal verification",
+          "status": "blocked_external",
+          "priority": "P0",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Import signed independent restore testimony",
+          "acceptance_criteria": "Actual isolated restore evidence and archive match independently confirmed",
+          "requires_real_host": true,
+          "carries_source_drift": false,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        },
+        {
+          "id": "UP26-offsite-copy",
+          "title": "Encrypted offsite/cross-node durability proof",
+          "status": "missing",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Define externally attested location/recovery data schema",
+          "acceptance_criteria": "Do not infer offsite from two equal local hashes",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        }
+      ]
+    },
+    {
+      "source_index": 28,
+      "repository": "prometheus-community/smartctl_exporter",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/prometheus-community/smartctl_exporter/blob/master/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "9ddc80bfea2cc39bd3fe39f3dbd970818b7fcc7f",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "일부 속성과 한 시점 상태만, SMART exporter·시계열·SAS controller 전체 미지원",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP28-smart-snapshot",
+          "title": "Read-only SMART attributes + disk counters",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/metrics.py",
+            "src/pve_deepaudit/system_counters.py"
+          ],
+          "test_paths": [
+            "tests/test_smartctl_exporter_shapes.py"
+          ],
+          "next_action": "Maintain device-type aware parsing",
+          "acceptance_criteria": "USB/SATA standby, vendor fields and missing access tests",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP28-smart-timeseries",
+          "title": "Manufacturer-specific threshold and long-term trend",
+          "status": "partial",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/metrics.py",
+            "src/pve_deepaudit/history.py"
+          ],
+          "test_paths": [
+            "tests/test_scrutiny_safety.py"
+          ],
+          "next_action": "Require stable serial/WWN and manufacturer attribute mapping",
+          "acceptance_criteria": "No warning from invalid/collision hardware identity",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP28-sas-enumeration",
+          "title": "Broad SAS controller and enclosure mapping",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Research fixed, bounded controller inventory probe",
+          "acceptance_criteria": "Enumerate only supported read-only bus metadata",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP28-exporter",
+          "title": "Permanent smartctl metrics endpoint",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Avoid daemon in host auditor",
+          "acceptance_criteria": "No long-running scrape server",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 29,
+      "repository": "AnalogJ/scrutiny",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/AnalogJ/scrutiny/blob/master/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "79bf60e4fce50f2a241676682f33aa037bbc2882",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "제조사별 threshold 테이블, 완전 시계열, HDD self-test 가동 및 웹 대시보드 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP29-hdd-health",
+          "title": "SMART disk snapshot and cross-report delta",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/metrics.py",
+            "src/pve_deepaudit/history.py"
+          ],
+          "test_paths": [
+            "tests/test_scrutiny_safety.py"
+          ],
+          "next_action": "Maintain pre-failure and error counters",
+          "acceptance_criteria": "Distinct host/device identity and read-only collection",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP29-vendor-model",
+          "title": "Per-model failure thresholds and normalized risk score",
+          "status": "missing",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Gather verified vendor guidance and attribute semantics",
+          "acceptance_criteria": "No generic raw-value threshold treated as vendor-independent",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP29-self-test",
+          "title": "Trigger SMART short/long self-tests",
+          "status": "excluded_policy",
+          "priority": "P1",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Keep tests operator-controlled",
+          "acceptance_criteria": "No waking disks specifically for self-test or mutating SMART config",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        },
+        {
+          "id": "UP29-dashboard",
+          "title": "Scrutiny-like persistent metrics UI",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Use static HTML outputs and offline compare",
+          "acceptance_criteria": "No web service or stored hardware identifier leak",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 31,
+      "repository": "prometheus/node_exporter",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/prometheus/node_exporter/blob/master/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "8b576ba992d5ccfe0012f889138b9c8a594f91a7",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "정적 순간값 일부만; diskstats/netdev 변화율과 원시 exporter endpoint 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP31-proc-counters",
+          "title": "Limited /proc/net/dev and /proc/diskstats snapshots",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/system_counters.py",
+            "src/pve_deepaudit/history.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_counter_rates.py"
+          ],
+          "next_action": "Maintain source bounds, stable identity and reset behavior",
+          "acceptance_criteria": "Cross-report rate computed only on valid monotonic counters",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP31-full-collector",
+          "title": "Complete node_exporter collectors and procfs taxonomy",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Add explicit safe collector subset only when useful",
+          "acceptance_criteria": "Individual parser unit/ABI compatibility proven",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP31-history-variance",
+          "title": "Robust counter rollover and device reuse handling",
+          "status": "partial",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/system_counters.py",
+            "src/pve_deepaudit/history.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_counter_rates.py"
+          ],
+          "next_action": "Add counter generation/identity provenance",
+          "acceptance_criteria": "No throughput assertion after reset/renaming",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP31-http-exporter",
+          "title": "node_exporter HTTP metrics daemon",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "No unsolicited local web listener",
+          "acceptance_criteria": "Offline report path remains primary",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 32,
+      "repository": "prometheus/blackbox_exporter",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/prometheus/blackbox_exporter/blob/master/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "655fd7785bd2921b436c7b9e829e4c0dc4586259",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "localhost TLS 핑거프린트만 존재; 외부 방문자 관점 접근성/CA 신뢰 검증 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP32-remote-management-tls",
+          "title": "Opt-in CA-validated remote PVE TLS handshake",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/management_remote_tls.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_management_remote_tls.py"
+          ],
+          "next_action": "Keep exact peer/host verification",
+          "acceptance_criteria": "Reject redirects/insecure certificate and unsupported target",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP32-external-vantage",
+          "title": "True independent client reachability/certificate proof",
+          "status": "blocked_external",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Collect independent host-side signed attestation",
+          "acceptance_criteria": "Clearly differentiate scanner-host vs outside-network observation",
+          "requires_real_host": true,
+          "carries_source_drift": false,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        },
+        {
+          "id": "UP32-dns-icmp",
+          "title": "DNS/ICMP/gRPC blackbox diagnostic protocols",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Evaluate only if management availability truly needs them",
+          "acceptance_criteria": "Independent, bounded trusted scope with no mass scanning",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP32-blackbox-daemon",
+          "title": "Persistent blackbox exporter scrape service",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Do not recreate server",
+          "acceptance_criteria": "No background network service",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 33,
+      "repository": "osquery/osquery",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/osquery/osquery/blob/master/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "2d52c0cc1eb5631b4c1986821472afcc3eb394b4",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "osquery SQL·에이전트·게스트 패키지 인벤토리 미구현; 커널/운영체제 표본과 다름",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP33-osquery-import",
+          "title": "Strict bounded package name/version JSON ingest",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/osquery_adapter.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_osquery_adapter.py"
+          ],
+          "next_action": "Keep source as operator-supplied unverified",
+          "acceptance_criteria": "Hash package IDs and reject malformed/oversized rows",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP33-query-engine",
+          "title": "osquery SQL execution and scheduled query packs",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "No arbitrary SQL or agent on audited host",
+          "acceptance_criteria": "No shell/SQL executor exposed",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        },
+        {
+          "id": "UP33-guest-inventory",
+          "title": "Cross-guest package drift through trusted exports",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Define read-only guest export schema and provenance",
+          "acceptance_criteria": "Do not claim stopped VM coverage",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP33-cve-join",
+          "title": "Package CVE matching with database freshness",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Require DB date, source, vulnerability precision",
+          "acceptance_criteria": "Unverified package/version cannot certify no CVEs",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "No directly mapped feature code; proposed safe subset not yet implemented."
+        }
+      ]
+    },
+    {
+      "source_index": 34,
+      "repository": "aquasecurity/trivy",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/aquasecurity/trivy/blob/main/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "a2a154d75f577508ff4b5f1312bc0f621806e428",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "Trivy 결과 JSON 일부 취약점/오설정만 정규화; DB 시각/제품 manifest/Secrets 인입 제외",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP34-trivy-import",
+          "title": "Bounded Trivy vulnerability and misconfiguration importer",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/adapters.py"
+          ],
+          "test_paths": [
+            "tests/test_trivy.py"
+          ],
+          "next_action": "Retain data-only parser and redaction",
+          "acceptance_criteria": "No direct container scan or secret persistence",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP34-db-timestamp",
+          "title": "Trivy DB provenance and freshness checks",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Attach validated DB timestamp and schema version",
+          "acceptance_criteria": "Stale/unknown DB cannot assert absence of vulnerabilities",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP34-sbom",
+          "title": "Product/SBOM identity and component mapping",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Normalize artifact digest and source provenance",
+          "acceptance_criteria": "No guessed mapping to live guest components",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "No directly mapped feature code; proposed safe subset not yet implemented."
+        },
+        {
+          "id": "UP34-secrets-scan",
+          "title": "Importing raw secret scanner results",
+          "status": "excluded_policy",
+          "priority": "P1",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Avoid handling extracted credentials",
+          "acceptance_criteria": "Never persist unfiltered secret matches",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 38,
+      "repository": "OpenSCAP/openscap",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/OpenSCAP/openscap/blob/main/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "98a7a7b6b818ea67869c76bd99b4fce284804e9d",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "SCAP XML 결과 파서·CPE 대응·rule provenance가 아직 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP38-xccdf-results",
+          "title": "Strict external XCCDF TestResult ingestion",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/external_security_adapters.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_external_security_adapters.py"
+          ],
+          "next_action": "Retain DTD/entity fail-closed parser",
+          "acceptance_criteria": "Import only bounded result status and hashed rule IDs",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP38-cpe",
+          "title": "CPE/target platform applicability validation",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Map authorized OS/PVE version to known CPE",
+          "acceptance_criteria": "UNKNOWN for unsupported profile/version",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP38-rule-provenance",
+          "title": "XCCDF rule provenance and evidence-to-control chain",
+          "status": "partial",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/external_security_adapters.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_external_security_adapters.py"
+          ],
+          "next_action": "Store hashes and upstream profile revision signatures",
+          "acceptance_criteria": "No invented official audit certification",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP38-oval",
+          "title": "Run OVAL/Bash/Ansible evaluation or remediation",
+          "status": "excluded_policy",
+          "priority": "P1",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Keep external policy evaluation separate",
+          "acceptance_criteria": "No script invocation from registry",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 39,
+      "repository": "ComplianceAsCode/content",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/ComplianceAsCode/content/blob/master/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "e9fe3aaac49379c45303e0fa6b71f2513311a428",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "PVE8/9·Debian별 실제 정책 규칙 적용성, 정식 프로파일 승인 및 OVAL 수행은 여전히 실증되지 않음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP39-profile-inventory",
+          "title": "ComplianceAsCode Benchmark/Profile inventory",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/compliance_profiles.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_compliance_profiles.py"
+          ],
+          "next_action": "Retain bounded policy-only import",
+          "acceptance_criteria": "Hashed identifiers; NOT RUN evaluation clearly marked",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP39-platform-mapping",
+          "title": "PVE8/9 Debian profile compatibility matrix",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Map CPE/platform and require approved benchmark",
+          "acceptance_criteria": "No automatic CIS/PVE conformity claim",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP39-policy-exceptions",
+          "title": "Approved control exceptions and policy lineage",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Define explicit operator-reviewed exceptions",
+          "acceptance_criteria": "Trace each exception without host mutation",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "No directly mapped feature code; proposed safe subset not yet implemented."
+        },
+        {
+          "id": "UP39-remediation",
+          "title": "Apply generated compliance remediations",
+          "status": "excluded_policy",
+          "priority": "P1",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Remain read-only",
+          "acceptance_criteria": "No Bash/Ansible or service reconfiguration",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 40,
+      "repository": "healthchecks/healthchecks",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/healthchecks/healthchecks/blob/master/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "255075ce65ee0997fd9d3b8dd04e4829a87fad5d",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "예약된 스캔 미실행/run-missing·heartbeat 알림 기능 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP40-offline-heartbeat",
+          "title": "Integrity-verified scan interval check",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/heartbeat.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_heartbeat.py"
+          ],
+          "next_action": "Keep file-only expected run classifier",
+          "acceptance_criteria": "Absent report gives missing/unknown not healthy",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP40-schedule-aware",
+          "title": "Recurring expected job schedule integration",
+          "status": "partial",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/heartbeat.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_heartbeat.py"
+          ],
+          "next_action": "Add operator-supplied expected schedule manifest",
+          "acceptance_criteria": "No implicit background cron from audit CLI",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP40-outbound-notify",
+          "title": "Healthchecks.io ping/alert connector",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Prefer external alert pipeline if desired",
+          "acceptance_criteria": "No tokens or outbound traffic in core",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        },
+        {
+          "id": "UP40-fleet-sla",
+          "title": "Cross-host missed-scan/SLA history",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Create offline report roster with signatures",
+          "acceptance_criteria": "Only verified signed reports, no unknown-as-success",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        }
+      ]
+    },
+    {
+      "source_index": 42,
+      "repository": "google/osv-scanner",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/google/osv-scanner/blob/main/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "80fe50567a5d6e0ec408353e2ceacca1561b91be",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "OSV JSON·DB metadata 어댑터 없음; 최신 docs 수정만 확인",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP42-osv-import",
+          "title": "OSV scanner JSON results[] subset import",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/external_security_adapters.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_external_security_adapters.py"
+          ],
+          "next_action": "Keep data-only, bounded and non-executing",
+          "acceptance_criteria": "Reject malformed/stale schema as unknown",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP42-osv-db",
+          "title": "OSV database and advisory timestamp authenticity",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Record validated database version/fetch age metadata",
+          "acceptance_criteria": "Never claim up-to-date findings without provenance",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP42-lockfile",
+          "title": "Local lockfile package resolution/SBOM generation",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "No dependency scanner running on audited host",
+          "acceptance_criteria": "External generator only",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        },
+        {
+          "id": "UP42-reachability",
+          "title": "Vulnerability reachability/exploitability confidence",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Require validated dependency/OS context",
+          "acceptance_criteria": "Severity does not imply exploitability",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "No directly mapped feature code; proposed safe subset not yet implemented."
+        }
+      ]
+    },
+    {
+      "source_index": 43,
+      "repository": "anchore/grype",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/anchore/grype/blob/main/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "cd1f23eb50dfb52647090158f453c7359172591f",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P2",
+      "prior_audit_gap_unmodified": "Grype JSON·SBOM 검증/KEV/EPSS 타임스탬프 처리 부재",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP43-grype-import",
+          "title": "Grype matches[] vulnerability/artifact subset import",
+          "status": "implemented_bounded",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/external_security_adapters.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_external_security_adapters.py"
+          ],
+          "next_action": "Keep bounded reported findings",
+          "acceptance_criteria": "No container image pull or live execution",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP43-sbom-verify",
+          "title": "SBOM material/signature and artifact identity assurance",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Add offline hash/provenance validation",
+          "acceptance_criteria": "Reject untrusted SBOM-to-guest attribution",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP43-epss-kev",
+          "title": "EPSS/KEV data version, age and join provenance",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Require externally verified dated feeds",
+          "acceptance_criteria": "Absent freshness yields unknown risk ranking",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP43-scanning-service",
+          "title": "Execute Grype/scan containers as host tool",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Remain passive importer",
+          "acceptance_criteria": "No OCI image pulls or mutation",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 46,
+      "repository": "rcourtman/Pulse",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/rcourtman/Pulse/blob/main/pkg/proxmox/backup_history.go",
+      "upstream_reference_path": "pkg/proxmox/backup_history.go",
+      "pinned_upstream_tree_sha": "c5a0fa930d351a6661e200d4556e16cbe0898e8a",
+      "upstream_tree_changed_since_prior_audit": true,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "DeepAudit은 로컬 한 노드의 최근 90일 최대 5페이지, 동시 offset drift는 완전히 증명하지 못함",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP46-page-quality",
+          "title": "Caller-scoped 90-day backup task quality/deduplication",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/backup_history_quality.py",
+            "src/pve_deepaudit/collect.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_private_task_evidence.py"
+          ],
+          "next_action": "Keep bounded pages and UPID privacy projection",
+          "acceptance_criteria": "Task scope/duplicates and time validity validated",
+          "requires_real_host": false,
+          "carries_source_drift": true,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP46-cross-page-sample",
+          "title": "Limited status/log examples across 5 pages",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/collect.py",
+            "src/pve_deepaudit/backup.py",
+            "src/pve_deepaudit/command.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_private_task_evidence.py"
+          ],
+          "next_action": "Retain v0.5.5 hashed association",
+          "acceptance_criteria": "Eight sample pairs maximum, no arbitrary logs or false join",
+          "requires_real_host": false,
+          "carries_source_drift": true,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP46-offset-drift",
+          "title": "Provable gap-free pagination under changing tasks",
+          "status": "missing",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Design signed cursor/ordered offline cross-sample evidence",
+          "acceptance_criteria": "No lifetime or gap-free claim with offset pages",
+          "requires_real_host": false,
+          "carries_source_drift": true,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP46-real-history",
+          "title": "PVE 8/9 real API task completeness acceptance",
+          "status": "blocked_external",
+          "priority": "P0",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Compare actual permission-restricted task calls",
+          "acceptance_criteria": "Recheck typefilter/since and scope across both versions",
+          "requires_real_host": true,
+          "carries_source_drift": true,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        },
+        {
+          "id": "UP46-pulse-agent",
+          "title": "Persistent Pulse monitoring agent implementation",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Keep single-run offline audit",
+          "acceptance_criteria": "No agent ID state or daemon introduced",
+          "requires_real_host": false,
+          "carries_source_drift": true,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 47,
+      "repository": "Breadth-Security/PVE-Backup-Proofing",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/Breadth-Security/PVE-Backup-Proofing/blob/main/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "d9a70f5beea29b636e3e607cd14c0bfe5a018d9e",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "복원 행위 실행 안 함, 외부 성공 주장만 trust=external-unverified",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP47-pbs-jobs",
+          "title": "PBS visible verify/GC/prune GET metadata",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/pbs_readonly.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_pbs_readonly.py"
+          ],
+          "next_action": "Retain TLS, ACL and no-redirect boundary",
+          "acceptance_criteria": "Caller-visible job status only; no actual job execution",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP47-restore-evidence",
+          "title": "Independent backup restoration proof on isolated target",
+          "status": "blocked_external",
+          "priority": "P0",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Require external operator-authenticated restore drill",
+          "acceptance_criteria": "Match restored data, timestamp, target and source independently",
+          "requires_real_host": true,
+          "carries_source_drift": false,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        },
+        {
+          "id": "UP47-proof-chain",
+          "title": "Backup artifact → verification job → restored dataset lineage",
+          "status": "missing",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Build privacy-safe digest-only object correlation",
+          "acceptance_criteria": "Do not equate latest job success with correct snapshot",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP47-mutating-test",
+          "title": "Automatic restore-test VM or destructive backup proofing",
+          "status": "excluded_policy",
+          "priority": "P1",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Keep operator-initiated isolated external procedure",
+          "acceptance_criteria": "No REST create/update/delete or VM changes",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 48,
+      "repository": "wvogel/backup-sentinel",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/wvogel/backup-sentinel/blob/main/README.md",
+      "upstream_reference_path": "README.md",
+      "pinned_upstream_tree_sha": "0cd654b9270a9344f538b3218fc5ac4683811bc6",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "외부 JSON 시각만, PBS store/namespace/replica 토폴로지·실제 verify GET 미수집",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP48-pbs-jobs",
+          "title": "Authenticated PBS job metadata and failures",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/pbs_readonly.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_pbs_readonly.py"
+          ],
+          "next_action": "Retain explicit permission-filtered visibility",
+          "acceptance_criteria": "No missing datastore interpreted as healthy",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP48-topology",
+          "title": "PBS store/namespace/replication and offsite copy map",
+          "status": "missing",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Add fixed read-only datastore/namespace GET projection",
+          "acceptance_criteria": "No raw datastore identity, permission gaps explicit",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP48-sentinel-dates",
+          "title": "Source-of-truth expected backup freshness per scope",
+          "status": "missing",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Link operator-defined expected sessions to PBS task inventory",
+          "acceptance_criteria": "No false last-backup freshness from job config alone",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "No directly mapped feature code; proposed safe subset not yet implemented."
+        },
+        {
+          "id": "UP48-notification",
+          "title": "Always-on backup sentinel/notification worker",
+          "status": "excluded_policy",
+          "priority": "P2",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Export offline findings only",
+          "acceptance_criteria": "No daemon credentials, remote alert side effects",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 49,
+      "repository": "proxmox/pve-manager",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Tasks.pm",
+      "upstream_reference_path": "PVE/API2/Tasks.pm",
+      "pinned_upstream_tree_sha": "59c704fe844ad8027a46551ae58a3082f837db15",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P0",
+      "prior_audit_gap_unmodified": "실기 PVE 8/9 권한별 실제 응답 검증 없고 90일/5페이지 한계 유지",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP49-official-get",
+          "title": "Official PVE selected GET command and sanitized status",
+          "status": "implemented_bounded",
+          "priority": "P0",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/command.py",
+            "src/pve_deepaudit/collect.py"
+          ],
+          "test_paths": [
+            "tests/test_independent_audit_tasks.py"
+          ],
+          "next_action": "Maintain version-scoped allowlist and schema fixtures",
+          "acceptance_criteria": "No PVE mutation, ACL/filter UNKNOWN preserved",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP49-pve-version",
+          "title": "PVE 8/9 API and privilege-scoped acceptance",
+          "status": "blocked_external",
+          "priority": "P0",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Collect real host API results with minimal credentials",
+          "acceptance_criteria": "Separate PVE 8/9 evidence, explicit permissions and operator signoff",
+          "requires_real_host": true,
+          "carries_source_drift": false,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        },
+        {
+          "id": "UP49-task-cursor",
+          "title": "Unbounded or gap-free task history guarantee",
+          "status": "missing",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Add reliable externally bounded cursor evidence if upstream supports",
+          "acceptance_criteria": "Never claim 90-day 5x200 pages exhaustive",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP49-core-write",
+          "title": "Proxmox task/guest/storage mutation REST APIs",
+          "status": "excluded_policy",
+          "priority": "P0",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Preserve read-only tool policy",
+          "acceptance_criteria": "No POST, PATCH, DELETE, VM start or backup changes",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 50,
+      "repository": "proxmox/qemu-server",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu/Agent.pm",
+      "upstream_reference_path": "src/PVE/API2/Qemu/Agent.pm",
+      "pinned_upstream_tree_sha": "49ab5913f068fe3abff3d57f7137714ea203ddf7",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "QGA가 비가동/비설치 VM에 있을 때의 내부 상태, OS process·exec GET 아닌 POST 등 제외",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP50-qga-get",
+          "title": "Bounded running QEMU Agent OS/fs/network GET",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/collect.py",
+            "src/pve_deepaudit/command.py"
+          ],
+          "test_paths": [
+            "tests/test_collect.py"
+          ],
+          "next_action": "Retain explicit known-safe GETs only",
+          "acceptance_criteria": "Agent permission/version errors remain unknown",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP50-guest-stopped",
+          "title": "Unpowered or agentless VM internal inventory",
+          "status": "blocked_external",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Require approved external guest export",
+          "acceptance_criteria": "No forcible VM start or disk image mount",
+          "requires_real_host": true,
+          "carries_source_drift": false,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        },
+        {
+          "id": "UP50-qga-proc",
+          "title": "QGA arbitrary process, command exec and file reads",
+          "status": "excluded_policy",
+          "priority": "P1",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Exclude interactive/unsafe guest execution",
+          "acceptance_criteria": "No agent exec/freeze/mutation",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        },
+        {
+          "id": "UP50-guest-schema",
+          "title": "QGA version-dependent schema and identity tests",
+          "status": "partial",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/collect.py",
+            "src/pve_deepaudit/command.py"
+          ],
+          "test_paths": [
+            "tests/test_collect.py"
+          ],
+          "next_action": "Collect fixtures from real PVE 8/9 and agent versions",
+          "acceptance_criteria": "Do not report cross-version complete guest state",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        }
+      ]
+    },
+    {
+      "source_index": 51,
+      "repository": "proxmox/pve-container",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/proxmox/pve-container/blob/master/src/PVE/API2/LXC.pm",
+      "upstream_reference_path": "src/PVE/API2/LXC.pm",
+      "pinned_upstream_tree_sha": "15eb5c70bb55bade872f4e794ab3c68ed86b404a",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "정지 CT 내부 프로브, LXC privileged mount 상세 및 전체 프로그램 감사 없음",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP51-lxc-readonly",
+          "title": "Bounded opt-in running CT command probes",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/collect.py",
+            "src/pve_deepaudit/health.py"
+          ],
+          "test_paths": [
+            "tests/test_collect.py"
+          ],
+          "next_action": "Maintain guest_enabled gate and fixed commands",
+          "acceptance_criteria": "No arbitrary shell and no CT start",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP51-stopped-ct",
+          "title": "Stopped LXC inspection without starting CT",
+          "status": "blocked_external",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Import offline approved container metadata only",
+          "acceptance_criteria": "No mount/boot or untrusted filesystem manipulation",
+          "requires_real_host": true,
+          "carries_source_drift": false,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        },
+        {
+          "id": "UP51-privileged-mount",
+          "title": "LXC privilege, mount bind and idmap risk mapping",
+          "status": "partial",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/collect.py",
+            "src/pve_deepaudit/health.py"
+          ],
+          "test_paths": [
+            "tests/test_collect.py"
+          ],
+          "next_action": "Analyze sanitized CT config plus on-host mount evidence",
+          "acceptance_criteria": "Do not infer escape from broad privilege flag alone",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP51-full-runtime",
+          "title": "Complete LXC program/process health",
+          "status": "missing",
+          "priority": "P2",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Design bounded external agent inventory schema",
+          "acceptance_criteria": "Unsupported/probe-denied CT remains unknown",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        }
+      ]
+    },
+    {
+      "source_index": 52,
+      "repository": "openai/codex",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/openai/codex/blob/main/codex-rs/exec/src/cli.rs",
+      "upstream_reference_path": "codex-rs/exec/src/cli.rs",
+      "pinned_upstream_tree_sha": "c0cc9fc820f62e4dbdde68214dd6d792d6c8a7ee",
+      "upstream_tree_changed_since_prior_audit": true,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "새 --ignore-rules 코드 반영; 실제 CLI 설치 버전과 로그인/OS sandbox 증명 안 됨",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP52-codex-oauth",
+          "title": "Non-root Codex OAuth analysis with read-only safeguards",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/ai.py"
+          ],
+          "test_paths": [
+            "tests/test_ai.py"
+          ],
+          "next_action": "Keep no API key and user-controlled invocation",
+          "acceptance_criteria": "No root Codex or automatic host mutation",
+          "requires_real_host": false,
+          "carries_source_drift": true,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP52-sandbox-proof",
+          "title": "Installed Codex version and OS sandbox enforcement",
+          "status": "blocked_external",
+          "priority": "P0",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Execute non-root host acceptance and check actual sandbox",
+          "acceptance_criteria": "Prove read-only filesystem/network denial under installed CLI",
+          "requires_real_host": true,
+          "carries_source_drift": true,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        },
+        {
+          "id": "UP52-runtime-drift",
+          "title": "Track latest upstream CLI flags and authentication flow",
+          "status": "partial",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/ai.py"
+          ],
+          "test_paths": [
+            "tests/test_ai.py"
+          ],
+          "next_action": "Recheck changed codex-rs CLI/config/schema",
+          "acceptance_criteria": "Fail-safe when current CLI no longer supports assumed options",
+          "requires_real_host": false,
+          "carries_source_drift": true,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP52-long-running",
+          "title": "Background unattended privileged Codex executor",
+          "status": "excluded_policy",
+          "priority": "P0",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Keep human-initiated analysis separated",
+          "acceptance_criteria": "No root/daemon or tool escalation",
+          "requires_real_host": false,
+          "carries_source_drift": true,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    },
+    {
+      "source_index": 53,
+      "repository": "proxmox/proxmox-backup",
+      "category": "previously_partial",
+      "upstream_reference": "https://github.com/proxmox/proxmox-backup/blob/master/src/api2/admin/verify.rs",
+      "upstream_reference_path": "src/api2/admin/verify.rs",
+      "pinned_upstream_tree_sha": "4940514b0f05d6cd6a5f711edfdd47c1fa41b537",
+      "upstream_tree_changed_since_prior_audit": false,
+      "prior_audit_priority": "P1",
+      "prior_audit_gap_unmodified": "PBS native GET/ACL 구현 없음; status.json 외부 주장만 투영, verification truth 미확인",
+      "current_scope_note": "Feature inventory normalized after v0.5.6; not a claim that every upstream source file was line-reviewed.",
+      "features": [
+        {
+          "id": "UP53-pbs-fixed-gets",
+          "title": "Strict authenticated PBS verify/GC/prune GET",
+          "status": "implemented_bounded",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/pbs_readonly.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_pbs_readonly.py"
+          ],
+          "next_action": "Maintain fixed allowlist, CA/hostname checks",
+          "acceptance_criteria": "No mutation and no raw identifiers",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Selected bounded function only; source-wide feature parity NOT asserted."
+        },
+        {
+          "id": "UP53-pbs-acl",
+          "title": "Per-datastore PBS visibility/ACL semantics",
+          "status": "partial",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [
+            "src/pve_deepaudit/pbs_readonly.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_pbs_readonly.py"
+          ],
+          "next_action": "Add narrow datastore scope metadata GET if safe",
+          "acceptance_criteria": "Count is caller-scoped and unknown never healthy",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP53-verify-truth",
+          "title": "Successful verification vs recoverability and corruption proof",
+          "status": "blocked_external",
+          "priority": "P0",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Validate actual PBS signed job artifacts + restore drill",
+          "acceptance_criteria": "No inference from job lists alone",
+          "requires_real_host": true,
+          "carries_source_drift": false,
+          "note": "Cannot be closed by GitHub CI fixtures alone."
+        },
+        {
+          "id": "UP53-pbs-topology",
+          "title": "Namespaces/replication/backup store physical lineage",
+          "status": "missing",
+          "priority": "P1",
+          "decision": "open_or_supported",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Build privacy-safe bounded GET schemas and identity hash",
+          "acceptance_criteria": "No unverified backup graph or offsite claim",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Unresolved granularity; implementation and validation pending."
+        },
+        {
+          "id": "UP53-pbs-maintenance",
+          "title": "Trigger PBS verify, GC, prune, restore jobs",
+          "status": "excluded_policy",
+          "priority": "P0",
+          "decision": "intentional_exclusion",
+          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
+          "code_paths": [],
+          "test_paths": [],
+          "next_action": "Keep strictly GET-only",
+          "acceptance_criteria": "Never initiate maintenance or restore",
+          "requires_real_host": false,
+          "carries_source_drift": false,
+          "note": "Deliberately not a backlog item under immutable read-only policy."
+        }
+      ]
+    }
+  ]
+}

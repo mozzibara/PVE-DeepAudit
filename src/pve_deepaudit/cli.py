@@ -37,6 +37,7 @@ from .pbs_readonly import collect_pbs_readonly
 from .config_archive import inspect_host_archives
 from .management_remote_tls import probe_management_tls
 from .network_topology import build_network_topology, network_topology_checks
+from .feature_gaps import load_feature_registry, select_features, format_feature_gaps
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -402,6 +403,27 @@ def main(argv: list[str] | None = None) -> int:
         description="Evidence-first Proxmox read-only audit; no start/stop/modify actions")
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
+    p_gaps = commands.add_parser(
+        "feature-gaps", help="Offline 34-upstream/feature-level implementation backlog")
+    p_gaps.add_argument("--repo", default="", help="Case-insensitive upstream substring")
+    p_gaps.add_argument("--status",
+                        choices=("implemented_bounded", "partial", "missing",
+                                 "blocked_external", "excluded_policy"),
+                        default="", help="Filter one capability status")
+    p_gaps.add_argument("--priority", choices=("P0", "P1", "P2"),
+                        default="", help="Filter per-feature priority")
+    p_gaps.add_argument("--open-only", action="store_true",
+                        help="Include partial, missing and real-host blocked items only")
+    p_gaps.add_argument("--format", choices=("text", "json", "markdown"),
+                        default="text", help="Read-only output; no PVE probes")
+    def do_feature_gaps(a: argparse.Namespace) -> int:
+        registry = load_feature_registry()
+        selected = select_features(
+            registry, repository=a.repo, status=a.status,
+            priority=a.priority, open_only=a.open_only)
+        print(format_feature_gaps(registry, selected, output_format=a.format))
+        return 0
+    p_gaps.set_defaults(func=do_feature_gaps)
     p_scan = commands.add_parser("scan", help="Collect read-only host and guest evidence")
     p_scan.add_argument("--output", default="./audits")
     p_scan.add_argument("--guest-probes", action="store_true",
