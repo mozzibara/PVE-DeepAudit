@@ -997,6 +997,13 @@ class SafeRunner:
                                     if isinstance(item, dict):
                                         for key in ("serial", "wwn", "mountpoint"):
                                             v = item.get(key)
+                                            # Standard OS mount labels remain
+                                            # structural in reports and must
+                                            # not be mistaken for private paths.
+                                            if key == "mountpoint" and v in (
+                                                    "/", "/boot", "/boot/efi",
+                                                    "/proc", "/sys", "/dev", "[SWAP]"):
+                                                continue
                                             if isinstance(v, str) and v:
                                                 sensitive_strings.append((key, v))
                                         walk(item.get("children"), depth + 1)
