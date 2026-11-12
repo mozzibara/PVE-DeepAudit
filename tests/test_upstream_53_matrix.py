@@ -16,8 +16,15 @@ class Upstream53MatrixTests(unittest.TestCase):
         self.assertEqual(sum(data["counts"].values()), 53)
         self.assertEqual(set(data["counts"]), {"P", "D", "U", "E"})
         self.assertEqual(len(data["changed_upstream_root_trees"]), 4)
+        self.assertEqual(data["recursive_inventory"]["checked_repositories"], 53)
+        self.assertEqual(data["recursive_inventory"]["truncated_trees"], 0)
+        self.assertEqual(data["recursive_inventory"]["total_files"],
+                         sum(x["recursive_tree_file_count"] for x in rows))
         for row in rows:
             self.assertEqual(len(row["root_tree_sha_observed"]), 40)
+            self.assertFalse(row["recursive_tree_truncated"])
+            self.assertGreater(row["recursive_tree_file_count"], 0)
+            self.assertGreaterEqual(row["recursive_tree_directory_count"], 0)
             self.assertTrue(row["reference_path"])
             self.assertTrue(row["reference_feature"])
             self.assertTrue(row["deepaudit_files"])

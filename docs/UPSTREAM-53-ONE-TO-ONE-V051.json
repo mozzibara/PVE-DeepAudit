@@ -3,8 +3,8 @@
   "audit_date": "2026-11-12",
   "target": "mozzibara/PVE-DeepAudit",
   "target_base_commit": "23f35ec5ffb59eee9ddde1b7662ad163d3e9c559",
-  "method": "53 root git trees + 53 selected source docs/entry files + focused source-to-module comparison",
-  "scope_limit": "Not a full-line review of all files or live PVE8/9/PBS integration",
+  "method": "53 complete recursive Git trees (none truncated), 53 source docs/entry files, selected deep implementation source comparisons to DeepAudit modules",
+  "scope_limit": "All repository paths inventoried; not all 100k+ source files read line by line. No real PVE/PBS integration.",
   "counts": {
     "P": 25,
     "D": 12,
@@ -40,7 +40,10 @@
       "priority": "P2",
       "decision": "누락 규칙은 수집 근거가 확보된 경우에만 추가",
       "source_url": "https://github.com/Corsinvest/cv4pve-diag/blob/master/README.md",
-      "repo_url": "https://github.com/Corsinvest/cv4pve-diag"
+      "repo_url": "https://github.com/Corsinvest/cv4pve-diag",
+      "recursive_tree_file_count": 122,
+      "recursive_tree_directory_count": 24,
+      "recursive_tree_truncated": false
     },
     {
       "index": 2,
@@ -64,7 +67,10 @@
       "priority": "P1",
       "decision": "기존 GET만으로 확인되는 network adjacency를 비밀정보 최소화하여 정규화",
       "source_url": "https://github.com/Corsinvest/cv4pve-report/blob/master/src/Corsinvest.ProxmoxVE.Report/Engine/ReportEngine.Network.cs",
-      "repo_url": "https://github.com/Corsinvest/cv4pve-report"
+      "repo_url": "https://github.com/Corsinvest/cv4pve-report",
+      "recursive_tree_file_count": 160,
+      "recursive_tree_directory_count": 34,
+      "recursive_tree_truncated": false
     },
     {
       "index": 3,
@@ -88,7 +94,10 @@
       "priority": "P1",
       "decision": "PVE 8/9 실제 자료와 원본 규칙의 판정 조건 대조",
       "source_url": "https://github.com/mlab-sh/mlab-proxmox/blob/main/src/checks/backup.rs",
-      "repo_url": "https://github.com/mlab-sh/mlab-proxmox"
+      "repo_url": "https://github.com/mlab-sh/mlab-proxmox",
+      "recursive_tree_file_count": 83,
+      "recursive_tree_directory_count": 10,
+      "recursive_tree_truncated": false
     },
     {
       "index": 4,
@@ -112,7 +121,10 @@
       "priority": "P1",
       "decision": "사용자 ID를 마스킹한 집계만 허용; 완전한 MFA 충족률은 주장 금지",
       "source_url": "https://github.com/lidless-labs/proxguard/blob/main/src/rules/auth.ts",
-      "repo_url": "https://github.com/lidless-labs/proxguard"
+      "repo_url": "https://github.com/lidless-labs/proxguard",
+      "recursive_tree_file_count": 123,
+      "recursive_tree_directory_count": 19,
+      "recursive_tree_truncated": false
     },
     {
       "index": 5,
@@ -136,7 +148,10 @@
       "priority": "P2",
       "decision": "시계열 단위 및 범위 확인 후 분리된 optional 분석 도입",
       "source_url": "https://github.com/ascii42/check_pve_health/blob/main/check_pve_health.sh",
-      "repo_url": "https://github.com/ascii42/check_pve_health"
+      "repo_url": "https://github.com/ascii42/check_pve_health",
+      "recursive_tree_file_count": 3,
+      "recursive_tree_directory_count": 0,
+      "recursive_tree_truncated": false
     },
     {
       "index": 6,
@@ -159,7 +174,10 @@
       "priority": "P2",
       "decision": "MCP write 도구 이식 금지; API 에러 응답 형태 검증",
       "source_url": "https://github.com/3kirt/proxmox-mcp/blob/main/README.md",
-      "repo_url": "https://github.com/3kirt/proxmox-mcp"
+      "repo_url": "https://github.com/3kirt/proxmox-mcp",
+      "recursive_tree_file_count": 19,
+      "recursive_tree_directory_count": 6,
+      "recursive_tree_truncated": false
     },
     {
       "index": 7,
@@ -183,7 +201,10 @@
       "priority": "P1",
       "decision": "알려진 출력 타입은 사전 투영하고, 모르는 JSON은 unknown/fail closed",
       "source_url": "https://github.com/edymol/proxmox-mcp/blob/master/src/proxmoxmcp/redaction.py",
-      "repo_url": "https://github.com/edymol/proxmox-mcp"
+      "repo_url": "https://github.com/edymol/proxmox-mcp",
+      "recursive_tree_file_count": 25,
+      "recursive_tree_directory_count": 5,
+      "recursive_tree_truncated": false
     },
     {
       "index": 8,
@@ -206,7 +227,10 @@
       "priority": "제외",
       "decision": "원격 write tier 도입하지 않음",
       "source_url": "https://github.com/akmalovaa/proxmox-mcp/blob/main/README.md",
-      "repo_url": "https://github.com/akmalovaa/proxmox-mcp"
+      "repo_url": "https://github.com/akmalovaa/proxmox-mcp",
+      "recursive_tree_file_count": 47,
+      "recursive_tree_directory_count": 7,
+      "recursive_tree_truncated": false
     },
     {
       "index": 9,
@@ -229,7 +253,10 @@
       "priority": "제외",
       "decision": "원래 수정 가능한 워크플로를 분석기 내 포함 금지",
       "source_url": "https://github.com/RekklesNA/ProxmoxMCP-Plus/blob/main/README.md",
-      "repo_url": "https://github.com/RekklesNA/ProxmoxMCP-Plus"
+      "repo_url": "https://github.com/RekklesNA/ProxmoxMCP-Plus",
+      "recursive_tree_file_count": 274,
+      "recursive_tree_directory_count": 29,
+      "recursive_tree_truncated": false
     },
     {
       "index": 10,
@@ -253,7 +280,10 @@
       "priority": "P2",
       "decision": "GET 관측과 실행/복원/대기 workflow 명확히 구분",
       "source_url": "https://github.com/ahmetem/homelab-proxmox-mcp/blob/main/proxmox_mcp.py",
-      "repo_url": "https://github.com/ahmetem/homelab-proxmox-mcp"
+      "repo_url": "https://github.com/ahmetem/homelab-proxmox-mcp",
+      "recursive_tree_file_count": 63,
+      "recursive_tree_directory_count": 3,
+      "recursive_tree_truncated": false
     },
     {
       "index": 11,
@@ -276,7 +306,10 @@
       "priority": "제외",
       "decision": "최소 권한 설계만 채택",
       "source_url": "https://github.com/lidless-labs/proxmox-mcp/blob/master/README.md",
-      "repo_url": "https://github.com/lidless-labs/proxmox-mcp"
+      "repo_url": "https://github.com/lidless-labs/proxmox-mcp",
+      "recursive_tree_file_count": 225,
+      "recursive_tree_directory_count": 16,
+      "recursive_tree_truncated": false
     },
     {
       "index": 12,
@@ -299,7 +332,10 @@
       "priority": "제외",
       "decision": "전체 통합 금지",
       "source_url": "https://github.com/NANDI-Services/proxmox-mcp/blob/main/README.md",
-      "repo_url": "https://github.com/NANDI-Services/proxmox-mcp"
+      "repo_url": "https://github.com/NANDI-Services/proxmox-mcp",
+      "recursive_tree_file_count": 172,
+      "recursive_tree_directory_count": 35,
+      "recursive_tree_truncated": false
     },
     {
       "index": 13,
@@ -322,7 +358,10 @@
       "priority": "제외",
       "decision": "경계 패턴만 참고",
       "source_url": "https://github.com/Bldg-7/proxmox-mcp/blob/main/README.md",
-      "repo_url": "https://github.com/Bldg-7/proxmox-mcp"
+      "repo_url": "https://github.com/Bldg-7/proxmox-mcp",
+      "recursive_tree_file_count": 282,
+      "recursive_tree_directory_count": 51,
+      "recursive_tree_truncated": false
     },
     {
       "index": 14,
@@ -346,7 +385,10 @@
       "priority": "P2",
       "decision": "읽기 작업도 결과/권한 가시성 검증 필요",
       "source_url": "https://github.com/ry-ops/proxmox-mcp-server/blob/main/README.md",
-      "repo_url": "https://github.com/ry-ops/proxmox-mcp-server"
+      "repo_url": "https://github.com/ry-ops/proxmox-mcp-server",
+      "recursive_tree_file_count": 85,
+      "recursive_tree_directory_count": 9,
+      "recursive_tree_truncated": false
     },
     {
       "index": 15,
@@ -369,7 +411,10 @@
       "priority": "제외",
       "decision": "읽기 스킬 설명 원칙만 유지",
       "source_url": "https://github.com/Sunwood-ai-labs/proxmox-skill/blob/main/SKILL.md",
-      "repo_url": "https://github.com/Sunwood-ai-labs/proxmox-skill"
+      "repo_url": "https://github.com/Sunwood-ai-labs/proxmox-skill",
+      "recursive_tree_file_count": 29,
+      "recursive_tree_directory_count": 13,
+      "recursive_tree_truncated": false
     },
     {
       "index": 16,
@@ -392,7 +437,10 @@
       "priority": "P2",
       "decision": "운영자 수동 검수 절차만 문서화",
       "source_url": "https://github.com/kevwillow/proxmox-manager-agent-skill/blob/main/SKILL.md",
-      "repo_url": "https://github.com/kevwillow/proxmox-manager-agent-skill"
+      "repo_url": "https://github.com/kevwillow/proxmox-manager-agent-skill",
+      "recursive_tree_file_count": 26,
+      "recursive_tree_directory_count": 4,
+      "recursive_tree_truncated": false
     },
     {
       "index": 17,
@@ -415,7 +463,10 @@
       "priority": "제외",
       "decision": "설계 위험 분류만 유지",
       "source_url": "https://github.com/eddygk/proxmox-ops/blob/main/SKILL.md",
-      "repo_url": "https://github.com/eddygk/proxmox-ops"
+      "repo_url": "https://github.com/eddygk/proxmox-ops",
+      "recursive_tree_file_count": 4,
+      "recursive_tree_directory_count": 2,
+      "recursive_tree_truncated": false
     },
     {
       "index": 18,
@@ -438,7 +489,10 @@
       "priority": "제외",
       "decision": "수정 실행 대신 검수 상태에 unknown 반환",
       "source_url": "https://github.com/Enzojol/claude-homelab-skills/blob/main/README.md",
-      "repo_url": "https://github.com/Enzojol/claude-homelab-skills"
+      "repo_url": "https://github.com/Enzojol/claude-homelab-skills",
+      "recursive_tree_file_count": 22,
+      "recursive_tree_directory_count": 11,
+      "recursive_tree_truncated": false
     },
     {
       "index": 19,
@@ -461,7 +515,10 @@
       "priority": "P2",
       "decision": "외부 인증 파일·Codex HOME 분리 운영",
       "source_url": "https://github.com/danielrosehill/Proxmox-Mgmt-Plugin/blob/master/README.md",
-      "repo_url": "https://github.com/danielrosehill/Proxmox-Mgmt-Plugin"
+      "repo_url": "https://github.com/danielrosehill/Proxmox-Mgmt-Plugin",
+      "recursive_tree_file_count": 5,
+      "recursive_tree_directory_count": 4,
+      "recursive_tree_truncated": false
     },
     {
       "index": 20,
@@ -487,7 +544,10 @@
       "priority": "P1",
       "decision": "RAID/USB 실기 중단·전원 복구 대조가 최우선",
       "source_url": "https://github.com/Lazarev-Cloud/proxmox-prometheus-exporter/blob/main/src/proxmox_node_exporter/collectors/mdadm.py",
-      "repo_url": "https://github.com/Lazarev-Cloud/proxmox-prometheus-exporter"
+      "repo_url": "https://github.com/Lazarev-Cloud/proxmox-prometheus-exporter",
+      "recursive_tree_file_count": 139,
+      "recursive_tree_directory_count": 28,
+      "recursive_tree_truncated": false
     },
     {
       "index": 21,
@@ -511,7 +571,10 @@
       "priority": "P2",
       "decision": "미리 연결된 Prometheus와 비중복 유지",
       "source_url": "https://github.com/prometheus-pve/prometheus-pve-exporter/blob/main/README.rst",
-      "repo_url": "https://github.com/prometheus-pve/prometheus-pve-exporter"
+      "repo_url": "https://github.com/prometheus-pve/prometheus-pve-exporter",
+      "recursive_tree_file_count": 26,
+      "recursive_tree_directory_count": 5,
+      "recursive_tree_truncated": false
     },
     {
       "index": 22,
@@ -534,7 +597,10 @@
       "priority": "P2",
       "decision": "가용성 tri-state 및 중복 컨테이너 이름 판정 보완",
       "source_url": "https://github.com/Techdox/trove/blob/main/README.md",
-      "repo_url": "https://github.com/Techdox/trove"
+      "repo_url": "https://github.com/Techdox/trove",
+      "recursive_tree_file_count": 197,
+      "recursive_tree_directory_count": 39,
+      "recursive_tree_truncated": false
     },
     {
       "index": 23,
@@ -556,7 +622,10 @@
       "priority": "P2",
       "decision": "Lynis 버전별 보고서 예외 fixture 확보",
       "source_url": "https://github.com/CISOfy/lynis/blob/master/README",
-      "repo_url": "https://github.com/CISOfy/lynis"
+      "repo_url": "https://github.com/CISOfy/lynis",
+      "recursive_tree_file_count": 133,
+      "recursive_tree_directory_count": 12,
+      "recursive_tree_truncated": false
     },
     {
       "index": 24,
@@ -580,7 +649,10 @@
       "priority": "P2",
       "decision": "선택적 외부 정책 매핑, 읽기 전용만",
       "source_url": "https://github.com/HomeSecExplorer/Proxmox-Hardening-Guide/blob/main/README.md",
-      "repo_url": "https://github.com/HomeSecExplorer/Proxmox-Hardening-Guide"
+      "repo_url": "https://github.com/HomeSecExplorer/Proxmox-Hardening-Guide",
+      "recursive_tree_file_count": 10,
+      "recursive_tree_directory_count": 2,
+      "recursive_tree_truncated": false
     },
     {
       "index": 25,
@@ -603,7 +675,10 @@
       "priority": "P2",
       "decision": "기본 스캔에 네트워크 전송 추가하지 않음",
       "source_url": "https://github.com/didimozg/proxmox-maintenance-scripts/blob/main/backup-health-check.sh",
-      "repo_url": "https://github.com/didimozg/proxmox-maintenance-scripts"
+      "repo_url": "https://github.com/didimozg/proxmox-maintenance-scripts",
+      "recursive_tree_file_count": 20,
+      "recursive_tree_directory_count": 4,
+      "recursive_tree_truncated": false
     },
     {
       "index": 26,
@@ -626,7 +701,10 @@
       "priority": "P1",
       "decision": "아카이브/보관 경로의 독립 증거는 별도 승인된 읽기 전용 메타 데이터로",
       "source_url": "https://github.com/tis24dev/proxsave/blob/main/README.md",
-      "repo_url": "https://github.com/tis24dev/proxsave"
+      "repo_url": "https://github.com/tis24dev/proxsave",
+      "recursive_tree_file_count": 1873,
+      "recursive_tree_directory_count": 126,
+      "recursive_tree_truncated": false
     },
     {
       "index": 27,
@@ -648,7 +726,10 @@
       "priority": "제외",
       "decision": "별도 승인/격리 서버의 결과만 import",
       "source_url": "https://github.com/Palleri/Proxmox-restore-test/blob/main/restore.sh",
-      "repo_url": "https://github.com/Palleri/Proxmox-restore-test"
+      "repo_url": "https://github.com/Palleri/Proxmox-restore-test",
+      "recursive_tree_file_count": 3,
+      "recursive_tree_directory_count": 0,
+      "recursive_tree_truncated": false
     },
     {
       "index": 28,
@@ -672,7 +753,10 @@
       "priority": "P1",
       "decision": "USB bridge 별 원시 exit 상태 실증·unsupported 유형 분리",
       "source_url": "https://github.com/prometheus-community/smartctl_exporter/blob/master/README.md",
-      "repo_url": "https://github.com/prometheus-community/smartctl_exporter"
+      "repo_url": "https://github.com/prometheus-community/smartctl_exporter",
+      "recursive_tree_file_count": 207,
+      "recursive_tree_directory_count": 4,
+      "recursive_tree_truncated": false
     },
     {
       "index": 29,
@@ -696,7 +780,10 @@
       "priority": "P1",
       "decision": "해시 ID 충돌/USB 재연결/SMART attribute 변화량 정교화",
       "source_url": "https://github.com/AnalogJ/scrutiny/blob/master/README.md",
-      "repo_url": "https://github.com/AnalogJ/scrutiny"
+      "repo_url": "https://github.com/AnalogJ/scrutiny",
+      "recursive_tree_file_count": 640,
+      "recursive_tree_directory_count": 157,
+      "recursive_tree_truncated": false
     },
     {
       "index": 30,
@@ -718,7 +805,10 @@
       "priority": "제외",
       "decision": "로컬 pvesh 경계 유지; 필요 시 독립 remote client 권한 심사",
       "source_url": "https://github.com/proxmoxer/proxmoxer/blob/develop/README.rst",
-      "repo_url": "https://github.com/proxmoxer/proxmoxer"
+      "repo_url": "https://github.com/proxmoxer/proxmoxer",
+      "recursive_tree_file_count": 45,
+      "recursive_tree_directory_count": 9,
+      "recursive_tree_truncated": false
     },
     {
       "index": 31,
@@ -741,7 +831,10 @@
       "priority": "P2",
       "decision": "Prometheus 직접 재활용 우선",
       "source_url": "https://github.com/prometheus/node_exporter/blob/master/README.md",
-      "repo_url": "https://github.com/prometheus/node_exporter"
+      "repo_url": "https://github.com/prometheus/node_exporter",
+      "recursive_tree_file_count": 430,
+      "recursive_tree_directory_count": 74,
+      "recursive_tree_truncated": false
     },
     {
       "index": 32,
@@ -763,7 +856,10 @@
       "priority": "P1",
       "decision": "허가된 외부 vantage point에서만 opt-in 별도 도구",
       "source_url": "https://github.com/prometheus/blackbox_exporter/blob/master/README.md",
-      "repo_url": "https://github.com/prometheus/blackbox_exporter"
+      "repo_url": "https://github.com/prometheus/blackbox_exporter",
+      "recursive_tree_file_count": 95,
+      "recursive_tree_directory_count": 5,
+      "recursive_tree_truncated": false
     },
     {
       "index": 33,
@@ -786,7 +882,10 @@
       "priority": "P2",
       "decision": "read-only 결과 파일 어댑터만 검토",
       "source_url": "https://github.com/osquery/osquery/blob/master/README.md",
-      "repo_url": "https://github.com/osquery/osquery"
+      "repo_url": "https://github.com/osquery/osquery",
+      "recursive_tree_file_count": 2661,
+      "recursive_tree_directory_count": 684,
+      "recursive_tree_truncated": false
     },
     {
       "index": 34,
@@ -808,7 +907,10 @@
       "priority": "P2",
       "decision": "스캐너 결과 출처·DB 시각·CVE 중복 규칙 보강",
       "source_url": "https://github.com/aquasecurity/trivy/blob/main/README.md",
-      "repo_url": "https://github.com/aquasecurity/trivy"
+      "repo_url": "https://github.com/aquasecurity/trivy",
+      "recursive_tree_file_count": 3450,
+      "recursive_tree_directory_count": 1608,
+      "recursive_tree_truncated": false
     },
     {
       "index": 35,
@@ -830,7 +932,10 @@
       "priority": "제외",
       "decision": "별도 관리형 보안 체계로 유지",
       "source_url": "https://github.com/wazuh/wazuh/blob/main/README.md",
-      "repo_url": "https://github.com/wazuh/wazuh"
+      "repo_url": "https://github.com/wazuh/wazuh",
+      "recursive_tree_file_count": 7156,
+      "recursive_tree_directory_count": 2119,
+      "recursive_tree_truncated": false
     },
     {
       "index": 36,
@@ -852,7 +957,10 @@
       "priority": "제외",
       "decision": "기존 Grafana/Prometheus와 역할 분리",
       "source_url": "https://github.com/netdata/netdata/blob/master/README.md",
-      "repo_url": "https://github.com/netdata/netdata"
+      "repo_url": "https://github.com/netdata/netdata",
+      "recursive_tree_file_count": 14585,
+      "recursive_tree_directory_count": 1936,
+      "recursive_tree_truncated": false
     },
     {
       "index": 37,
@@ -874,7 +982,10 @@
       "priority": "제외",
       "decision": "사용자 운영 모니터링과 중복 도입 금지",
       "source_url": "https://github.com/influxdata/telegraf/blob/master/README.md",
-      "repo_url": "https://github.com/influxdata/telegraf"
+      "repo_url": "https://github.com/influxdata/telegraf",
+      "recursive_tree_file_count": 6469,
+      "recursive_tree_directory_count": 1691,
+      "recursive_tree_truncated": false
     },
     {
       "index": 38,
@@ -896,7 +1007,10 @@
       "priority": "P2",
       "decision": "오프라인 XCCDF/ARF versioned data-only adapter 고려",
       "source_url": "https://github.com/OpenSCAP/openscap/blob/main/README.md",
-      "repo_url": "https://github.com/OpenSCAP/openscap"
+      "repo_url": "https://github.com/OpenSCAP/openscap",
+      "recursive_tree_file_count": 2335,
+      "recursive_tree_directory_count": 232,
+      "recursive_tree_truncated": false
     },
     {
       "index": 39,
@@ -918,7 +1032,10 @@
       "priority": "P2",
       "decision": "PVE/Debian 지원 컨트롤 분리·부적합 rule skip",
       "source_url": "https://github.com/ComplianceAsCode/content/blob/master/README.md",
-      "repo_url": "https://github.com/ComplianceAsCode/content"
+      "repo_url": "https://github.com/ComplianceAsCode/content",
+      "recursive_tree_file_count": 13961,
+      "recursive_tree_directory_count": 8015,
+      "recursive_tree_truncated": false
     },
     {
       "index": 40,
@@ -940,7 +1057,10 @@
       "priority": "P2",
       "decision": "외부 스케줄러 기록의 무변경 증거로만 판정",
       "source_url": "https://github.com/healthchecks/healthchecks/blob/master/README.md",
-      "repo_url": "https://github.com/healthchecks/healthchecks"
+      "repo_url": "https://github.com/healthchecks/healthchecks",
+      "recursive_tree_file_count": 1275,
+      "recursive_tree_directory_count": 205,
+      "recursive_tree_truncated": false
     },
     {
       "index": 41,
@@ -962,7 +1082,10 @@
       "priority": "제외",
       "decision": "네트워크 구성 백업 시스템으로 분리",
       "source_url": "https://github.com/ytti/oxidized/blob/master/README.md",
-      "repo_url": "https://github.com/ytti/oxidized"
+      "repo_url": "https://github.com/ytti/oxidized",
+      "recursive_tree_file_count": 598,
+      "recursive_tree_directory_count": 28,
+      "recursive_tree_truncated": false
     },
     {
       "index": 42,
@@ -984,7 +1107,10 @@
       "priority": "P2",
       "decision": "Trivy 결과와 중복/출처 분리 규격 우선",
       "source_url": "https://github.com/google/osv-scanner/blob/main/README.md",
-      "repo_url": "https://github.com/google/osv-scanner"
+      "repo_url": "https://github.com/google/osv-scanner",
+      "recursive_tree_file_count": 1155,
+      "recursive_tree_directory_count": 258,
+      "recursive_tree_truncated": false
     },
     {
       "index": 43,
@@ -1006,7 +1132,10 @@
       "priority": "P2",
       "decision": "읽기 전용 버전 고정 JSON 어댑터",
       "source_url": "https://github.com/anchore/grype/blob/main/README.md",
-      "repo_url": "https://github.com/anchore/grype"
+      "repo_url": "https://github.com/anchore/grype",
+      "recursive_tree_file_count": 1596,
+      "recursive_tree_directory_count": 682,
+      "recursive_tree_truncated": false
     },
     {
       "index": 44,
@@ -1028,7 +1157,10 @@
       "priority": "제외",
       "decision": "NetBox 데이터 import도 opt-in 별도",
       "source_url": "https://github.com/netbox-community/netbox/blob/main/README.md",
-      "repo_url": "https://github.com/netbox-community/netbox"
+      "repo_url": "https://github.com/netbox-community/netbox",
+      "recursive_tree_file_count": 2316,
+      "recursive_tree_directory_count": 383,
+      "recursive_tree_truncated": false
     },
     {
       "index": 45,
@@ -1051,7 +1183,10 @@
       "priority": "P0",
       "decision": "실기 증거를 확보하되 테스트infra 도입은 필수 아님",
       "source_url": "https://github.com/pytest-dev/pytest-testinfra/blob/main/README.rst",
-      "repo_url": "https://github.com/pytest-dev/pytest-testinfra"
+      "repo_url": "https://github.com/pytest-dev/pytest-testinfra",
+      "recursive_tree_file_count": 85,
+      "recursive_tree_directory_count": 14,
+      "recursive_tree_truncated": false
     },
     {
       "index": 46,
@@ -1075,7 +1210,10 @@
       "priority": "P1",
       "decision": "노드별 completeness 모델·시작/끝 수집시각 consistency 검증",
       "source_url": "https://github.com/rcourtman/Pulse/blob/main/pkg/proxmox/backup_history.go",
-      "repo_url": "https://github.com/rcourtman/Pulse"
+      "repo_url": "https://github.com/rcourtman/Pulse",
+      "recursive_tree_file_count": 9828,
+      "recursive_tree_directory_count": 409,
+      "recursive_tree_truncated": false
     },
     {
       "index": 47,
@@ -1098,7 +1236,10 @@
       "priority": "P1",
       "decision": "증명 명칭을 operator-reported로 유지, 독립 진실성 없음",
       "source_url": "https://github.com/Breadth-Security/PVE-Backup-Proofing/blob/main/README.md",
-      "repo_url": "https://github.com/Breadth-Security/PVE-Backup-Proofing"
+      "repo_url": "https://github.com/Breadth-Security/PVE-Backup-Proofing",
+      "recursive_tree_file_count": 251,
+      "recursive_tree_directory_count": 49,
+      "recursive_tree_truncated": false
     },
     {
       "index": 48,
@@ -1121,7 +1262,10 @@
       "priority": "P1",
       "decision": "Native PBS read-only API 별도 인증 경계 선행",
       "source_url": "https://github.com/wvogel/backup-sentinel/blob/main/README.md",
-      "repo_url": "https://github.com/wvogel/backup-sentinel"
+      "repo_url": "https://github.com/wvogel/backup-sentinel",
+      "recursive_tree_file_count": 211,
+      "recursive_tree_directory_count": 20,
+      "recursive_tree_truncated": false
     },
     {
       "index": 49,
@@ -1146,7 +1290,10 @@
       "priority": "P0",
       "decision": "실기 API ACL, 저장소 content, cert GET, active/task status 프로토콜 수용",
       "source_url": "https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Tasks.pm",
-      "repo_url": "https://github.com/proxmox/pve-manager"
+      "repo_url": "https://github.com/proxmox/pve-manager",
+      "recursive_tree_file_count": 619,
+      "recursive_tree_directory_count": 57,
+      "recursive_tree_truncated": false
     },
     {
       "index": 50,
@@ -1170,7 +1317,10 @@
       "priority": "P1",
       "decision": "실기 VM에서 QGA 응답 구조·권한 검증",
       "source_url": "https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu/Agent.pm",
-      "repo_url": "https://github.com/proxmox/qemu-server"
+      "repo_url": "https://github.com/proxmox/qemu-server",
+      "recursive_tree_file_count": 560,
+      "recursive_tree_directory_count": 52,
+      "recursive_tree_truncated": false
     },
     {
       "index": 51,
@@ -1194,7 +1344,10 @@
       "priority": "P1",
       "decision": "실제 LXC/snapshot/권한 오류 상태 대조",
       "source_url": "https://github.com/proxmox/pve-container/blob/master/src/PVE/API2/LXC.pm",
-      "repo_url": "https://github.com/proxmox/pve-container"
+      "repo_url": "https://github.com/proxmox/pve-container",
+      "recursive_tree_file_count": 527,
+      "recursive_tree_directory_count": 262,
+      "recursive_tree_truncated": false
     },
     {
       "index": 52,
@@ -1217,7 +1370,10 @@
       "priority": "P1",
       "decision": "실기 비root Codex OAuth·CLI --help 및 네트워크/권한 실증",
       "source_url": "https://github.com/openai/codex/blob/main/codex-rs/exec/src/cli.rs",
-      "repo_url": "https://github.com/openai/codex"
+      "repo_url": "https://github.com/openai/codex",
+      "recursive_tree_file_count": 10261,
+      "recursive_tree_directory_count": 1080,
+      "recursive_tree_truncated": false
     },
     {
       "index": 53,
@@ -1240,7 +1396,17 @@
       "priority": "P1",
       "decision": "별도 권한·데이터 최소화된 PBS 읽기 전용 수집 adapter 설계",
       "source_url": "https://github.com/proxmox/proxmox-backup/blob/master/src/api2/admin/verify.rs",
-      "repo_url": "https://github.com/proxmox/proxmox-backup"
+      "repo_url": "https://github.com/proxmox/proxmox-backup",
+      "recursive_tree_file_count": 773,
+      "recursive_tree_directory_count": 140,
+      "recursive_tree_truncated": false
     }
-  ]
+  ],
+  "recursive_inventory": {
+    "checked_repositories": 53,
+    "truncated_trees": 0,
+    "total_files": 86259,
+    "total_directories": 20671,
+    "kind": "GitHub recursive tree paths and file types; not source line audit"
+  }
 }

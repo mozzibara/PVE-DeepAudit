@@ -3,9 +3,20 @@
 - 실시일: **2026-11-12 (Asia/Seoul)**
 - 비교 기준 DeepAudit: `main@23f35ec5ffb59eee9ddde1b7662ad163d3e9c559` (PR #26 통과). 수정은 PR #27 `audit/v051-upstream-53-20261112`에서 수행.
 - 이전 53개 저장소 기준: [v0.5.0 트리 스냅샷](UPSTREAM-53-TREES-V050.json). 이번 새 스냅샷: [53개 1:1 machine-readable matrix](UPSTREAM-53-ONE-TO-ONE-V051.json).
-- **감사 방법:** 53/53 기본 브랜치 루트 Git tree 조회, 53/53 README·SKILL·핵심 실행 스크립트 등 주요 파일 직접 조회, 차이가 중요한 곳은 원본 구현 소스(Tasks.pm, Certificates.pm, QGA, PBS verify/GC/prune, Pulse backup_history.go, cv4pve Node/Network, redaction.py, docker.py, proxguard auth/storage, mlab backup.rs, Lazarev mdadm.py, Codex exec cli.rs)를 추가 대조. DeepAudit 현재 native code와 각 기능의 입력/권한/구현/출력/테스트 상태를 비교.
-- **범위 경계:** 각 저장소에서 *참고하기로 선택된 기능*의 1:1 비교이며 업스트림 전체 라이브러리·수천 개 소스의 전 행 감사를 뜻하지 않는다. 동일 SHA는 최상위 파일 트리의 동등성을 뜻할 뿐 배포 버전·실 PVE 동작·업스트림 CVE 부재를 인증하지 않는다. README로만 확인한 기능은 별도 파일 실행까지 검증하지 않았다.
+- **감사 방법:** 53/53 기본 브랜치 **재귀 Git tree** 전체 경로 조회(모든 응답 `truncated=false`), 53/53 README·SKILL·핵심 실행 스크립트 등 주요 파일 직접 조회, 차이가 중요한 곳은 원본 구현 소스(Tasks.pm, Certificates.pm, QGA, PBS verify/GC/prune, Pulse backup_history.go, cv4pve Node/Network, redaction.py, docker.py, proxguard auth/storage, mlab backup.rs, Lazarev mdadm.py, Codex exec cli.rs)를 추가 대조. DeepAudit 현재 native code와 각 기능의 입력/권한/구현/출력/테스트 상태를 비교.
+- **범위 경계:** 각 저장소에서 *참고하기로 선택된 기능*의 1:1 비교이며 업스트림 전체 라이브러리·수천 개 소스의 전 행 감사를 뜻하지 않는다. 동일 SHA는 전체 재귀 파일 트리의 동등성을 뜻할 뿐 배포 버전·실 PVE 동작·업스트림 CVE 부재를 인증하지 않는다. README로만 확인한 기능은 별도 파일 실행까지 검증하지 않았다.
 - **유형:** 부분 반영은 독립 구현·안전한 축약 관찰을 뜻하며 기능 전체 동등이 아님. 설계 참고는 기능 실행 코드 없이 구조/정책 또는 외부 비신뢰 증거만 적용. 미구현은 해당 핵심 기능이 존재하지 않음. 의도적 제외는 기본 read-only/최소권한과 충돌하거나 별도 전문 시스템인 경우.
+
+## 재귀 소스 트리 인벤토리
+
+| 검증 지표 | 결과 |
+|---|---:|
+| 기본 브랜치 전체 재귀 트리 응답 | 53/53 |
+| 응답 절단(`truncated=true`) | 0 |
+| 원본 저장소 전체 파일 경로 수 | 86,259 |
+| 전체 디렉터리 경로 수 | 20,671 |
+
+**중요:** 전체 파일 경로·객체 SHA 인벤토리는 확인했으나 위 모든 파일의 *본문*을 한 줄씩 독해하거나 실행한 것은 아니다. 본문 분석은 각 53개 저장소의 주요 파일과 기능상 중요한 구현 파일에 집중했다. 파일 수는 대규모 네트워크·보안·클라우드 제품의 전체 코드 경로를 포함하며 DeepAudit으로 모든 기능을 이식해야 한다는 의미도 아니다.
 
 ## 결과 요약
 
