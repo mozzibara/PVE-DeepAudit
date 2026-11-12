@@ -6,6 +6,8 @@ The scanner inventories the host and every discovered QEMU VM/LXC and records in
 
 ## Implemented scope (v0.5.11)
 
+**Upstream function-level implementation:** The [v0.5.11 Top-10 implementation ledger](docs/UPSTREAM-TOP10-IMPLEMENTATION-V0511.md) records 40 source-inspired behavioral regression transpositions and their live acceptance limitations. This release adds strict backup task response validation and frozen cutoffs; caller-visible per-account MFA correlation with ephemeral HMAC; SMART normalized/raw/threshold and same-firmware history observations; static LXC ID-map checks; sanitized QGA metadata; and configuration-only SDN/VNet/trunk observations. A passing CI suite does **not** prove real backup integrity, restore success, complete task/user inventory, actual guest mount permissions, network reachability or Codex kernel sandbox enforcement.
+
 | Area | Native collection |
 | --- | --- |
 | CPU / RAM | PVE node status, lscpu, uname, free, sensors (if installed) |
