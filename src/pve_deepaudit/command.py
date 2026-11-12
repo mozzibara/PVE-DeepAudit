@@ -947,7 +947,7 @@ class SafeRunner:
         # reach EvidenceStore. Persist a bounded schema allowlist instead.
         private_raw_stdout: str | None = None
         source_sensitive = (
-            name in ("lsblk", "backup-jobs", "node-disks")
+            name in ("lsblk", "backup-jobs", "backup-policy-not-backed-up", "node-disks")
             or bool(re.fullmatch(
                 r"smart-(?:sat-)?(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
             or bool(re.fullmatch(
@@ -959,7 +959,7 @@ class SafeRunner:
                 from .privacy_projection import (
                     project_lsblk, project_smartctl, project_guest_config,
                     project_backup_jobs, project_udev, project_node_disks,
-                    project_nvme_cli, token,
+                    project_nvme_cli, project_backup_policy, token,
                 )
                 if name == "lsblk":
                     projected = project_lsblk(stdout, self._volume_join_key)
@@ -967,6 +967,8 @@ class SafeRunner:
                     projected = project_smartctl(stdout, self._volume_join_key)
                 elif name == "backup-jobs":
                     projected = project_backup_jobs(stdout, self._volume_join_key)
+                elif name == "backup-policy-not-backed-up":
+                    projected = project_backup_policy(stdout, self._volume_join_key)
                 elif name.startswith("udev-"):
                     projected = project_udev(stdout, self._volume_join_key)
                 elif name.startswith("nvme-"):
@@ -1199,6 +1201,17 @@ class SafeRunner:
                     status, stdout, stderr = "error", "", "PVE task detail projection rejected"
                 else:
                     stdout, stderr = detail, ""
+                    if name.startswith("backup-task-log-"):
+                        from .privacy_projection import project_task_log_events
+                        redacted_guest_events = project_task_log_events(
+                            stdout, self._volume_join_key)
+                        if redacted_guest_events is None:
+                            status, stdout, stderr = "error", "", "Task guest projection rejected"
+                        else:
+                            # Only pre-sanitized event strings persist in
+                            # process memory; evidence uses HMAC guest IDs.
+                            private_raw_stdout = detail
+                            stdout = redacted_guest_events
             else:
                 stdout, stderr = "", "PVE task detail unavailable"
         if name in ("ha-current", "ha-resources", "replication-status", "ceph-health"):
