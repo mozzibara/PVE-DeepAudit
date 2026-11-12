@@ -223,12 +223,11 @@ errors: 1 data errors
     @patch("pve_deepaudit.command.shutil.which", return_value="/usr/sbin/zpool")
     @patch("pve_deepaudit.command.bounded_capture")
     def test_runner_zpool_drops_raw_file_paths_before_evidence(self, capture, which):
-        capture.return_value = (
-            "  pool: secret-zpool\\n"
-            "  /dev/disk/by-id/ata-PRIVATE-SERIAL ONLINE 0 1 0\\n"
-            "errors: 3 data errors\\n"
-            "  secret-zpool/private/private-file-name\\n",
-            "", 0, False, False)
+        capture.return_value = ("""  pool: secret-zpool
+  /dev/disk/by-id/ata-PRIVATE-SERIAL ONLINE 0 1 0
+errors: 3 data errors
+  secret-zpool/private/private-file-name
+""", "", 0, False, False)
         with tempfile.TemporaryDirectory() as tmp:
             store = EvidenceStore(Path(tmp))
             result = SafeRunner(store).run(
