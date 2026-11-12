@@ -26,6 +26,7 @@ from .pve_status import cluster_status
 from .docker_inventory import docker_inventory
 from .mdraid_state import mdraid_metrics
 from .topology import build_topology
+from .pbs_readonly import collect_pbs_readonly
 from .network_topology import build_network_topology, network_topology_checks
 
 def scan(args: argparse.Namespace) -> int:
@@ -136,6 +137,40 @@ def scan(args: argparse.Namespace) -> int:
                 "evidence_ids": [failure["id"]],
                 "source": "adapter:recovery-assurance"})
             recovery_rejected += 1
+    pbs_live = {"status": "not-collected", "evidence_ids": [],
+                "scope": "explicit opt-in only"}
+    if args.pbs_url or args.pbs_token_file or args.pbs_ca_file:
+        if not args.pbs_url or not args.pbs_token_file:
+            raise ValueError("--pbs-url and --pbs-token-file are required together")
+        try:
+            pbs_live, pbs_findings = collect_pbs_readonly(
+                args.pbs_url, Path(args.pbs_token_file), store,
+                ca_file=Path(args.pbs_ca_file) if args.pbs_ca_file else None,
+                timeout=args.timeout)
+            result["findings"].extend(pbs_findings)
+        except (OSError, ValueError):
+            # Do not expose private certificate/token filenames or credentials.
+            failure = store.record("pbs-readonly", "pbs-configuration-rejected",
+                                   ["pbs-config-check"], "error", "",
+                                   "PBS opt-in endpoint/token/CA configuration is invalid",
+                                   None, 0.0, 512)
+            pbs_live = {"status": "unavailable", "evidence_ids": [failure["id"]],
+                        "scope": "no trustworthy PBS API data",
+                        "trust": "not-established"}
+            result["findings"].append({
+                "rule_id": "PBS_READONLY_CONFIGURATION_UNKNOWN", "severity": "unknown",
+                "title": "PBS read-only connection could not be established",
+                "detail": "HTTPS origin, private token or CA trust could not be verified",
+                "evidence_ids": [failure["id"]], "source": "native:pbs-authenticated-get"})
+    result["coverage"]["pbs-readonly"] = {
+        "status": "not-collected" if pbs_live["status"] == "not-collected" else "partial",
+        "successful": sum(isinstance(x, dict) and "visible_jobs" in x
+                          for x in pbs_live.get("jobs", {}).values()),
+        "attempted": len(pbs_live.get("jobs", {})) if pbs_live.get("jobs")
+                     else int(bool(pbs_live["evidence_ids"])),
+        "evidence_ids": pbs_live["evidence_ids"],
+        "scope": "permission-scoped-authenticated-GET-not-restore-proof",
+    }
     result["coverage"]["recovery-assurance"] = {
         "status": ("not-collected" if not recovery_imported and not recovery_rejected
                    else "partial" if recovery_rejected else "partial"),
@@ -161,7 +196,8 @@ def scan(args: argparse.Namespace) -> int:
                     "cluster": cluster_status(collector.collected),
                     "mdraid": mdraid_metrics(collector.collected),
                     "docker": docker_inventory(collector.collected),
-                    "recovery_assurance": recovery_metrics},
+                    "recovery_assurance": recovery_metrics,
+                    "pbs_readonly": pbs_live},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
         "network_topology": network,
         "coverage": result["coverage"], "adapters": adapters,
@@ -207,6 +243,12 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--recovery-evidence", action="append", default=[],
                         metavar="LABEL=/absolute/recovery.json",
                         help="Import pre-existing allowlisted PBS/host-config/restore-test metadata; never run restores")
+    p_scan.add_argument("--pbs-url", default="",
+                        help="Opt-in PBS HTTPS origin; GET verify/GC/prune job metadata only")
+    p_scan.add_argument("--pbs-token-file", default="",
+                        help="Absolute 0600 file containing PBSAPIToken=ID:SECRET; never logged")
+    p_scan.add_argument("--pbs-ca-file", default="",
+                        help="Optional trusted PEM CA for strict PBS HTTPS certificate validation")
     p_scan.add_argument("--management-host", default="",
                         help="Optional DNS/IP name expected in served PVE TLS certificate SAN; only Boolean match persisted")
     p_scan.add_argument("--timeout", type=int, default=20)
