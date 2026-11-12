@@ -212,7 +212,7 @@ class PVEPoolSourceFixture(unittest.TestCase):
         }
         state, _ = schedule_execution_assurance(records, [
             {"type": "qemu", "vmid": "101", "node": "pve1"},
-            {"type": "qemu", "vmid": "102", "node": "pve2"}], pool_secret=KEY)
+            {"type": "qemu", "vmid": "102", "node": "pve2"}], {}, pool_secret=KEY)
         self.assertEqual(state["guests"][0]["job_selection"],
                          "not-declared-visible")
         self.assertEqual(state["guests"][1]["job_selection"], "uncertain")
