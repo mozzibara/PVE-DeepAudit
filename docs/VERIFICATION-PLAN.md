@@ -283,3 +283,11 @@ Additional physical checks:
 
 
 For ComplianceAsCode, validate Benchmark/Profile import with an XML declaration, hashed selected-rule IDs, UNKNOWN platform compatibility and NOT RUN evaluation. Reject DTD/entities, oversized files and malformed schema. Run no Bash, Ansible or OVAL generated actions during audit.
+
+## v0.5.3 HA, replication, Ceph real-node checks
+
+- Compare the official PVE `GET /cluster/ha/status/current`, `GET /cluster/ha/resources`, `GET /nodes/{node}/replication`, and `GET /cluster/ceph/status` responses with their projected saved evidence (authorized operator only). A single node without Ceph or HA must show unknown/unavailable, **not a service failure or healthy certification**.
+- For Ceph-enabled clusters, compare `HEALTH_WARN` / `HEALTH_ERR` status and observed OSD counts against the native PVE UI; counts without monitor/PG context do not prove recoverability.
+- Verify root/admin vs read-only scoped API principals show limited resources and that the scanner labels the scope appropriately. Never infer complete cluster health from one successful GET.
+- Verify no node hostname, Ceph FSID, VM ID, HA group ID, replication error text or auth credential leaks into any new resilience evidence JSON, report, or Codex summary.
+- Confirm no PVE POST, PUT, DELETE, VM lifecycle calls, cluster state changes, Ceph scrubs or backup restore tasks are executed.
