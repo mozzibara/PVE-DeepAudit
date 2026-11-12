@@ -600,16 +600,27 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
             return [visit(item, depth + 1) for item in obj]
         if isinstance(obj, str):
             value = _mask_string(obj, secret)
-            for raw, hashed in masks[:256]:
-                value = re.sub(
-                    r"(?<![A-Za-z0-9_.-])" + re.escape(raw) + r"(?![A-Za-z0-9_.-])",
-                    hashed, value)
+            for raw, hashed in masks:
+                if raw in value:
+                    value = re.sub(
+                        r"(?<![A-Za-z0-9_.-])" + re.escape(raw) + r"(?![A-Za-z0-9_.-])",
+                        hashed, value)
             return value
         return obj
     result = visit(result)
+    # Fail closed if any original sensitive selector survives in a portable
+    # report. Do not silently truncate the substitution table and leak the
+    # 257th pool, serial or volume when an installation grows.
+    serialized = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    if any(raw in serialized for raw, _ in masks):
+        raise ValueError("Portable report contains an unminimized sensitive selector")
     result["privacy_projection"] = {
         "mode": "pre-persistence-allowlist-and-per-run-hmac",
-        "source_evidence_minimized": ["lsblk", "smartctl", "pve-guest-config", "pve-backup-jobs"],
+        "source_evidence_minimized": [
+            "lsblk", "smartctl", "udev", "nvme-cli", "node-disks",
+            "pve-guest-config", "pve-backup-jobs", "pve-backup-policy",
+            "pve-task-index", "pve-task-log"
+        ],
         "cross_run_serial_wwn_join_proven": False,
         "arbitrary_external_evidence_anonymity_proven": False,
     }
