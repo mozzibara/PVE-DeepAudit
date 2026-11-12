@@ -6,19 +6,17 @@ credentials from reaching evidence, reports or Codex summaries.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
 import re
 from typing import Any
+from .safeio import read_regular_bounded
 
 SCHEMA = "pve-recovery-assurance-v1"
 MAX_BYTES = 256_000
 AGE = {"host": 30, "pbs_verify": 30, "pbs_maintenance": 45, "restore": 180}
-_DATE_KEYS = {"latest_archive_at", "second_copy_at", "restore_plan_at",
-              "last_verify_at", "last_gc_at", "last_prune_at", "last_success_at"}
-
 
 def _timestamp(value: Any, now: datetime) -> str | None:
     if value is None:
@@ -32,8 +30,8 @@ def _timestamp(value: Any, now: datetime) -> str | None:
     if stamp.tzinfo is None:
         raise ValueError("Recovery evidence timestamps require a timezone")
     stamp = stamp.astimezone(timezone.utc)
-    if not 1420070400 <= stamp.timestamp() <= now.timestamp() + 86400:
-        raise ValueError("Recovery timestamp is outside supported boundaries")
+    if not 1420070400 <= stamp.timestamp() <= (now + timedelta(minutes=5)).timestamp():
+        raise ValueError("Recovery timestamp exceeds observation or current time")
     return stamp.isoformat()
 
 
@@ -62,14 +60,7 @@ def import_recovery_evidence(spec: str, store: Any, *,
     name, filename = spec.split("=", 1)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", name):
         raise ValueError("Invalid recovery evidence label")
-    path = Path(filename)
-    if not path.is_absolute() or path.is_symlink() or not path.is_file():
-        raise ValueError("Recovery evidence must be an existing regular absolute file, not a symlink")
-    if path.stat().st_size > MAX_BYTES:
-        raise ValueError("Recovery evidence exceeds 256KB")
-    source = path.read_bytes()
-    if len(source) > MAX_BYTES:
-        raise ValueError("Recovery evidence exceeds 256KB")
+    source = read_regular_bounded(Path(filename), MAX_BYTES)
     checksum = hashlib.sha256(source).hexdigest()
     try:
         payload = json.loads(source.decode("utf-8"))
@@ -84,12 +75,15 @@ def import_recovery_evidence(spec: str, store: Any, *,
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
     observed = _timestamp(document["observed_at"], current)
+    # An old observation cannot legitimately claim events that occurred after
+    # it was made. Use the observation clock as the bound for all event dates.
+    observed_clock = datetime.fromisoformat(observed)
     host = document.get("host_config")
     host_safe = None
     if host is not None:
         host = _fields(host, {"latest_archive_at", "second_copy_at",
                               "encrypted", "restore_plan_at"})
-        host_safe = {k: _timestamp(host.get(k), current)
+        host_safe = {k: _timestamp(host.get(k), observed_clock)
                      for k in ("latest_archive_at", "second_copy_at", "restore_plan_at")}
         enc = host.get("encrypted")
         if enc is not None and type(enc) is not bool:
@@ -117,7 +111,7 @@ def import_recovery_evidence(spec: str, store: Any, *,
         if state not in ("ok", "failed", "unknown"):
             raise ValueError("Invalid PBS verification result")
         safe = {"datastore": label, "verify_result": state}
-        safe.update({key: _timestamp(obj.get(key), current)
+        safe.update({key: _timestamp(obj.get(key), observed_clock)
                      for key in ("last_verify_at", "last_gc_at",
                                  "last_prune_at", "second_copy_at")})
         datastores.append(safe)
@@ -136,7 +130,7 @@ def import_recovery_evidence(spec: str, store: Any, *,
         if obj["result"] not in ("pass", "fail", "not-run"):
             raise ValueError("Invalid restore drill result")
         drills.append({"target": target, "result": obj["result"],
-                       "last_success_at": _timestamp(obj.get("last_success_at"), current)})
+                       "last_success_at": _timestamp(obj.get("last_success_at"), observed_clock)})
     projected = {
         "schema": SCHEMA, "source": document["source"], "observed_at": observed,
         "source_sha256": checksum, "trust": "external-unverified",

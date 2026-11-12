@@ -13,19 +13,14 @@ import os
 from pathlib import Path
 
 from .verify import verify_run
+from .safeio import read_regular_bounded
 
 SEAL_NAME = "audit-attestation.json"
 DOMAIN = b"pve-deepaudit-run-v1\x00"
 
 
 def _secret(path: Path) -> bytes:
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("Attestation key must be a regular non-symlink file")
-    if path.stat().st_mode & 0o077:
-        raise ValueError("Attestation key must have mode 0600 or more restrictive")
-    if path.stat().st_size < 32 or path.stat().st_size > 8192:
-        raise ValueError("Attestation key must be 32 to 8192 bytes")
-    return path.read_bytes()
+    return read_regular_bounded(path, 8192, min_bytes=32, require_private=True)
 
 
 def _run(run_dir: Path) -> Path:
