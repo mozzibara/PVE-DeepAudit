@@ -772,8 +772,11 @@ class SafeRunner:
             else:
                 stdout, stderr = "", "Firewall metadata unavailable"
         private_tasks: list[dict[str, Any]] | None = None
+        private_task_total: int | None = None
         if _TASK_INDEX.fullmatch(name):
             if status == "ok":
+                from .task_response import safe_task_total
+                private_task_total = safe_task_total(stdout)
                 node_match = re.fullmatch(r"/nodes/([A-Za-z0-9][A-Za-z0-9_.-]{0,100})/tasks", args[2])
                 indexed = _safe_task_index(stdout, expected_node=node_match.group(1)
                                            if node_match else None)
@@ -812,6 +815,8 @@ class SafeRunner:
         if private_auth_users is not None and status == "ok":
             # Ephemeral account selectors; never part of stored evidence.
             record["_private_user_index"] = private_auth_users
+        if private_task_total is not None and status == "ok":
+            record["_task_page_total"] = private_task_total
         if private_tasks is not None:
             # Used only for immediate GET detail selection; never in manifest,
             # report, evidence JSON or saved probe stdout.
