@@ -74,21 +74,22 @@ def inspect_lxc_config(guest: dict[str, Any]) -> dict[str, Any] | None:
                 guest["config_evidence"]] if isinstance(guest.get("config_evidence"), str) else [],
             "scope": "projected-config-only-no-effective-mount-proof",
         }
+    keys = [key for key in sorted(config) if isinstance(key, str)
+            and _MOUNT.fullmatch(key)]
+    too_many = len(keys) > 100
     mounts = []
-    for key in sorted(config):
-        if not isinstance(key, str) or not _MOUNT.fullmatch(key):
-            continue
+    for key in keys[:100]:
         kind, readonly = _mount(config[key])
         mounts.append({"key": key, "kind": kind, "readonly_configured": readonly})
-        if len(mounts) >= 100:
-            break
     mode = _mode(config)
-    incomplete = mode in ("unknown", "default-unprivileged-not-observed") or any(
-        x["kind"] == "unknown" for x in mounts)
+    incomplete = too_many or mode in (
+        "unknown", "default-unprivileged-not-observed") or any(
+            x["kind"] == "unknown" for x in mounts)
     return {
         "guest": f"lxc/{vmid}",
         "status": "partial" if incomplete else "observed-config",
         "mode": mode, "mounts": mounts,
+        "mount_list_truncated": too_many,
         "evidence_ids": [guest["config_evidence"]] if isinstance(
             guest.get("config_evidence"), str) else [],
         "scope": "projected-config-only-no-effective-mount-proof",
@@ -144,14 +145,15 @@ def lxc_mount_findings(guest: dict[str, Any]) -> list[dict[str, Any]]:
 def lxc_mount_inventory(guests: list[dict[str, Any]]) -> dict[str, Any]:
     """Bounded privacy-safe summary. No host paths, serials or guest names."""
     observations = []
+    truncated = len(guests) > 1024
     for guest in guests[:1024]:
         info = inspect_lxc_config(guest)
         if info is not None:
             observations.append(info)
     return {
-        "status": "partial" if any(x["status"] != "observed-config"
-                                   for x in observations) else
+        "status": "partial" if truncated or any(
+            x["status"] != "observed-config" for x in observations) else
                   "observed-config-only" if observations else "not-applicable",
-        "guests": observations,
+        "guests": observations, "truncated": truncated,
         "scope": "PVE config snapshots; no effective mounts, idmap or actual isolation certification",
     }
