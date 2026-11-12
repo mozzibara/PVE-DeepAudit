@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import json
 import hashlib
+import hmac
 import re
 import selectors
 import shutil
@@ -455,7 +456,7 @@ def _safe_docker_response(stdout: str) -> str | None:
     return "\n".join(projected)
 
 
-def _safe_auth_response(name: str, stdout: str) -> str | None:
+def _safe_auth_response(name: str, stdout: str, *, principal_key: bytes | None = None) -> str | None:
     """Whitelist authentication metadata before writing *any* evidence.
 
     Raw TFA entries might include credential material. Never retain them,
@@ -469,6 +470,16 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
         return None
     if not isinstance(data, list) or len(data) > 1000:
         return None
+    if principal_key is not None and (not isinstance(principal_key, bytes)
+                                      or len(principal_key) < 32):
+        return None
+
+    def principal_digest(userid: str) -> str:
+        # The production runner uses a per-scan ephemeral HMAC key. Bare SHA
+        # is reserved for direct legacy fixtures without an injected key.
+        return (hmac.new(principal_key, userid.encode("utf-8"), hashlib.sha256).hexdigest()
+                if principal_key is not None else hashlib.sha256(userid.encode("utf-8")).hexdigest())
+
     if name == "pve-users":
         items = []
         for item in data:
@@ -479,7 +490,7 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
                     r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}", userid):
                 enabled = item.get("enable")
                 expires = item.get("expire")
-                items.append({"principal_sha256": hashlib.sha256(userid.encode("utf-8")).hexdigest(),
+                items.append({"principal_sha256": principal_digest(userid),
                               "enable": enabled if enabled in (0, 1, "0", "1", True, False) else None,
                               "expire": expires if type(expires) is int and expires >= 0 else None})
             else:
@@ -497,7 +508,7 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
             if not isinstance(userid, str) or not re.fullmatch(
                     r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}", userid):
                 return None
-            principal = hashlib.sha256(userid.encode("utf-8")).hexdigest()
+            principal = principal_digest(userid)
             if principal in principals:
                 return None
             counts = {"enabled": 0, "disabled": 0, "uncertain": 0,
@@ -686,6 +697,7 @@ class SafeRunner:
         self.store = store
         self.guest_enabled = guest_enabled
         self.timeout = max(1, min(timeout, 120))
+        self._auth_join_key = os.urandom(32)
 
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         if not allowed(args, guest_enabled=self.guest_enabled):
@@ -746,7 +758,8 @@ class SafeRunner:
                                 if isinstance(v, dict) and isinstance(v.get("userid"), str)]
                     except (ValueError, TypeError, KeyError):
                         pass
-                projected = _safe_auth_response(name, stdout)
+                projected = _safe_auth_response(name, stdout,
+                                               principal_key=self._auth_join_key)
                 if projected is None:
                     status, stdout, stderr = "error", "", "Access metadata projection failed"
                 else:
