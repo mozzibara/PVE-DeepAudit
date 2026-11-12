@@ -960,6 +960,7 @@ class SafeRunner:
                     project_lsblk, project_smartctl, project_guest_config,
                     project_backup_jobs, project_udev, project_node_disks,
                     project_nvme_cli, project_backup_policy, token,
+                    _wwn as privacy_wwn, _id as privacy_serial,
                 )
                 if name == "lsblk":
                     projected = project_lsblk(stdout, self._volume_join_key)
@@ -1004,11 +1005,13 @@ class SafeRunner:
                                                     "/", "/boot", "/boot/efi",
                                                     "/proc", "/sys", "/dev", "[SWAP]"):
                                                 continue
-                                            if key in ("serial", "wwn") and (
-                                                    not isinstance(v, str) or
-                                                    v.strip().lower() in (
-                                                        "", "none", "null", "unknown",
-                                                        "n/a", "0", "0000000000000000")):
+                                            if key == "wwn" and privacy_wwn(v) is None:
+                                                continue
+                                            if key == "serial" and (
+                                                    privacy_serial(v) is None or
+                                                    re.fullmatch(
+                                                        r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+|loop[0-9]+)",
+                                                        v.strip()) is not None):
                                                 continue
                                             if isinstance(v, str) and v:
                                                 sensitive_strings.append((key, v))
