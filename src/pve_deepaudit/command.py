@@ -352,7 +352,8 @@ def _task_state(value: Any) -> str | None:
     return None
 
 
-def _safe_task_index(stdout: str, expected_node: str | None = None) -> tuple[str, list[dict[str, Any]]] | None:
+def _safe_task_index(stdout: str, expected_node: str | None = None,
+                     private_key: bytes | None = None) -> tuple[str, list[dict[str, Any]]] | None:
     """Fail closed on malformed/duplicate fields BEFORE storing a page.
 
     Exact raw UPIDs are transient only for subsequent status/log GETs.
@@ -371,8 +372,17 @@ def _safe_task_index(stdout: str, expected_node: str | None = None) -> tuple[str
         upid = row.get("upid")
         normalized: dict[str, Any] = {}
         if isinstance(upid, str) and _RAW_UPID.fullmatch(upid):
-            digest = hashlib.sha256(upid.encode("utf-8")).hexdigest()
-            normalized["upid_sha256"] = digest
+            if private_key is not None:
+                if not isinstance(private_key, bytes) or len(private_key) < 32:
+                    return None
+                digest = hmac.new(private_key, ("task-upid\0" + upid).encode(),
+                                  hashlib.sha256).hexdigest()
+                normalized["upid_hmac"] = digest
+            else:
+                # Legacy test/direct parser compatibility only; production
+                # SafeRunner always supplies a per-run secret.
+                digest = hashlib.sha256(upid.encode("utf-8")).hexdigest()
+                normalized["upid_sha256"] = digest
             private.append({"upid": upid, "starttime": row.get("starttime")})
         elif upid is not None:
             # Unrecognized identifiers cannot be used for detail requests.
@@ -839,6 +849,8 @@ class SafeRunner:
         self.timeout = max(1, min(timeout, 120))
         self._auth_join_key = os.urandom(32)
         self._volume_join_key = os.urandom(32)
+        # Run-local reporting substitutions, never included in persisted evidence.
+        self._privacy_values: dict[str, str] = {}
 
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         if not allowed(args, guest_enabled=self.guest_enabled):
@@ -857,6 +869,20 @@ class SafeRunner:
                      and re.fullmatch(re.escape(expected) + r"[0-7]", name))
                 ):
                     raise ValueError("PVE GET path/evidence name binding rejected")
+        lsblk_args = ("lsblk", "-b", "-J", "-o",
+                       "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL,TRAN,SERIAL,WWN,RM,RO,PKNAME")
+        if args == lsblk_args and name != "lsblk":
+            raise ValueError("lsblk output requires pre-persistence privacy projection")
+        if args and args[0] in ("udevadm", "nvme"):
+            disk = args[-1].removeprefix("--name=/dev/").removeprefix("/dev/")
+            expected = ("udev-" if args[0] == "udevadm" else "nvme-") + disk
+            if name != expected:
+                raise ValueError("Device property probe requires privacy-bound name")
+        if args and args[0] == "smartctl":
+            disk = args[-1].removeprefix("/dev/")
+            expected = ("smart-sat-" if "-d" in args else "smart-") + disk
+            if name != expected:
+                raise ValueError("smartctl output requires pre-persistence privacy projection")
         for fixed, bound in (
             (("bridge", "-j", "vlan", "show"), "bridge-vlan-runtime"),
             (("nft", "-j", "list", "tables"), "nft-tables"),
@@ -916,6 +942,105 @@ class SafeRunner:
                 status, stderr = "error", str(exc)
         else:
             stderr = "Executable not installed or not found on safe system PATH"
+        # The raw stdout may be consumed by in-process analytic routines to
+        # preserve historical topology/SMART/backup behavior, but must NEVER
+        # reach EvidenceStore. Persist a bounded schema allowlist instead.
+        private_raw_stdout: str | None = None
+        source_sensitive = (
+            name in ("lsblk", "backup-jobs", "backup-policy-not-backed-up", "node-disks")
+            or bool(re.fullmatch(
+                r"smart-(?:sat-)?(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
+            or bool(re.fullmatch(
+                r"(?:udev|nvme)-(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
+            or bool(re.fullmatch(r"(?:qemu|lxc)-[1-9][0-9]{1,9}-config", name))
+        )
+        if source_sensitive:
+            if status in ("ok", "error") and stdout:
+                from .privacy_projection import (
+                    project_lsblk, project_smartctl, project_guest_config,
+                    project_backup_jobs, project_udev, project_node_disks,
+                    project_nvme_cli, project_backup_policy, token,
+                    _wwn as privacy_wwn, _id as privacy_serial,
+                )
+                if name == "lsblk":
+                    projected = project_lsblk(stdout, self._volume_join_key)
+                elif name.startswith("smart-"):
+                    projected = project_smartctl(stdout, self._volume_join_key)
+                elif name == "backup-jobs":
+                    projected = project_backup_jobs(stdout, self._volume_join_key)
+                elif name == "backup-policy-not-backed-up":
+                    projected = project_backup_policy(stdout, self._volume_join_key)
+                elif name.startswith("udev-"):
+                    projected = project_udev(stdout, self._volume_join_key)
+                elif name.startswith("nvme-"):
+                    projected = project_nvme_cli(stdout, self._volume_join_key)
+                elif name == "node-disks":
+                    projected = project_node_disks(stdout, self._volume_join_key)
+                else:
+                    projected = project_guest_config(stdout, self._volume_join_key)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Sensitive evidence projection rejected"
+                else:
+                    private_raw_stdout = stdout
+                    stdout, stderr = projected, ""
+                    # Register optional report-only substitutions. Never
+                    # persist this dictionary or any raw selector.
+                    try:
+                        obj = json.loads(private_raw_stdout)
+                        if isinstance(obj, dict) and set(obj) == {"data"}:
+                            obj = obj["data"]
+                        sensitive_strings: list[tuple[str, str]] = []
+                        if name == "lsblk" and isinstance(obj, dict):
+                            def walk(items, depth=0):
+                                if not isinstance(items, list) or depth > 6:
+                                    return
+                                for item in items[:512]:
+                                    if isinstance(item, dict):
+                                        for key in ("serial", "wwn", "mountpoint"):
+                                            v = item.get(key)
+                                            # Standard OS mount labels remain
+                                            # structural in reports and must
+                                            # not be mistaken for private paths.
+                                            if key == "mountpoint" and v in (
+                                                    "/", "/boot", "/boot/efi",
+                                                    "/proc", "/sys", "/dev", "[SWAP]"):
+                                                continue
+                                            if key == "wwn" and privacy_wwn(v) is None:
+                                                continue
+                                            if key == "serial" and (
+                                                    privacy_serial(v) is None or
+                                                    re.fullmatch(
+                                                        r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+|loop[0-9]+)",
+                                                        v.strip()) is not None):
+                                                continue
+                                            if isinstance(v, str) and v:
+                                                sensitive_strings.append((key, v))
+                                        walk(item.get("children"), depth + 1)
+                            walk(obj.get("blockdevices"))
+                        elif name.startswith("smart-") and isinstance(obj, dict):
+                            for key in ("serial_number",):
+                                if isinstance(obj.get(key), str):
+                                    sensitive_strings.append((key, obj[key]))
+                        elif name == "backup-jobs" and isinstance(obj, list):
+                            for job in obj[:500]:
+                                if isinstance(job, dict):
+                                    for key in ("id", "pool", "storage"):
+                                        if isinstance(job.get(key), str):
+                                            sensitive_strings.append(("backup-" + key, job[key]))
+                        elif isinstance(obj, dict):
+                            for key, value in obj.items():
+                                if re.fullmatch(
+                                        r"(?:scsi|sata|virtio|ide|mp|unused)[0-9]{1,3}|rootfs|efidisk0|tpmstate0",
+                                        str(key)) and isinstance(value, str):
+                                    sensitive_strings.append(("volume-selector", value.split(",", 1)[0]))
+                        for field, value in sensitive_strings[:4096]:
+                            if len(value) >= 4 and len(value) <= 512 and len(self._privacy_values) < 4096:
+                                self._privacy_values[value] = (
+                                    field + "-hmac:" + token(self._volume_join_key, field, value))
+                    except (ValueError, TypeError, RecursionError):
+                        pass  # successful allowlisted projection remains authoritative
+            else:
+                stdout, stderr = "", "Sensitive source unavailable or returned malformed data"
         if pool_selector:
             if status == "ok":
                 from .pool_membership_assurance import project_pool_members
@@ -1075,8 +1200,9 @@ class SafeRunner:
                 from .task_response import safe_task_total
                 private_task_total = safe_task_total(stdout)
                 node_match = re.fullmatch(r"/nodes/([A-Za-z0-9][A-Za-z0-9_.-]{0,100})/tasks", args[2])
-                indexed = _safe_task_index(stdout, expected_node=node_match.group(1)
-                                           if node_match else None)
+                indexed = _safe_task_index(
+                    stdout, expected_node=node_match.group(1) if node_match else None,
+                    private_key=self._volume_join_key)
                 if indexed is None:
                     status, stdout, stderr = "error", "", "PVE task page projection rejected"
                 else:
@@ -1091,6 +1217,17 @@ class SafeRunner:
                     status, stdout, stderr = "error", "", "PVE task detail projection rejected"
                 else:
                     stdout, stderr = detail, ""
+                    if name.startswith("backup-task-log-"):
+                        from .privacy_projection import project_task_log_events
+                        redacted_guest_events = project_task_log_events(
+                            stdout, self._volume_join_key)
+                        if redacted_guest_events is None:
+                            status, stdout, stderr = "error", "", "Task guest projection rejected"
+                        else:
+                            # Only pre-sanitized event strings persist in
+                            # process memory; evidence uses HMAC guest IDs.
+                            private_raw_stdout = detail
+                            stdout = redacted_guest_events
             else:
                 stdout, stderr = "", "PVE task detail unavailable"
         if name in ("ha-current", "ha-resources", "replication-status", "ceph-health"):
@@ -1127,5 +1264,10 @@ class SafeRunner:
             # Used only for immediate GET detail selection; never in manifest,
             # report, evidence JSON or saved probe stdout.
             record["_private_task_index"] = private_tasks
+        if private_raw_stdout is not None:
+            # This transient in-memory analysis view restores historical
+            # parser compatibility without writing raw source bytes to disk.
+            record["_stdout"] = private_raw_stdout
+            record["_privacy_projected"] = True
         return record
 

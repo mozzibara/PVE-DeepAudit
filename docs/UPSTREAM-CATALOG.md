@@ -1,6 +1,12 @@
 # Research and upstream integration catalog (27 third-party candidates + official references)
 
 
+## v0.5.18 source-specific privacy provenance and per-scan HMAC
+
+- [Four-source + adjacent collector PII provenance, source projections and residual-risk matrix](PII-PROVENANCE-AND-HMAC-BOUNDARIES-V0518.md)
+- Source-bound `lsblk`, `smartctl`, `udevadm`, NVMe CLI, node-disks, VM/LXC config, PVE backup jobs/policies/task page/logs are minimized before persistence. Analysis-only in-memory raw view is never persisted.
+- Per-run HMAC IDs deliberately disable cross-run hardware identity equivalence in unkeyed public reports. Preserve deterministic local READ-ONLY health rule semantics.
+
 ## v0.5.17 independent security/correctness cross-impact audit
 
 - [Six verified defects, fixes, regression tests, and remaining privacy/live acceptance risks](INDEPENDENT-SECURITY-CROSS-AUDIT-V0517.md)

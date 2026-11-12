@@ -4,6 +4,35 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Pre-persistence source privacy and per-scan HMAC (v0.5.18)
+
+Based on an explicit four-domain data-provenance audit:
+- **lsblk / smartctl (+ udev, NVMe CLI and PVE node disks):** persist only
+  schema-allowlisted health, transport, numerical SMART/ATA/NVMe evidence.
+  Raw serial, WWN, disk-by-id aliases and nonstandard mountpoint strings
+  are replaced by per-scan HMAC or removed *before* writing evidence.
+- **QEMU/LXC configuration:** preserve a transient in-memory analysis
+  view for volume references, LXC mount types, backup=0, VLAN and other
+  read-only detections. Persist/export an independently projected config
+  with volume/host/device paths and free-form tags HMACed.
+- **Backup jobs, uncovered guests, task pages and task logs:** persist
+  HMAC job/pool/storage/node and VMID selectors, HMAC UPIDs, and
+  HMAC guest IDs for normalized finished/failed log events. Runtime
+  selection and UPID association use the transient view only.
+- **Report export:** separate HMAC-reduced copy of guests/disks/topology/
+  finding targets with an explicit fail-closed identifier-leak audit.
+  The source privacy key is generated per run and not saved.
+
+**Compatibility/security tradeoff:** per-run private IDs cannot prove that
+two separately generated reports describe the same physical disk, so
+cross-run serial/WWN SMART trends remain **UNKNOWN**, not silently treated
+as observed continuity. Device model/firmware labels, node/VM IDs and
+kernel device names can remain as non-secret operational identifiers, and
+other PVE/Linux/third-party adapters are **not certified anonymous**.
+Never publish evidence or reports without a separate privacy review.
+
+[Source-to-evidence-to-report provenance matrix and limitations](docs/PII-PROVENANCE-AND-HMAC-BOUNDARIES-V0518.md).
+
 ## Independent security and cross-feature correctness audit (v0.5.17)
 
 Security hardening after v0.5.16: path-to-projection binding for all
