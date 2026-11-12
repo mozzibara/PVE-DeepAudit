@@ -1,0 +1,3475 @@
+{
+  "schema": "pve-deepaudit-upstream-100-feature-one-to-one-v1",
+  "date": "2026-11-12",
+  "target_repo": "mozzibara/PVE-DeepAudit",
+  "target_ref": "4888a3946ca9e27dc523b48a9ccc70e4ea53bf91",
+  "source_snapshot": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json",
+  "legacy_source_audit": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+  "candidate_registry": "docs/UPSTREAM-100-CANDIDATES-2026-11-12.json",
+  "scope": "100/100 source-specific selected-capability-to-current-local-module gap mapping; no claims of reading all upstream files or PVE/PBS runtime proving",
+  "coverage_method": "53 prior source/tree audits cross-referenced to actual current target code modules; 47 new upstream READMEs/tree and ten official Proxmox recursive trees/select API files, compared with current local module structure; historical gaps updated by present module existence and v0.5.11 release ledger. Every target code path is checked against main tree.",
+  "caveats": [
+    "Mapping is not all-line source audit, dynamic behavior equivalence, or a test run of all 100 upstream repositories.",
+    "README/root-tree inspection for most new references supports capability scope and candidacy only, not API-level parity.",
+    "Some legacy source gap baseline is v0.5.10 or earlier; current v0.5.11 implementations are accounted for by local module existence and targeted function inspection, but real versioned endpoints remain untested.",
+    "One repository can map to multiple candidates and one candidate can have multiple sources; candidate IDs are not additive feature counts.",
+    "GitHub stars do not indicate security or priority. P0 proposals still must not mutate the PVE host.",
+    "Intentionally excluded daemons/remote control/guest mutation do not count as bugs.",
+    "Only reader-side local code and observed data models are in scope; any code implementation requires its own tests and operator evidence."
+  ],
+  "counts": {
+    "total": 100,
+    "legacy": 53,
+    "new": 47,
+    "verdicts": {
+      "bounded_partial": 59,
+      "design_reference": 20,
+      "excluded_by_policy": 17,
+      "deferred_not_applicable": 4
+    }
+  },
+  "entries": [
+    {
+      "popularity_rank": 1,
+      "repository": "openai/codex",
+      "repository_url": "https://github.com/openai/codex",
+      "stars_snapshot": 134978,
+      "source_cohort": "legacy_53",
+      "domain": "Official",
+      "upstream_capability": "ChatGPT OAuth Codex exec, sandbox/read-only, ignore-user-config, ignore-rules, ephemeral",
+      "upstream_evidence": {
+        "prior_reference_path": "codex-rs/exec/src/cli.rs",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "새 --ignore-rules 코드 반영; 실제 CLI 설치 버전과 로그인/OS sandbox 증명 안 됨",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/attest.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_ai.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: ai.py, attest.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "안전한 CLI 플래그/非root 요구, 실제 버전/OS sandbox 검증 미완",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F20"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 2,
+      "repository": "kubernetes/kubernetes",
+      "repository_url": "https://github.com/kubernetes/kubernetes",
+      "stars_snapshot": 129017,
+      "source_cohort": "new_47",
+      "domain": "workload",
+      "upstream_capability": "Resource and workload health condition models",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/pve_status.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: pve_status.py, health.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "리소스 건강 및 condition 상태 개념 일부만; K8s control-plane 자체는 미지원",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F24",
+        "F26"
+      ],
+      "priority_lane": [
+        "defer",
+        "exclude"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 3,
+      "repository": "netdata/netdata",
+      "repository_url": "https://github.com/netdata/netdata",
+      "stars_snapshot": 81379,
+      "source_cohort": "legacy_53",
+      "domain": "Monitor",
+      "upstream_capability": "초 단위 상주 모니터링/대시보드/알림 에이전트",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "E",
+        "prior_feature_gap": "일회성 audit report는 상주 모니터가 아님",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/reports.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: metrics.py, reports.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "단발 리포트라 Netdata 지속 모니터/agent/경고 시스템은 미포함",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 4,
+      "repository": "grafana/grafana",
+      "repository_url": "https://github.com/grafana/grafana",
+      "stars_snapshot": 77856,
+      "source_cohort": "new_47",
+      "domain": "observability",
+      "upstream_capability": "Dashboards and alert visualization",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/reports.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: reports.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "정적 Markdown/HTML 보고서 외 대시보드 관리·상주 알림 미구현",
+      "verdict": "deferred_not_applicable",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 5,
+      "repository": "moby/moby",
+      "repository_url": "https://github.com/moby/moby",
+      "stars_snapshot": 72268,
+      "source_cohort": "new_47",
+      "domain": "containers",
+      "upstream_capability": "Guest container storage, lifecycle and health models",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/docker_inventory.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: docker_inventory.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "Docker 목록 최소 투영, Compose와 health 진실성 검증 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F21"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 6,
+      "repository": "ansible/ansible",
+      "repository_url": "https://github.com/ansible/ansible",
+      "stars_snapshot": 71456,
+      "source_cohort": "new_47",
+      "domain": "configuration",
+      "upstream_capability": "Inventory, configuration checks, idempotent testing",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: config_archive.py, history.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "정적 구성 해시/보고서 diff, 선언형 상태와 실제 차이의 필드 대조 미흡",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F19"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 7,
+      "repository": "prometheus/prometheus",
+      "repository_url": "https://github.com/prometheus/prometheus",
+      "stars_snapshot": 67564,
+      "source_cohort": "new_47",
+      "domain": "observability",
+      "upstream_capability": "Metrics and alert rules",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/system_counters.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: system_counters.py, metrics.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "정적 metrics와 offline 비교만, TSDB·경고 규칙 엔진 미구현",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F17",
+        "F26"
+      ],
+      "priority_lane": [
+        "code",
+        "exclude"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 8,
+      "repository": "rclone/rclone",
+      "repository_url": "https://github.com/rclone/rclone",
+      "stars_snapshot": 60968,
+      "source_cohort": "new_47",
+      "domain": "backup",
+      "upstream_capability": "Remote storage data transfer and verification",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/recovery_assurance.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: config_archive.py, recovery_assurance.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "원격 백업 사본의 실체와 원본 동일 시점 증거가 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F11"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 9,
+      "repository": "etcd-io/etcd",
+      "repository_url": "https://github.com/etcd-io/etcd",
+      "stars_snapshot": 52599,
+      "source_cohort": "new_47",
+      "domain": "cluster",
+      "upstream_capability": "Distributed state consistency concepts",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/pve_resilience.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: pve_resilience.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "분산 consensus는 단일 PVE와 다른 구조; 자동 복제 관리 구현 제외",
+      "verdict": "deferred_not_applicable",
+      "candidate_ids": [
+        "F24"
+      ],
+      "priority_lane": [
+        "defer"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 10,
+      "repository": "aquasecurity/trivy",
+      "repository_url": "https://github.com/aquasecurity/trivy",
+      "stars_snapshot": 39251,
+      "source_cohort": "legacy_53",
+      "domain": "Security",
+      "upstream_capability": "취약점/설정 오류·컨테이너/파일시스템/SBOM 스캐닝",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "Trivy 결과 JSON 일부 취약점/오설정만 정규화; DB 시각/제품 manifest/Secrets 인입 제외",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/adapters.py",
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_trivy.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: adapters.py, external_security_adapters.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "Trivy result import와 외부 검사 수입, DB 시각·사슬 검증 미완",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F15"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 11,
+      "repository": "firecracker-microvm/firecracker",
+      "repository_url": "https://github.com/firecracker-microvm/firecracker",
+      "stars_snapshot": 37978,
+      "source_cohort": "new_47",
+      "domain": "virtualization",
+      "upstream_capability": "VM isolation and lifecycle patterns, not PVE parity",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/realhost.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: health.py, realhost.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "Firecracker와 QEMU PVE 수명주기 다름; 격리 설계 참고만 가능",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 12,
+      "repository": "restic/restic",
+      "repository_url": "https://github.com/restic/restic",
+      "stars_snapshot": 37176,
+      "source_cohort": "new_47",
+      "domain": "backup",
+      "upstream_capability": "Backup repository checking and restoration",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: recovery_assurance.py, pbs_readonly.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "backup 검증 결과와 실제 restore proof를 구분, 실제 저장소 검증은 불가",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F03",
+        "F25"
+      ],
+      "priority_lane": [
+        "code",
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 13,
+      "repository": "opentofu/opentofu",
+      "repository_url": "https://github.com/opentofu/opentofu",
+      "stars_snapshot": 30814,
+      "source_cohort": "new_47",
+      "domain": "configuration",
+      "upstream_capability": "Declared state versus observed state",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: config_archive.py, history.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "계획 상태와 PVE 관측 설정 드리프트의 명시적 동등성 규칙 부족",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F19"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 14,
+      "repository": "grafana/loki",
+      "repository_url": "https://github.com/grafana/loki",
+      "stars_snapshot": 29163,
+      "source_cohort": "new_47",
+      "domain": "logs",
+      "upstream_capability": "Log retention and labels",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: collect.py, history.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "kernel journal 일부 수집만, 장기 log 이벤트 상관관계 미구현",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F18"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 15,
+      "repository": "cilium/cilium",
+      "repository_url": "https://github.com/cilium/cilium",
+      "stars_snapshot": 25822,
+      "source_cohort": "new_47",
+      "domain": "network",
+      "upstream_capability": "Network topology and policy evidence",
+      "upstream_evidence": {
+        "reference_path": "README.rst",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/network_topology.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: network_topology.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "eBPF CNI 정책은 PVE 브리지 정책과 같지 않음, 개념 참고만",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F05"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 16,
+      "repository": "argoproj/argo-cd",
+      "repository_url": "https://github.com/argoproj/argo-cd",
+      "stars_snapshot": 24596,
+      "source_cohort": "new_47",
+      "domain": "configuration",
+      "upstream_capability": "Configuration drift and audit events",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: config_archive.py, history.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "원하는 상태 대 실행 상태 조합·drift 판정 규칙 제한",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F19"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 17,
+      "repository": "osquery/osquery",
+      "repository_url": "https://github.com/osquery/osquery",
+      "stars_snapshot": 23757,
+      "source_cohort": "legacy_53",
+      "domain": "Security",
+      "upstream_capability": "SQL 기반 OS process/package/port/network instrumentation",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "U",
+        "prior_feature_gap": "osquery SQL·에이전트·게스트 패키지 인벤토리 미구현; 커널/운영체제 표본과 다름",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/osquery_adapter.py",
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_osquery_adapter.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: osquery_adapter.py, external_security_adapters.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "외부 package JSON 안전 수입만 존재, SQL OS 스캔 agent 미실행",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F15"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 18,
+      "repository": "netbox-community/netbox",
+      "repository_url": "https://github.com/netbox-community/netbox",
+      "stars_snapshot": 21871,
+      "source_cohort": "legacy_53",
+      "domain": "Network",
+      "upstream_capability": "VLAN/IP/포트·회선·자산 계획의 network source of truth",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "E",
+        "prior_feature_gap": "PVE 내부 연결 그래프 외 CMDB/자산 권위 데이터는 불포함",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/network_topology.py",
+        "src/pve_deepaudit/sdn_assurance.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: network_topology.py, sdn_assurance.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "외부 network SoT/CMDB 수입·계획 상태 차이 분석은 미지원",
+      "verdict": "deferred_not_applicable",
+      "candidate_ids": [
+        "F24"
+      ],
+      "priority_lane": [
+        "defer"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 19,
+      "repository": "fail2ban/fail2ban",
+      "repository_url": "https://github.com/fail2ban/fail2ban",
+      "stars_snapshot": 18999,
+      "source_cohort": "new_47",
+      "domain": "security",
+      "upstream_capability": "Host intrusion prevention configuration",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/security_extensions.py",
+        "src/pve_deepaudit/management_security.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: security_extensions.py, management_security.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "호스트 SSH 일부 설정 감지, 실제 jail 상태/ban 검증 범위 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F10"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 20,
+      "repository": "influxdata/telegraf",
+      "repository_url": "https://github.com/influxdata/telegraf",
+      "stars_snapshot": 17904,
+      "source_cohort": "legacy_53",
+      "domain": "Monitor",
+      "upstream_capability": "다중 입력·출력 플러그인 기반 시계열 수집 파이프라인",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "E",
+        "prior_feature_gap": "상주 Telegraf·플러그인 실행·외부 스토리지 전송 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/reports.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: metrics.py, reports.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "Telegraf 입력/출력 플러그인 daemon·metrics push는 미포함",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 21,
+      "repository": "wazuh/wazuh",
+      "repository_url": "https://github.com/wazuh/wazuh",
+      "stars_snapshot": 17694,
+      "source_cohort": "legacy_53",
+      "domain": "Security",
+      "upstream_capability": "상주 보안 에이전트·SIEM·FIM·active response",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "E",
+        "prior_feature_gap": "호스트 상주/SIEM·자동 격리 명령을 포함하지 않음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/security_extensions.py",
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: security_extensions.py, external_security_adapters.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "SIEM/FIM agent·active response 상주 서비스 제외",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 22,
+      "repository": "ceph/ceph",
+      "repository_url": "https://github.com/ceph/ceph",
+      "stars_snapshot": 17221,
+      "source_cohort": "new_47",
+      "domain": "storage",
+      "upstream_capability": "Ceph OSD, pool and placement group health",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: pve_resilience.py, health.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "OSD up/in 단순 투영, PG·scrub·recovery 상태 증명 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F23"
+      ],
+      "priority_lane": [
+        "defer"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 23,
+      "repository": "systemd/systemd",
+      "repository_url": "https://github.com/systemd/systemd",
+      "stars_snapshot": 17027,
+      "source_cohort": "new_47",
+      "domain": "host",
+      "upstream_capability": "Units, journal and boot state",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/pve_status.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: collect.py, pve_status.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "일부 pve 서비스 상태만, systemd 전체 dependency·restart-needed 미평가",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F10"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 24,
+      "repository": "CISOfy/lynis",
+      "repository_url": "https://github.com/CISOfy/lynis",
+      "stars_snapshot": 16677,
+      "source_cohort": "legacy_53",
+      "domain": "Security",
+      "upstream_capability": "Unix 보안 점검 + 반복 warning/suggestion 보고서",
+      "upstream_evidence": {
+        "prior_reference_path": "README",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "Lynis 실행/전체 설정 검사는 하지 않으며 lynis-report.dat 일부만 안전하게 파싱",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/adapters.py",
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/compliance_profiles.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_lynis.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: adapters.py, management_security.py, compliance_profiles.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "Lynis 결과 제한 import·PVE별 공식 보안 프로파일 근거 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F16"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 25,
+      "repository": "crowdsecurity/crowdsec",
+      "repository_url": "https://github.com/crowdsecurity/crowdsec",
+      "stars_snapshot": 15560,
+      "source_cohort": "new_47",
+      "domain": "security",
+      "upstream_capability": "Host detection and decision semantics",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/security_extensions.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: security_extensions.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "외부 탐지 이벤트는 default 수집 안 함, active response 제외",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 26,
+      "repository": "OpenVPN/openvpn",
+      "repository_url": "https://github.com/OpenVPN/openvpn",
+      "stars_snapshot": 14810,
+      "source_cohort": "new_47",
+      "domain": "network",
+      "upstream_capability": "VPN configuration and certificate checks",
+      "upstream_evidence": {
+        "reference_path": "README",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: management_remote_tls.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "관리 TLS 프로브 있으나 OpenVPN config·실 tunnel 통신 확인은 별개",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F12"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 27,
+      "repository": "kopia/kopia",
+      "repository_url": "https://github.com/kopia/kopia",
+      "stars_snapshot": 14654,
+      "source_cohort": "new_47",
+      "domain": "backup",
+      "upstream_capability": "Snapshot and backup consistency",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: recovery_assurance.py, pbs_readonly.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "backup snapshot verification/restore proof 별도 증거 검증 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F03",
+        "F25"
+      ],
+      "priority_lane": [
+        "code",
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 28,
+      "repository": "coredns/coredns",
+      "repository_url": "https://github.com/coredns/coredns",
+      "stars_snapshot": 14425,
+      "source_cohort": "new_47",
+      "domain": "network",
+      "upstream_capability": "DNS availability and plugin health",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: management_remote_tls.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "선언 DNS와 이용자 관점 조회 성공은 별개; DNS 서비스 감사 범위 제한",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F12"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 29,
+      "repository": "cert-manager/cert-manager",
+      "repository_url": "https://github.com/cert-manager/cert-manager",
+      "stars_snapshot": 14155,
+      "source_cohort": "new_47",
+      "domain": "security",
+      "upstream_capability": "Certificate life cycle and expiration",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py",
+        "src/pve_deepaudit/tls_probe.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: management_remote_tls.py, tls_probe.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "서비스 TLS SAN 일부 관측, certificate renewal lifecycle 추적 미완",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F12"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 30,
+      "repository": "qemu/qemu",
+      "repository_url": "https://github.com/qemu/qemu",
+      "stars_snapshot": 14020,
+      "source_cohort": "new_47",
+      "domain": "virtualization",
+      "upstream_capability": "QMP and VM runtime state models",
+      "upstream_evidence": {
+        "reference_path": "README.rst",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/qga_assurance.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: collect.py, qga_assurance.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "QGA GET 3개 및 정적 VM config 이외의 QMP 상태 상세는 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 31,
+      "repository": "prometheus/node_exporter",
+      "repository_url": "https://github.com/prometheus/node_exporter",
+      "stars_snapshot": 13921,
+      "source_cohort": "legacy_53",
+      "domain": "Monitor",
+      "upstream_capability": "상주 Linux 커널/디스크/NIC/systemd 메트릭 수집기",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "U",
+        "prior_feature_gap": "정적 순간값 일부만; diskstats/netdev 변화율과 원시 exporter endpoint 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/system_counters.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_counter_rates.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: system_counters.py, history.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "누적값+보고서 diff 존재, 부팅·counter reset/재열거 판정 보완",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F17"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 32,
+      "repository": "borgbackup/borg",
+      "repository_url": "https://github.com/borgbackup/borg",
+      "stars_snapshot": 13918,
+      "source_cohort": "new_47",
+      "domain": "backup",
+      "upstream_capability": "Backup integrity and restore verification",
+      "upstream_evidence": {
+        "reference_path": "README.rst",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: recovery_assurance.py, pbs_readonly.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "repo check·archive verification 유사 증거를 직접 수행하지 않음",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F03",
+        "F25"
+      ],
+      "priority_lane": [
+        "code",
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 33,
+      "repository": "opencontainers/runc",
+      "repository_url": "https://github.com/opencontainers/runc",
+      "stars_snapshot": 13550,
+      "source_cohort": "new_47",
+      "domain": "containers",
+      "upstream_capability": "Container runtime and isolation controls",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/lxc_mount_assurance.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: lxc_mount_assurance.py, collect.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "LXC 런타임의 실제 uid/gid map·namespace 격리는 설정만 대조",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 34,
+      "repository": "anchore/grype",
+      "repository_url": "https://github.com/anchore/grype",
+      "stars_snapshot": 13247,
+      "source_cohort": "legacy_53",
+      "domain": "Security",
+      "upstream_capability": "Grype SBOM/컨테이너 vulnerability·EPSS/KEV risk scoring",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "U",
+        "prior_feature_gap": "Grype JSON·SBOM 검증/KEV/EPSS 타임스탬프 처리 부재",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/adapters.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: external_security_adapters.py, adapters.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "Grype JSON 수입 존재, DB/EPSS/KEV/Fix evidence 검증 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F15"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 35,
+      "repository": "openzfs/zfs",
+      "repository_url": "https://github.com/openzfs/zfs",
+      "stars_snapshot": 12559,
+      "source_cohort": "new_47",
+      "domain": "storage",
+      "upstream_capability": "Pool status, resilver, scrub, ZFS event model",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/mdraid_state.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: health.py, collect.py, mdraid_state.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "ZFS pool/vdev scrub/resilver 상세 연계·source별 건강 근거 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F07"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 36,
+      "repository": "open-policy-agent/opa",
+      "repository_url": "https://github.com/open-policy-agent/opa",
+      "stars_snapshot": 12461,
+      "source_cohort": "new_47",
+      "domain": "security",
+      "upstream_capability": "Declarative policy test evaluation",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/compliance_profiles.py",
+        "src/pve_deepaudit/management_security.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: compliance_profiles.py, management_security.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "정적 rule 적용 조건 해석만 가능, 범용 정책 엔진은 불필요",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F16"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 37,
+      "repository": "google/osv-scanner",
+      "repository_url": "https://github.com/google/osv-scanner",
+      "stars_snapshot": 11500,
+      "source_cohort": "legacy_53",
+      "domain": "Security",
+      "upstream_capability": "OSV lockfile/SBOM/OS 취약점 및 호출 경로 분석",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "U",
+        "prior_feature_gap": "OSV JSON·DB metadata 어댑터 없음; 최신 docs 수정만 확인",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/osquery_adapter.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: external_security_adapters.py, osquery_adapter.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "OSV 결과 수입 존재, 취약점 DB·package provenance·진위 확인 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F15"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 38,
+      "repository": "healthchecks/healthchecks",
+      "repository_url": "https://github.com/healthchecks/healthchecks",
+      "stars_snapshot": 10517,
+      "source_cohort": "legacy_53",
+      "domain": "Monitor",
+      "upstream_capability": "cron 작업의 시작·완료·실행 누락 ping 모니터",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "U",
+        "prior_feature_gap": "예약된 스캔 미실행/run-missing·heartbeat 알림 기능 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/heartbeat.py",
+        "src/pve_deepaudit/backup_expectations.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_heartbeat.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: heartbeat.py, backup_expectations.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "일회성 기대 시각·run-missing 검사 존재; 외부 알림 전달 증빙 없음",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F09"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 39,
+      "repository": "bpftrace/bpftrace",
+      "repository_url": "https://github.com/bpftrace/bpftrace",
+      "stars_snapshot": 10424,
+      "source_cohort": "new_47",
+      "domain": "host",
+      "upstream_capability": "Read-only Linux tracing and event observation",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: collect.py, health.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "권한 높은 eBPF 동적 추적은 원칙적 최소권한 수집에서 제외",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 40,
+      "repository": "falcosecurity/falco",
+      "repository_url": "https://github.com/falcosecurity/falco",
+      "stars_snapshot": 9574,
+      "source_cohort": "new_47",
+      "domain": "security",
+      "upstream_capability": "Runtime security events and detections",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/security_extensions.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: security_extensions.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "kernel event collector/active response 미운영·의도적으로 제외",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 41,
+      "repository": "kata-containers/kata-containers",
+      "repository_url": "https://github.com/kata-containers/kata-containers",
+      "stars_snapshot": 9125,
+      "source_cohort": "new_47",
+      "domain": "virtualization",
+      "upstream_capability": "Guest isolation models, not PVE implementation",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/lxc_mount_assurance.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: lxc_mount_assurance.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "Kata VM-sandbox와 PVE LXC의 격리는 다르며 대체 적용 불가",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 42,
+      "repository": "prometheus/alertmanager",
+      "repository_url": "https://github.com/prometheus/alertmanager",
+      "stars_snapshot": 8698,
+      "source_cohort": "new_47",
+      "domain": "observability",
+      "upstream_capability": "Alerts, silencing and routing semantics",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/heartbeat.py",
+        "src/pve_deepaudit/backup_expectations.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: heartbeat.py, backup_expectations.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "이벤트 표시/heartbeat 구현, 알림 전달과 ack 가시성 별도",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F09"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 43,
+      "repository": "AnalogJ/scrutiny",
+      "repository_url": "https://github.com/AnalogJ/scrutiny",
+      "stars_snapshot": 8423,
+      "source_cohort": "legacy_53",
+      "domain": "SMART",
+      "upstream_capability": "디스크 독립 ID·SMART 이력·제조사 임계치·건강 추세 Web UI",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "제조사별 threshold 테이블, 완전 시계열, HDD self-test 가동 및 웹 대시보드 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/smart_attribute_assurance.py",
+        "src/pve_deepaudit/history.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_scrutiny_safety.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: smart_attribute_assurance.py, history.py, metrics.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "제조사 정의 임계값·영속 추세 모델 없이 보수적 관측만",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F14"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 44,
+      "repository": "kyverno/kyverno",
+      "repository_url": "https://github.com/kyverno/kyverno",
+      "stars_snapshot": 8335,
+      "source_cohort": "new_47",
+      "domain": "security",
+      "upstream_capability": "Policy evaluation and explicit unknown outcomes",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/compliance_profiles.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: compliance_profiles.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "Kubernetes mutation policy 직접 불필요, deny/unknown 테스트 방식만 참고",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F16"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 45,
+      "repository": "fluent/fluent-bit",
+      "repository_url": "https://github.com/fluent/fluent-bit",
+      "stars_snapshot": 8187,
+      "source_cohort": "new_47",
+      "domain": "logs",
+      "upstream_capability": "Structured log intake and transport",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: collect.py, history.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "비정형 log 단발 수집만, 외부 로그 수입·부팅간 사건 사슬 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F18"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 46,
+      "repository": "open-telemetry/opentelemetry-collector",
+      "repository_url": "https://github.com/open-telemetry/opentelemetry-collector",
+      "stars_snapshot": 7758,
+      "source_cohort": "new_47",
+      "domain": "observability",
+      "upstream_capability": "Telemetry pipeline and component errors",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/system_counters.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: metrics.py, system_counters.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "일회성 상태 데이터만, push exporter/OTLP 서비스는 범위 밖",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F17",
+        "F26"
+      ],
+      "priority_lane": [
+        "code",
+        "exclude"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 47,
+      "repository": "rcourtman/Pulse",
+      "repository_url": "https://github.com/rcourtman/Pulse",
+      "stars_snapshot": 7082,
+      "source_cohort": "legacy_53",
+      "domain": "Backup",
+      "upstream_capability": "PVE 노드별 Sys.Audit·200/page·시간 제한·Complete/Reason 백업 집계",
+      "upstream_evidence": {
+        "prior_reference_path": "pkg/proxmox/backup_history.go",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "DeepAudit은 로컬 한 노드의 최근 90일 최대 5페이지, 동시 offset drift는 완전히 증명하지 못함",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/task_response.py",
+        "src/pve_deepaudit/backup_history_quality.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_private_task_evidence.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: task_response.py, backup_history_quality.py, collect.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "UPID/페이지/시각 검증 구현, 동시 offset drift와 가시성 불완전성",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F08"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 48,
+      "repository": "prometheus/blackbox_exporter",
+      "repository_url": "https://github.com/prometheus/blackbox_exporter",
+      "stars_snapshot": 5940,
+      "source_cohort": "legacy_53",
+      "domain": "Monitor",
+      "upstream_capability": "외부 HTTP(S)/TCP/DNS/ICMP/gRPC 실효성 probe",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "U",
+        "prior_feature_gap": "localhost TLS 핑거프린트만 존재; 외부 방문자 관점 접근성/CA 신뢰 검증 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py",
+        "src/pve_deepaudit/tls_probe.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_management_remote_tls.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: management_remote_tls.py, tls_probe.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "localhost/선택 원격 HTTPS 검사, 고객 관점 외부 TLS/실효 도달성 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F12"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 49,
+      "repository": "ossf/scorecard",
+      "repository_url": "https://github.com/ossf/scorecard",
+      "stars_snapshot": 5828,
+      "source_cohort": "new_47",
+      "domain": "supply_chain",
+      "upstream_capability": "Repository supply-chain risk assessment",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/adapters.py",
+        "src/pve_deepaudit/attest.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: adapters.py, attest.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "외부 코드 실행 위험 차단은 있음, 신규 참고 저장소 공급망 점수 없음",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F22"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 50,
+      "repository": "openvswitch/ovs",
+      "repository_url": "https://github.com/openvswitch/ovs",
+      "stars_snapshot": 4037,
+      "source_cohort": "new_47",
+      "domain": "network",
+      "upstream_capability": "Bridge and VLAN topology",
+      "upstream_evidence": {
+        "reference_path": "README.rst",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/network_topology.py",
+        "src/pve_deepaudit/bridge_vlan_runtime.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: network_topology.py, bridge_vlan_runtime.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "OVS 브리지·flow/port 런타임과 PVE guest 설정의 실제 관계 불명",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F05"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 51,
+      "repository": "ytti/oxidized",
+      "repository_url": "https://github.com/ytti/oxidized",
+      "stars_snapshot": 3658,
+      "source_cohort": "legacy_53",
+      "domain": "Network",
+      "upstream_capability": "스위치/라우터 설정 자동 수집 및 버전 기록",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "E",
+        "prior_feature_gap": "Proxmox 로컬 그래프 ≠ 네트워크 장비 SSH config backup",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/network_topology.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: network_topology.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "PVE 로컬 NIC 토폴로지와 스위치/라우터 설정 백업은 다른 범위",
+      "verdict": "deferred_not_applicable",
+      "candidate_ids": [
+        "F24"
+      ],
+      "priority_lane": [
+        "defer"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 52,
+      "repository": "ComplianceAsCode/content",
+      "repository_url": "https://github.com/ComplianceAsCode/content",
+      "stars_snapshot": 2838,
+      "source_cohort": "legacy_53",
+      "domain": "Security",
+      "upstream_capability": "CIS/규정 정책 콘텐츠·XCCDF·Ansible·Bash remediation 생성",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "U",
+        "prior_feature_gap": "Debian/PVE 검증된 프로파일과 예외 처리 정책 없음; 실행 스크립트 금지",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/compliance_profiles.py",
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_compliance_profiles.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: compliance_profiles.py, external_security_adapters.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "규정별 진단 내용 자체의 PVE 8/9 적합성·위험 예외 검증 필요",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F16"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 53,
+      "repository": "pytest-dev/pytest-testinfra",
+      "repository_url": "https://github.com/pytest-dev/pytest-testinfra",
+      "stars_snapshot": 2480,
+      "source_cohort": "legacy_53",
+      "domain": "Test",
+      "upstream_capability": "pytest로 원격 호스트 상태 검증, SSH/docker backends",
+      "upstream_evidence": {
+        "prior_reference_path": "README.rst",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "D",
+        "prior_feature_gap": "실 PVE 8/9 host acceptance는 미수행; 상류 프로젝트는 유지보수 비활성 경고",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/verify.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: realhost.py, verify.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "PVE 8/9 오프라인 acceptance gate 존재, 실호스트 검수 자료 부재",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F01"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 54,
+      "repository": "linux-nvme/nvme-cli",
+      "repository_url": "https://github.com/linux-nvme/nvme-cli",
+      "stars_snapshot": 1895,
+      "source_cohort": "new_47",
+      "domain": "storage",
+      "upstream_capability": "NVMe health log and device identity",
+      "upstream_evidence": {
+        "reference_path": "README.md",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/smart_state.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: smart_state.py, metrics.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "NVMe SMART 보수적 요약 구현, 컨트롤러 오류로그/telemetry 범위 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F02",
+        "F14"
+      ],
+      "priority_lane": [
+        "live",
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 55,
+      "repository": "OpenSCAP/openscap",
+      "repository_url": "https://github.com/OpenSCAP/openscap",
+      "stars_snapshot": 1848,
+      "source_cohort": "legacy_53",
+      "domain": "Security",
+      "upstream_capability": "XCCDF·OVAL·SCAP 정책 문서 유효성 검사와 보안 평가",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "U",
+        "prior_feature_gap": "SCAP XML 결과 파서·CPE 대응·rule provenance가 아직 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/compliance_profiles.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: external_security_adapters.py, compliance_profiles.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "제한된 SCAP XCCDF 결과 import 존재, 실제 호스트 평가·프로파일 검증 없음",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F16"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 56,
+      "repository": "libvirt/libvirt",
+      "repository_url": "https://github.com/libvirt/libvirt",
+      "stars_snapshot": 1750,
+      "source_cohort": "new_47",
+      "domain": "virtualization",
+      "upstream_capability": "Domain runtime states and guest lifecycle",
+      "upstream_evidence": {
+        "reference_path": "README.rst",
+        "verification_level": "new-upstream-README-or-root-tree",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: health.py, collect.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "PVE가 QEMU 관리하므로 libvirt API 직접 지원하지 않음; 상태 모델만 참고",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 57,
+      "repository": "prometheus-pve/prometheus-pve-exporter",
+      "repository_url": "https://github.com/prometheus-pve/prometheus-pve-exporter",
+      "stars_snapshot": 1489,
+      "source_cohort": "legacy_53",
+      "domain": "Monitor",
+      "upstream_capability": "PVE exporter 백업/클러스터/스토리지 metrics 및 인증 스코프",
+      "upstream_evidence": {
+        "prior_reference_path": "README.rst",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "상주 Prometheus 지표/카디널리티·장기 시계열 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/pve_status.py",
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_counter_rates.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: pve_status.py, backup.py, metrics.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "PVE exporter 상주 수집 대신 단발 조사; 카운터 비교 보완 가능",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F17"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 58,
+      "repository": "proxmoxer/proxmoxer",
+      "repository_url": "https://github.com/proxmoxer/proxmoxer",
+      "stars_snapshot": 825,
+      "source_cohort": "legacy_53",
+      "domain": "API",
+      "upstream_capability": "PVE/PBS HTTPS·SSH/pvesh Python API wrapper",
+      "upstream_evidence": {
+        "prior_reference_path": "README.rst",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "E",
+        "prior_feature_gap": "원격 프로토콜 클라이언트·인증 세션 직접 제공하지 않음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: command.py, pbs_readonly.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "PVE 원격 API wrapper 제공하지 않고 로컬 read-only 명령만 수행",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 59,
+      "repository": "RekklesNA/ProxmoxMCP-Plus",
+      "repository_url": "https://github.com/RekklesNA/ProxmoxMCP-Plus",
+      "stars_snapshot": 649,
+      "source_cohort": "legacy_53",
+      "domain": "MCP",
+      "upstream_capability": "MCP/OpenAPI 제어 평면과 guest command·persistent task jobs·approval",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "D",
+        "prior_feature_gap": "장기 실행 작업 생성, QGA exec, VM lifecycle 조작 제외",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/qga_assurance.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: command.py, ai.py, qga_assurance.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "게스트 명령 실행·VM lifecycle·지속 task 생성은 audit-only 범위 밖",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 60,
+      "repository": "prometheus-community/smartctl_exporter",
+      "repository_url": "https://github.com/prometheus-community/smartctl_exporter",
+      "stars_snapshot": 611,
+      "source_cohort": "legacy_53",
+      "domain": "SMART",
+      "upstream_capability": "smartctl JSON 기반 광범위 ATA/NVMe/SCSI 텔레메트리",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "일부 속성과 한 시점 상태만, SMART exporter·시계열·SAS controller 전체 미지원",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/smart_attribute_assurance.py",
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/smart_state.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_smartctl_exporter_shapes.py",
+        "tests/test_scrutiny_safety.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: smart_attribute_assurance.py, metrics.py, smart_state.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "ATA/SCSI/NVMe 유형별 성능·vendor 유효성 및 USB bridge 실증 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F02",
+        "F14"
+      ],
+      "priority_lane": [
+        "live",
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 61,
+      "repository": "HomeSecExplorer/Proxmox-Hardening-Guide",
+      "repository_url": "https://github.com/HomeSecExplorer/Proxmox-Hardening-Guide",
+      "stars_snapshot": 581,
+      "source_cohort": "legacy_53",
+      "domain": "Security",
+      "upstream_capability": "PVE 8/9·PBS 3/4 보안 하드닝·CIS Debian 정책과 DR 점검",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "D",
+        "prior_feature_gap": "CIS 규칙별 표준 태그와 Debian/PVE 전용 기준 부재; 하드닝 변경은 기본 제외",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/compliance_profiles.py",
+        "src/pve_deepaudit/security_extensions.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: management_security.py, compliance_profiles.py, security_extensions.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "PVE 8/9 적용 가능한 CIS-style 규칙별 제외·예외 정책 불충분",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F16"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 62,
+      "repository": "tis24dev/proxsave",
+      "repository_url": "https://github.com/tis24dev/proxsave",
+      "stars_snapshot": 575,
+      "source_cohort": "legacy_53",
+      "domain": "Backup",
+      "upstream_capability": "PVE/PBS 호스트 자체 설정 백업 생성·사본·암호화·복원 계획",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "실제 호스트 아카이브 생성·파일 해시/복원 실행은 없음; 외부 operator-attested 시각과 상태만 기록",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/attest.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_config_archive.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: config_archive.py, recovery_assurance.py, attest.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "host backup archive 해시와 외부 증거 수용, 검증된 오프사이트 복구는 미확정",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F11",
+        "F25"
+      ],
+      "priority_lane": [
+        "code",
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 63,
+      "repository": "proxmox/qemu-server",
+      "repository_url": "https://github.com/proxmox/qemu-server",
+      "stars_snapshot": 271,
+      "source_cohort": "legacy_53",
+      "domain": "Official",
+      "upstream_capability": "QGA get-osinfo/get-fsinfo/network-get-interfaces의 GET·VM.GuestAgent.Audit 범위",
+      "upstream_evidence": {
+        "prior_reference_path": "src/PVE/API2/Qemu/Agent.pm",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "QGA가 비가동/비설치 VM에 있을 때의 내부 상태, OS process·exec GET 아닌 POST 등 제외",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/qga_assurance.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_collect.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: collect.py, qga_assurance.py, health.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "3종 QGA GET 최소 투영, guest 상태 정확성/버전별 응답 실증 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 64,
+      "repository": "proxmox/proxmox-backup",
+      "repository_url": "https://github.com/proxmox/proxmox-backup",
+      "stars_snapshot": 261,
+      "source_cohort": "legacy_53",
+      "domain": "Official",
+      "upstream_capability": "PBS GET verify jobs(특정 권한), GC/prune 상태/작업 스키마",
+      "upstream_evidence": {
+        "prior_reference_path": "src/api2/admin/verify.rs",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "D",
+        "prior_feature_gap": "PBS native GET/ACL 구현 없음; status.json 외부 주장만 투영, verification truth 미확인",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/pbs_readonly.py",
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/recovery_assurance.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_pbs_readonly.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: pbs_readonly.py, backup.py, recovery_assurance.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "verify/gc/prune 작업 상태 GET 존재, snapshot별 증명과 restore 연계 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F03",
+        "F25"
+      ],
+      "priority_lane": [
+        "code",
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 65,
+      "repository": "proxmox/pve-kernel",
+      "repository_url": "https://github.com/proxmox/pve-kernel",
+      "stars_snapshot": 208,
+      "source_cohort": "new_47",
+      "domain": "official_pve",
+      "upstream_capability": "Kernel version and reboot signals",
+      "upstream_evidence": {
+        "reference_path": "Makefile",
+        "verification_level": "new-official-recursive-tree-and-selected-source-file",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: collect.py, health.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "running versus installed kernel·pending reboot의 공식 버전 연계 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F10"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 66,
+      "repository": "proxmox/pve-manager",
+      "repository_url": "https://github.com/proxmox/pve-manager",
+      "stars_snapshot": 109,
+      "source_cohort": "legacy_53",
+      "domain": "Official",
+      "upstream_capability": "PVE 공식 Tasks GET의 start/limit/since/source/권한/상태 스키마",
+      "upstream_evidence": {
+        "prior_reference_path": "PVE/API2/Tasks.pm",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "실기 PVE 8/9 권한별 실제 응답 검증 없고 90일/5페이지 한계 유지",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/task_response.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_independent_audit_tasks.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: command.py, task_response.py, collect.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "PVE Task GET 일부 엄격 파싱, PVE 8/9 실제 schema와 권한 실증 대기",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F01",
+        "F08"
+      ],
+      "priority_lane": [
+        "live",
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 67,
+      "repository": "proxmox/pve-common",
+      "repository_url": "https://github.com/proxmox/pve-common",
+      "stars_snapshot": 93,
+      "source_cohort": "new_47",
+      "domain": "official_pve",
+      "upstream_capability": "Common config parsers",
+      "upstream_evidence": {
+        "reference_path": "src/PVE/Network/Interfaces.pm",
+        "verification_level": "new-official-recursive-tree-and-selected-source-file",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: command.py, collect.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "PVE 정형 API/인자 파싱은 일부 allowlist만, 구성 필드 의미 실증 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F01"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 68,
+      "repository": "ry-ops/proxmox-mcp-server",
+      "repository_url": "https://github.com/ry-ops/proxmox-mcp-server",
+      "stars_snapshot": 77,
+      "source_cohort": "legacy_53",
+      "domain": "MCP",
+      "upstream_capability": "341 API tools, 안전 주석·read-only switch·task wait·SDN/HA",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "허용된 PVE GET 일부만 사용; SDN/HA/task wait·network API 전 범위 제외",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/pve_resilience.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_v053_resilience.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: command.py, collect.py, pve_resilience.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "SDN·HA 일부 GET만 고정 허용, 실제 API 권한/형태와 구조 차이 잔존",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F01",
+        "F05"
+      ],
+      "priority_lane": [
+        "live",
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 69,
+      "repository": "proxmox/pve-docs",
+      "repository_url": "https://github.com/proxmox/pve-docs",
+      "stars_snapshot": 74,
+      "source_cohort": "new_47",
+      "domain": "official_pve",
+      "upstream_capability": "PVE API and permission reference",
+      "upstream_evidence": {
+        "reference_path": "api-viewer/apidata.js",
+        "verification_level": "new-official-recursive-tree-and-selected-source-file",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/command.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: realhost.py, command.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "공식 버전별 지원 API/권한 규격의 자동 호환성 테스트 없음",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F01"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 70,
+      "repository": "proxmox/pve-container",
+      "repository_url": "https://github.com/proxmox/pve-container",
+      "stars_snapshot": 71,
+      "source_cohort": "legacy_53",
+      "domain": "Official",
+      "upstream_capability": "LXC 목록·config·snapshot API 및 privileged restore 제한",
+      "upstream_evidence": {
+        "prior_reference_path": "src/PVE/API2/LXC.pm",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "정지 CT 내부 프로브, LXC privileged mount 상세 및 전체 프로그램 감사 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/lxc_mount_assurance.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_collect.py",
+        "tests/test_upstream_v058_security.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: collect.py, lxc_mount_assurance.py, health.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "설정상 ID map/mount 분류, 실제 커널 격리 및 정지 guest 사각지대",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 71,
+      "repository": "Corsinvest/cv4pve-report",
+      "repository_url": "https://github.com/Corsinvest/cv4pve-report",
+      "stars_snapshot": 66,
+      "source_cohort": "legacy_53",
+      "domain": "PVE",
+      "upstream_capability": "NIC/bridge/bond/VLAN/OVS/guest attachment, Excel/SVG, RRD and full PVE inventory",
+      "upstream_evidence": {
+        "prior_reference_path": "src/Corsinvest.ProxmoxVE.Report/Engine/ReportEngine.Network.cs",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "브리지-본딩-게스트 NIC의 종단 연결, VLAN/SDN 및 RRD 장기 추세/Excel/SVG 출력 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/network_topology.py",
+        "src/pve_deepaudit/bridge_vlan_runtime.py",
+        "src/pve_deepaudit/sdn_assurance.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_network_topology.py",
+        "tests/test_upstream_v0510_vlan_runtime.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: network_topology.py, bridge_vlan_runtime.py, sdn_assurance.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "설정·커널 VLAN 연계는 있으나 SDN·OVS 유효 연결·정책 판정 미완",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F05"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 72,
+      "repository": "Techdox/trove",
+      "repository_url": "https://github.com/Techdox/trove",
+      "stars_snapshot": 65,
+      "source_cohort": "legacy_53",
+      "domain": "Monitor",
+      "upstream_capability": "읽기 전용 Docker/Compose/Proxmox/Linux 서비스 카탈로그·heartbeat",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "docker ps 기반 상태만, Compose project·heartbeat·에이전트/컨테이너 건강 판정 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/docker_inventory.py",
+        "src/pve_deepaudit/heartbeat.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_docker_projection.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: docker_inventory.py, heartbeat.py, history.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "Docker 서비스/Compose health 근거를 한정된 범위에서만 확보",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F21"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 73,
+      "repository": "proxmox/pve-cluster",
+      "repository_url": "https://github.com/proxmox/pve-cluster",
+      "stars_snapshot": 58,
+      "source_cohort": "new_47",
+      "domain": "official_pve",
+      "upstream_capability": "pmxcfs and quorum; single-node specifics",
+      "upstream_evidence": {
+        "reference_path": "src/PVE/API2/ClusterConfig.pm",
+        "verification_level": "new-official-recursive-tree-and-selected-source-file",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: pve_resilience.py, collect.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "single-node quorum/corosync 구성과 런타임 일치성 검토 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F01",
+        "F24"
+      ],
+      "priority_lane": [
+        "live",
+        "defer"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 74,
+      "repository": "Corsinvest/cv4pve-diag",
+      "repository_url": "https://github.com/Corsinvest/cv4pve-diag",
+      "stars_snapshot": 56,
+      "source_cohort": "legacy_53",
+      "domain": "PVE",
+      "upstream_capability": "170+ PVE cluster-wide diagnostics including backups, kernel/reboot, HA, orphan storage, compliance",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "전수 규칙·kernel pending reboot·고아 이미지·HA/Ceph·컴플라이언스 매핑 없음; 단일 노드에서 효과 있는 정적 감지부터 적용",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/checks.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_reboot_sentinel.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: backup.py, health.py, checks.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "전체 진단 규칙 대비 고아 디스크 및 패치·재부팅 정확성 검증 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F04",
+        "F10"
+      ],
+      "priority_lane": [
+        "code",
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 75,
+      "repository": "proxmox/pve-firewall",
+      "repository_url": "https://github.com/proxmox/pve-firewall",
+      "stars_snapshot": 32,
+      "source_cohort": "new_47",
+      "domain": "official_pve",
+      "upstream_capability": "Firewall rule semantics",
+      "upstream_evidence": {
+        "reference_path": "src/PVE/FirewallSimulator.pm",
+        "verification_level": "new-official-recursive-tree-and-selected-source-file",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/bridge_vlan_runtime.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: management_security.py, bridge_vlan_runtime.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "rules/방화벽 서비스 일부 관측, effective backend 규칙 평가 미완",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F05"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 76,
+      "repository": "proxmox/pve-access-control",
+      "repository_url": "https://github.com/proxmox/pve-access-control",
+      "stars_snapshot": 28,
+      "source_cohort": "new_47",
+      "domain": "official_pve",
+      "upstream_capability": "Authentication, TFA and ACL data model",
+      "upstream_evidence": {
+        "reference_path": "src/PVE/API2/TFA.pm",
+        "verification_level": "new-official-recursive-tree-and-selected-source-file",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/auth_assurance.py",
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/root_token_assurance.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: auth_assurance.py, management_security.py, root_token_assurance.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "ACL/TFA 실제 권한 inheritance 및 제한된 응답 스키마 실증 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F06",
+        "F01"
+      ],
+      "priority_lane": [
+        "live",
+        "live"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 77,
+      "repository": "proxmox/pve-ha-manager",
+      "repository_url": "https://github.com/proxmox/pve-ha-manager",
+      "stars_snapshot": 28,
+      "source_cohort": "new_47",
+      "domain": "official_pve",
+      "upstream_capability": "HA state transitions",
+      "upstream_evidence": {
+        "reference_path": "src/PVE/API2/HA/Status.pm",
+        "verification_level": "new-official-recursive-tree-and-selected-source-file",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: pve_resilience.py, collect.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "HA read-only status 일부 투영, CRM state/timestamp 동기화 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F23"
+      ],
+      "priority_lane": [
+        "defer"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 78,
+      "repository": "Palleri/Proxmox-restore-test",
+      "repository_url": "https://github.com/Palleri/Proxmox-restore-test",
+      "stars_snapshot": 26,
+      "source_cohort": "legacy_53",
+      "domain": "Backup",
+      "upstream_capability": "임시 VM 복원·부팅·ping 검증 및 이후 제거",
+      "upstream_evidence": {
+        "prior_reference_path": "restore.sh",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "E",
+        "prior_feature_gap": "qmrestore/VM 시작·삭제는 상태를 변경; 실제 복구 시험 수행하지 않음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: recovery_assurance.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "VM 복원/부팅/삭제를 직접 수행하지 않음; 외부 실증 증거로만 수입",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F25"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 79,
+      "repository": "proxmox/pve-storage",
+      "repository_url": "https://github.com/proxmox/pve-storage",
+      "stars_snapshot": 26,
+      "source_cohort": "new_47",
+      "domain": "official_pve",
+      "upstream_capability": "Storage plugin and status definitions",
+      "upstream_evidence": {
+        "reference_path": "src/PVE/API2/Storage/Status.pm",
+        "verification_level": "new-official-recursive-tree-and-selected-source-file",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: backup.py, health.py, collect.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "storage content/status/API owner scope·disk orphan/vol ref 관계 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F04",
+        "F07"
+      ],
+      "priority_lane": [
+        "code",
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 80,
+      "repository": "proxmox/pve-network",
+      "repository_url": "https://github.com/proxmox/pve-network",
+      "stars_snapshot": 19,
+      "source_cohort": "new_47",
+      "domain": "official_pve",
+      "upstream_capability": "SDN zones and VNets",
+      "upstream_evidence": {
+        "reference_path": "src/PVE/API2/Network/SDN/Nodes/Status.pm",
+        "verification_level": "new-official-recursive-tree-and-selected-source-file",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/sdn_assurance.py",
+        "src/pve_deepaudit/network_topology.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: sdn_assurance.py, network_topology.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "SDN zone/VNet 이름 관계만 제한 투영, host/node 상태 연결성 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F05"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 81,
+      "repository": "Lazarev-Cloud/proxmox-prometheus-exporter",
+      "repository_url": "https://github.com/Lazarev-Cloud/proxmox-prometheus-exporter",
+      "stars_snapshot": 15,
+      "source_cohort": "legacy_53",
+      "domain": "Monitor",
+      "upstream_capability": "mdadm 실패/스페어/동기화·SMART/UPS/ZFS/CPU 네트워크 exporter",
+      "upstream_evidence": {
+        "prior_reference_path": "src/proxmox_node_exporter/collectors/mdadm.py",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "USB 2-bay 실전 SAT/UASP, UPS/ARC, 시간 기반 md 진행 추적·NIC 카운터 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/mdraid_state.py",
+        "src/pve_deepaudit/mdraid_history.py",
+        "src/pve_deepaudit/smart_state.py",
+        "src/pve_deepaudit/usb_assurance.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_mdraid_progress_window.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: mdraid_state.py, mdraid_history.py, smart_state.py, usb_assurance.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "USB SAT·UASP 재연결, RAID 진행 시간 및 UPS/ARC 측정 일부 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F02",
+        "F07"
+      ],
+      "priority_lane": [
+        "live",
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 82,
+      "repository": "danielrosehill/Proxmox-Mgmt-Plugin",
+      "repository_url": "https://github.com/danielrosehill/Proxmox-Mgmt-Plugin",
+      "stars_snapshot": 14,
+      "source_cohort": "legacy_53",
+      "domain": "Skill",
+      "upstream_capability": "접속 설정·비밀 키 경로를 플러그인 코드와 분리",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "D",
+        "prior_feature_gap": "원격 SSH 플러그인 구성과 자격증명 저장소 미운영",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/management_remote_tls.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: ai.py, management_remote_tls.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "remote SSH plugin credential storage 미운영, Codex 실행 실증 별도 필요",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F20"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 83,
+      "repository": "eddygk/proxmox-ops",
+      "repository_url": "https://github.com/eddygk/proxmox-ops",
+      "stars_snapshot": 14,
+      "source_cohort": "legacy_53",
+      "domain": "Skill",
+      "upstream_capability": "Proxmox REST 조회/제어를 정형화한 command classification과 인증 관리",
+      "upstream_evidence": {
+        "prior_reference_path": "SKILL.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "D",
+        "prior_feature_gap": "변경 REST, guest process execution 및 자동 작업 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/realhost.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: command.py, realhost.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "REST 쓰기·guest command·MCP 운영권한 제외",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 84,
+      "repository": "Sunwood-ai-labs/proxmox-skill",
+      "repository_url": "https://github.com/Sunwood-ai-labs/proxmox-skill",
+      "stars_snapshot": 12,
+      "source_cohort": "legacy_53",
+      "domain": "Skill",
+      "upstream_capability": "Proxmox Codex skill 노드·게스트 조회, 생성, 시작, 클론; 로컬 .env 관리",
+      "upstream_evidence": {
+        "prior_reference_path": "SKILL.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "D",
+        "prior_feature_gap": "프로비저닝·가상머신 시작 등 변경 커맨드 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/command.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: ai.py, command.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "운영 명령 프로비저닝 기능은 제외, 최소 skill 체계만 유지",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 85,
+      "repository": "lidless-labs/proxmox-mcp",
+      "repository_url": "https://github.com/lidless-labs/proxmox-mcp",
+      "stars_snapshot": 11,
+      "source_cohort": "legacy_53",
+      "domain": "MCP",
+      "upstream_capability": "AI 도구 96종의 읽기/수정/파괴 작업 권한 스코프",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "D",
+        "prior_feature_gap": "읽기 외 프로세스/게스트 파일/작업 실행 API 제외",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/ai.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: command.py, ai.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "원격 MCP 임의 파일 접근·명령/VM 조작은 의도적으로 미지원",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 86,
+      "repository": "proxmox/pve-guest-common",
+      "repository_url": "https://github.com/proxmox/pve-guest-common",
+      "stars_snapshot": 11,
+      "source_cohort": "new_47",
+      "domain": "official_pve",
+      "upstream_capability": "Shared VM/LXC settings and storage",
+      "upstream_evidence": {
+        "reference_path": "src/PVE/GuestHelpers.pm",
+        "verification_level": "new-official-recursive-tree-and-selected-source-file",
+        "provenance_ref": "docs/UPSTREAM-100-POPULARITY-2026-11-12.json"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/lxc_mount_assurance.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: collect.py, lxc_mount_assurance.py; 신규 원본 설명·트리와 대응.",
+      "remaining_gap": "guest common disk/tag/config 의존성과 실제 runtime 권한 일부 불명",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F13",
+        "F04"
+      ],
+      "priority_lane": [
+        "live",
+        "code"
+      ],
+      "confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 87,
+      "repository": "Breadth-Security/PVE-Backup-Proofing",
+      "repository_url": "https://github.com/Breadth-Security/PVE-Backup-Proofing",
+      "stars_snapshot": 10,
+      "source_cohort": "legacy_53",
+      "domain": "Backup",
+      "upstream_capability": "백업 복원으로 VM 부팅·검증·삭제까지 실시하는 보호·복구 증명",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "복원 행위 실행 안 함, 외부 성공 주장만 trust=external-unverified",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_pbs_readonly.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: recovery_assurance.py, pbs_readonly.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "복원 수행은 의도적 제외, 외부 복원·부팅 근거만 허용",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F25"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 88,
+      "repository": "kevwillow/proxmox-manager-agent-skill",
+      "repository_url": "https://github.com/kevwillow/proxmox-manager-agent-skill",
+      "stars_snapshot": 8,
+      "source_cohort": "legacy_53",
+      "domain": "Skill",
+      "upstream_capability": "운영 사전 조사, VMID 범위·변경 승인·dead-man rollback",
+      "upstream_evidence": {
+        "prior_reference_path": "SKILL.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "D",
+        "prior_feature_gap": "실행 작업 승인·재부팅·스토리지 변경/되돌림 미구현; 실장비 runbook 필요",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/command.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: realhost.py, command.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "runbook 검수기는 있으나 자동 승인·되돌림·guest 변경은 제외",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F01",
+        "F27"
+      ],
+      "priority_lane": [
+        "live",
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 89,
+      "repository": "akmalovaa/proxmox-mcp",
+      "repository_url": "https://github.com/akmalovaa/proxmox-mcp",
+      "stars_snapshot": 7,
+      "source_cohort": "legacy_53",
+      "domain": "MCP",
+      "upstream_capability": "50-tool MCP, 위험 등급별 실행권한 및 위험 작업 게이트",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "D",
+        "prior_feature_gap": "MCP 위험등급 계층 및 guest lifecycle 도구 없음; 로컬 감사에는 원격 운영 권한 불필요",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/command.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: command.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "agent 권한별 write/MCP 도구는 audit-only 범위 밖",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 90,
+      "repository": "Bldg-7/proxmox-mcp",
+      "repository_url": "https://github.com/Bldg-7/proxmox-mcp",
+      "stars_snapshot": 6,
+      "source_cohort": "legacy_53",
+      "domain": "MCP",
+      "upstream_capability": "92 MCP tools, basic/elevated 접근통제, 상태 변경 기능",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "D",
+        "prior_feature_gap": "MCP 서버 및 elevated operation tier를 의도적으로 제공하지 않음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/security_extensions.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: command.py, security_extensions.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "권한 상승형 MCP와 VM 상태 변경 제외",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 91,
+      "repository": "ahmetem/homelab-proxmox-mcp",
+      "repository_url": "https://github.com/ahmetem/homelab-proxmox-mcp",
+      "stars_snapshot": 4,
+      "source_cohort": "legacy_53",
+      "domain": "MCP",
+      "upstream_capability": "토큰 기반 MCP의 호스트 SMART/ZFS/backup, VM/LXC CRUD 및 작업 완료 대기",
+      "upstream_evidence": {
+        "prior_reference_path": "proxmox_mcp.py",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "PBS·고급 ZFS 상태 및 원격 API 토큰 보호 없는 직접 호스트 관찰 일부만 반영",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/smart_state.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_collect.py",
+        "tests/test_upstream_pbs_readonly.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: smart_state.py, health.py, pve_resilience.py, collect.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "하드웨어 bridge SMART 실측·ZFS pool 건강·PBS 가시성 검증 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F02",
+        "F07"
+      ],
+      "priority_lane": [
+        "live",
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 92,
+      "repository": "lidless-labs/proxguard",
+      "repository_url": "https://github.com/lidless-labs/proxguard",
+      "stars_snapshot": 2,
+      "source_cohort": "legacy_53",
+      "domain": "PVE",
+      "upstream_capability": "user.cfg 기반 root-token·TFA·Admin-role 및 firewall/storage 위험 판정",
+      "upstream_evidence": {
+        "prior_reference_path": "src/rules/auth.ts",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "활성 TFA 총계만 부분 제공, root 계정 토큰 존재와 사용자별 정책 귀속·NFS/CIFS 심화 불가; 자동 조치 제외",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/auth_assurance.py",
+        "src/pve_deepaudit/root_token_assurance.py",
+        "src/pve_deepaudit/management_security.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_proxguard_scope.py",
+        "tests/test_upstream_v058_security.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: auth_assurance.py, root_token_assurance.py, management_security.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "원 계정 TFA 활성과 토큰 유효권한을 실제 PVE ACL에서 검증해야 함",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F06"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 93,
+      "repository": "NANDI-Services/proxmox-mcp",
+      "repository_url": "https://github.com/NANDI-Services/proxmox-mcp",
+      "stars_snapshot": 2,
+      "source_cohort": "legacy_53",
+      "domain": "MCP",
+      "upstream_capability": "140+ MCP tools, SSH/guest execution, remote writes, read-execute/full 권한",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "E",
+        "prior_feature_gap": "임의 SSH·제어 도구를 사용하면 독립 read-only 경계 위반",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/command.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: command.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "SSH·guest exec·140+ mutation tool은 보안 정책상 제외",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 94,
+      "repository": "wvogel/backup-sentinel",
+      "repository_url": "https://github.com/wvogel/backup-sentinel",
+      "stars_snapshot": 2,
+      "source_cohort": "legacy_53",
+      "domain": "Backup",
+      "upstream_capability": "PBS 보호/암호화/verify/복원 시험 및 복제 토폴로지",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "외부 JSON 시각만, PBS store/namespace/replica 토폴로지·실제 verify GET 미수집",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/pbs_readonly.py",
+        "src/pve_deepaudit/recovery_assurance.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_pbs_readonly.py",
+        "tests/test_upstream_v059_backup_expectations.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: pbs_readonly.py, recovery_assurance.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "PBS 작업 GET만 있고 저장소·namespace 전체 topology/verify by snapshot 부족",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F03",
+        "F11"
+      ],
+      "priority_lane": [
+        "code",
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 95,
+      "repository": "ascii42/check_pve_health",
+      "repository_url": "https://github.com/ascii42/check_pve_health",
+      "stars_snapshot": 1,
+      "source_cohort": "legacy_53",
+      "domain": "PVE",
+      "upstream_capability": "PVE API 서비스·Guest agent·CPU/PSI/vCPU·storage/backup/HA/Ceph 임계치",
+      "upstream_evidence": {
+        "prior_reference_path": "check_pve_health.sh",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "일회성 수집이라 누적 네트워크 I/O, replication·HA·Ceph와 다중 노드 비교 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/pressure.py",
+        "src/pve_deepaudit/pve_status.py",
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/system_counters.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_counter_rates.py",
+        "tests/test_v053_resilience.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: pressure.py, pve_status.py, pve_resilience.py, system_counters.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "실시간 성능 임계값과 커널/PVE 호스트 차이·보완 신호 검증 필요",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F10",
+        "F17"
+      ],
+      "priority_lane": [
+        "code",
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 96,
+      "repository": "Enzojol/claude-homelab-skills",
+      "repository_url": "https://github.com/Enzojol/claude-homelab-skills",
+      "stars_snapshot": 1,
+      "source_cohort": "legacy_53",
+      "domain": "Skill",
+      "upstream_capability": "백업 선확인·snapshot-before-write·명령 승인·Tailscale 운영 스킬",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "D",
+        "prior_feature_gap": "쓰기 엔진 부재로 destructive workflow guards 미적용",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/realhost.py"
+      ],
+      "local_regression_paths": [],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: recovery_assurance.py, realhost.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "snapshot-before-write는 안전 변경 작업용이며 DeepAudit는 write 제외",
+      "verdict": "design_reference",
+      "candidate_ids": [
+        "F25"
+      ],
+      "priority_lane": [
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 97,
+      "repository": "3kirt/proxmox-mcp",
+      "repository_url": "https://github.com/3kirt/proxmox-mcp",
+      "stars_snapshot": 0,
+      "source_cohort": "legacy_53",
+      "domain": "MCP",
+      "upstream_capability": "Rust MCP의 최소 권한·GET-only API와 읽기 전용 PVEAuditor 토큰",
+      "upstream_evidence": {
+        "prior_reference_path": "README.md",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "동일 MCP 프로토콜/원격 토큰 제어 평면은 미구현; DeepAudit은 로컬 pvesh 고정 allowlist",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/safeio.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_command.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: command.py, safeio.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "GET-only 허용목록은 있으나 MCP 원격 control plane 의도적 미지원",
+      "verdict": "excluded_by_policy",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lane": [
+        "exclude"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 98,
+      "repository": "didimozg/proxmox-maintenance-scripts",
+      "repository_url": "https://github.com/didimozg/proxmox-maintenance-scripts",
+      "stars_snapshot": 0,
+      "source_cohort": "legacy_53",
+      "domain": "Backup",
+      "upstream_capability": "vzdump 성공/실패/경과 시간·노드 필터·Telegram 통지",
+      "upstream_evidence": {
+        "prior_reference_path": "backup-health-check.sh",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "노드별 일자/경보 및 Telegram 자동 알림 없음, 90일 상한·5페이지 특성 다름",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/backup_expectations.py",
+        "src/pve_deepaudit/heartbeat.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_backup_history_quality.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: backup.py, backup_expectations.py, heartbeat.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "누락 백업 알림과 시간/권한 보증 기능은 일부 검사만 존재",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F09"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 99,
+      "repository": "edymol/proxmox-mcp",
+      "repository_url": "https://github.com/edymol/proxmox-mcp",
+      "stars_snapshot": 0,
+      "source_cohort": "legacy_53",
+      "domain": "MCP",
+      "upstream_capability": "타입 기반 완전 거부형 비밀정보 경계·Docker 메타데이터 최소 투영",
+      "upstream_evidence": {
+        "prior_reference_path": "src/proxmoxmcp/redaction.py",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "알 수 없는 비밀 인코딩의 완전 차단 불가능; Compose·inspect 건강 상태·정교한 unavailable reason 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/docker_inventory.py",
+        "src/pve_deepaudit/evidence.py",
+        "src/pve_deepaudit/ai.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_docker_projection.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: docker_inventory.py, evidence.py, ai.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "Docker 최소 투영 구현, Compose·health 상세 및 누락시 사유 제한",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F21"
+      ],
+      "priority_lane": [
+        "code"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    },
+    {
+      "popularity_rank": 100,
+      "repository": "mlab-sh/mlab-proxmox",
+      "repository_url": "https://github.com/mlab-sh/mlab-proxmox",
+      "stars_snapshot": 0,
+      "source_cohort": "legacy_53",
+      "domain": "PVE",
+      "upstream_capability": "수동 변경 없는 보안 감사; 백업 보존·검증·저장소 위험·권한/서비스/네트워크",
+      "upstream_evidence": {
+        "prior_reference_path": "src/checks/backup.rs",
+        "root_tree_audit_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+        "previous_verdict": "P",
+        "prior_feature_gap": "백업 snapshot verification·권한별 필드·TLS 원격 체인·노드 API 스키마 실증 일부 없음",
+        "verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan"
+      },
+      "local_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py",
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "local_regression_paths": [
+        "tests/test_upstream_management_remote_tls.py"
+      ],
+      "local_comparison_basis": "Actual existing target modules verified in main tree at commit 4888a394; function-level examination selected (not all module lines).",
+      "observed_current_scope": "관련 기능 구현 경계: management_remote_tls.py, backup.py, pbs_readonly.py; 원본 감사의 선택 기능 기준.",
+      "remaining_gap": "TLS 원격 관점과 백업 실제 복원·verified snapshot 증거 단절",
+      "verdict": "bounded_partial",
+      "candidate_ids": [
+        "F03",
+        "F12"
+      ],
+      "priority_lane": [
+        "code",
+        "live"
+      ],
+      "confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "live_proven": false,
+      "full_upstream_parity_proven": false
+    }
+  ]
+}

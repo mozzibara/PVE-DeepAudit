@@ -1,6 +1,13 @@
 # Research and upstream integration catalog (27 third-party candidates + official references)
 
 
+## Upstream-to-DeepAudit 100-project feature comparison (2026-11-12)
+
+- [100개 전수 기능 대응표·우선순위](UPSTREAM-100-FEATURE-PRIORITY-2026-11-12.md): 100개 저장소별 현재 코드, 잔여 기능 차이, 신규 개발 후보 27개와 안전 범위.
+- [100행 JSON 대응 레지스트리](UPSTREAM-100-FEATURE-COMPARISON-2026-11-12.json): 기존 53개·신규 47개 출처, 코드 파일과 후보 ID.
+- [27개 개발/검수 후보 점수표](UPSTREAM-100-CANDIDATES-2026-11-12.json): 중요도·실용성·구현 난이도·검수 기준, 정책 제외 항목 분리.
+- **Evidence gate:** 신규 47개는 README/트리 중심의 후보 조사이며 공식 Proxmox 10개만 일부 실제 구현 파일까지 조사. 100개 전체 소스 줄 단위 전수 감사, 기능 이식 또는 PVE 실장비 검수를 뜻하지 않는다.
+
 ## Expanded 100-repository research catalog (2026-11-12)
 
 - [GitHub Stars ranked 100-repository catalog](UPSTREAM-100-POPULARITY-2026-11-12.md): original 53 plus 47 vetted upstream discovery candidates, ranked by Star count.
