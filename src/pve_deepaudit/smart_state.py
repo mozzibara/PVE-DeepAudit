@@ -10,14 +10,25 @@ from typing import Any
 
 
 def smart_exit_bits(raw: dict[str, Any] | None, returncode: Any) -> int | None:
-    source: Any = returncode
+    # Process exit code and embedded JSON status normally agree. If they
+    # disagree, preserve the union of warning/fatal bits instead of trusting
+    # a potentially partial JSON payload over the actual subprocess result.
+    statuses: list[int] = []
+    if type(returncode) is int and 0 <= returncode <= 255:
+        statuses.append(returncode)
     if isinstance(raw, dict):
         state = raw.get("smartctl", {})
         if isinstance(state, dict) and "exit_status" in state:
-            source = state["exit_status"]
-    if type(source) is not int or source < 0 or source > 255:
+            embedded = state["exit_status"]
+            if type(embedded) is not int or not 0 <= embedded <= 255:
+                return None
+            statuses.append(embedded)
+    if not statuses:
         return None
-    return source
+    result = 0
+    for value in statuses:
+        result |= value
+    return result
 
 
 def is_explicit_standby(raw: dict[str, Any] | None) -> bool:

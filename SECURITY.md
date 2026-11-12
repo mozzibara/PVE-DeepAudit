@@ -65,3 +65,20 @@ Use a private security report in the repository; avoid posting secrets, full aud
 - Per-user token and TFA data is permission-filtered; masked output does not
   imply exhaustive global security coverage. Optional management DNS/IP is
   compared before evidence persistence and only a Boolean result is saved.
+
+## Independent v0.5.1 security audit findings
+
+- Secret-bearing **JSON member names** were masked in addition to values.
+- External adapter, recovery and HMAC key input use bounded descriptor-based
+  reads with non-symlink regular-file checks, mitigating final-component path
+  substitution and FIFO/device denial of service.
+- Codex output capture is bounded and terminates a dedicated process group
+  on output overflow or timeout; the result is created with atomic O_EXCL and
+  mode 0600 rather than a path recheck followed by overwrite.
+- CI checkout/setup-python actions are pinned to verified Git commit SHAs,
+  not mutable major tags. Updates now require an explicit reviewed SHA bump.
+- These controls do not guarantee protection from secrets encoded in wholly
+  unknown formats. The audit root must still be trusted and reports private.
+- The official PVE archive API can return its final status in the `status`
+  field. A permission-filtered or 90-day task archive never certifies complete
+  lifetime backup history or a successful restoration.

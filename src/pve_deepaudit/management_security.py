@@ -124,9 +124,9 @@ def management_security_checks(records: dict[str, dict[str, Any]],
                 continue
             remaining = (exp - current.timestamp()) / 86400
             if remaining < 0:
-                result.append(_emit("PVE_CERT_API_EXPIRED", "critical",
-                    "PVE certificate metadata expired",
-                    f"{item['file']}: expired candidate; served certificate compared separately",
+                result.append(_emit("PVE_CERT_API_EXPIRED", "warning",
+                    "PVE candidate certificate expired",
+                    f"{item['file']}: expired on-disk candidate; this is not proof that pveproxy serves it",
                     [api_cert["id"]], "pveproxy/tls"))
             elif remaining <= 30:
                 result.append(_emit("PVE_CERT_API_EXPIRING", "warning",
@@ -154,6 +154,7 @@ def management_security_checks(records: dict[str, dict[str, Any]],
             [live["id"]] if live and live.get("id") else [], "pveproxy/tls"))
     elif isinstance(projected, list):
         matched = [x for x in projected if isinstance(x, dict)
+                   and x.get("file") != "pve-root-ca.pem"
                    and x.get("sha256") == live_info["sha256"]]
         if not matched:
             result.append(_emit("PVE_TLS_CERT_MISMATCH", "warning",
@@ -165,7 +166,7 @@ def management_security_checks(records: dict[str, dict[str, Any]],
                 "Loopback TLS served certificate is expired",
                 "Served certificate fingerprint matched expired PVE certificate metadata",
                 [x["id"] for x in (live, api_cert) if x and x.get("id")], "pveproxy/tls"))
-        if matched and matched[0].get("san_matches_requested_host") is False:
+        if matched and all(x.get("san_matches_requested_host") is False for x in matched):
             result.append(_emit("PVE_CERT_SAN_HOST_MISMATCH", "warning",
                 "Served TLS certificate does not include expected management host",
                 "User-specified management-host is not in the served certificate SAN; name is not persisted",

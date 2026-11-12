@@ -441,3 +441,18 @@ offline Markdown/HTML reports. No Docker API socket is mounted or exposed.
 - Raw container IDs are hashed and output fields are bounded and sanitized.
   Image names and service names are still operational metadata: preserve
   report directory permissions (0700) and file permissions (0600).
+
+## v0.5.1 independent security and accuracy review (2026-11-12)
+
+A post-release independent audit corrected archived PVE task results from the
+official `status` field, task-log UPID attribution after pagination,
+malformed task timestamp handling, secret-bearing JSON keys, bounded file
+imports and Codex outputs, SMART process/JSON bit disagreements, and missing
+integrity references. The backup coverage label is partial whenever the
+90-day time bound prevents full history claims; inactive expired certificate
+files are no longer misclassified as a critical *served* TLS failure.
+
+The verification gate still cannot independently validate an actual PVE 8/9
+node, full-datastore PBS restore or remote firewall enforcement. For the
+change-level threat model, reproducible fixtures, limitations and acceptance
+criteria, see [independent v0.5.1 audit](docs/INDEPENDENT-SECURITY-ACCURACY-AUDIT-V051-2026-11-12.md).

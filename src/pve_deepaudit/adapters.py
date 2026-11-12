@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
+from .safeio import read_regular_bounded
 
 MAX_ADAPTER = 1_000_000
 SEVERITIES = {"critical", "warning", "info", "unknown"}
@@ -14,14 +16,10 @@ def import_findings(spec: str, store: Any) -> tuple[list[dict[str, Any]], dict[s
     if "=" not in spec:
         raise ValueError("Adapter must be NAME=/absolute/path.json")
     name, path = spec.split("=", 1)
-    if not name.replace("-", "").replace("_", "").isalnum() or not name:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
         raise ValueError("Invalid adapter name")
     source = Path(path)
-    if not source.is_absolute() or source.is_symlink() or not source.is_file():
-        raise ValueError("Adapter input must be a regular, absolute JSON file (not symlink)")
-    if source.stat().st_size > MAX_ADAPTER:
-        raise ValueError("Adapter file exceeds 1MB limit")
-    raw = source.read_bytes()
+    raw = read_regular_bounded(source, MAX_ADAPTER)
     value = json.loads(raw)
     if not isinstance(value, dict) or not isinstance(value.get("findings"), list):
         raise ValueError("Adapter JSON must contain a findings array")
@@ -66,12 +64,8 @@ def import_lynis_report(spec: str, store: Any) -> tuple[list[dict[str, Any]], di
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
         raise ValueError("Invalid Lynis adapter name")
     path = Path(src)
-    if not path.is_absolute() or path.is_symlink() or not path.is_file():
-        raise ValueError("Lynis report must be a regular absolute file")
-    size = path.stat().st_size
-    if size > MAX_ADAPTER:
-        raise ValueError("Lynis report exceeds 1MB limit")
-    content = path.read_bytes()
+    content = read_regular_bounded(path, MAX_ADAPTER)
+    size = len(content)
     digest = hashlib.sha256(content).hexdigest()
     entries = content.decode("utf-8", "replace").splitlines()
     if len(entries) > 30_000:
@@ -163,11 +157,7 @@ def import_trivy_report(spec: str, store: Any) -> tuple[list[dict[str, Any]], di
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
         raise ValueError("Invalid Trivy adapter name")
     path = Path(src)
-    if not path.is_absolute() or path.is_symlink() or not path.is_file():
-        raise ValueError("Trivy report must be a regular absolute file")
-    if path.stat().st_size > MAX_ADAPTER:
-        raise ValueError("Trivy report exceeds 1MB limit")
-    raw = path.read_bytes()
+    raw = read_regular_bounded(path, MAX_ADAPTER)
     payload = json.loads(raw)
     if not isinstance(payload, dict) or not isinstance(payload.get("Results"), list):
         raise ValueError("Missing Trivy Results array")

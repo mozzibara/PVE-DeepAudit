@@ -120,7 +120,11 @@ def evaluate_run(run_dir: Path, *, expected_major: int,
         node = report.get("summary", {}).get("node")
         perm = evidence.get("pve-effective-permissions", {})
         try:
-            permissions = json.loads(perm.get("stdout", ""))
+            permissions = (json.loads(perm.get("stdout", ""))
+                           if perm.get("status") == "ok" and not perm.get("truncated")
+                           else None)
+            if isinstance(permissions, dict) and set(permissions) == {"data"}:
+                permissions = permissions["data"]
         except (TypeError, ValueError):
             permissions = None
         if (not isinstance(node, str) or not re.fullmatch(
@@ -130,8 +134,14 @@ def evaluate_run(run_dir: Path, *, expected_major: int,
                 "Effective node Sys.Audit was not established; task history may be caller-filtered")
     if require_live_tls or require_tls_san_match:
         try:
-            local_tls = json.loads(evidence.get("pve-live-tls", {}).get("stdout", ""))
-            certs = json.loads(evidence.get("pve-certificates-info", {}).get("stdout", ""))
+            live_rec = evidence.get("pve-live-tls", {})
+            cert_rec = evidence.get("pve-certificates-info", {})
+            local_tls = (json.loads(live_rec.get("stdout", ""))
+                         if live_rec.get("status") == "ok" and
+                         not live_rec.get("truncated") else None)
+            certs = (json.loads(cert_rec.get("stdout", ""))
+                     if cert_rec.get("status") == "ok" and
+                     not cert_rec.get("truncated") else None)
         except (TypeError, ValueError):
             local_tls, certs = None, None
         fingerprint = local_tls.get("sha256") if isinstance(local_tls, dict) else None
@@ -149,10 +159,12 @@ def evaluate_run(run_dir: Path, *, expected_major: int,
                 "Expected management hostname SAN was not confirmed for the localhost-served TLS certificate")
     findings = report.get("findings", [])
     rules = {f.get("rule_id") for f in findings if isinstance(f, dict)}
-    if rules & {"BACKUP_HISTORY_VISIBILITY_UNKNOWN", "BACKUP_HISTORY_WINDOW_LIMIT"}:
+    if rules & {"BACKUP_HISTORY_VISIBILITY_UNKNOWN", "BACKUP_HISTORY_WINDOW_LIMIT",
+                "BACKUP_HISTORY_TIME_WINDOW", "BACKUP_HISTORY_PAGE_INCOMPLETE",
+                "BACKUP_HISTORY_ORDER_UNKNOWN", "BACKUP_HISTORY_PAGE_DRIFT"}:
         result["unverified"].append("Backup history remains permission-scoped or bounded")
     result["unverified"].extend([
-        "Actual served TLS certificate and WAN reachability not measured",
+        "Remote-client TLS trust and WAN reachability not independently measured; localhost TLS is only a local observation",
         "No restore test, SMART self-test, guest lifecycle or host configuration changes performed",
         "Real PVE version/hardware must be confirmed outside this self-reported evidence",
     ])

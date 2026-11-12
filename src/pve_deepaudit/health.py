@@ -16,7 +16,7 @@ from .pressure import pressure_metrics, pressure_checks, vcpu_allocation, vcpu_a
 from .pve_status import cluster_status, cluster_checks, guest_lock_checks
 from .docker_inventory import docker_inventory, docker_inventory_checks
 from .mdraid_state import mdraid_metrics, mdraid_checks
-from .smart_state import is_explicit_standby
+from .smart_state import is_explicit_standby, smart_exit_bits
 from .metrics import disk_metrics
 from .topology import build_topology, topology_checks
 from .usb_assurance import usb_checks
@@ -61,11 +61,7 @@ def smart_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         status = rec.get("status")
         obj = _decoded(rec)
         smart = obj.get("smart_status", {}) if isinstance(obj, dict) else {}
-        smartctl = obj.get("smartctl", {}) if isinstance(obj, dict) else {}
-        exit_code = smartctl.get("exit_status", rc) if isinstance(smartctl, dict) else rc
-        bitmask = _num(exit_code)
-        if bitmask is not None and bitmask < 0:
-            bitmask = None
+        bitmask = smart_exit_bits(obj if isinstance(obj, dict) else None, rc)
         standby = is_explicit_standby(obj)
         if standby:
             found.append(_finding("SMART_STANDBY", "info",

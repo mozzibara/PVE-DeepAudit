@@ -6,6 +6,7 @@ backup volume is an artifact. None alone proves recoverability.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import re
 from typing import Any
@@ -249,7 +250,7 @@ def _task_results(records: dict[str, dict[str, Any]], *, with_quality: bool = Fa
     if not isinstance(data, list):
         result = (None, [first["id"]] if first else [], 0, 0, 0, {})
         quality = {"incomplete": True, "bounded": False,
-                   "duplicates": 0, "pages": 0}
+                   "duplicates": 0, "pages": 0, "invalid_timestamps": 0}
         return (*result, quality) if with_quality else result
     refs = [first["id"]]
     incomplete = len(data) > 200
@@ -281,17 +282,51 @@ def _task_results(records: dict[str, dict[str, Any]], *, with_quality: bool = Fa
             if isinstance(upid, str):
                 seen.add(upid)
             tasks.append(task)
+    invalid_times = sum(
+        bool(task.get("type") in (None, "vzdump")) and
+        not (isinstance(_int(task.get("starttime")), int)
+             and _int(task.get("starttime")) > 0)
+        for task in tasks)
     tasks.sort(key=lambda x: _int(x.get("starttime")) or 0, reverse=True)
     failed = succeeded = warnings = 0
     guest_runs: dict[str, str] = {}
+    # v0.5.1 sorted the concatenated pages while collected status/log
+    # samples were indexed only by their ordinal on page zero. A page drift
+    # could silently attach a different VM's log to a task. Match by the
+    # collector's private UPID digest instead; no UPID needs to be persisted
+    # again in portable reports.
+    status_by_upid: dict[str, dict[str, Any]] = {}
+    log_by_upid: dict[str, dict[str, Any]] = {}
+    linked = False
+    for key, record in records.items():
+        if not isinstance(record, dict):
+            continue
+        sha = record.get("_task_upid_sha256")
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+            continue
+        if key.startswith("backup-task-status-"):
+            status_by_upid[sha] = record
+            linked = True
+        if key.startswith("backup-task-log-"):
+            log_by_upid[sha] = record
+            linked = True
     examined = 0
     for task in tasks:
         if task.get("type") not in (None, "vzdump"):
             continue
         upid = task.get("upid")
-        if isinstance(upid, str) and re.fullmatch(r"UPID:[A-Za-z0-9_.:@!-]{8,240}", upid) and examined < 8:
-            status_rec = records.get(f"backup-task-status-{examined}")
-            log_rec = records.get(f"backup-task-log-{examined}")
+        if isinstance(upid, str) and re.fullmatch(r"UPID:[A-Za-z0-9_.:@!-]{8,240}", upid):
+            if linked:
+                digest = hashlib.sha256(upid.encode("utf-8")).hexdigest()
+                status_rec = status_by_upid.get(digest)
+                log_rec = log_by_upid.get(digest)
+            elif examined < 8:
+                # Compatibility for pre-v0.5.1 test fixtures with no private
+                # sample digests; production collector always attaches these.
+                status_rec = records.get(f"backup-task-status-{examined}")
+                log_rec = records.get(f"backup-task-log-{examined}")
+            else:
+                status_rec = log_rec = None
             examined += 1
         else:
             status_rec = log_rec = None
@@ -299,10 +334,17 @@ def _task_results(records: dict[str, dict[str, Any]], *, with_quality: bool = Fa
         if isinstance(status, dict):
             if status_rec:
                 refs.append(status_rec["id"])
-            exitstatus = status.get("exitstatus", task.get("exitstatus"))
+            exitstatus = status.get("exitstatus")
         else:
+            exitstatus = None
+        if exitstatus is None:
             exitstatus = task.get("exitstatus")
-        exitstr = str(exitstatus).upper() if exitstatus is not None else ""
+        if exitstatus is None:
+            # Official /nodes/<node>/tasks archived index returns the final
+            # outcome as 'status' (OK, WARNINGS:n, error string). RUNNING and
+            # stopped without exitstatus are *not* evidence of success.
+            exitstatus = task.get("status")
+        exitstr = str(exitstatus).upper().strip() if exitstatus is not None else ""
         if exitstr == "OK":
             succeeded += 1
         elif exitstr.startswith("WARNINGS:"):
@@ -329,7 +371,8 @@ def _task_results(records: dict[str, dict[str, Any]], *, with_quality: bool = Fa
             guest_runs.setdefault(vmid, outcome)
     result = (tasks, refs, failed, succeeded, warnings, guest_runs)
     quality = {"incomplete": incomplete, "bounded": bounded,
-               "duplicates": duplicate_count, "pages": len(pages)}
+               "duplicates": duplicate_count, "pages": len(pages),
+               "invalid_timestamps": invalid_times}
     return (*result, quality) if with_quality else result
 
 def backup_checks(
@@ -450,6 +493,11 @@ def backup_checks(
         findings.append(_emit("BACKUP_HISTORY_PAGE_DRIFT", "unknown",
             "Overlapping task pages observed",
             f"{quality['duplicates']} duplicate UPID(s) found; concurrent tasks may have shifted offset pages",
+            task_refs, "backup/history"))
+    if tasks is not None and quality["invalid_timestamps"]:
+        findings.append(_emit("BACKUP_HISTORY_ORDER_UNKNOWN", "unknown",
+            "Backup task ordering not fully verifiable",
+            f"{quality['invalid_timestamps']} vzdump tasks have missing/invalid starttime; latest-run attribution may be uncertain",
             task_refs, "backup/history"))
     if tasks is not None and history_since is not None:
         findings.append(_emit("BACKUP_HISTORY_TIME_WINDOW", "info",

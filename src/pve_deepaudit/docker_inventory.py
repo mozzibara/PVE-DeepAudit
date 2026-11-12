@@ -140,6 +140,12 @@ def docker_changes(previous: dict[str, Any], current: dict[str, Any]) -> dict[st
                 "classification": "container-identity-changed-not-a-state-transition",
             })
             continue
+        if before.get("state") != after.get("state") and not (ident_before and ident_after):
+            no_longer_observed.append({
+                "source": key[0], "name": key[1],
+                "classification": "container-identity-missing-not-a-state-transition",
+            })
+            continue
         if before.get("state") != after.get("state"):
             state_changes.append({
                 "source": key[0], "name": key[1], "before": before.get("state"),
