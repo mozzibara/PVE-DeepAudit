@@ -91,6 +91,18 @@ errors: No known data errors
         self.assertEqual(out["status"], "unknown")
         self.assertEqual(out["matching_aliases"], {})
 
+    def test_sensitive_byid_and_zpool_commands_cannot_bypass_projector(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            runner = SafeRunner(store)
+            with self.assertRaises(ValueError):
+                runner.run("host", "unprojected-aliases",
+                           ("ls", "-l", "/dev/disk/by-id"))
+            with self.assertRaises(ValueError):
+                runner.run("host", "raw-zpool-status",
+                           ("zpool", "status", "-v"))
+            self.assertEqual(store.manifest(), [])
+
     @patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/ls")
     @patch("pve_deepaudit.command.bounded_capture")
     def test_no_raw_symlink_serial_is_written_to_evidence(self, capture, which):
