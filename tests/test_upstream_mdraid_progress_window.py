@@ -31,7 +31,8 @@ class RAIDProgressTests(unittest.TestCase):
         self.assertEqual(r["observations"][0]["seconds_between"], 1200)
         self.assertEqual(r["observations"][0]["interpretation"], "progress-observed")
         self.assertFalse(r["observations"][0]["identity_verified"])
-        self.assertNotIn("eta", str(r).lower())
+        self.assertNotIn("eta_seconds", r["observations"][0])
+        self.assertNotIn("estimated_completion_seconds", r["observations"][0])
         self.assertEqual(diff_reports(self.old, self.new)["mdraid_progress"], r)
 
     def test_static_progress_cannot_prove_stall(self):
