@@ -470,6 +470,7 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
     privacy-reduced report and source-specific projected evidence persist.
     """
     result = copy.deepcopy(report)
+    identity_substitutions: dict[str, str] = {}
     for guest in result.get("summary", {}).get("guests", []):
         if not isinstance(guest, dict):
             continue
@@ -497,7 +498,9 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
             if isinstance(old, str) and old.startswith(
                     ("wwn-sha256:", "serial-sha256:", "model-serial-sha256:")):
                 prefix = old.split(":", 1)[0].replace("-sha256", "-hmac")
-                disk[field] = prefix + ":" + token(secret, field, old)
+                converted = prefix + ":" + token(secret, field, old)
+                identity_substitutions[old] = converted
+                disk[field] = converted
                 disk["cross_run_identity_comparable"] = False
     topo = result.get("topology")
     if isinstance(topo, dict):
@@ -514,8 +517,14 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
                     value = item.get(key)
                     if isinstance(value, str) and value.startswith(
                             ("serial-sha256:", "wwn-sha256:", "model-serial-sha256:")):
-                        item[key] = key + "-hmac:" + token(secret, key, value)
-    masks = [(raw, hashed) for raw, hashed in (sensitive_values or {}).items()
+                        if value not in identity_substitutions:
+                            prefix = value.split(":", 1)[0].replace("-sha256", "-hmac")
+                            identity_substitutions[value] = prefix + ":" + token(
+                                secret, key, value)
+                        item[key] = identity_substitutions[value]
+    combined_values = dict(sensitive_values or {})
+    combined_values.update(identity_substitutions)
+    masks = [(raw, hashed) for raw, hashed in combined_values.items()
              if isinstance(raw, str) and len(raw) >= 4 and
              isinstance(hashed, str) and hashed]
     masks.sort(key=lambda item: len(item[0]), reverse=True)
