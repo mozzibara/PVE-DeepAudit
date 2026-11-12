@@ -1,0 +1,107 @@
+"""Independent v0.5.16 cross-module privacy and correctness regressions.
+
+All executions are mocked; no PVE host or disk is contacted.
+"""
+from __future__ import annotations
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from pve_deepaudit.command import SafeRunner, allowed
+from pve_deepaudit.evidence import EvidenceStore
+
+
+class BoundEvidenceProbeSecurity(unittest.TestCase):
+    def _run_forbidden(self, name, args):
+        self.assertTrue(allowed(args), f"Fixture must start from an allowlisted command: {args!r}")
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            with patch("pve_deepaudit.command.shutil.which") as which:
+                with self.assertRaises(ValueError):
+                    SafeRunner(store).run("host", name, args)
+                which.assert_not_called()
+            self.assertEqual(store.manifest(), [])
+
+    def test_sensitive_pve_endpoints_reject_alias_names_before_execution(self):
+        paths = [
+            ("/access/users", "pve-users"),
+            ("/access/tfa", "pve-tfa-metadata"),
+            ("/access/permissions", "pve-effective-permissions"),
+            ("/cluster/sdn/zones", "sdn-zones"),
+            ("/nodes/pve/certificates/info", "pve-certificates-info"),
+            ("/nodes/pve/qemu/101/config", "qemu-101-config"),
+            ("/nodes/pve/lxc/102/snapshot", "lxc-102-snapshots"),
+            ("/nodes/pve/qemu/101/agent/get-fsinfo", "qemu-101-agent-filesystems"),
+            ("/nodes/pve/replication", "replication-status"),
+            ("/cluster/ceph/status", "ceph-health"),
+        ]
+        for path, correct in paths:
+            with self.subTest(path=path):
+                self._run_forbidden("raw-pve-bypass", (
+                    "pvesh", "get", path, "--output-format", "json"))
+                self.assertNotEqual("raw-pve-bypass", correct)
+
+    def test_task_list_name_must_match_page_offset(self):
+        args = ("pvesh", "get", "/nodes/pve/tasks",
+                "--typefilter", "vzdump", "--source", "all",
+                "--limit", "200", "--start", "200", "--since",
+                "1790000000", "--output-format", "json")
+        self._run_forbidden("backup-tasks", args)
+        self._run_forbidden("backup-task-page-2", args)
+
+    def test_task_status_and_log_can_never_be_saved_under_raw_probe(self):
+        upid = "UPID:pve:00000001:00000002:00000003:vzdump:101:root@pam:"
+        self._run_forbidden("backup-unprojected-status", (
+            "pvesh", "get", "/nodes/pve/tasks/" + upid + "/status",
+            "--output-format", "json"))
+        self._run_forbidden("backup-unprojected-log", (
+            "pvesh", "get", "/nodes/pve/tasks/" + upid + "/log",
+            "--start", "0", "--limit", "3000", "--output-format", "json"))
+
+    def test_sensitive_static_commands_are_fixed_to_projectors(self):
+        for args in (
+            ("bridge", "-j", "vlan", "show"),
+            ("nft", "-j", "list", "ruleset"),
+            ("nft", "-j", "list", "tables"),
+            ("cat", "/etc/default/pveproxy"),
+            ("docker", "ps", "-a", "--format", "{{json .}}"),
+        ):
+            with self.subTest(args=args):
+                self._run_forbidden("unprojected-raw-evidence", args)
+
+    @patch("pve_deepaudit.command.shutil.which", return_value="/usr/sbin/pvesh")
+    @patch("pve_deepaudit.command.bounded_capture")
+    def test_token_api_get_persists_no_plain_userid_argument_or_token_id(
+            self, capture, which):
+        capture.return_value = (
+            json.dumps([{"tokenid": "SECRET-TOKEN-ID", "privsep": 0,
+                         "expire": 0, "comment": "PRIVATE-USER-NOTE"}]),
+            "private username root@pam in unstructured stderr",
+            0, False, False,
+        )
+        userid = "root@pam"
+        name = "token-metadata-" + hashlib.sha256(userid.encode()).hexdigest()[:16]
+        args = ("pvesh", "get", f"/access/users/{userid}/token",
+                "--output-format", "json")
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            row = SafeRunner(store).run("security", name, args)
+            self.assertEqual(row["status"], "ok")
+            self.assertEqual(json.loads(row["_stdout"])["unrestricted"], 1)
+            evidence = (store.path / store.manifest()[0]["path"]).read_text()
+            for value in ("root@pam", "SECRET-TOKEN-ID",
+                          "PRIVATE-USER-NOTE", "private username"):
+                self.assertNotIn(value, evidence)
+            self.assertIn("<redacted-principal>", evidence)
+
+    def test_wrong_user_token_name_is_rejected_even_if_prefix_matches(self):
+        args = ("pvesh", "get", "/access/users/root@pam/token",
+                "--output-format", "json")
+        self._run_forbidden("token-metadata-wrong-digest", args)
+
+
+if __name__ == "__main__":
+    unittest.main()
