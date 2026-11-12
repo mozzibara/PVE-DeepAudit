@@ -539,6 +539,12 @@ def scan(args: argparse.Namespace) -> int:
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
     }
+    from .privacy_projection import project_portable_report
+    # Analysis uses the in-process raw view for rule compatibility, while the
+    # exported report is a different, HMAC-projected object. No unprojected
+    # guest configuration, raw disk serial, WWN or job selector is written.
+    report = project_portable_report(
+        report, runner._volume_join_key, runner._privacy_values)
     write_reports(store.path, report)
     print(json.dumps({"report_dir": str(store.path),
                       "guests": len(summary["guests"]),
