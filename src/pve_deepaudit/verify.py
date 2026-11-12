@@ -105,13 +105,54 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
         if not isinstance(guest, dict):
             problems.append(f"guest[{index}]: malformed")
             continue
-        if guest.get("config_evidence"):
-            check_ref(guest["config_evidence"], f"guest[{index}].config")
-        for eid in guest.get("internal_evidence", []):
-            check_ref(eid, f"guest[{index}].internal")
-    for index, disk in enumerate(report.get("metrics", {}).get("disks", [])):
+        for name in ("config_evidence", "snapshot_evidence", "inventory_source"):
+            if guest.get(name):
+                check_ref(guest[name], f"guest[{index}].{name}")
+        internal = guest.get("internal_evidence", [])
+        if not isinstance(internal, list):
+            problems.append(f"guest[{index}]: internal evidence must be a list")
+        else:
+            for eid in internal:
+                check_ref(eid, f"guest[{index}].internal")
+    metrics = report.get("metrics", {})
+    for index, disk in enumerate(metrics.get("disks", [])):
         if isinstance(disk, dict) and disk.get("evidence_id"):
             check_ref(disk["evidence_id"], f"disk[{index}]")
+    for name in ("storages", "pressure"):
+        items = metrics.get(name, [])
+        if not isinstance(items, list):
+            problems.append(f"metrics[{name}]: expected a list")
+            continue
+        for index, entry in enumerate(items):
+            if not isinstance(entry, dict):
+                problems.append(f"metrics[{name}][{index}]: malformed")
+            elif entry.get("evidence_id"):
+                check_ref(entry["evidence_id"], f"metrics[{name}][{index}]")
+    for name in ("vcpu_allocation", "cluster", "mdraid", "docker"):
+        obj = metrics.get(name, {})
+        if not isinstance(obj, dict):
+            problems.append(f"metrics[{name}]: expected an object")
+            continue
+        if obj.get("evidence_id"):
+            check_ref(obj["evidence_id"], f"metrics[{name}]")
+        if "evidence_ids" in obj:
+            if not isinstance(obj["evidence_ids"], list):
+                problems.append(f"metrics[{name}].evidence_ids: malformed")
+            else:
+                for eid in obj["evidence_ids"]:
+                    check_ref(eid, f"metrics[{name}]")
+        collections = ("arrays",) if name == "mdraid" else (
+            "sources", "containers") if name == "docker" else ()
+        for category in collections:
+            entries = obj.get(category, [])
+            if not isinstance(entries, list):
+                problems.append(f"metrics[{name}].{category}: malformed")
+                continue
+            for index, entry in enumerate(entries):
+                if not isinstance(entry, dict):
+                    problems.append(f"metrics[{name}].{category}[{index}]: malformed")
+                elif entry.get("evidence_id"):
+                    check_ref(entry["evidence_id"], f"metrics[{name}].{category}[{index}]")
     topology = report.get("topology", {})
     if isinstance(topology, dict):
         if not isinstance(topology.get("evidence_ids", []), list):

@@ -71,9 +71,18 @@ def _scrub_value(value: Any, budget: list[int], depth: int = 0) -> Any:
     if budget[0] > 10000 or depth > 32:
         raise ValueError("Redaction complexity limit exceeded")
     if isinstance(value, dict):
-        return {k: ("[REDACTED]" if SENSITIVE_KEY.search(str(k))
-                    else _scrub_value(v, budget, depth + 1))
-                for k, v in value.items()}
+        clean = {}
+        for ordinal, (k, v) in enumerate(value.items()):
+            label = str(k)
+            # JSON keys can be dynamic values (e.g. "token=actual-secret").
+            # Redacting only the value would still leak the credential in the key.
+            suspect = (_secret_shape(label) or
+                       (re.search(r"%[0-9A-Fa-f]{2}", label) and
+                        _secret_shape(unquote(label))))
+            safe_key = f"[REDACTED-KEY-{ordinal}]" if suspect else label
+            clean[safe_key] = ("[REDACTED]" if SENSITIVE_KEY.search(label)
+                               else _scrub_value(v, budget, depth + 1))
+        return clean
     if isinstance(value, list):
         return [_scrub_value(item, budget, depth + 1) for item in value]
     if not isinstance(value, str):

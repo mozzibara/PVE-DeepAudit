@@ -140,6 +140,9 @@ def analyze(report_file: Path, *, timeout: int = 240) -> Path:
     if not cli:
         raise FileNotFoundError("Codex CLI not found. Install it and use codex login (ChatGPT OAuth).")
     report_file = report_file.expanduser()
+    # Relative paths remain supported for local unprivileged report copies.
+    if not report_file.is_absolute():
+        report_file = Path.cwd() / report_file
     report = json.loads(read_regular_bounded(report_file, 10_000_000).decode("utf-8"))
     report_file = report_file.resolve(strict=True)
     if not isinstance(report, dict) or not isinstance(report.get("coverage"), dict):
