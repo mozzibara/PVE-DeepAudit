@@ -95,6 +95,7 @@ def pool_guest_membership(
             any(not isinstance(x, str) or not re.fullmatch(
                 r"(?:qemu|lxc)/[1-9][0-9]{1,9}", x) for x in members)):
         return "unknown"
-    if len(set(members)) != len(members) or kind not in ("qemu", "lxc") or not VMID.fullmatch(vmid):
+    if (len(set(members)) != len(members) or kind not in ("qemu", "lxc")
+            or not isinstance(vmid, str) or not VMID.fullmatch(vmid)):
         return "unknown"
     return "yes" if f"{kind}/{vmid}" in members else "no"
