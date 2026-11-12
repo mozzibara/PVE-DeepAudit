@@ -31,6 +31,7 @@ from .topology import build_topology
 from .system_counters import counter_snapshot
 from .pbs_readonly import collect_pbs_readonly
 from .config_archive import inspect_host_archives
+from .management_remote_tls import probe_management_tls
 from .network_topology import build_network_topology, network_topology_checks
 
 def scan(args: argparse.Namespace) -> int:
@@ -220,6 +221,42 @@ def scan(args: argparse.Namespace) -> int:
         "evidence_ids": host_archive["evidence_ids"],
         "scope": "file checksum only; no restore or independent media claim"
     }
+    remote_management = {"status": "not-collected", "evidence_ids": [],
+                         "scope": "operator opt-in CA-verified hostname TLS"}
+    if args.management_probe_host or args.management_probe_ca_file:
+        if args.management_probe_host:
+            try:
+                local_rec = collector.collected.get("pve-live-tls")
+                local_fingerprint = None
+                if local_rec and local_rec.get("status") == "ok":
+                    body = json.loads(local_rec.get("_stdout", "{}"))
+                    local_fingerprint = body.get("sha256") if isinstance(body, dict) else None
+                remote_management, remote_findings = probe_management_tls(
+                    args.management_probe_host, store,
+                    ca_file=Path(args.management_probe_ca_file)
+                        if args.management_probe_ca_file else None,
+                    localhost_sha256=local_fingerprint)
+                result["findings"].extend(remote_findings)
+            except (ValueError, OSError, json.JSONDecodeError):
+                rec = store.record("management-external-tls", "remote-tls-config-error",
+                    ["tls-ca-verified", "configured-endpoint"], "error", "",
+                    "Untrusted management TLS configuration", None, 0.0, 512)
+                remote_management = {"status": "unknown", "evidence_ids": [rec["id"]],
+                                     "scope": "CA/endpoint configuration invalid"}
+        else:
+            rec = store.record("management-external-tls", "remote-tls-target-missing",
+                               ["tls-ca-verified"], "error", "",
+                               "Missing opt-in management target", None, 0.0, 300)
+            remote_management = {"status": "unknown", "evidence_ids": [rec["id"]],
+                                 "scope": "target unspecified"}
+    result["coverage"]["management-remote-tls"] = {
+        "status": "not-collected" if remote_management["status"] == "not-collected"
+                  else "partial",
+        "successful": 1 if remote_management["status"] == "observed" else 0,
+        "attempted": int(bool(remote_management["evidence_ids"])),
+        "evidence_ids": remote_management["evidence_ids"],
+        "scope": "host-vantage-CA-trust-not-internet-reachability",
+    }
     result["coverage"]["recovery-assurance"] = {
         "status": ("not-collected" if not recovery_imported and not recovery_rejected
                    else "partial" if recovery_rejected else "partial"),
@@ -259,6 +296,7 @@ def scan(args: argparse.Namespace) -> int:
                     "recovery_assurance": recovery_metrics,
                     "pbs_readonly": pbs_live,
                     "host_config_integrity": host_archive,
+                    "management_tls_remote": remote_management,
                     "system_counters": counter_snapshot(
                         collector.collected, disk_metrics(collector.collected))},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
@@ -327,6 +365,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Absolute 0600 file containing PBSAPIToken=ID:SECRET; never logged")
     p_scan.add_argument("--pbs-ca-file", default="",
                         help="Optional trusted PEM CA for strict PBS HTTPS certificate validation")
+    p_scan.add_argument("--management-probe-host", default="",
+                        help="Opt-in remote TLS hostname/IP[:port] probe (trusted CA enforced; from scan host only)")
+    p_scan.add_argument("--management-probe-ca-file", default="",
+                        help="Optional private trusted PEM CA for remote PVE management TLS probe")
     p_scan.add_argument("--management-host", default="",
                         help="Optional DNS/IP name expected in served PVE TLS certificate SAN; only Boolean match persisted")
     p_scan.add_argument("--timeout", type=int, default=20)

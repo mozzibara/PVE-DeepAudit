@@ -129,7 +129,7 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
                 problems.append(f"metrics[{name}][{index}]: malformed")
             elif entry.get("evidence_id"):
                 check_ref(entry["evidence_id"], f"metrics[{name}][{index}]")
-    for name in ("vcpu_allocation", "cluster", "mdraid", "docker", "pbs_readonly", "system_counters", "host_config_integrity"):
+    for name in ("vcpu_allocation", "cluster", "mdraid", "docker", "pbs_readonly", "system_counters", "host_config_integrity", "management_tls_remote"):
         obj = metrics.get(name, {})
         if not isinstance(obj, dict):
             problems.append(f"metrics[{name}]: expected an object")
