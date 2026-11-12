@@ -55,6 +55,7 @@ def counter_snapshot(records: dict[str, dict[str, Any]],
                 result["disks"][name] = dict(zip(
                     ("read_ios", "read_sectors_512", "write_ios", "write_sectors_512"), values))
     if (network and network.get("status") == "ok" and not network.get("truncated") and
-            diskstat and diskstat.get("status") == "ok" and not diskstat.get("truncated")):
+            diskstat and diskstat.get("status") == "ok" and not diskstat.get("truncated")
+            and result["interfaces"]):
         result["status"] = "observed"
     return result
