@@ -99,6 +99,8 @@ PVE_PATHS = (
     r"/access/users",
     rf"/nodes/{NODE}/certificates/info",
     r"/access/tfa",
+    r"/cluster/sdn/vnets",
+    r"/cluster/sdn/zones",
     r"/access/users/[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}/token",
     r"/access/permissions",
     r"/storage",
@@ -751,6 +753,16 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Access metadata unavailable or permission denied"
+        elif name in ("sdn-zones", "sdn-vnets"):
+            if status == "ok":
+                from .sdn_assurance import project_sdn_response
+                projected = project_sdn_response(name, stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "SDN schema projection failed"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "SDN permission/schema/endpoint unavailable"
         elif name == "pve-certificates-info":
             if status == "ok":
                 projected = _safe_certificate_response(
