@@ -119,7 +119,7 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
     for index, disk in enumerate(metrics.get("disks", [])):
         if isinstance(disk, dict) and disk.get("evidence_id"):
             check_ref(disk["evidence_id"], f"disk[{index}]")
-    for name in ("storages", "pressure", "osquery_packages"):
+    for name in ("storages", "pressure", "osquery_packages", "compliance_profiles"):
         items = metrics.get(name, [])
         if not isinstance(items, list):
             problems.append(f"metrics[{name}]: expected a list")

@@ -12,6 +12,7 @@ from .ai import analyze
 from .recovery_assurance import import_recovery_evidence
 from .external_security_adapters import import_security_scan
 from .osquery_adapter import import_osquery_packages
+from .compliance_profiles import import_compliance_benchmark
 from .backup_history_quality import backup_history_quality
 from .checks import findings_for
 from .collect import Collector
@@ -163,6 +164,31 @@ def scan(args: argparse.Namespace) -> int:
         "successful": len(osquery_results), "attempted": len(args.osquery_report),
         "evidence_ids": [x["evidence_id"] for x in osquery_results],
         "scope": "operator-exported-JSON-not-live-agent-or-CVE-evaluation",
+    }
+    compliance_profiles = []
+    for spec in args.compliance_benchmark:
+        try:
+            findings, meta, projected = import_compliance_benchmark(spec, store)
+            result["findings"].extend(findings)
+            adapters.append(meta)
+            compliance_profiles.append(projected)
+        except (ValueError, OSError):
+            rec = store.record("external-compliance", "compliance-profile-rejected",
+                 ["import-xccdf-policy"], "error", "",
+                 "Unsupported, unavailable or untrusted XCCDF benchmark input",
+                 None, 0.0, 250)
+            result["findings"].append({
+                "rule_id": "COMPLIANCE_PROFILE_IMPORT_UNKNOWN",
+                "severity": "unknown", "title": "XCCDF policy import unavailable",
+                "detail": "Benchmark shape not verified; no compliance conclusion",
+                "evidence_ids": [rec["id"]],
+                "source": "external:compliance-policy:unverified"})
+    result["coverage"]["compliance-policy"] = {
+        "status": "not-collected" if not args.compliance_benchmark else "partial",
+        "successful": len(compliance_profiles),
+        "attempted": len(args.compliance_benchmark),
+        "evidence_ids": [x["evidence_id"] for x in compliance_profiles],
+        "scope": "XCCDF policy metadata only; no platform mapping or CIS evaluation",
     }
     recovery_metrics = []
     recovery_imported = 0
@@ -332,6 +358,7 @@ def scan(args: argparse.Namespace) -> int:
                     "host_config_integrity": host_archive,
                     "backup_history_quality": task_quality,
                     "osquery_packages": osquery_results,
+                    "compliance_profiles": compliance_profiles,
                     "management_tls_remote": remote_management,
                     "system_counters": counter_snapshot(
                         collector.collected, disk_metrics(collector.collected))},
@@ -377,6 +404,9 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--trivy-report", action="append", default=[],
                         metavar="NAME=/absolute/trivy.json",
                         help="Import existing Trivy vulnerability/misconfiguration JSON only")
+    p_scan.add_argument("--compliance-benchmark", action="append", default=[],
+                        metavar="LABEL=/absolute/xccdf-benchmark.xml",
+                        help="Import XCCDF profile metadata only (no evaluation or PVE/CIS compliance claim)")
     p_scan.add_argument("--osquery-report", action="append", default=[],
                         metavar="LABEL=/absolute/packages.json",
                         help="Data-only osquery name/version package rows; never run SQL")
