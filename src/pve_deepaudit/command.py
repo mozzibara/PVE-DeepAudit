@@ -130,7 +130,6 @@ PVE_OPTIONS = {
     ("--typefilter", "vzdump", "--limit", "200", "--output-format", "json"),
     ("--typefilter", "vzdump", "--source", "all", "--limit", "200", "--output-format", "json"),
     ("--content", "backup", "--output-format", "json"),
-    ("--content", "images,rootdir", "--output-format", "json"),
     ("--start", "0", "--limit", "3000", "--output-format", "json"),
 }
 
@@ -231,11 +230,13 @@ def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
         if re.fullmatch(rf"/nodes/{NODE}/storage/{STORAGE}/content", argv[2]):
             return argv[3:] in {
                 ("--content", "backup", "--output-format", "json"),
-                ("--content", "images,rootdir", "--output-format", "json"),
+                ("--content", "images", "--output-format", "json"),
+                ("--content", "rootdir", "--output-format", "json"),
             }
         if argv[3:] in {
                 ("--content", "backup", "--output-format", "json"),
-                ("--content", "images,rootdir", "--output-format", "json")}:
+                ("--content", "images", "--output-format", "json"),
+                ("--content", "rootdir", "--output-format", "json")}:
             return False
         return (any(re.fullmatch(p, argv[2]) for p in PVE_PATHS)
                 and (argv[3:] in PVE_OPTIONS or (
@@ -717,13 +718,14 @@ class SafeRunner:
             raise ValueError("Command rejected by immutable read-only policy")
         if (len(args) == 7 and args[:2] == ("pvesh", "get")
                 and args[3:] in {
-                    ("--content", "images,rootdir", "--output-format", "json"),
+                    ("--content", "images", "--output-format", "json"),
+                    ("--content", "rootdir", "--output-format", "json"),
                     ("--content", "backup", "--output-format", "json")}):
             matched = re.fullmatch(
                 rf"/nodes/{NODE}/storage/({STORAGE})/content", args[2])
-            kind = ("volume-content-" if args[4] == "images,rootdir"
-                    else "backup-content-")
-            if matched is None or name != kind + matched.group(1):
+            prefix = ("backup-content-" if args[4] == "backup"
+                      else "volume-content-" + args[4] + "-")
+            if matched is None or name != prefix + matched.group(1):
                 raise ValueError("Storage inventory must use its fixed pre-persistence projection")
         if args == ("tls-local", "127.0.0.1:8006"):
             from .tls_probe import local_tls_fingerprint
@@ -773,10 +775,11 @@ class SafeRunner:
                 rf"/nodes/{NODE}/storage/({STORAGE})/content", args[2])
             actual_storage = matched.group(1) if matched else None
             if status == "ok" and actual_storage is not None and (
-                    name == "volume-content-" + actual_storage):
+                    len(args) == 7 and args[4] in ("images", "rootdir") and
+                    name == "volume-content-" + args[4] + "-" + actual_storage):
                 from .volume_assurance import project_volume_inventory
                 projected = project_volume_inventory(
-                    stdout, actual_storage, self._volume_join_key)
+                    stdout, actual_storage, self._volume_join_key, args[4])
                 if projected is None:
                     status, stdout, stderr = "error", "", "Volume inventory projection rejected"
                 else:
