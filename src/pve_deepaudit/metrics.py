@@ -6,6 +6,7 @@ import json
 import re
 from typing import Any
 from .smart_state import smart_exit_bits, is_explicit_standby
+from .smart_attribute_assurance import project_ata_attribute_details, project_selftest_history
 
 
 ATA_TRACKED_IDS = {5, 9, 12, 187, 188, 197, 198, 199}
@@ -105,7 +106,9 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             "model": model[:120], "transport": str(dev.get("tran") or "unknown"),
             "size_bytes": _int(dev.get("size")),
             "evidence_id": current.get("id") if current else (records["lsblk"]["id"]),
-            "smart_status": "unknown", "ata_attributes": {}, "nvme": {},
+            "smart_status": "unknown", "ata_attributes": {}, "ata_attribute_details": {},
+            "selftest_history": {"status": "unknown", "previous_failures": None},
+            "nvme": {},
             "scsi": {}, "smart_protocol": "unknown", "firmware": "",
         }
         if isinstance(raw, dict):
@@ -130,7 +133,9 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             elif isinstance(status, dict) and isinstance(status.get("passed"), bool):
                 entry["smart_status"] = "passed" if status["passed"] else "failed"
             table = raw.get("ata_smart_attributes", {})
+            entry["selftest_history"] = project_selftest_history(raw)
             if isinstance(table, dict) and isinstance(table.get("table"), list):
+                entry["ata_attribute_details"] = project_ata_attribute_details(table["table"])
                 for a in table["table"]:
                     if not isinstance(a, dict) or _int(a.get("id")) not in ATA_TRACKED_IDS:
                         continue
