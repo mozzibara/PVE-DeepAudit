@@ -30,6 +30,7 @@ from .mdraid_state import mdraid_metrics
 from .topology import build_topology
 from .system_counters import counter_snapshot
 from .pbs_readonly import collect_pbs_readonly
+from .config_archive import inspect_host_archives
 from .network_topology import build_network_topology, network_topology_checks
 
 def scan(args: argparse.Namespace) -> int:
@@ -194,6 +195,31 @@ def scan(args: argparse.Namespace) -> int:
         "evidence_ids": pbs_live["evidence_ids"],
         "scope": "permission-scoped-authenticated-GET-not-restore-proof",
     }
+    host_archive = {"status": "not-collected", "evidence_ids": [],
+                    "scope": "explicit opt-in private local files"}
+    if args.host_config_archive or args.host_config_copy:
+        try:
+            host_archive, host_findings = inspect_host_archives(
+                args.host_config_archive, args.host_config_copy, store)
+            result["findings"].extend(host_findings)
+        except (OSError, ValueError):
+            rec = store.record("host-config-integrity", "archive-config-rejected",
+                ["hash-host-config-archive"], "error", "",
+                "Invalid host config archive input", None, 0.0, 300)
+            host_archive = {"status": "unavailable", "evidence_ids": [rec["id"]],
+                            "scope": "no trusted file integrity observation"}
+            result["findings"].append({
+                "rule_id": "HOST_CONFIG_ARCHIVE_INPUT_UNKNOWN", "severity": "unknown",
+                "title": "Host configuration archive inputs invalid",
+                "detail": "No integrity conclusions can be drawn",
+                "evidence_ids": [rec["id"]], "source": "native:read-only-local-archive"})
+    result["coverage"]["host-config-integrity"] = {
+        "status": "not-collected" if host_archive["status"] == "not-collected" else "partial",
+        "successful": len(host_archive.get("archives", [])),
+        "attempted": len(host_archive["evidence_ids"]),
+        "evidence_ids": host_archive["evidence_ids"],
+        "scope": "file checksum only; no restore or independent media claim"
+    }
     result["coverage"]["recovery-assurance"] = {
         "status": ("not-collected" if not recovery_imported and not recovery_rejected
                    else "partial" if recovery_rejected else "partial"),
@@ -232,6 +258,7 @@ def scan(args: argparse.Namespace) -> int:
                     "docker": docker_inventory(collector.collected),
                     "recovery_assurance": recovery_metrics,
                     "pbs_readonly": pbs_live,
+                    "host_config_integrity": host_archive,
                     "system_counters": counter_snapshot(
                         collector.collected, disk_metrics(collector.collected))},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
@@ -288,6 +315,12 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--recovery-evidence", action="append", default=[],
                         metavar="LABEL=/absolute/recovery.json",
                         help="Import pre-existing allowlisted PBS/host-config/restore-test metadata; never run restores")
+    p_scan.add_argument("--host-config-archive", action="append", default=[],
+                        metavar="LABEL=/absolute/backup-file",
+                        help="Opt-in private existing Proxmox host config archive byte checksum (no restore)")
+    p_scan.add_argument("--host-config-copy", action="append", default=[],
+                        metavar="LABEL=/absolute/copy-file",
+                        help="Optional second file for matching named host config archive SHA-256")
     p_scan.add_argument("--pbs-url", default="",
                         help="Opt-in PBS HTTPS origin; GET verify/GC/prune job metadata only")
     p_scan.add_argument("--pbs-token-file", default="",
