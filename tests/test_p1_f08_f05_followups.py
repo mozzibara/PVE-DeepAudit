@@ -92,6 +92,11 @@ class GuestTaskVerdictTests(unittest.TestCase):
         self.assertEqual(state["per_guest_verdicts"][0]["verdict"],
                          "conflicting-log-lines")
         self.assertEqual(state["sampled_finished_with_task_ok"], 0)
+        # An explicit failure does not disappear when the same log also
+        # contains a "Finished Backup" line.
+        self.assertEqual(state["sampled_failed_guests"], 1)
+        self.assertIn("BACKUP_SAMPLED_GUEST_LOG_FAILURE",
+                      {f["rule_id"] for f in guest_vzdump_log_assurance(data)[1]})
 
     def test_finished_line_and_task_failure_stay_contradictory(self):
         data = {

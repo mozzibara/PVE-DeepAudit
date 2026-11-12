@@ -1,6 +1,11 @@
 # Research and upstream integration catalog (27 third-party candidates + official references)
 
 
+## v0.5.17 independent security/correctness cross-impact audit
+
+- [Six verified defects, fixes, regression tests, and remaining privacy/live acceptance risks](INDEPENDENT-SECURITY-CROSS-AUDIT-V0517.md)
+- All allowlisted PVE GETs must now match an immutable collector evidence name before execution. Evidence references for both old and new P0/P1 metrics are checked recursively. No restore or live USB test was performed.
+
 ## P1 implementation iterations v0.5.15–v0.5.16
 
 - [Second and third P1 iteration evidence report](P1-ITERATIONS-V0516.md): UPID-bound per-guest vzdump result, SDN/nft policy proof layers, ZFS hashed by-id correlation, permission-scoped PVE pool memberships

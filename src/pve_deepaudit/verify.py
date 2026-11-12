@@ -154,6 +154,37 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
                     problems.append(f"metrics[{name}].{category}[{index}]: malformed")
                 elif entry.get("evidence_id"):
                     check_ref(entry["evidence_id"], f"metrics[{name}].{category}[{index}]")
+    # Cross-version integrity: v0.5.12+ added nested P0/P1 diagnostic
+    # metrics that were never included in the legacy fixed metric-name list.
+    # Validate *every* explicit evidence_id(s) link, including nested guests,
+    # backup log samples and future metric objects. Do not recursively treat
+    # arbitrary "id" values as evidence IDs.
+    checked_nodes = [0]
+    def check_metric_links(value: Any, origin: str, depth: int = 0) -> None:
+        checked_nodes[0] += 1
+        if checked_nodes[0] > 100_000 or depth > 32:
+            if checked_nodes[0] == 100_001 or depth == 33:
+                problems.append("metrics: evidence-reference validation budget exceeded")
+            return
+        if isinstance(value, dict):
+            for field, sub in value.items():
+                target = f"{origin}.{field}"
+                if field == "evidence_id":
+                    if sub not in (None, ""):
+                        check_ref(sub, target)
+                elif field == "evidence_ids":
+                    if not isinstance(sub, list):
+                        problems.append(f"{target}: evidence_ids must be a list")
+                    else:
+                        for index, eid in enumerate(sub):
+                            check_ref(eid, f"{target}[{index}]")
+                else:
+                    check_metric_links(sub, target, depth + 1)
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                check_metric_links(item, f"{origin}[{index}]", depth + 1)
+
+    check_metric_links(metrics, "metrics")
     topology = report.get("topology", {})
     if isinstance(topology, dict):
         if not isinstance(topology.get("evidence_ids", []), list):

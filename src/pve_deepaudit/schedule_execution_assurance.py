@@ -105,9 +105,10 @@ def schedule_execution_assurance(
                     # Pool-only mode: membership can resolve yes/no, but
                     # unavailable permission or response stays UNKNOWN.
                     base = membership
-                elif membership == "no":
-                    # Contradictory selectors (pool plus explicit VMIDs/all)
-                    # are not a definitive selection exclusion.
+                elif membership != "yes":
+                    # A pool-constrained job cannot be declared covering a
+                    # guest when its membership is denied or contradictory.
+                    # Explicit/all plus pool mixing is ambiguous, not yes.
                     base = "unknown"
             choices.append(base)
         scheduled = ("declared" if "yes" in choices else

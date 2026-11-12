@@ -109,7 +109,9 @@ def guest_vzdump_log_assurance(
                     "task_started_epoch": task_index[log_digest]["timestamp"],
                     "artifact_proven": False, "restore_proven": False}
             result["per_guest_verdicts"].append(item)
-            if verdict == "failure-line-observed":
+            # A contradictory "Finished" line must never suppress an
+            # explicit failed line from the same sampled guest/task.
+            if "failed" in statuses:
                 result["sampled_failed_guests"] += 1
             if verdict == "finished-line-with-task-ok":
                 result["sampled_finished_with_task_ok"] += 1
@@ -123,7 +125,7 @@ def guest_vzdump_log_assurance(
             "rule_id": "BACKUP_SAMPLED_GUEST_LOG_FAILURE",
             "severity": "warning",
             "title": "A sampled vzdump log explicitly reports guest backup failure",
-            "detail": f"{result['sampled_failed_guests']} sampled per-guest failed lines; no claim about unsampled tasks or restored artifacts",
+            "detail": f"{result['sampled_failed_guests']} sampled guests have explicit failure lines (including conflicting completion lines); no claim about unsampled tasks or restored artifacts",
             "target": "backup/sample-guest-logs",
             "evidence_ids": result["evidence_ids"],
             "source": "native:p1-sampled-guest-logs",

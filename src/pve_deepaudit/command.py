@@ -582,6 +582,44 @@ def _safe_auth_response(name: str, stdout: str, *, principal_key: bytes | None =
     return None
 
 
+def _safe_acl_response(raw: str, secret: bytes) -> str | None:
+    """Minimize sensitive PVE ACL principal and resource path before evidence.
+
+    Preserve only non-root administrator grants needed by security_checks.
+    The default root@pam marker is intentionally retained for role semantics,
+    while every other principal and resource path is run-specific HMACed.
+    """
+    if not isinstance(raw, str) or len(raw) > 120000 or not isinstance(secret, bytes) or len(secret) < 32:
+        return None
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict) and set(data) == {"data"}:
+            data = data["data"]
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, list) or len(data) > 2000:
+        return None
+    output: list[dict[str, str]] = []
+    for row in data:
+        if not isinstance(row, dict):
+            return None
+        role = row.get("roleid")
+        if role != "Administrator":
+            continue
+        entity, path = row.get("ugid"), row.get("path")
+        if not isinstance(entity, str) or not entity or len(entity) > 200:
+            return None
+        if not isinstance(path, str) or not path.startswith("/") or len(path) > 512:
+            return None
+        principal = ("root@pam" if entity == "root@pam"
+                     else "principal-hmac:" + hmac.new(
+                         secret, ("principal:" + entity).encode(), hashlib.sha256).hexdigest()[:24])
+        resource = "resource-hmac:" + hmac.new(
+            secret, ("resource:" + path).encode(), hashlib.sha256).hexdigest()[:24]
+        output.append({"roleid": "Administrator", "ugid": principal, "path": resource})
+    return json.dumps(output, separators=(",", ":"))
+
+
 def _safe_certificate_response(stdout: str, expected_host: str = "") -> str | None:
     """PVE returns *PEM* in certificates/info; never store it.
 
@@ -710,6 +748,89 @@ def _safe_nft_ruleset(stdout: str) -> str | None:
                        "scope": "observed-nft-structure-not-packet-effectiveness"})
 
 
+
+def _bound_pve_probe_name(argv: tuple[str, ...]) -> str | None:
+    """Bind every allowlisted PVE GET path to the collector's evidence name.
+
+    Returning None rejects a command that is allowed at the API-path level
+    but lacks an approved projector/collector evidence slot. The caller must
+    not be able to change the label to skip privacy minimization.
+    """
+    if len(argv) < 4 or argv[:2] != ("pvesh", "get"):
+        return None
+    path = argv[2]
+    fixed = {
+        "/nodes": "nodes-list",
+        "/cluster/resources": "resources",
+        "/cluster/backup": "backup-jobs",
+        "/cluster/backup-info/not-backed-up": "backup-policy-not-backed-up",
+        "/cluster/status": "cluster-status",
+        "/cluster/ha/status/current": "ha-current",
+        "/cluster/ha/resources": "ha-resources",
+        "/cluster/ceph/status": "ceph-health",
+        "/cluster/firewall/options": "firewall",
+        "/cluster/firewall/rules": "cluster-firewall-rules",
+        "/access/users": "pve-users",
+        "/access/tfa": "pve-tfa-metadata",
+        "/access/permissions": "pve-effective-permissions",
+        "/access/acl": "pve-acls",
+        "/cluster/sdn/zones": "sdn-zones",
+        "/cluster/sdn/vnets": "sdn-vnets",
+        "/storage": "cluster-storage-config",
+    }
+    if path in fixed:
+        return fixed[path]
+    if path == "/pools":
+        return None  # pool names are bound to per-run HMAC in SafeRunner.
+    dynamic = (
+        (rf"/nodes/{NODE}/replication", "replication-status"),
+        (rf"/nodes/{NODE}/network", "node-network"),
+        (rf"/nodes/{NODE}/firewall/options", "node-firewall"),
+        (rf"/nodes/{NODE}/firewall/rules", "node-firewall-rules"),
+        (rf"/nodes/{NODE}/disks/list", "node-disks"),
+        (rf"/nodes/{NODE}/status", "node-status"),
+        (rf"/nodes/{NODE}/storage", "node-storage"),
+        (rf"/nodes/{NODE}/certificates/info", "pve-certificates-info"),
+    )
+    for regex, expected in dynamic:
+        if re.fullmatch(regex, path):
+            return expected
+    match = re.fullmatch(
+        rf"/access/users/([A-Za-z0-9][A-Za-z0-9_.-]{{0,90}}@[A-Za-z0-9][A-Za-z0-9_.-]{{0,30}})/token",
+        path,
+    )
+    if match:
+        return "token-metadata-" + hashlib.sha256(
+            match.group(1).encode()).hexdigest()[:16]
+    match = re.fullmatch(rf"/nodes/{NODE}/(qemu|lxc)/({VMID})/(config|snapshot)", path)
+    if match:
+        kind, vmid, suffix = match.groups()
+        return f"{kind}-{vmid}-" + ("config" if suffix == "config" else "snapshots")
+    match = re.fullmatch(
+        rf"/nodes/{NODE}/qemu/({VMID})/agent/(get-osinfo|get-fsinfo|network-get-interfaces)", path,
+    )
+    if match:
+        vmid, suffix = match.groups()
+        kind = {"get-osinfo": "os", "get-fsinfo": "filesystems",
+                "network-get-interfaces": "interfaces"}[suffix]
+        return f"qemu-{vmid}-agent-{kind}"
+    match = re.fullmatch(rf"/nodes/{NODE}/tasks/({UPID})/(status|log)", path)
+    if match:
+        return "backup-task-" + match.group(2) + "-"  # slot 0..7 appended
+    if re.fullmatch(rf"/nodes/{NODE}/tasks", path):
+        opts = argv[3:]
+        if "--start" in opts:
+            i = opts.index("--start")
+            if i + 1 < len(opts) and opts[i + 1] in ("0", "200", "400", "600", "800"):
+                page = int(opts[i + 1]) // 200
+                return "backup-tasks" if page == 0 else f"backup-task-page-{page}"
+            return None
+        return "backup-tasks"
+    if re.fullmatch(rf"/nodes/{NODE}/storage/{STORAGE}/content", path):
+        return None  # storage/content requires separate mandatory projector.
+    return None
+
+
 class SafeRunner:
     def __init__(self, store: Any, *, guest_enabled: bool = False,
                  timeout: int = TIMEOUT) -> None:
@@ -722,6 +843,29 @@ class SafeRunner:
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         if not allowed(args, guest_enabled=self.guest_enabled):
             raise ValueError("Command rejected by immutable read-only policy")
+        if len(args) >= 4 and args[:2] == ("pvesh", "get") and args[2] != "/pools":
+            # Command path and evidence name form one immutable policy. In
+            # particular, no raw PVE task log, certificate, QGA or account
+            # JSON can be persisted under a label that skips its projector.
+            path_is_storage_content = bool(re.fullmatch(
+                rf"/nodes/{NODE}/storage/{STORAGE}/content", args[2]))
+            if not path_is_storage_content:
+                expected = _bound_pve_probe_name(args)
+                if expected is None or not (
+                    name == expected or
+                    (expected in ("backup-task-status-", "backup-task-log-")
+                     and re.fullmatch(re.escape(expected) + r"[0-7]", name))
+                ):
+                    raise ValueError("PVE GET path/evidence name binding rejected")
+        for fixed, bound in (
+            (("bridge", "-j", "vlan", "show"), "bridge-vlan-runtime"),
+            (("nft", "-j", "list", "tables"), "nft-tables"),
+            (("nft", "-j", "list", "ruleset"), "nft-ruleset"),
+            (("cat", "/etc/default/pveproxy"), "pveproxy-defaults"),
+            (("docker", "ps", "-a", "--format", "{{json .}}"), "host-docker"),
+        ):
+            if args == fixed and name != bound:
+                raise ValueError("Sensitive fixed probe requires its projection-bound name")
         # Fixed commands can still leak sensitive stdout if a caller chooses
         # a different probe name and bypasses its pre-persistence projector.
         for fixed, bound_name in (
@@ -853,6 +997,15 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 status, stdout, stderr = "error", "", "Backup inventory not observed"
+        if name == "pve-acls":
+            if status == "ok":
+                projected = _safe_acl_response(stdout, self._auth_join_key)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "PVE ACL projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "PVE ACL visibility unavailable or denied"
         private_auth_users: list[str] | None = None
         if name in ("pve-users", "pve-tfa-metadata") or name.startswith("token-metadata-"):
             if status == "ok":
@@ -956,6 +1109,11 @@ class SafeRunner:
         stored_args = list(args)
         if pool_selector:
             stored_args[4] = "<redacted-pool>"
+        if (len(args) == 5 and args[:2] == ("pvesh", "get")
+                and re.fullmatch(
+                    rf"/access/users/[A-Za-z0-9][A-Za-z0-9_.-]{{0,90}}@[A-Za-z0-9][A-Za-z0-9_.-]{{0,30}}/token",
+                    args[2])):
+            stored_args[2] = "/access/users/<redacted-principal>/token"
         record = self.store.record(
             category, name, stored_args, status, stdout, stderr, rc,
             round(time.monotonic() - started, 3), OUTPUT_LIMIT
