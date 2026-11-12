@@ -40,6 +40,7 @@ from .network_topology import build_network_topology, network_topology_checks
 from .feature_gaps import load_feature_registry, select_features, format_feature_gaps
 from .lxc_mount_assurance import lxc_mount_inventory
 from .root_token_assurance import root_token_metrics
+from .backup_expectations import load_backup_expectations, evaluate_backup_freshness
 from .feature_priority import load_priorities, select_priorities, render_priorities
 
 def scan(args: argparse.Namespace) -> int:
@@ -349,6 +350,51 @@ def scan(args: argparse.Namespace) -> int:
         "scope": "permission-scoped-bounded-90-day-local-node-history",
         "note": "Lifetime completeness and restores are never established",
     }
+    expected_backups: dict[str, Any] = {
+        "status": "not-collected", "policies": [], "evidence_ids": [],
+        "restorability_proven": False,
+        "scope": "private-policy-not-supplied",
+    }
+    expectation_path = getattr(args, "backup_expectations_file", "")
+    if expectation_path:
+        try:
+            expected_rows, policy_digest = load_backup_expectations(
+                Path(expectation_path))
+            policy_rec = store.record(
+                "operator-policy", "backup-expectations",
+                ["private-bounded-expectation-json"], "ok",
+                json.dumps({"policy_sha256": policy_digest,
+                            "expected_guest_count": len(expected_rows)}),
+                "", 0, 0.0, 300)
+            expected_backups, expected_findings = evaluate_backup_freshness(
+                collector.collected, collector.guests, expected_rows,
+                policy_evidence_id=policy_rec["id"])
+            result["findings"].extend(expected_findings)
+        except (OSError, ValueError, TypeError):
+            rec = store.record(
+                "operator-policy", "backup-expectations",
+                ["private-bounded-expectation-json"], "error", "",
+                "Backup expectation policy unavailable or malformed",
+                None, 0.0, 300)
+            expected_backups = {
+                "status": "unknown", "policies": [], "evidence_ids": [rec["id"]],
+                "restorability_proven": False,
+                "scope": "operator-policy-rejected-no-guest-claims",
+            }
+            result["findings"].append({
+                "rule_id": "BACKUP_EXPECTATION_POLICY_UNKNOWN", "severity": "unknown",
+                "title": "Operator backup expectation policy cannot be verified",
+                "detail": "Private policy file unavailable or malformed; backup timing not evaluated",
+                "target": "backup/policy", "evidence_ids": [rec["id"]],
+                "source": "policy:operator-private-backup-expectations",
+            })
+    result["coverage"]["backup-expectations"] = {
+        "status": "not-collected" if not expectation_path else "partial",
+        "successful": int(expected_backups["status"] == "scoped-observation"),
+        "attempted": int(bool(expectation_path)),
+        "evidence_ids": expected_backups["evidence_ids"],
+        "scope": "operator-specified-freshness-never-restore-proof",
+    }
     report = {
         "schema_version": "1", "tool_version": __version__,
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -373,6 +419,7 @@ def scan(args: argparse.Namespace) -> int:
                     "pbs_readonly": pbs_live,
                     "host_config_integrity": host_archive,
                     "backup_history_quality": task_quality,
+                    "backup_expectations": expected_backups,
                     "osquery_packages": osquery_results,
                     "compliance_profiles": compliance_profiles,
                     "management_tls_remote": remote_management,
@@ -498,6 +545,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Optional warning if retained guest snapshots >= N (0 disables)")
     p_scan.add_argument("--snapshot-critical-count", type=int, default=0,
                         help="Optional critical if guest snapshots >= N (0 disables)")
+    p_scan.add_argument("--backup-expectations-file", default="",
+                        help="Opt-in absolute private 0600 JSON with per-guest max_age_hours; no backup creation/restore")
     p_scan.add_argument("--backup-max-age-hours", type=int, default=336,
                         help="Warn if newest observed guest recovery point exceeds hours; 0 disables age check")
     p_scan.add_argument("--vcpu-warn-ratio", type=float, default=0.0,

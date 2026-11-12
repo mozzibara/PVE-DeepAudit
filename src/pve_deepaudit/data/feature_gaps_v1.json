@@ -1,6 +1,6 @@
 {
   "schema": "pve-deepaudit-feature-gaps-v1",
-  "baseline_version": "0.5.8",
+  "baseline_version": "0.5.9",
   "baseline_commit": "aacec1629597e5c11b3dce9f974ec9c3197dd581",
   "generated_date": "2026-11-12",
   "source_matrix": "docs/UPSTREAM-53-IMPLEMENTATION-LOOP-V052.json",
@@ -19,8 +19,8 @@
   "feature_count": 141,
   "status_counts": {
     "implemented_bounded": 37,
-    "missing": 37,
-    "partial": 20,
+    "missing": 36,
+    "partial": 21,
     "blocked_external": 13,
     "excluded_policy": 34
   },
@@ -2412,17 +2412,22 @@
         {
           "id": "UP48-sentinel-dates",
           "title": "Source-of-truth expected backup freshness per scope",
-          "status": "missing",
+          "status": "partial",
           "priority": "P1",
           "decision": "open_or_supported",
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
-          "code_paths": [],
-          "test_paths": [],
-          "next_action": "Link operator-defined expected sessions to PBS task inventory",
-          "acceptance_criteria": "No false last-backup freshness from job config alone",
+          "code_paths": [
+            "src/pve_deepaudit/backup_expectations.py",
+            "src/pve_deepaudit/cli.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_v059_backup_expectations.py"
+          ],
+          "next_action": "Validate real PVE 8/9 backup-content timestamp semantics against declared per-guest SLA; track disabled/hidden stores without false negatives",
+          "acceptance_criteria": "Private 0600 operator-defined expected max_age_hours is checked against caller-visible backup artifacts with strict permission gating; no restore or complete global scope claim",
           "requires_real_host": false,
           "carries_source_drift": false,
-          "note": "No directly mapped feature code; proposed safe subset not yet implemented."
+          "note": "v0.5.9 scoped snapshot-age observation implemented; still partial because real PBS/PVE and replica topology, independent restore verification remain open."
         },
         {
           "id": "UP48-notification",

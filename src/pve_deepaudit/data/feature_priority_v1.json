@@ -1,7 +1,7 @@
 {
   "schema": "pve-deepaudit-feature-priority-v1",
   "date": "2026-11-12",
-  "registry_version": "0.5.8",
+  "registry_version": "0.5.9",
   "source_registry": "src/pve_deepaudit/data/feature_gaps_v1.json",
   "method": "Expert judgment per named capability: importance 1-5, practicality for single-node PVE 1-5, difficulty 1=easiest 5=hardest. Score=8*importance+8*practicality+4*(6-difficulty), 20..100; score is prioritization not predictive reliability.",
   "caution": "Operator-only items are separated from directly buildable items regardless of score; mutation and daemon services remain intentionally excluded.",
@@ -19,8 +19,8 @@
   ],
   "snapshot_count": 70,
   "status_count": {
-    "partial": 20,
-    "missing": 37,
+    "partial": 21,
+    "missing": 36,
     "blocked_external": 13
   },
   "items": [
@@ -99,7 +99,7 @@
     {
       "id": "UP48-sentinel-dates",
       "repository": "wvogel/backup-sentinel",
-      "status": "missing",
+      "status": "partial",
       "previous_priority": "P1",
       "importance": 5,
       "practicality": 5,
@@ -109,8 +109,8 @@
       "requires_operator_evidence": false,
       "rationale": "백업 기대 시각과 실제 복원점 간 차이",
       "delivery_safety": "No host mutation/guest start/RAID action; fixture tests cannot close field blockers",
-      "expected_next_action": "Link operator-defined expected sessions to PBS task inventory",
-      "closure": "No false last-backup freshness from job config alone",
+      "expected_next_action": "Validate real PVE 8/9 backup-content timestamp semantics against declared per-guest SLA; track disabled/hidden stores without false negatives",
+      "closure": "Private 0600 operator-defined expected max_age_hours is checked against caller-visible backup artifacts with strict permission gating; no restore or complete global scope claim",
       "rank_overall": 5,
       "rank_buildable": 5
     },

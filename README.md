@@ -4,7 +4,7 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.5.8)
+## Implemented scope (v0.5.9)
 
 | Area | Native collection |
 | --- | --- |
@@ -574,3 +574,25 @@ pve-deepaudit feature-priorities --lane all --top 70 --format json
 The first code iteration adds (1) **projected LXC bind/device-mount risk analysis** from already visible container configuration and (2) **root-principal PVE API token policy attribution** using only hashed user selectors and pre-minimized token counts. Both are passive observations: they do not inspect arbitrary host paths, access token secrets, modify mount state, change ACLs, start containers, or prove runtime container isolation. `UP51-privileged-mount` and `UP04-token-policy` remain **partial** until their explicit acceptance criteria are met on actual PVE hosts. `root@pam` visibility is permission-scoped and zero visible tokens cannot prove global absence.
 
 Current registry: 37 implemented-bounded, **20 partial**, **37 missing**, 13 real-world blocked, 34 policy-excluded, **70 open**. Tests validate syntactic evidence and mock behavior only; physical PVE8/9, USB/SAT, backup restore and Codex sandbox acceptance still require operator evidence.
+
+## v0.5.9 — operator-defined per-guest backup freshness
+
+Provide an **optional private 0600 JSON policy** with a maximum backup age
+for each VM/LXC. Existing PVE storage-content evidence is compared against
+the declared expectation. It does not launch any backup job or inspect archive
+content. A recent visible archive is a recovery point observation, **not**
+a verified restore. An old/absent visible archive only produces a warning
+when storage enumeration and required effective ACLs are sufficiently
+established; otherwise the outcome remains UNKNOWN.
+
+```bash
+# See docs/BACKUP-FRESHNESS-V059.md for the bounded schema.
+sudo .venv/bin/pve-deepaudit scan --output /var/lib/pve-deepaudit/runs \
+  --backup-expectations-file /root/backup-expectations.json
+```
+
+Details: [v0.5.9 scoped freshness and operator boundary](docs/BACKUP-FRESHNESS-V059.md).
+The tracker now records 37 bounded implemented, **21 partial**, **36 missing**,
+13 external blocked, 34 excluded: **70 open feature IDs**. The weighted scoring
+file retains all 70 prior scores, and UP48-sentinel-dates now has a concrete,
+still-partial data-only implementation.

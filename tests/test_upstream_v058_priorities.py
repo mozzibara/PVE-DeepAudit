@@ -23,7 +23,7 @@ class FeaturePriorityTests(unittest.TestCase):
         self.assertEqual(validate_priorities(self.pri, self.reg), [])
         self.assertEqual(self.pri["snapshot_count"], 70)
         self.assertEqual(self.pri["status_count"],
-                         {"partial": 20, "missing": 37, "blocked_external": 13})
+                         {"partial": 21, "missing": 36, "blocked_external": 13})
         self.assertEqual(len({x["id"] for x in self.pri["items"]}), 70)
         self.assertEqual(len(select_priorities(self.pri, lane="buildable", top=70)), 57)
         self.assertEqual(len(select_priorities(self.pri, lane="external", top=70)), 13)
