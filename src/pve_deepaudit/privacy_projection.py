@@ -627,7 +627,12 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
                 for key, val in obj.items():
                     segment = str(key) if re.fullmatch(
                         r"[A-Za-z_][A-Za-z_0-9]{0,60}", str(key)) else "[dynamic]"
-                    if pattern.search(str(key)):
+                    # /proc/diskstats keys are kernel device labels,
+                    # never raw lsblk serial/WWN selectors. A coincidentally
+                    # equal string cannot be treated as source-identifier
+                    # leakage without breaking safe counter-rate analysis.
+                    if (pattern.search(str(key)) and
+                            path != "report.metrics.system_counters.disks"):
                         return path + ".[sensitive-key]"
                     located = where(val, path + "." + segment, depth + 1)
                     if located:
