@@ -55,7 +55,7 @@ class UpstreamFeatureTrackerTests(unittest.TestCase):
         self.assertEqual(summary["reference_count"], 34)
         self.assertEqual(summary["open_count"], 70)
         self.assertEqual(summary["by_status"], {
-            "implemented_bounded": 37, "partial": 19, "missing": 38,
+            "implemented_bounded": 37, "partial": 20, "missing": 37,
             "blocked_external": 13, "excluded_policy": 34,
         })
         self.assertTrue(all(row["status"] in OPEN

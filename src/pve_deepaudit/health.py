@@ -20,6 +20,8 @@ from .smart_state import is_explicit_standby, smart_exit_bits
 from .metrics import disk_metrics
 from .topology import build_topology, topology_checks
 from .usb_assurance import usb_checks
+from .lxc_mount_assurance import lxc_mount_findings
+from .root_token_assurance import root_token_metrics, root_token_findings
 
 
 def _decoded(rec: dict[str, Any] | None) -> Any:
@@ -408,6 +410,7 @@ def guest_checks(guests: list[dict[str, Any]], *,
                 evidence, target))
             continue
         if kind == "lxc":
+            found.extend(lxc_mount_findings(guest))
             unpriv = _num(cfg.get("unprivileged", 0))
             if unpriv == 0:
                 found.append(_finding("LXC_PRIVILEGED", "warning",
@@ -448,6 +451,11 @@ def guest_checks(guests: list[dict[str, Any]], *,
 
 def security_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
+    # A host-only/SSH unit fixture with no attempted auth inventory should
+    # not manufacture an extra root-token finding. Real scans include pve-users.
+    if "pve-users" in records or any(
+            key.startswith("token-metadata-") for key in records):
+        found.extend(root_token_findings(root_token_metrics(records)))
     ssh = records.get("sshd-effective")
     if ssh and ssh.get("status") == "ok":
         text = ssh.get("_stdout", "")

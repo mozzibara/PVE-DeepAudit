@@ -1,7 +1,7 @@
 {
   "schema": "pve-deepaudit-feature-gaps-v1",
-  "baseline_version": "0.5.6",
-  "baseline_commit": "3578abd6401c048f427894d14766a272ee1c93c7",
+  "baseline_version": "0.5.8",
+  "baseline_commit": "aacec1629597e5c11b3dce9f974ec9c3197dd581",
   "generated_date": "2026-11-12",
   "source_matrix": "docs/UPSTREAM-53-IMPLEMENTATION-LOOP-V052.json",
   "source_root_revalidation": "docs/UPSTREAM-53-REVALIDATION-V054.json",
@@ -13,14 +13,14 @@
     "blocked_external": "Requires actual PVE 8/9, USB/SAT/UASP, PBS restore or operator environment/approval; simulated tests cannot close.",
     "excluded_policy": "Deliberate excluded capability (mutation, daemon, arbitrary remote execution, sensitive secrets); not an open gap."
   },
-  "evidence_limit": "Upstream root SHA comparison 53/53 and prior selected source-path audits; individual feature assertions are curated gap hypotheses, not all upstream source files or dynamic behavior verified. Code/test path existence is mechanically checked, not proof of semantics.",
+  "evidence_limit": "Upstream root SHA comparison 53/53 and prior selected source-path audits; individual feature assertions are curated gap hypotheses, not all upstream source files or dynamic behavior verified. Code/test path existence is mechanically checked, not proof of semantics. v0.5.8 security checks are derived from projected fields, not live isolation proof.",
   "scope_limit": "No automatic guest lifecycle, RAID rebuild, SMART self-test, cluster mutations, backup restore, persistent exporter, or write-enabled MCP.",
   "tracked_partial_repositories": 34,
   "feature_count": 141,
   "status_counts": {
     "implemented_bounded": 37,
-    "missing": 38,
-    "partial": 19,
+    "missing": 37,
+    "partial": 20,
     "blocked_external": 13,
     "excluded_policy": 34
   },
@@ -356,17 +356,22 @@
         {
           "id": "UP04-token-policy",
           "title": "Root-scoped token provenance and expiration coverage",
-          "status": "missing",
+          "status": "partial",
           "priority": "P1",
           "decision": "open_or_supported",
-          "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
-          "code_paths": [],
-          "test_paths": [],
-          "next_action": "Add safe role- and user-scope attribution without IDs",
-          "acceptance_criteria": "Report token policy coverage and ACL limits, no secret storage",
+          "basis": "Official PVE caller-visible per-user token metadata, scoped to hashed root@pam selector; source path as previously pinned",
+          "code_paths": [
+            "src/pve_deepaudit/root_token_assurance.py",
+            "src/pve_deepaudit/health.py"
+          ],
+          "test_paths": [
+            "tests/test_upstream_v058_security.py"
+          ],
+          "next_action": "Validate PVE 8/9 root user visibility/ACL semantics and correlate full per-principal policy without storing IDs or secrets",
+          "acceptance_criteria": "Existing bounded root token counts and privsep/expire warnings pass fixture tests; full principal ACL attribution still needs live evidence",
           "requires_real_host": false,
           "carries_source_drift": false,
-          "note": "Unresolved granularity; implementation and validation pending."
+          "note": "v0.5.8 implements bounded root token policy observations; cannot prove invisible tokens absent or actual root ACL effective privileges."
         },
         {
           "id": "UP04-remote-remediation",
@@ -2654,17 +2659,17 @@
           "decision": "open_or_supported",
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
           "code_paths": [
-            "src/pve_deepaudit/collect.py",
+            "src/pve_deepaudit/lxc_mount_assurance.py",
             "src/pve_deepaudit/health.py"
           ],
           "test_paths": [
-            "tests/test_collect.py"
+            "tests/test_upstream_v058_security.py"
           ],
-          "next_action": "Analyze sanitized CT config plus on-host mount evidence",
-          "acceptance_criteria": "Do not infer escape from broad privilege flag alone",
+          "next_action": "Add independently verified host mount/idmap evidence and real CT privilege semantics on PVE 8/9",
+          "acceptance_criteria": "Bounded LXC mpN bind/device config classification works without raw paths; effective runtime mounts, uid maps and escape state remain unverified",
           "requires_real_host": false,
           "carries_source_drift": false,
-          "note": "Unresolved granularity; implementation and validation pending."
+          "note": "v0.5.8 adds config-only bind/device/ro and mode findings. This is still partial, not actual mount/isolation proof."
         },
         {
           "id": "UP51-full-runtime",

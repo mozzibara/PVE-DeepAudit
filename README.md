@@ -4,7 +4,7 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.5.7)
+## Implemented scope (v0.5.8)
 
 | Area | Native collection |
 | --- | --- |
@@ -560,3 +560,17 @@ Current breakdown: **37 bounded implemented**, **19 partial**, **38 missing**, *
 ```
 
 **Important:** Original v0.5.2 gap text remains as historical evidence and may be stale after v0.5.3–0.5.6 corrections. Review actual selected upstream source and local code before promoting a feature status. PVE 8/9, USB/SAT/UASP, PBS recovery, and non-root Codex sandbox require real operator evidence; GitHub Actions fixtures never close those blockers.
+
+## v0.5.8 — ranked 70-feature development backlog, security wave 1
+
+The 70 unresolved feature records in the 34-upstream tracker are now individually scored on **importance (1–5)**, **practicality for a single PVE node (1–5)**, and **implementation difficulty (1 easy–5 hard)**. Weighted score = `8 × importance + 8 × practicality + 4 × (6 − difficulty)` (maximum 100). The score is an expert planning judgment, not evidence that the capability works. Thirteen external blockers remain isolated from the 57 code-trackable items regardless of score. The [full priority report](docs/OPEN-70-PRIORITY-V058.md) links each ID to the implementation plan.
+
+```bash
+pve-deepaudit feature-priorities --lane buildable --top 20 --format markdown
+pve-deepaudit feature-priorities --lane external --top 13 --format json
+pve-deepaudit feature-priorities --lane all --top 70 --format json
+```
+
+The first code iteration adds (1) **projected LXC bind/device-mount risk analysis** from already visible container configuration and (2) **root-principal PVE API token policy attribution** using only hashed user selectors and pre-minimized token counts. Both are passive observations: they do not inspect arbitrary host paths, access token secrets, modify mount state, change ACLs, start containers, or prove runtime container isolation. `UP51-privileged-mount` and `UP04-token-policy` remain **partial** until their explicit acceptance criteria are met on actual PVE hosts. `root@pam` visibility is permission-scoped and zero visible tokens cannot prove global absence.
+
+Current registry: 37 implemented-bounded, **20 partial**, **37 missing**, 13 real-world blocked, 34 policy-excluded, **70 open**. Tests validate syntactic evidence and mock behavior only; physical PVE8/9, USB/SAT, backup restore and Codex sandbox acceptance still require operator evidence.
