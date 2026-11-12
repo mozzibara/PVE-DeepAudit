@@ -33,6 +33,9 @@ jobs:
           pve-deepaudit attest --help
           pve-deepaudit verify-attestation --help
           pve-deepaudit feature-gaps --open-only --priority P0 --format markdown
+          pve-deepaudit feature-priorities --lane buildable --top 15 --format markdown
+          pve-deepaudit feature-priorities --lane external --top 13 --format json > "$RUNNER_TEMP/external-priority.json"
+          python -c 'import json,sys; x=json.load(open(sys.argv[1])); assert len(x["items"])==13 and all(a["requires_operator_evidence"] for a in x["items"])' "$RUNNER_TEMP/external-priority.json"
           pve-deepaudit feature-gaps --format json > "$RUNNER_TEMP/upstream-feature-gaps.json"
           python -c 'import json,sys; j=json.load(open(sys.argv[1])); assert j["summary"]["feature_count"]==141 and j["summary"]["open_count"]==70' "$RUNNER_TEMP/upstream-feature-gaps.json"
       - name: Unprivileged mock-environment collection smoke
