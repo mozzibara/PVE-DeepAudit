@@ -104,6 +104,7 @@ class Collector:
         self.take("hostname", ("hostname",))
         self.take("uname", ("uname", "-a"))
         self.take("pveversion", ("pveversion", "-v"))
+        self.take("reboot-required", ("test", "-f", "/run/reboot-required"))
         self.take("sshd-effective", ("sshd", "-T"))
         self.take("pveproxy-defaults", ("cat", "/etc/default/pveproxy"))
         self.take("kernel-warnings", ("journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200"))

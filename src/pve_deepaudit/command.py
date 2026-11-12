@@ -23,6 +23,7 @@ STATIC = {
     ("systemctl", "is-active", "pve-cluster"),
     ("systemctl", "is-active", "pvestatd"),
     ("test", "-f", "/etc/pve/local/pveproxy-ssl.key"),
+    ("test", "-f", "/run/reboot-required"),
     ("openssl", "x509", "-in", "/etc/pve/local/pveproxy-ssl.pem", "-noout", "-text"),
     ("openssl", "x509", "-in", "/etc/pve/local/pve-ssl.pem", "-noout", "-text"),
     ("sshd", "-T"),
