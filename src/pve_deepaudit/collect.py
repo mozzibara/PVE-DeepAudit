@@ -23,6 +23,77 @@ def as_json(rec: dict[str, Any]) -> Any | None:
         return None
 
 
+_TASK_UPID = re.compile(r"UPID:[A-Za-z0-9_.:@!-]{8,240}\Z")
+
+
+def select_backup_task_sample_upids(records: dict[str, dict[str, Any]],
+                                    limit: int = 8) -> list[str]:
+    """Select bounded, unique task details from every observed page.
+
+    Raw UPIDs are transient for local GETs only. Production SafeRunner stores
+    only hashed UPIDs in evidence and puts raw selectors in a memory-only key.
+    The first page receives up to four samples, then older visible pages each
+    receive one, then unfilled slots go to newest remaining tasks. This does
+    not establish complete history or a representative random sample.
+    """
+    cap = max(0, min(limit, 8))
+    if not cap:
+        return []
+    pages: list[list[tuple[int, str]]] = []
+    for n in range(5):
+        rec = records.get("backup-tasks" if n == 0 else f"backup-task-page-{n}")
+        if not isinstance(rec, dict) or rec.get("status") != "ok" or rec.get("truncated"):
+            break
+        tasks = rec.get("_private_task_index")
+        if tasks is None:  # mock collectors and legacy synthetic fixtures
+            tasks = as_json(rec)
+        if not isinstance(tasks, list) or len(tasks) > 200:
+            break
+        entries: list[tuple[int, str]] = []
+        for task in tasks:
+            if not isinstance(task, dict):
+                continue
+            if task.get("type") not in (None, "vzdump"):
+                continue
+            upid = task.get("upid")
+            if not isinstance(upid, str) or not _TASK_UPID.fullmatch(upid):
+                continue
+            stamp = task.get("starttime")
+            if type(stamp) is int and 0 < stamp < 4_102_444_800:
+                started = stamp
+            elif isinstance(stamp, str) and re.fullmatch(r"[0-9]{1,10}", stamp):
+                started = min(int(stamp), 4_102_444_800)
+            else:
+                started = 0
+            entries.append((started, upid))
+        entries.sort(key=lambda x: x[0], reverse=True)
+        pages.append(entries)
+        if len(tasks) != 200:
+            break
+
+    chosen: list[str] = []
+    seen: set[str] = set()
+    def take(entry: tuple[int, str]) -> None:
+        if len(chosen) < cap and entry[1] not in seen:
+            chosen.append(entry[1])
+            seen.add(entry[1])
+
+    if pages:
+        for row in pages[0][:min(4, cap)]:
+            take(row)
+        for page in pages[1:]:
+            for row in page:
+                if row[1] not in seen:
+                    take(row)
+                    break
+        for row in sorted((entry for page in pages for entry in page),
+                          key=lambda x: x[0], reverse=True):
+            take(row)
+            if len(chosen) == cap:
+                break
+    return chosen
+
+
 def parse_snapshot_metadata(payload: Any) -> tuple[list[dict[str, Any]], str]:
     """Conservatively parse the PVE QEMU/LXC snapshot-list GET response.
 
@@ -202,40 +273,22 @@ class Collector:
             data = as_json(rec)
             if not isinstance(data, list) or len(data) != 200:
                 break
-        # Cap task log/status GETs: a long-running host must remain responsive.
-        tasks = as_json(self.collected["backup-tasks"])
-        if isinstance(tasks, list):
-            def safe_starttime(item: dict[str, Any]) -> int:
-                raw = item.get("starttime")
-                if type(raw) is int and 0 < raw < 4_102_444_800:
-                    return raw
-                if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,10}", raw):
-                    number = int(raw)
-                    return number if number < 4_102_444_800 else 0
-                return 0
-            ordered = sorted((x for x in tasks if isinstance(x, dict)),
-                             key=safe_starttime, reverse=True)
-            inspected = 0
-            for task in ordered:
-                upid = task.get("upid", "")
-                if not isinstance(upid, str) or not re.fullmatch(
-                        r"UPID:[A-Za-z0-9_.:@!-]{8,240}", upid):
-                    continue
-                digest = hashlib.sha256(upid.encode("utf-8")).hexdigest()
-                sample_status = self.take(f"backup-task-status-{inspected}",
-                          ("pvesh", "get", f"/nodes/{node}/tasks/{upid}/status",
-                           "--output-format", "json"))
-                sample_log = self.take(f"backup-task-log-{inspected}",
-                          ("pvesh", "get", f"/nodes/{node}/tasks/{upid}/log",
-                           "--start", "0", "--limit", "3000",
-                           "--output-format", "json"))
-                # Private in-memory linking only; the evidence records and
-                # persisted manifest never gain credentials or raw UPIDs.
-                sample_status["_task_upid_sha256"] = digest
-                sample_log["_task_upid_sha256"] = digest
-                inspected += 1
-                if inspected >= 8:
-                    break
+        # At most eight per-task GET status/log pairs across up to five pages.
+        # Their raw UPIDs live only in memory; evidence stores hashes/projections.
+        for inspected, upid in enumerate(
+                select_backup_task_sample_upids(self.collected)):
+            digest = hashlib.sha256(upid.encode("utf-8")).hexdigest()
+            sample_status = self.take(f"backup-task-status-{inspected}",
+                      ("pvesh", "get", f"/nodes/{node}/tasks/{upid}/status",
+                       "--output-format", "json"))
+            sample_log = self.take(f"backup-task-log-{inspected}",
+                      ("pvesh", "get", f"/nodes/{node}/tasks/{upid}/log",
+                       "--start", "0", "--limit", "3000",
+                       "--output-format", "json"))
+            # Only hash survives in report-linked memory. The EvidenceStore
+            # also replaces any raw UPID from command argument persistence.
+            sample_status["_task_upid_sha256"] = digest
+            sample_log["_task_upid_sha256"] = digest
         # Enumerate real backup volumes; a schedule alone cannot prove a backup exists.
         storage_list = as_json(self.collected["node-storage"])
         if isinstance(storage_list, list):

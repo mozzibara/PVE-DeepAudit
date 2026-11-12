@@ -276,11 +276,15 @@ def _task_results(records: dict[str, dict[str, Any]], *, with_quality: bool = Fa
                 incomplete = True
                 continue
             upid = task.get("upid")
-            if isinstance(upid, str) and upid in seen:
+            digest = task.get("upid_sha256")
+            identity = (digest if isinstance(digest, str) and
+                        re.fullmatch(r"[0-9a-f]{64}", digest)
+                        else upid if isinstance(upid, str) else None)
+            if identity is not None and identity in seen:
                 duplicate_count += 1
                 continue
-            if isinstance(upid, str):
-                seen.add(upid)
+            if identity is not None:
+                seen.add(identity)
             tasks.append(task)
     invalid_times = sum(
         bool(task.get("type") in (None, "vzdump")) and
@@ -315,9 +319,15 @@ def _task_results(records: dict[str, dict[str, Any]], *, with_quality: bool = Fa
         if task.get("type") not in (None, "vzdump"):
             continue
         upid = task.get("upid")
-        if isinstance(upid, str) and re.fullmatch(r"UPID:[A-Za-z0-9_.:@!-]{8,240}", upid):
+        stored_digest = task.get("upid_sha256")
+        if isinstance(stored_digest, str) and re.fullmatch(r"[0-9a-f]{64}", stored_digest):
+            digest = stored_digest
+        elif isinstance(upid, str) and re.fullmatch(r"UPID:[A-Za-z0-9_.:@!-]{8,240}", upid):
+            digest = hashlib.sha256(upid.encode("utf-8")).hexdigest()
+        else:
+            digest = None
+        if digest is not None:
             if linked:
-                digest = hashlib.sha256(upid.encode("utf-8")).hexdigest()
                 status_rec = status_by_upid.get(digest)
                 log_rec = log_by_upid.get(digest)
             elif examined < 8:
