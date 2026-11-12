@@ -286,6 +286,40 @@ class PortableReportIdentityTests(unittest.TestCase):
         self.assertNotIn("PERSONAL-HOME-BACKUP", json.dumps(first))
         self.assertEqual(base, before)
 
+    def test_numeric_counter_equal_to_serial_is_not_string_identifier_leak(self):
+        report = {"summary": {"guests": []}, "findings": [],
+                  "metrics": {"disks": [], "counter": 1234,
+                              "system_counters": {"disks": {"nvme0n1": {"read": 1234}}}},
+                  "topology": {"nodes": []}}
+        safe = project_portable_report(
+            report, KEY, {"1234": "serial-hmac:synthetic",
+                          "nvme0n1": "serial-hmac:synthetic2"})
+        self.assertEqual(safe["metrics"]["counter"], 1234)
+        self.assertIn("nvme0n1", safe["metrics"]["system_counters"]["disks"])
+
+    def test_unexpected_dynamic_report_key_is_rejected_if_raw_identifier(self):
+        report = {"summary": {"guests": []}, "findings": [],
+                  "metrics": {"disks": [],
+                              "private": {"PRIVATE-SENSITIVE-ID": 1}},
+                  "topology": {"nodes": []}}
+        with self.assertRaisesRegex(ValueError, "sensitive selector"):
+            project_portable_report(
+                report, KEY,
+                {"PRIVATE-SENSITIVE-ID": "serial-hmac:safe"})
+
+    def test_more_than_256_sensitive_values_are_all_projected(self):
+        aliases = {f"PRIVATE-LABEL-{i:04d}": f"alias-hmac:{i:04d}"
+                   for i in range(300)}
+        report = {"summary": {"guests": []}, "metrics": {"disks": []},
+                  "topology": {"nodes": []}, "findings": [{
+                      "title": "PRIVATE-LABEL-0299",
+                      "detail": "PRIVATE-LABEL-0000",
+                      "target": "backup/job/PRIVATE-LABEL-0257",
+                  }]}
+        safe = project_portable_report(report, KEY, aliases)
+        self.assertNotIn("PRIVATE-LABEL-", json.dumps(safe))
+        self.assertIn("alias-hmac:0299", json.dumps(safe))
+
     def test_reports_written_after_projection_contain_no_raw_source_markers(self):
         report = {
             "schema_version": "1",
