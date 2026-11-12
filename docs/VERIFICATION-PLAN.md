@@ -145,3 +145,61 @@ Ordinary GitHub Actions runners do not prove actual Proxmox host compatibility.
   verify ID hash mismatch prevents a false state-transition claim.
 - Never mount /var/run/docker.sock into the auditing process nor create
   a publicly exposed Docker/Prometheus listener.
+
+
+## v0.5.0 — PVE 8/9 physical-host acceptance (PENDING)
+
+**CI is not physical-host integration verification.** Unit fixtures simulate PVE 8
+and PVE 9 response shapes. The following must be run separately on a
+noncritical *actual PVE 8* node and an *actual PVE 9* node. No network remote
+control or host-changing action is performed by the acceptance checker.
+
+1. Confirm the major version in the Proxmox UI and through pveversion -v.
+2. Review the immutable command allowlist and snapshot the state of QEMU,
+   LXC, USB bridge, RAID, SMART, and services before the first scan.
+3. Without enabling guest probes or wake-disks, execute:
+
+~~~bash
+sudo .venv/bin/pve-deepaudit scan --output /var/lib/pve-deepaudit/runs
+# Substitute the exact report_dir printed by scan:
+RUN_DIR=/var/lib/pve-deepaudit/runs/REPLACE_WITH_ACTUAL_RUN_ID
+sudo .venv/bin/pve-deepaudit verify "$RUN_DIR"
+sudo .venv/bin/pve-deepaudit acceptance "$RUN_DIR" --expect-pve-major 8
+# On an actual PVE 9 host use --expect-pve-major 9.
+~~~
+
+4. For a disposable mixed QEMU/LXC lab, append --require-mixed-guests.
+   When an actual USB enclosure is attached, append --require-usb. These
+   presence checks do not confirm a correct driver or readable SMART.
+5. Compare backup tasks and permissions under full-scope Sys.Audit and a
+   deliberately restricted read-only PVE principal. A successful GET does
+   not establish the visibility of other users' tasks, and a 200-row
+   response is not the entire task archive. Verify schedule, artifact,
+   PBS, and restore-test evidence independently; no restore is run.
+6. Check the two USB disk identities across replug, UASP/uas driver and
+   USB reset errors, SMART standby vs access failure, RAID recovery/resync
+   progress and actual degraded member conditions. Never run scrub,
+   rebuild, restore, guest start/stop or SMART self-tests here.
+7. Independently compare on-disk candidate TLS certificates against the
+   *actually served* pveproxy certificate and hostname SAN using a trusted
+   browser. A TLS_KEY_FILE override must be checked by an operator, never
+   reading the private key. Verify time sync through chrony/other NTP
+   clients when timedatectl is inconclusive, and runtime firewall rules
+   rather than relying solely on enabled unit status.
+8. Confirm TFA and token metadata are properly permission-scoped; no raw
+   TFA secret, recovery code, token value or unfiltered comment may
+   appear in evidence. Audit reports must remain local and private.
+9. Independently sign off any unknown or missing probes. The offline
+   state=needs-operator-review means evidence consistency ONLY and
+   never means PVE hardware, live TLS, backup recoverability or complete
+   guest visibility was independently proven.
+
+### Required operator records
+
+| Platform | Actual host evidence | Local verify/acceptance | Operator signoff |
+| --- | --- | --- | --- |
+| PVE 8.x | Not supplied | Not executed on real host | Pending |
+| PVE 9.x | Not supplied | Not executed on real host | Pending |
+
+Never substitute simulated CI fixtures for these two required real-host runs.
+Do not publicly upload raw evidence or access metadata.
