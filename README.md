@@ -497,3 +497,8 @@ sudo .venv/bin/pve-deepaudit scan --management-probe-host pve.example.invalid:80
 ~~~
 
 **Operational boundaries:** Neither real PVE 8/9 hardware acceptance nor a PBS restore has been run. No guest lifecycle change, backup creation, restore, prune/GC execution, RAID modification, SMART self-test or active internet-facing scan is part of this tool. Secrets and operational metadata must remain in private output directories.
+
+
+### XCCDF/ComplianceAsCode policy inventory (v0.5.2)
+
+--compliance-benchmark LABEL=/absolute/benchmark.xml imports bounded external XCCDF Benchmark/Profile metadata. Only hashed profile identifiers and explicitly selected rule counts are retained. No OVAL evaluation, generated Bash/Ansible remediation, verified Debian/PVE policy applicability, or CIS compliance certification occurs.

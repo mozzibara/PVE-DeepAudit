@@ -6,12 +6,12 @@
   "branch": "feat/v0.5.2-upstream-gap-convergence",
   "original_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
   "original_source_tree_file_count": 86259,
-  "coverage_note": "53 full recursive Git tree inventories from prior audit; feature-level source rechecks and CI fixture tests. Not full code functional equivalence or live PVE/PBS acceptance.",
+  "coverage_note": "53 full recursive Git tree inventories from prior audit; feature-level source rechecks and CI fixture tests. Not full code functional equivalence or live PVE/PBS acceptance. Zero U only means that every selected reference feature has a minimal safe data-only starting point or has been classified design/excluded; it is NOT full parity or CIS conformance.",
   "counts": {
-    "P": 33,
+    "P": 34,
     "D": 11,
     "E": 8,
-    "U": 1
+    "U": 0
   },
   "original_counts": {
     "P": 25,
@@ -19,7 +19,7 @@
     "E": 8,
     "U": 8
   },
-  "added_feature_commit_rounds": 12,
+  "added_feature_commit_rounds": 13,
   "physical_pve8_pve9_acceptance": "PENDING",
   "pbs_restoration_acceptance": "PENDING",
   "scope_immutable": "No arbitrary shell, QGA execution, write-capable MCP endpoints, VM lifecycle changes, backup/prune/GC/restore, SMART self-test or active Internet-wide probes",
@@ -769,16 +769,18 @@
       "source_url": "https://github.com/ComplianceAsCode/content/blob/master/README.md",
       "root_tree_sha": "e9fe3aaac49379c45303e0fa6b71f2513311a428",
       "previous_classification": "U",
-      "current_classification": "U",
+      "current_classification": "P",
       "reflected_v052": true,
-      "reflected_scope": "Only generic XCCDF rule results accepted; no validated ComplianceAsCode Debian/PVE profile, mapping remains missing",
+      "reflected_scope": "ComplianceAsCode/XCCDF Benchmark Profile metadata imported as bounded, hashed policy-only inventory; no PVE/CIS evaluation",
       "implementation_files": [
-        "src/pve_deepaudit/external_security_adapters.py"
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/compliance_profiles.py"
       ],
       "regression_tests": [
-        "tests/test_upstream_external_security_adapters.py"
+        "tests/test_upstream_external_security_adapters.py",
+        "tests/test_upstream_compliance_profiles.py"
       ],
-      "remaining_gap": "Debian/PVE 검증된 프로파일과 예외 처리 정책 없음; 실행 스크립트 금지",
+      "remaining_gap": "PVE8/9·Debian별 실제 정책 규칙 적용성, 정식 프로파일 승인 및 OVAL 수행은 여전히 실증되지 않음",
       "priority": "P2",
       "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
     },

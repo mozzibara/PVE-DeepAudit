@@ -83,3 +83,6 @@ marked external/unverified, not native confirmation of recoverability.
 | Management TLS | --management-probe-host, --management-probe-ca-file | CA/hostname validated TLS handshake | scan-host vantage only |
 
 Input bytes are never stored as raw scanner reports. Security scanner files are limited to 1 MB and invalid formats result in unknown findings. External source hashes indicate input byte identity, not authenticity. ComplianceAsCode Debian/PVE-specific rule applicability is not automatically validated.
+
+
+--compliance-benchmark LABEL=/absolute/benchmark.xml accepts a bounded XCCDF Benchmark/Profile as policy inventory with hashed IDs and execution marked NOT RUN. It is distinct from --scap-report, which consumes existing TestResult observations. Neither determines whether ComplianceAsCode rules actually apply to PVE.

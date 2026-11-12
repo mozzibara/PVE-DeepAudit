@@ -1,14 +1,14 @@
 # PVE DeepAudit v0.5.2 — 53개 참고 저장소 반복 구현·재검증 보고서
 
-검토일: 2026-11-12. 기준: main e0b2b4d877ed0b082a89b9076faed0283668a262 → 개발 브랜치 feat/v0.5.2-upstream-gap-convergence. 구현 범위: 12차 핵심 반복 및 회귀·표시 수정. 자세한 기계 판독형 53행 감사는 UPSTREAM-53-IMPLEMENTATION-LOOP-V052.json 참조.
+검토일: 2026-11-12. 기준: main e0b2b4d877ed0b082a89b9076faed0283668a262 → 개발 브랜치 feat/v0.5.2-upstream-gap-convergence. 구현 범위: 13차 핵심 반복 및 회귀·표시 수정. 자세한 기계 판독형 53행 감사는 UPSTREAM-53-IMPLEMENTATION-LOOP-V052.json 참조.
 
 ## 결과 분포
 
 | 판정 | 기존 v0.5.1 | 현재 v0.5.2 | 비고 |
 | --- | ---: | ---: | --- |
-| 부분 반영 | 25 | 33 | 독립적 축약 구현, 전체 업스트림 재현 아님 |
+| 부분 반영 | 25 | 34 | 독립적 축약 구현, 전체 업스트림 재현 아님 |
 | 설계 참고 | 12 | 11 | 권한/위협모델만 참고 |
-| 미구현 | 8 | 1 | 검증된 Debian/PVE ComplianceAsCode 정책 프로파일 통합 |
+| 미구현 | 8 | 0 | 선택된 기능 최소 데이터 전용 시작점; 전 기능 동등성 아님 |
 | 의도적 제외 | 8 | 8 | 변형·파괴·상주 서비스 |
 | **전체** | **53** | **53** | source-root tree SHA는 v0.5.1 기준 보존 |
 
@@ -144,10 +144,10 @@
 
 ### #39. ComplianceAsCode/content
 
-- 원본 기능: [README.md](https://github.com/ComplianceAsCode/content/blob/master/README.md) — Only generic XCCDF rule results accepted; no validated ComplianceAsCode Debian/PVE profile, mapping remains missing.
-- 독립 반영: `src/pve_deepaudit/external_security_adapters.py`.
-- 회귀 근거: `tests/test_upstream_external_security_adapters.py`.
-- 현재 판정: **미구현**. 잔여/한계: Debian/PVE 검증된 프로파일과 예외 처리 정책 없음; 실행 스크립트 금지.
+- 원본 기능: [README.md](https://github.com/ComplianceAsCode/content/blob/master/README.md) — Strict XCCDF TestResult plus Benchmark/Profile metadata accepted; hashed identifiers; PVE/CIS controls not evaluated.
+- 독립 반영: `src/pve_deepaudit/external_security_adapters.py`, `src/pve_deepaudit/compliance_profiles.py`.
+- 회귀 근거: `tests/test_upstream_external_security_adapters.py`, `tests/test_upstream_compliance_profiles.py`.
+- 현재 판정: **부분 반영**. 잔여/한계: XCCDF 프로파일 인벤토리는 수집하지만 PVE8/9·Debian별 실제 규칙 적용성, 정식 프로파일 승인, OVAL 평가는 여전히 실증되지 않음.
 - 경계: 변경가능 코드의 임의 실행·복구 성공 인증·PVE 8/9 실환경 기능 동등성을 이 테스트 결과만으로 주장하지 않음.
 
 ### #40. healthchecks/healthchecks
@@ -248,7 +248,7 @@
 | 36 | [netdata/netdata](https://github.com/netdata/netdata) | 의도적 제외 | 기존 상태 유지 | 일회성 audit report는 상주 모니터가 아님 |
 | 37 | [influxdata/telegraf](https://github.com/influxdata/telegraf) | 의도적 제외 | 기존 상태 유지 | 상주 Telegraf·플러그인 실행·외부 스토리지 전송 없음 |
 | 38 | [OpenSCAP/openscap](https://github.com/OpenSCAP/openscap) | 부분 반영 | 추가 구현 및 회귀 테스트 | SCAP XML 결과 파서·CPE 대응·rule provenance가 아직 없음 |
-| 39 | [ComplianceAsCode/content](https://github.com/ComplianceAsCode/content) | 미구현 | 추가 구현 및 회귀 테스트 | Debian/PVE 검증된 프로파일과 예외 처리 정책 없음; 실행 스크립트 금지 |
+| 39 | [ComplianceAsCode/content](https://github.com/ComplianceAsCode/content) | 부분 반영 | 추가 구현 및 회귀 테스트 | Debian/PVE 검증된 프로파일과 예외 처리 정책 없음; 실행 스크립트 금지 |
 | 40 | [healthchecks/healthchecks](https://github.com/healthchecks/healthchecks) | 부분 반영 | 추가 구현 및 회귀 테스트 | 예약된 스캔 미실행/run-missing·heartbeat 알림 기능 없음 |
 | 41 | [ytti/oxidized](https://github.com/ytti/oxidized) | 의도적 제외 | 기존 상태 유지 | Proxmox 로컬 그래프 ≠ 네트워크 장비 SSH config backup |
 | 42 | [google/osv-scanner](https://github.com/google/osv-scanner) | 부분 반영 | 추가 구현 및 회귀 테스트 | OSV JSON·DB metadata 어댑터 없음; 최신 docs 수정만 확인 |
@@ -268,7 +268,7 @@
 
 1. **P0 실제 PVE 8/9 수용은 미실행**: Python CI는 허용된 모의 명령·JSON 응답·파일 스키마만 테스트한다. 실제 권한/게스트/QGA/PBS 및 USB 외장 케이스와 md RAID는 운영 장비 자료가 필요하다.
 2. **PBS 인증 GET은 restore 증명이 아님**: verify/GC/prune 작업 목록도 권한 필터 대상이다. PBS 상태가 OK라고 전체 백업 데이터 손상이나 복구 성공이 배제되지 않는다.
-3. **CIS/ComplianceAsCode 완전 매핑 1건 미구현**: XCCDF *결과* 파일을 읽더라도 Debian/PVE 버전 지원 프로파일, 규칙 예외, 평가의 정확성을 별도로 증명할 수 없다. 임의 bash/Ansible remediation 미실행.
+3. **CIS/ComplianceAsCode 완전 매핑과 인증은 미실증**: XCCDF Benchmark/Profile을 가져와도 Debian/PVE 버전별 적용성·규칙 예외·OVAL 평가 정확성을 증명할 수 없다. 임의 bash/Ansible remediation 미실행.
 4. **직접 운영제어 8건 의도적 제외**: 위험 MCP, Wazuh/Netdata/Telegraf 상주 시스템, Oxidized/NetBox와 같은 독립 전문 서비스는 기본 감사 엔진에 복제하지 않는다.
 5. **부분 반영 33건은 완전 구현 아님**: 게스트 내부 SQL·단위시간 실효 throughput·USB SAT 케이스별 전원 복구·실물 RAID rebuild/SMART와 장기 관측이 여전히 제한된다.
 6. 코드 구현에는 third-party 소스 벤더링이 없으며, 직접 작성한 Python 수집·투영·파서 및 모의 테스트만 포함한다.
@@ -276,3 +276,5 @@
 ## 검수 흐름
 
 각 참조 저장소의 원본 feature / 데이터 스키마를 확인하고, DeepAudit read-only 경계 안에서 수집·투영·분석 기능을 구현한 뒤 고정 fixture의 정상/실패/민감정보/누락 조건을 검증한다. Python 3.11/3.13 CI가 모두 성공한 커밋만 다음 반복으로 진행한다. 최종 PR 및 main 재검수 이후에도 실제 장비 수용을 미완료로 표기한다.
+
+**판정 주의:** 미구현 0개는 선정된 업스트림 기능에 최소한의 비파괴적 데이터 경계가 존재한다는 뜻이다. 부분 반영 34개의 미구현 세부 기능과 PVE·PBS·USB/CIS 실장비 수용은 여전히 남아 있다.

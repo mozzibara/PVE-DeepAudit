@@ -280,3 +280,6 @@ Additional physical checks:
 - Hash a pre-existing host archive and a copy with mode 0600; independently establish correct archive contents, offsite media and a restore runbook.
 - Confirm remote management TLS from a trusted authorized probe host; a success on the PVE host does not establish public internet reachability.
 - Validate that unavailable scanner data, malformed input, missing scheduler runs and incomplete task pagination remain unknown rather than healthy.
+
+
+For ComplianceAsCode, validate Benchmark/Profile import with an XML declaration, hashed selected-rule IDs, UNKNOWN platform compatibility and NOT RUN evaluation. Reject DTD/entities, oversized files and malformed schema. Run no Bash, Ansible or OVAL generated actions during audit.

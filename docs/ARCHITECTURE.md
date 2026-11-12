@@ -73,3 +73,6 @@ statuses without executing those operations; the resulting trust remains
 - Existing immutable read-only allowlist expands only with /proc/net/dev, /proc/diskstats and test -f /run/reboot-required.
 
 Do not infer any PVE/PBS real-host compatibility, physical USB performance or verified disaster recovery from CI fixtures.
+
+
+- compliance_profiles.py: data-only XCCDF Benchmark/Profile metadata, hashed IDs, no host/PVE compatibility scoring. XCCDF TestResult parsing is separate and remains externally attested.

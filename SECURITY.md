@@ -92,3 +92,6 @@ Use a private security report in the repository; avoid posting secrets, full aud
 - Imported osquery/OSV/Grype/SCAP JSON/XML is bounded and projected to hashed identifiers and limited rule states; no scanner/SQL executes. Vulnerability DB provenance, policy applicability and origin authenticity remain external-unverified.
 - Docker arbitrary labels are eliminated before evidence persistence. Network IP/MAC fields are excluded from the portable relationship graph. Hashed labels and local interface names can still be identifying metadata; preserve private artifacts.
 - Schedule-check and two-point performance rates are local observations, not secure third-party schedulers or bandwidth throughput certifications. All mutating PVE/MCP/guest commands remain excluded.
+
+
+ComplianceAsCode importing validates an XML Benchmark/Profile document with bounded size/elements, rejects DTD/entity and extra processing instructions and stores only hashes/counters. No host policy evaluation or generated remediation is executed; output remains external-unverified.
