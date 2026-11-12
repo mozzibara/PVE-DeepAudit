@@ -11,6 +11,7 @@ from pathlib import Path
 import json
 from typing import Any
 from .docker_inventory import docker_changes
+from .mdraid_history import compare_mdraid_progress
 
 
 ORDER = {"unknown": 0, "info": 1, "warning": 2, "critical": 3}
@@ -200,6 +201,7 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
     except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
         pass
     return {
+        "mdraid_progress": compare_mdraid_progress(previous, current),
         "docker_changes": docker_delta,
         "counter_rates": counter_rates,
         "disk_identity_conflicts": identity_conflicts,
