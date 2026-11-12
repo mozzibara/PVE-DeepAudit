@@ -423,9 +423,16 @@ def scan(args: argparse.Namespace) -> int:
     md_p0 = mdraid_metrics(collector.collected)
     storage_p0, storage_p0_findings = evaluate_storage_correlations(
         collector.collected, disks_p0, md_p0)
-    volumes_p0, volumes_p0_findings = assess_volume_references(
-        collector.collected, collector.guests,
-        secret=runner._volume_join_key)
+    if getattr(args, "volume_inventory", False):
+        volumes_p0, volumes_p0_findings = assess_volume_references(
+            collector.collected, collector.guests,
+            secret=runner._volume_join_key)
+    else:
+        volumes_p0, volumes_p0_findings = ({
+            "status": "not-collected", "volume_inventory_enabled": False,
+            "deletion_safe": False, "evidence_ids": [],
+            "scope": "operator-opt-in-disabled-to-avoid-waking-idle-storage",
+        }, [])
     network_p0, network_p0_findings = network_runtime_assurance(
         network, collector.collected, collector.guests)
     schedule_p0, schedule_p0_findings = schedule_execution_assurance(
@@ -459,11 +466,12 @@ def scan(args: argparse.Namespace) -> int:
         ("p0-backup-proof", chain_p0, chain_p0.get("evidence_ids", [])),
         ("p0-backup-schedule", schedule_p0, schedule_p0.get("evidence_ids", [])),
         ("p0-smart-model", smart_p0, [])):
+        source_state = output.get("status")
         result["coverage"][domain] = {
-            "status": "partial" if output.get("status") not in ("unknown", "not-collected")
-                      else "unavailable",
-            "successful": int(output.get("status") not in ("unknown", "not-collected")),
-            "attempted": 1,
+            "status": ("not-collected" if source_state == "not-collected"
+                       else "unavailable" if source_state == "unknown" else "partial"),
+            "successful": int(source_state not in ("unknown", "not-collected")),
+            "attempted": 0 if source_state == "not-collected" else 1,
             "evidence_ids": ids,
             "scope": "selected read-only evidence; never global/restore/packet proof",
         }
