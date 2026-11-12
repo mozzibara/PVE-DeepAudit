@@ -863,6 +863,11 @@ class SafeRunner:
                        "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL,TRAN,SERIAL,WWN,RM,RO,PKNAME")
         if args == lsblk_args and name != "lsblk":
             raise ValueError("lsblk output requires pre-persistence privacy projection")
+        if args and args[0] in ("udevadm", "nvme"):
+            disk = args[-1].removeprefix("--name=/dev/").removeprefix("/dev/")
+            expected = ("udev-" if args[0] == "udevadm" else "nvme-") + disk
+            if name != expected:
+                raise ValueError("Device property probe requires privacy-bound name")
         if args and args[0] == "smartctl":
             disk = args[-1].removeprefix("/dev/")
             expected = ("smart-sat-" if "-d" in args else "smart-") + disk
@@ -932,16 +937,19 @@ class SafeRunner:
         # reach EvidenceStore. Persist a bounded schema allowlist instead.
         private_raw_stdout: str | None = None
         source_sensitive = (
-            name == "lsblk" or bool(re.fullmatch(
+            name in ("lsblk", "backup-jobs", "node-disks")
+            or bool(re.fullmatch(
                 r"smart-(?:sat-)?(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
+            or bool(re.fullmatch(
+                r"(?:udev|nvme)-(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
             or bool(re.fullmatch(r"(?:qemu|lxc)-[1-9][0-9]{1,9}-config", name))
-            or name == "backup-jobs"
         )
         if source_sensitive:
             if status in ("ok", "error") and stdout:
                 from .privacy_projection import (
                     project_lsblk, project_smartctl, project_guest_config,
-                    project_backup_jobs, token,
+                    project_backup_jobs, project_udev, project_node_disks,
+                    project_nvme_cli, token,
                 )
                 if name == "lsblk":
                     projected = project_lsblk(stdout, self._volume_join_key)
@@ -949,6 +957,12 @@ class SafeRunner:
                     projected = project_smartctl(stdout, self._volume_join_key)
                 elif name == "backup-jobs":
                     projected = project_backup_jobs(stdout, self._volume_join_key)
+                elif name.startswith("udev-"):
+                    projected = project_udev(stdout, self._volume_join_key)
+                elif name.startswith("nvme-"):
+                    projected = project_nvme_cli(stdout, self._volume_join_key)
+                elif name == "node-disks":
+                    projected = project_node_disks(stdout, self._volume_join_key)
                 else:
                     projected = project_guest_config(stdout, self._volume_join_key)
                 if projected is None:
