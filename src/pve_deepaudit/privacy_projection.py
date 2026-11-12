@@ -640,7 +640,8 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
         # Report the *schema path only*, not the sensitive value or HMAC.
         raise ValueError(
             "Portable report contains unminimized sensitive selector at " +
-            str(where(result) or "opaque-serialized-field"))
+            str(where(result) or "opaque-serialized-field") +
+            " category=" + str(label.split("-hmac:", 1)[0])[:40])
     result["privacy_projection"] = {
         "mode": "pre-persistence-allowlist-and-per-run-hmac",
         "source_evidence_minimized": [
