@@ -376,6 +376,7 @@ class Collector:
         for key, args in (
             ("pve-live-tls", ("tls-local", "127.0.0.1:8006")),
             ("nft-tables", ("nft", "-j", "list", "tables")),
+            ("nft-ruleset", ("nft", "-j", "list", "ruleset")),
             ("legacy-firewall-active", ("systemctl", "is-active", "pve-firewall")),
             ("nft-firewall-active", ("systemctl", "is-active", "proxmox-firewall")),
             ("time-sync", ("timedatectl", "show", "--property=NTP",

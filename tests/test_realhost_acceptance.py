@@ -32,6 +32,7 @@ class RealHostAcceptanceTests(unittest.TestCase):
             ("legacy-firewall-active", ["systemctl", "is-active", "pve-firewall"], "inactive"),
             ("nft-firewall-active", ["systemctl", "is-active", "proxmox-firewall"], "active"),
             ("nft-tables", ["nft", "-j", "list", "tables"], '{"total_tables":1,"proxmox_tables":1}'),
+            ("nft-ruleset", ["nft", "-j", "list", "ruleset"], '{"hook_chains":1,"rule_count":12}'),
             ("pve-live-tls", ["tls-local", "127.0.0.1:8006"],
              '{"state":"observed","sha256":"' + "a" * 64 + '"}'),
             ("pve-certificates-info", ["pvesh", "get",

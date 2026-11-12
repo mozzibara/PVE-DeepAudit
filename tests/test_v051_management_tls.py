@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from pve_deepaudit.command import (
-    _safe_certificate_response, _safe_nft_tables, _safe_auth_response, allowed
+    _safe_certificate_response, _safe_nft_tables, _safe_nft_ruleset, _safe_auth_response, allowed
 )
 from pve_deepaudit.management_security import management_security_checks
 
@@ -61,10 +61,23 @@ class CertificateSafetyTests(unittest.TestCase):
         self.assertEqual(json.loads(safe)["proxmox_tables"], 1)
         self.assertNotIn("EXAMPLE-SECRET", safe)
 
+    def test_nft_ruleset_projection_strips_ip_and_comments(self):
+        raw = {"nftables": [
+            {"table": {"family": "inet", "name": "proxmox-firewall"}},
+            {"chain": {"family": "inet", "table": "proxmox-firewall",
+                       "name": "input", "hook": "input", "policy": "drop"}},
+            {"rule": {"family": "inet", "table": "proxmox-firewall",
+                      "expr": [{"match": {"right": "TOKEN-SECRET-EXAMPLE"}}]}}]}
+        clean = _safe_nft_ruleset(json.dumps(raw))
+        self.assertEqual(json.loads(clean)["hook_chains"], 1)
+        self.assertEqual(json.loads(clean)["rule_count"], 1)
+        self.assertNotIn("TOKEN-SECRET-EXAMPLE", clean)
+
     def test_no_external_address_or_mutation_allowlist(self):
         self.assertTrue(allowed(("tls-local", "127.0.0.1:8006")))
         self.assertFalse(allowed(("tls-local", "example.org:8006")))
         self.assertTrue(allowed(("nft", "-j", "list", "tables")))
+        self.assertTrue(allowed(("nft", "-j", "list", "ruleset")))
         self.assertFalse(allowed(("nft", "flush", "ruleset")))
         self.assertFalse(allowed(("pvesh", "post", "/nodes/pve/certificates/info",
                                   "--output-format", "json")))

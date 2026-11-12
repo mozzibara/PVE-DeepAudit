@@ -31,6 +31,7 @@ STATIC = {
     ("systemctl", "is-active", "pve-firewall"),
     ("systemctl", "is-active", "proxmox-firewall"),
     ("nft", "-j", "list", "tables"),
+    ("nft", "-j", "list", "ruleset"),
     ("tls-local", "127.0.0.1:8006"),
     ("journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200"),
     ("lscpu", "-J"),
@@ -432,6 +433,48 @@ def _safe_nft_tables(stdout: str) -> str | None:
                        "proxmox_tables": proxmox})
 
 
+def _safe_nft_ruleset(stdout: str) -> str | None:
+    """Read-only structural projection of nft rules; never keep match details."""
+    try:
+        data = json.loads(stdout)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("nftables"), list):
+        return None
+    entries = data["nftables"]
+    if len(entries) > 20000:
+        return None
+    hooks = 0
+    drop_hooks = 0
+    rules = 0
+    tables: set[tuple[str, str]] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        for kind in ("table", "chain", "rule"):
+            obj = entry.get(kind)
+            if not isinstance(obj, dict):
+                continue
+            name = obj.get("name") if kind == "table" else obj.get("table")
+            family = obj.get("family")
+            if not isinstance(name, str) or len(name) > 120 or family not in (
+                    "ip", "ip6", "inet", "bridge", "arp", "netdev"):
+                return None
+            if "proxmox" not in name.casefold() and not name.casefold().startswith("pve"):
+                continue
+            if kind == "table":
+                tables.add((family, name.casefold()))
+            elif kind == "chain" and obj.get("hook") in ("input", "forward", "output"):
+                hooks += 1
+                if obj.get("policy") == "drop":
+                    drop_hooks += 1
+            elif kind == "rule":
+                rules += 1
+    return json.dumps({"proxmox_tables": len(tables), "hook_chains": hooks,
+                       "drop_policy_hooks": drop_hooks, "rule_count": rules,
+                       "scope": "observed-nft-structure-not-packet-effectiveness"})
+
+
 class SafeRunner:
     def __init__(self, store: Any, *, guest_enabled: bool = False,
                  timeout: int = TIMEOUT) -> None:
@@ -485,9 +528,10 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Certificate metadata unavailable"
-        elif name == "nft-tables":
+        elif name in ("nft-tables", "nft-ruleset"):
             if status == "ok":
-                projected = _safe_nft_tables(stdout)
+                projected = (_safe_nft_tables(stdout) if name == "nft-tables"
+                             else _safe_nft_ruleset(stdout))
                 if projected is None:
                     status, stdout, stderr = "error", "", "Firewall metadata projection failed"
                 else:

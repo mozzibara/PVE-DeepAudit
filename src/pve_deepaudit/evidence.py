@@ -86,13 +86,13 @@ def _scrub_value(value: Any, budget: list[int], depth: int = 0) -> Any:
     if stripped.startswith(("{", "[")):
         try:
             nested = json.loads(stripped)
-            if isinstance(nested, (dict, list)):
-                return json.dumps(_scrub_value(nested, budget, depth + 1),
-                                  ensure_ascii=False, separators=(",", ":"))
-        except (ValueError, TypeError, RecursionError) as exc:
-            # A nested JSON-looking value that cannot be sanitized must not be
-            # emitted as an opaque escaped string.
-            raise ValueError("Embedded JSON could not be safely redacted") from exc
+        except (ValueError, TypeError, RecursionError):
+            # Preserve the outer JSON schema but discard malformed JSON-like
+            # strings instead of echoing potentially secret partial content.
+            return "[REDACTED: malformed embedded JSON]"
+        if isinstance(nested, (dict, list)):
+            return json.dumps(_scrub_value(nested, budget, depth + 1),
+                              ensure_ascii=False, separators=(",", ":"))
     if _secret_shape(value):
         return "[REDACTED: possible credential value]"
     if "%" in value:

@@ -242,6 +242,17 @@ def management_security_checks(records: dict[str, dict[str, Any]],
             "nft list tables is a structural observation, not proof of effective traffic filtering",
             [x["id"] for x in (nft_record, nft_active) if x and x.get("id")],
             "firewall/nft"))
+    runtime_nft = _rec(records, "nft-ruleset")
+    runtime_stats = _json(runtime_nft)
+    if nft_active and nft_active.get("_stdout", "").strip() == "active":
+        if (not isinstance(runtime_stats, dict) or
+                type(runtime_stats.get("hook_chains")) is not int or
+                runtime_stats["hook_chains"] == 0):
+            result.append(_emit("PVE_NFT_HOOKS_UNVERIFIED", "unknown",
+                "Active nft firewall has no confirmed Proxmox hook chains",
+                "Bounded nft ruleset projection did not confirm an input/forward/output Proxmox hook; actual filtering still needs independent review",
+                [x["id"] for x in (runtime_nft, nft_active) if x and x.get("id")],
+                "firewall/nft"))
     user_rec = _rec(records, "pve-users")
     users = _json(user_rec)
     tokens = [v for k, v in records.items()
