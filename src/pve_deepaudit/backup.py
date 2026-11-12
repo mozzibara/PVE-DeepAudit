@@ -250,7 +250,7 @@ def _task_results(records: dict[str, dict[str, Any]], *, with_quality: bool = Fa
     if not isinstance(data, list):
         result = (None, [first["id"]] if first else [], 0, 0, 0, {})
         quality = {"incomplete": True, "bounded": False,
-                   "duplicates": 0, "pages": 0}
+                   "duplicates": 0, "pages": 0, "invalid_timestamps": 0}
         return (*result, quality) if with_quality else result
     refs = [first["id"]]
     incomplete = len(data) > 200
@@ -282,6 +282,11 @@ def _task_results(records: dict[str, dict[str, Any]], *, with_quality: bool = Fa
             if isinstance(upid, str):
                 seen.add(upid)
             tasks.append(task)
+    invalid_times = sum(
+        bool(task.get("type") in (None, "vzdump")) and
+        not (isinstance(_int(task.get("starttime")), int)
+             and _int(task.get("starttime")) > 0)
+        for task in tasks)
     tasks.sort(key=lambda x: _int(x.get("starttime")) or 0, reverse=True)
     failed = succeeded = warnings = 0
     guest_runs: dict[str, str] = {}
@@ -366,7 +371,8 @@ def _task_results(records: dict[str, dict[str, Any]], *, with_quality: bool = Fa
             guest_runs.setdefault(vmid, outcome)
     result = (tasks, refs, failed, succeeded, warnings, guest_runs)
     quality = {"incomplete": incomplete, "bounded": bounded,
-               "duplicates": duplicate_count, "pages": len(pages)}
+               "duplicates": duplicate_count, "pages": len(pages),
+               "invalid_timestamps": invalid_times}
     return (*result, quality) if with_quality else result
 
 def backup_checks(
@@ -487,6 +493,11 @@ def backup_checks(
         findings.append(_emit("BACKUP_HISTORY_PAGE_DRIFT", "unknown",
             "Overlapping task pages observed",
             f"{quality['duplicates']} duplicate UPID(s) found; concurrent tasks may have shifted offset pages",
+            task_refs, "backup/history"))
+    if tasks is not None and quality["invalid_timestamps"]:
+        findings.append(_emit("BACKUP_HISTORY_ORDER_UNKNOWN", "unknown",
+            "Backup task ordering not fully verifiable",
+            f"{quality['invalid_timestamps']} vzdump tasks have missing/invalid starttime; latest-run attribution may be uncertain",
             task_refs, "backup/history"))
     if tasks is not None and history_since is not None:
         findings.append(_emit("BACKUP_HISTORY_TIME_WINDOW", "info",
