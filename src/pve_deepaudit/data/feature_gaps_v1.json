@@ -19,8 +19,8 @@
   "feature_count": 141,
   "status_counts": {
     "implemented_bounded": 37,
-    "missing": 33,
-    "partial": 24,
+    "missing": 38,
+    "partial": 19,
     "blocked_external": 13,
     "excluded_policy": 34
   },
@@ -424,10 +424,10 @@
           "decision": "open_or_supported",
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
           "code_paths": [
-            "src/pve_deepaudit/system_counters.py"
+            "src/pve_deepaudit/pve_resilience.py"
           ],
           "test_paths": [
-            "tests/test_upstream_counter_rates.py"
+            "tests/test_v053_resilience.py"
           ],
           "next_action": "Keep fixed GET allowlist and UNKNOWN when unavailable",
           "acceptance_criteria": "Counts/error status only with source permission and no identifier leakage",
@@ -653,9 +653,11 @@
           "decision": "open_or_supported",
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
           "code_paths": [
+            "src/pve_deepaudit/collect.py",
             "src/pve_deepaudit/pbs_readonly.py"
           ],
           "test_paths": [
+            "tests/test_collect.py",
             "tests/test_upstream_pbs_readonly.py"
           ],
           "next_action": "Maintain hardcoded ACL-limited probe set",
@@ -834,8 +836,8 @@
           "decision": "open_or_supported",
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
           "code_paths": [
-            "src/pve_deepaudit/mdraid_state.py",
-            "src/pve_deepaudit/mdraid_history.py"
+            "src/pve_deepaudit/mdraid_history.py",
+            "src/pve_deepaudit/history.py"
           ],
           "test_paths": [
             "tests/test_upstream_mdraid_progress_window.py"
@@ -1340,10 +1342,10 @@
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
           "code_paths": [
             "src/pve_deepaudit/metrics.py",
-            "src/pve_deepaudit/system_counters.py"
+            "src/pve_deepaudit/history.py"
           ],
           "test_paths": [
-            "tests/test_smartctl_exporter_shapes.py"
+            "tests/test_scrutiny_safety.py"
           ],
           "next_action": "Require stable serial/WWN and manufacturer attribute mapping",
           "acceptance_criteria": "No warning from invalid/collision hardware identity",
@@ -1688,21 +1690,17 @@
         {
           "id": "UP33-cve-join",
           "title": "Package CVE matching with database freshness",
-          "status": "partial",
+          "status": "missing",
           "priority": "P2",
           "decision": "open_or_supported",
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
-          "code_paths": [
-            "src/pve_deepaudit/osquery_adapter.py"
-          ],
-          "test_paths": [
-            "tests/test_upstream_osquery_adapter.py"
-          ],
+          "code_paths": [],
+          "test_paths": [],
           "next_action": "Require DB date, source, vulnerability precision",
           "acceptance_criteria": "Unverified package/version cannot certify no CVEs",
           "requires_real_host": false,
           "carries_source_drift": false,
-          "note": "Unresolved granularity; implementation and validation pending."
+          "note": "No directly mapped feature code; proposed safe subset not yet implemented."
         }
       ]
     },
@@ -1755,21 +1753,17 @@
         {
           "id": "UP34-sbom",
           "title": "Product/SBOM identity and component mapping",
-          "status": "partial",
+          "status": "missing",
           "priority": "P2",
           "decision": "open_or_supported",
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
-          "code_paths": [
-            "src/pve_deepaudit/adapters.py"
-          ],
-          "test_paths": [
-            "tests/test_trivy.py"
-          ],
+          "code_paths": [],
+          "test_paths": [],
           "next_action": "Normalize artifact digest and source provenance",
           "acceptance_criteria": "No guessed mapping to live guest components",
           "requires_real_host": false,
           "carries_source_drift": false,
-          "note": "Unresolved granularity; implementation and validation pending."
+          "note": "No directly mapped feature code; proposed safe subset not yet implemented."
         },
         {
           "id": "UP34-secrets-scan",
@@ -1919,21 +1913,17 @@
         {
           "id": "UP39-policy-exceptions",
           "title": "Approved control exceptions and policy lineage",
-          "status": "partial",
+          "status": "missing",
           "priority": "P2",
           "decision": "open_or_supported",
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
-          "code_paths": [
-            "src/pve_deepaudit/compliance_profiles.py"
-          ],
-          "test_paths": [
-            "tests/test_upstream_compliance_profiles.py"
-          ],
+          "code_paths": [],
+          "test_paths": [],
           "next_action": "Define explicit operator-reviewed exceptions",
           "acceptance_criteria": "Trace each exception without host mutation",
           "requires_real_host": false,
           "carries_source_drift": false,
-          "note": "Unresolved granularity; implementation and validation pending."
+          "note": "No directly mapped feature code; proposed safe subset not yet implemented."
         },
         {
           "id": "UP39-remediation",
@@ -2098,21 +2088,17 @@
         {
           "id": "UP42-reachability",
           "title": "Vulnerability reachability/exploitability confidence",
-          "status": "partial",
+          "status": "missing",
           "priority": "P2",
           "decision": "open_or_supported",
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
-          "code_paths": [
-            "src/pve_deepaudit/external_security_adapters.py"
-          ],
-          "test_paths": [
-            "tests/test_upstream_external_security_adapters.py"
-          ],
+          "code_paths": [],
+          "test_paths": [],
           "next_action": "Require validated dependency/OS context",
           "acceptance_criteria": "Severity does not imply exploitability",
           "requires_real_host": false,
           "carries_source_drift": false,
-          "note": "Unresolved granularity; implementation and validation pending."
+          "note": "No directly mapped feature code; proposed safe subset not yet implemented."
         }
       ]
     },
@@ -2234,8 +2220,9 @@
           "decision": "open_or_supported",
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
           "code_paths": [
-            "src/pve_deepaudit/backup_history_quality.py",
-            "src/pve_deepaudit/collect.py"
+            "src/pve_deepaudit/collect.py",
+            "src/pve_deepaudit/backup.py",
+            "src/pve_deepaudit/command.py"
           ],
           "test_paths": [
             "tests/test_upstream_private_task_evidence.py"
@@ -2420,21 +2407,17 @@
         {
           "id": "UP48-sentinel-dates",
           "title": "Source-of-truth expected backup freshness per scope",
-          "status": "partial",
+          "status": "missing",
           "priority": "P1",
           "decision": "open_or_supported",
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
-          "code_paths": [
-            "src/pve_deepaudit/pbs_readonly.py"
-          ],
-          "test_paths": [
-            "tests/test_upstream_pbs_readonly.py"
-          ],
+          "code_paths": [],
+          "test_paths": [],
           "next_action": "Link operator-defined expected sessions to PBS task inventory",
           "acceptance_criteria": "No false last-backup freshness from job config alone",
           "requires_real_host": false,
           "carries_source_drift": false,
-          "note": "Unresolved granularity; implementation and validation pending."
+          "note": "No directly mapped feature code; proposed safe subset not yet implemented."
         },
         {
           "id": "UP48-notification",
