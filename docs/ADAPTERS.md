@@ -59,3 +59,12 @@ and unrecognized advisory rows as partial/unverified. A report containing
 a hardening index is not proof of health or completeness. No solution
 commands are run, and raw imported report contents are not persisted:
 the evidence record stores only a source SHA-256 and bounded metadata.
+
+## v0.5.1 external recovery metadata (strict data-only)
+
+`--recovery-evidence LABEL=/absolute/recovery-status.json` imports only the
+fixed schema specified in [RECOVERY-ASSURANCE-V051.md](./RECOVERY-ASSURANCE-V051.md).
+Unknown fields, credentials, unexpected timestamps or symlinked input are
+rejected. The source file itself is never attached to the report and the
+import does not authenticate to PBS or perform a restore. Every finding is
+marked external/unverified, not native confirmation of recoverability.

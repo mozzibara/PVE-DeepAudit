@@ -203,3 +203,42 @@ sudo .venv/bin/pve-deepaudit acceptance "$RUN_DIR" --expect-pve-major 8
 
 Never substitute simulated CI fixtures for these two required real-host runs.
 Do not publicly upload raw evidence or access metadata.
+
+## v0.5.1 — strict acceptance evidence and still-pending real-host results
+
+In addition to v0.5.0, use the source/read-only runtime gates to prevent
+silently accepting an incomplete 90-day backup history, unknown TFA activation,
+or an inaccessible USB bridge. No gate changes VM, storage or firewall state.
+
+1. On **each independently provided real PVE 8 and real PVE 9 host**, first
+   confirm the installed CLI and running host version in the UI. Do not confuse
+   simulated GitHub CI fixtures with real host records.
+2. Run `scan --management-host <the-DNS-name-or-IP-you-open-in-your-browser>`
+   to store a Boolean SAN match rather than sensitive SAN values. Local
+   TLS fingerprint probes 127.0.0.1:8006 only; compare the same fingerprint
+   against the observed management connection from a separate trusted client.
+3. Run `verify` and then
+   `acceptance RUN_DIR --expect-pve-major 8 --require-live-tls --require-tls-san-match --require-sys-audit`.
+   For 9.x change the major. A nonmatching live certificate or insufficient
+   node Sys.Audit must reject acceptance; a pass still requires operator review.
+4. For a verified USB enclosure append `--require-usb --require-usb-smart`.
+   Compare serial/WWN hashes between drives and after replug, compare
+   `lsusb -t`, udev ID_PATH, active UAS/USBSTOR driver, kernel USB reset
+   warnings and SMART/SAT health. USB bridges may ignore standby requests.
+5. Verify that PVE backup tasks are constrained to **90 days** and no more
+   than **five pages of 200**, with duplicates, page failures and full final
+   pages explicitly marked incomplete. Verify the actual result shapes on
+   both PVE versions with a lower-privilege principal where feasible.
+6. Independently collect PBS verify, prune, GC, second-copy and restore-drill
+   metadata; optionally import the restricted schema described in
+   `docs/RECOVERY-ASSURANCE-V051.md`. DeepAudit must never create a backup,
+   invoke restore, delete snapshots, change firewall configuration, issue
+   SMART self-tests or touch PBS maintenance tasks.
+7. Correlate nft named tables, runtime hook-chain presence, legacy/nft service
+   status and actual firewall policy in the operator UI. Counted chains alone
+   do not prove enforcement. Review alternate NTP services when timedatectl
+   is inconclusive; review TFA **enabled** flags separately from enrollment.
+
+**Physical acceptance PVE 8: PENDING. Physical acceptance PVE 9: PENDING.**
+No external hardware, network or backup credentials were available to the
+coding CI; neither real version is claimed verified in this release.
