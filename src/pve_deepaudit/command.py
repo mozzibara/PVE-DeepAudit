@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import json
 import re
 import selectors
 import shutil
@@ -16,6 +17,14 @@ OUTPUT_LIMIT = 120_000
 
 STATIC = {
     ("pveversion", "-v"),
+    ("timedatectl", "show", "--property=NTP", "--property=NTPSynchronized"),
+    ("systemctl", "is-active", "pveproxy"),
+    ("systemctl", "is-active", "pvedaemon"),
+    ("systemctl", "is-active", "pve-cluster"),
+    ("systemctl", "is-active", "pvestatd"),
+    ("test", "-f", "/etc/pve/local/pveproxy-ssl.key"),
+    ("openssl", "x509", "-in", "/etc/pve/local/pveproxy-ssl.pem", "-noout", "-text"),
+    ("openssl", "x509", "-in", "/etc/pve/local/pve-ssl.pem", "-noout", "-text"),
     ("sshd", "-T"),
     ("systemctl", "is-enabled", "pve-firewall"),
     ("systemctl", "is-enabled", "proxmox-firewall"),
@@ -74,6 +83,8 @@ PVE_PATHS = (
     r"/cluster/firewall/options",
     r"/cluster/firewall/rules",
     r"/access/users",
+    r"/access/tfa",
+    r"/access/users/[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}/token",
     r"/access/permissions",
     r"/storage",
     r"/access/acl",
@@ -120,6 +131,8 @@ def _safe_proxy_excerpt(raw: str) -> str:
             selected.append(stripped)
         elif re.match(r"^(?:source\b|\.\s|eval\b)", stripped):
             selected.append("PVE_DEEPAUDIT_UNSUPPORTED_CONFIG=1")
+    if re.search(r"(?m)^(?:export\s+)?TLS_KEY_FILE\s*=", raw):
+        selected.append("PVE_DEEPAUDIT_TLS_KEY_OVERRIDE=1")
     return "\n".join(selected)
 
 
@@ -231,6 +244,68 @@ def bounded_capture(argv: list[str], timeout: int, cap: int = OUTPUT_LIMIT) -> t
             rc, overflow, expired)
 
 
+def _safe_auth_response(name: str, stdout: str) -> str | None:
+    """Whitelist authentication metadata before writing *any* evidence.
+
+    Raw TFA entries might include credential material. Never retain them,
+    token IDs, user comments or error responses.
+    """
+    try:
+        data = json.loads(stdout)
+        if isinstance(data, dict) and set(data) == {"data"}:
+            data = data["data"]
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, list) or len(data) > 1000:
+        return None
+    if name == "pve-users":
+        items = []
+        for item in data:
+            if not isinstance(item, dict):
+                return None
+            userid = item.get("userid")
+            if isinstance(userid, str) and re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}", userid):
+                items.append({"userid": userid, "enable": item.get("enable"),
+                              "expire": item.get("expire")})
+        return json.dumps(items)
+    if name == "pve-tfa-metadata":
+        methods: dict[str, int] = {}
+        total = 0
+        for item in data:
+            if not isinstance(item, dict) or not isinstance(item.get("entries"), list):
+                return None
+            for entry in item["entries"]:
+                if not isinstance(entry, dict):
+                    return None
+                kind = str(entry.get("type", "")).lower()
+                if kind not in ("totp", "webauthn", "u2f", "yubico", "recovery"):
+                    kind = "unknown"
+                methods[kind] = methods.get(kind, 0) + 1
+                total += 1
+                if total > 1000:
+                    return None
+        return json.dumps({"visible_users": len(data), "entries_total": total,
+                           "methods": methods, "scope": "caller-permissions"})
+    if name.startswith("token-metadata-"):
+        unrestricted = no_expiry = uncertain = 0
+        for item in data:
+            if not isinstance(item, dict):
+                return None
+            priv, exp = item.get("privsep"), item.get("expire")
+            if priv in (False, 0, "0"):
+                unrestricted += 1
+            elif priv not in (True, 1, "1"):
+                uncertain += 1
+            if exp in (0, "0"):
+                no_expiry += 1
+            elif exp is None:
+                uncertain += 1
+        return json.dumps({"count": len(data), "unrestricted": unrestricted,
+                           "no_expiry": no_expiry, "uncertain": uncertain})
+    return None
+
+
 class SafeRunner:
     def __init__(self, store: Any, *, guest_enabled: bool = False,
                  timeout: int = TIMEOUT) -> None:
@@ -258,6 +333,15 @@ class SafeRunner:
                 status, stderr = "error", str(exc)
         else:
             stderr = "Executable not installed or not found on safe system PATH"
+        if name in ("pve-users", "pve-tfa-metadata") or name.startswith("token-metadata-"):
+            if status == "ok":
+                projected = _safe_auth_response(name, stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Access metadata projection failed"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "Access metadata unavailable or permission denied"
         return self.store.record(
             category, name, list(args), status, stdout, stderr, rc,
             round(time.monotonic() - started, 3), OUTPUT_LIMIT

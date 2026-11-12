@@ -160,6 +160,8 @@ class Collector:
                 "id": "none", "status": "error", "name": "node validation",
                 "_stderr": "Cannot infer a safe Proxmox node name", "_stdout": ""
             }
+        self._auth_metadata()
+        self._management_metadata()
         self._smart()
         self._mdadm()
         return {"node": hostname, "guests": self.guests}
@@ -331,6 +333,43 @@ class Collector:
                 guest["internal_evidence"] = ids
             else:
                 guest["internal_probe"] = "skipped:guest-probes-disabled"
+
+    def _auth_metadata(self) -> None:
+        self.take("pve-tfa-metadata",
+                  ("pvesh", "get", "/access/tfa", "--output-format", "json"),
+                  "security")
+        users = as_json(self.collected.get("pve-users", {"status": "error", "truncated": True}))
+        if not isinstance(users, list):
+            return
+        # Never expand beyond 32 users: mark incomplete coverage in checks.
+        for user in users[:32]:
+            if not isinstance(user, dict):
+                continue
+            userid = user.get("userid")
+            if not isinstance(userid, str) or not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}", userid):
+                continue
+            digest = hashlib.sha256(userid.encode()).hexdigest()[:16]
+            self.take(f"token-metadata-{digest}",
+                      ("pvesh", "get", f"/access/users/{userid}/token",
+                       "--output-format", "json"), "security")
+
+    def _management_metadata(self) -> None:
+        for key, args in (
+            ("time-sync", ("timedatectl", "show", "--property=NTP",
+                           "--property=NTPSynchronized")),
+            ("pve-service-pveproxy", ("systemctl", "is-active", "pveproxy")),
+            ("pve-service-pvedaemon", ("systemctl", "is-active", "pvedaemon")),
+            ("pve-service-pve-cluster", ("systemctl", "is-active", "pve-cluster")),
+            ("pve-service-pvestatd", ("systemctl", "is-active", "pvestatd")),
+            ("pve-custom-cert-key-present", ("test", "-f",
+                                             "/etc/pve/local/pveproxy-ssl.key")),
+            ("pve-custom-cert", ("openssl", "x509", "-in",
+                                 "/etc/pve/local/pveproxy-ssl.pem", "-noout", "-text")),
+            ("pve-default-cert", ("openssl", "x509", "-in",
+                                  "/etc/pve/local/pve-ssl.pem", "-noout", "-text")),
+        ):
+            self.take(key, args, "security")
 
     def _smart(self) -> None:
         value = as_json(self.collected["lsblk"])
