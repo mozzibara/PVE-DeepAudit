@@ -130,6 +130,7 @@ PVE_OPTIONS = {
     ("--typefilter", "vzdump", "--limit", "200", "--output-format", "json"),
     ("--typefilter", "vzdump", "--source", "all", "--limit", "200", "--output-format", "json"),
     ("--content", "backup", "--output-format", "json"),
+    ("--content", "images,rootdir", "--output-format", "json"),
     ("--start", "0", "--limit", "3000", "--output-format", "json"),
 }
 
@@ -698,6 +699,7 @@ class SafeRunner:
         self.guest_enabled = guest_enabled
         self.timeout = max(1, min(timeout, 120))
         self._auth_join_key = os.urandom(32)
+        self._volume_join_key = os.urandom(32)
 
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         if not allowed(args, guest_enabled=self.guest_enabled):
@@ -745,6 +747,21 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Docker metadata unavailable; source not inspected"
+        if name.startswith("volume-content-"):
+            matched = re.fullmatch(
+                rf"/nodes/{NODE}/storage/({STORAGE})/content", args[2])
+            actual_storage = matched.group(1) if matched else None
+            if status == "ok" and actual_storage is not None and (
+                    name == "volume-content-" + actual_storage):
+                from .volume_assurance import project_volume_inventory
+                projected = project_volume_inventory(
+                    stdout, actual_storage, self._volume_join_key)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Volume inventory projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                status, stdout, stderr = "error", "", "Volume inventory not observed"
         private_auth_users: list[str] | None = None
         if name in ("pve-users", "pve-tfa-metadata") or name.startswith("token-metadata-"):
             if status == "ok":
