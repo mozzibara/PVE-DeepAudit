@@ -50,6 +50,13 @@ class SecurityAdapterTests(unittest.TestCase):
         self.assertEqual(items[0]["severity"], "warning")
         self.assertNotIn("secret-rule-name", saved + json.dumps(items))
 
+    def test_safe_xml_declaration_supported(self):
+        xml = b'<?xml version="1.0"?><Benchmark xmlns="http://checklists.nist.gov/xccdf/1.2"><TestResult><rule-result idref="secret-private-rule"><result>fail</result></rule-result></TestResult></Benchmark>'
+        findings, meta, saved = self.use("scap", xml)
+        self.assertEqual(meta["imported"], 1)
+        self.assertTrue(findings[0]["rule_id"].startswith("SCAP_EXTERNAL_RULE_"))
+        self.assertNotIn("secret-private-rule", saved + json.dumps(findings))
+
     def test_xml_dtd_and_unknown_json_are_rejected_before_evidence(self):
         with tempfile.TemporaryDirectory() as base:
             p = Path(base) / "bad"

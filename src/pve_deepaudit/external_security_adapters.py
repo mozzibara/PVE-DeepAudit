@@ -104,7 +104,8 @@ def _grype(obj: Any, label: str) -> list[dict[str, Any]]:
 def _scap(raw: bytes, label: str) -> list[dict[str, Any]]:
     # ElementTree does not fetch remote URLs by default; explicitly reject
     # DTDs/entities and processing instructions to constrain parser surface.
-    if re.search(rb"(?i)<!DOCTYPE|<!ENTITY|<\?", raw):
+    safe_xml = re.sub(rb"^\s*<\?xml\s[^?]{1,200}\?>", b"", raw, count=1)
+    if re.search(rb"(?i)<!DOCTYPE|<!ENTITY|<\?", safe_xml):
         raise ValueError("SCAP document contains disallowed XML directives")
     try:
         root = ET.fromstring(raw)
