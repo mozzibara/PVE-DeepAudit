@@ -38,6 +38,8 @@ STATIC = {
     ("sensors", "-j"),
     ("lsusb", "-t"),
     ("cat", "/proc/mdstat"),
+    ("cat", "/proc/net/dev"),
+    ("cat", "/proc/diskstats"),
     ("cat", "/proc/pressure/cpu"),
     ("cat", "/proc/pressure/memory"),
     ("cat", "/proc/pressure/io"),

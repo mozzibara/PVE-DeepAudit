@@ -6,6 +6,7 @@ No Proxmox commands or network traffic are used by this module.
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 import json
 from typing import Any
@@ -157,8 +158,50 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
         })
     docker_delta = docker_changes(previous.get("metrics", {}).get("docker", {}),
                                   current.get("metrics", {}).get("docker", {}))
+    counter_rates = {"status": "unknown", "net_bytes_per_second": {},
+                     "disk_bytes_per_second": {},
+                     "note": "Interface names may be reused; disk counters require stable hardware IDs"}
+    try:
+        before_time = datetime.fromisoformat(str(previous["created_at"]).replace("Z", "+00:00"))
+        after_time = datetime.fromisoformat(str(current["created_at"]).replace("Z", "+00:00"))
+        duration = (after_time.astimezone(timezone.utc) -
+                    before_time.astimezone(timezone.utc)).total_seconds()
+        if before_time.tzinfo is None or after_time.tzinfo is None or not 10 <= duration <= 7 * 86400:
+            raise ValueError("Counter sample interval unknown or implausible")
+        old_counts = previous.get("metrics", {}).get("system_counters", {})
+        new_counts = current.get("metrics", {}).get("system_counters", {})
+        if (not isinstance(old_counts, dict) or not isinstance(new_counts, dict)
+                or old_counts.get("status") != "observed"
+                or new_counts.get("status") != "observed"):
+            raise ValueError("Both counter snapshots must be observed")
+        counter_rates["status"] = "partial"
+        for group, keys, dest in (
+            ("interfaces", ("rx_bytes", "tx_bytes"), "net_bytes_per_second"),
+            ("disks", ("read_sectors_512", "write_sectors_512"), "disk_bytes_per_second"),
+        ):
+            olds, news = old_counts.get(group, {}), new_counts.get(group, {})
+            if not isinstance(olds, dict) or not isinstance(news, dict):
+                continue
+            for name in sorted(set(olds) & set(news)):
+                left, right = olds[name], news[name]
+                if not isinstance(left, dict) or not isinstance(right, dict):
+                    continue
+                if not all(type(left.get(k)) is int and type(right.get(k)) is int
+                           and 0 <= left[k] <= right[k] for k in keys):
+                    continue
+                multiplier = 512 if group == "disks" else 1
+                counter_rates[dest][name] = {
+                    k.removesuffix("_sectors_512") + "_bytes_per_sec"
+                    if group == "disks" else k + "_per_sec":
+                    round((right[k] - left[k]) * multiplier / duration, 3)
+                    for k in keys}
+        if counter_rates["net_bytes_per_second"] or counter_rates["disk_bytes_per_second"]:
+            counter_rates["status"] = "observed"
+    except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
+        pass
     return {
         "docker_changes": docker_delta,
+        "counter_rates": counter_rates,
         "disk_identity_conflicts": identity_conflicts,
         "storage_usage_deltas": storage_changes,
         "disk_metric_increases": changes,

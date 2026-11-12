@@ -28,6 +28,7 @@ from .pve_status import cluster_status
 from .docker_inventory import docker_inventory
 from .mdraid_state import mdraid_metrics
 from .topology import build_topology
+from .system_counters import counter_snapshot
 from .pbs_readonly import collect_pbs_readonly
 from .network_topology import build_network_topology, network_topology_checks
 
@@ -201,6 +202,17 @@ def scan(args: argparse.Namespace) -> int:
         "scope": "externally-supplied-unverified-only",
         "note": "Never claims a restore was executed or PBS APIs were queried"
     }
+    result["coverage"]["cumulative-counters"] = {
+        "status": ("complete" if all(collector.collected.get(k, {}).get("status") == "ok"
+                     for k in ("host-netdev", "host-diskstats")) else "partial"),
+        "successful": sum(collector.collected.get(k, {}).get("status") == "ok"
+                          for k in ("host-netdev", "host-diskstats")),
+        "attempted": 2,
+        "evidence_ids": [collector.collected[k]["id"] for k in
+                         ("host-netdev", "host-diskstats")
+                         if k in collector.collected],
+        "scope": "cumulative counters only; rates require two timestamped reports",
+    }
     report = {
         "schema_version": "1", "tool_version": __version__,
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -219,7 +231,9 @@ def scan(args: argparse.Namespace) -> int:
                     "mdraid": mdraid_metrics(collector.collected),
                     "docker": docker_inventory(collector.collected),
                     "recovery_assurance": recovery_metrics,
-                    "pbs_readonly": pbs_live},
+                    "pbs_readonly": pbs_live,
+                    "system_counters": counter_snapshot(
+                        collector.collected, disk_metrics(collector.collected))},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
         "network_topology": network,
         "coverage": result["coverage"], "adapters": adapters,
