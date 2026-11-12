@@ -449,6 +449,68 @@ def project_backup_jobs(raw: str, secret: bytes) -> str | None:
         return None
 
 
+
+def project_backup_policy(raw: str, secret: bytes) -> str | None:
+    """PVE not-backed-up list: keep type and HMAC VMID only."""
+    try:
+        obj = _json(raw)
+        if isinstance(obj, dict) and set(obj) == {"data"}:
+            obj = obj["data"]
+        if not isinstance(obj, list) or len(obj) > 2000:
+            return None
+        out = []
+        for row in obj:
+            if not isinstance(row, dict):
+                return None
+            kind = row.get("type")
+            vmid = row.get("vmid")
+            if kind not in ("qemu", "lxc"):
+                return None
+            if type(vmid) is int:
+                vmid = str(vmid)
+            if not isinstance(vmid, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", vmid):
+                return None
+            out.append({"type": kind, "vmid_hmac": token(secret, "backup-guest-id", vmid)})
+        return json.dumps(out, separators=(",", ":"))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def project_task_log_events(raw: str, secret: bytes) -> str | None:
+    """Convert pre-minimized vzdump task log lines to HMAC guest evidence.
+
+    This accepts ONLY the output of _safe_task_detail; no raw PVE log text.
+    The process-only copy retains the bounded machine-readable VMID for
+    deterministic guest failure classification.
+    """
+    try:
+        obj = _json(raw, limit=120000)
+        if not isinstance(obj, list) or len(obj) > 128:
+            return None
+        out = []
+        regex = re.compile(
+            r"(Finished Backup of|Backup of) (VM|CT) ([1-9][0-9]{0,9})( failed)?\Z")
+        for row in obj:
+            if not isinstance(row, dict) or not isinstance(row.get("t"), str):
+                return None
+            m = regex.fullmatch(row["t"])
+            if m is None:
+                return None
+            verb, kind, vmid, failure = m.groups()
+            if verb == "Backup of" and failure != " failed":
+                return None
+            if verb == "Finished Backup of" and failure:
+                return None
+            out.append({
+                "guest_hmac": token(secret, "backup-guest-id", vmid),
+                "kind": "qemu" if kind == "VM" else "lxc",
+                "outcome": "failed" if failure else "finished",
+            })
+        return json.dumps(out, separators=(",", ":"))
+    except (ValueError, TypeError):
+        return None
+
+
 def _mask_string(value: str, secret: bytes) -> str:
     # Direct-by-id serials and nonstandard user/guest filesystem paths should
     # not be written into rendered Markdown/HTML/JSON via derived findings.
