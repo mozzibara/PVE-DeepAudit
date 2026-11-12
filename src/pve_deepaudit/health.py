@@ -21,6 +21,7 @@ from .metrics import disk_metrics
 from .topology import build_topology, topology_checks
 from .usb_assurance import usb_checks
 from .lxc_mount_assurance import lxc_mount_findings
+from .root_token_assurance import root_token_metrics, root_token_findings
 
 
 def _decoded(rec: dict[str, Any] | None) -> Any:
@@ -450,6 +451,7 @@ def guest_checks(guests: list[dict[str, Any]], *,
 
 def security_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
+    found.extend(root_token_findings(root_token_metrics(records)))
     ssh = records.get("sshd-effective")
     if ssh and ssh.get("status") == "ok":
         text = ssh.get("_stdout", "")
