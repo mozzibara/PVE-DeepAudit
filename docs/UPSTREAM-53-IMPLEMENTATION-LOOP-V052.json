@@ -1,0 +1,1061 @@
+{
+  "schema": "pve-upstream-convergence-v052",
+  "audit_date": "2026-11-12",
+  "repository": "mozzibara/PVE-DeepAudit",
+  "base_sha": "e0b2b4d877ed0b082a89b9076faed0283668a262",
+  "branch": "feat/v0.5.2-upstream-gap-convergence",
+  "original_reference": "docs/UPSTREAM-53-ONE-TO-ONE-V051.json",
+  "original_source_tree_file_count": 86259,
+  "coverage_note": "53 full recursive Git tree inventories from prior audit; feature-level source rechecks and CI fixture tests. Not full code functional equivalence or live PVE/PBS acceptance.",
+  "counts": {
+    "P": 33,
+    "D": 11,
+    "E": 8,
+    "U": 1
+  },
+  "original_counts": {
+    "P": 25,
+    "D": 12,
+    "E": 8,
+    "U": 8
+  },
+  "added_feature_commit_rounds": 12,
+  "physical_pve8_pve9_acceptance": "PENDING",
+  "pbs_restoration_acceptance": "PENDING",
+  "scope_immutable": "No arbitrary shell, QGA execution, write-capable MCP endpoints, VM lifecycle changes, backup/prune/GC/restore, SMART self-test or active Internet-wide probes",
+  "items": [
+    {
+      "index": 1,
+      "repository": "Corsinvest/cv4pve-diag",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/Corsinvest/cv4pve-diag/blob/master/README.md",
+      "root_tree_sha": "1a14d80a15cfc409a11cd5a5ec9d68f97dd38d90",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Fixed /run/reboot-required sentinel check; no kernel version guessing",
+      "implementation_files": [
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_reboot_sentinel.py"
+      ],
+      "remaining_gap": "전수 규칙·kernel pending reboot·고아 이미지·HA/Ceph·컴플라이언스 매핑 없음; 단일 노드에서 효과 있는 정적 감지부터 적용",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 2,
+      "repository": "Corsinvest/cv4pve-report",
+      "reference_path": "src/Corsinvest.ProxmoxVE.Report/Engine/ReportEngine.Network.cs",
+      "source_url": "https://github.com/Corsinvest/cv4pve-report/blob/master/src/Corsinvest.ProxmoxVE.Report/Engine/ReportEngine.Network.cs",
+      "root_tree_sha": "d2c1d51e83ceeb2c6f7635dd43b8b124e6752220",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Read-only PVE node bridge/bond/VLAN/QEMU/LXC adjacency graph, minimized IP/MAC",
+      "implementation_files": [
+        "src/pve_deepaudit/network_topology.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_network_topology.py"
+      ],
+      "remaining_gap": "브리지-본딩-게스트 NIC의 종단 연결, VLAN/SDN 및 RRD 장기 추세/Excel/SVG 출력 없음",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 3,
+      "repository": "mlab-sh/mlab-proxmox",
+      "reference_path": "src/checks/backup.rs",
+      "source_url": "https://github.com/mlab-sh/mlab-proxmox/blob/main/src/checks/backup.rs",
+      "root_tree_sha": "35a6b699c4c7c91c2293d48a69817e425bc50244",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Optional operator-approved CA/hostname-validated TLS handshake; no external internet certification",
+      "implementation_files": [
+        "src/pve_deepaudit/management_remote_tls.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_management_remote_tls.py"
+      ],
+      "remaining_gap": "백업 snapshot verification·권한별 필드·TLS 원격 체인·노드 API 스키마 실증 일부 없음",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 4,
+      "repository": "lidless-labs/proxguard",
+      "reference_path": "src/rules/auth.ts",
+      "source_url": "https://github.com/lidless-labs/proxguard/blob/main/src/rules/auth.ts",
+      "root_tree_sha": "e3efbee328603c5f6234d4f2ed44963d4e27f0fe",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Known root account token count, explicit NFS no_root_squash and CIFS 0777 flags without configuration writes",
+      "implementation_files": [
+        "src/pve_deepaudit/security_extensions.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_proxguard_scope.py"
+      ],
+      "remaining_gap": "활성 TFA 총계만 부분 제공, root 계정 토큰 존재와 사용자별 정책 귀속·NFS/CIFS 심화 불가; 자동 조치 제외",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 5,
+      "repository": "ascii42/check_pve_health",
+      "reference_path": "check_pve_health.sh",
+      "source_url": "https://github.com/ascii42/check_pve_health/blob/main/check_pve_health.sh",
+      "root_tree_sha": "03901fafc24fb66bebc80cbee7ceed3194dd2b7e",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Linux host cumulative interface/disk counters; no HA or Ceph runtime equivalence",
+      "implementation_files": [
+        "src/pve_deepaudit/system_counters.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_counter_rates.py"
+      ],
+      "remaining_gap": "일회성 수집이라 누적 네트워크 I/O, replication·HA·Ceph와 다중 노드 비교 없음",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 6,
+      "repository": "3kirt/proxmox-mcp",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/3kirt/proxmox-mcp/blob/main/README.md",
+      "root_tree_sha": "90c762d44a3419b6273e74126eb42d9738ee0449",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "command.py",
+        "SECURITY.md"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "동일 MCP 프로토콜/원격 토큰 제어 평면은 미구현; DeepAudit은 로컬 pvesh 고정 allowlist",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 7,
+      "repository": "edymol/proxmox-mcp",
+      "reference_path": "src/proxmoxmcp/redaction.py",
+      "source_url": "https://github.com/edymol/proxmox-mcp/blob/master/src/proxmoxmcp/redaction.py",
+      "root_tree_sha": "8d5cba0d4498247b2ab72e8de07aa2dfc72a0e6c",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Pre-persistence Docker label projection with hashed Compose identifiers and unavailable-reason distinctions",
+      "implementation_files": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/docker_inventory.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_docker_projection.py"
+      ],
+      "remaining_gap": "알 수 없는 비밀 인코딩의 완전 차단 불가능; Compose·inspect 건강 상태·정교한 unavailable reason 없음",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 8,
+      "repository": "akmalovaa/proxmox-mcp",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/akmalovaa/proxmox-mcp/blob/main/README.md",
+      "root_tree_sha": "ff252d4d82d1d740685ceeddfe5bfd3087167f8b",
+      "previous_classification": "D",
+      "current_classification": "D",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "command.py",
+        "SECURITY.md"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "MCP 위험등급 계층 및 guest lifecycle 도구 없음; 로컬 감사에는 원격 운영 권한 불필요",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 9,
+      "repository": "RekklesNA/ProxmoxMCP-Plus",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/RekklesNA/ProxmoxMCP-Plus/blob/main/README.md",
+      "root_tree_sha": "c5236e28f5588b1de2609590a379210b0e74dcdd",
+      "previous_classification": "D",
+      "current_classification": "D",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "ai.py",
+        "command.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "장기 실행 작업 생성, QGA exec, VM lifecycle 조작 제외",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 10,
+      "repository": "ahmetem/homelab-proxmox-mcp",
+      "reference_path": "proxmox_mcp.py",
+      "source_url": "https://github.com/ahmetem/homelab-proxmox-mcp/blob/main/proxmox_mcp.py",
+      "root_tree_sha": "75cb70b97de4251b444e2065c33618f7da152dcf",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "collect.py",
+        "backup.py",
+        "health.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "PBS·고급 ZFS 상태 및 원격 API 토큰 보호 없는 직접 호스트 관찰 일부만 반영",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 11,
+      "repository": "lidless-labs/proxmox-mcp",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/lidless-labs/proxmox-mcp/blob/master/README.md",
+      "root_tree_sha": "d4528888f9298cd5b2d273deaa491c7661c54ca2",
+      "previous_classification": "D",
+      "current_classification": "D",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "command.py",
+        "SECURITY.md"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "읽기 외 프로세스/게스트 파일/작업 실행 API 제외",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 12,
+      "repository": "NANDI-Services/proxmox-mcp",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/NANDI-Services/proxmox-mcp/blob/main/README.md",
+      "root_tree_sha": "2ab28dfa893ef7d9f2c5707b36b7451680c30e43",
+      "previous_classification": "E",
+      "current_classification": "E",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "SECURITY.md",
+        "command.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "임의 SSH·제어 도구를 사용하면 독립 read-only 경계 위반",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 13,
+      "repository": "Bldg-7/proxmox-mcp",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/Bldg-7/proxmox-mcp/blob/main/README.md",
+      "root_tree_sha": "f0a60edc68a8c3778c819c34f7dc109d6e5202e0",
+      "previous_classification": "D",
+      "current_classification": "D",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "SECURITY.md",
+        "command.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "MCP 서버 및 elevated operation tier를 의도적으로 제공하지 않음",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 14,
+      "repository": "ry-ops/proxmox-mcp-server",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/ry-ops/proxmox-mcp-server/blob/main/README.md",
+      "root_tree_sha": "fead98516d20d903e576cb0e1bda51cfa90655be",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "collect.py",
+        "command.py",
+        "realhost.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "허용된 PVE GET 일부만 사용; SDN/HA/task wait·network API 전 범위 제외",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 15,
+      "repository": "Sunwood-ai-labs/proxmox-skill",
+      "reference_path": "SKILL.md",
+      "source_url": "https://github.com/Sunwood-ai-labs/proxmox-skill/blob/main/SKILL.md",
+      "root_tree_sha": "beb81e570f0ac6ca5832e671cc5d14870ff7873b",
+      "previous_classification": "D",
+      "current_classification": "D",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "skills/proxmox-audit/SKILL.md",
+        "SECURITY.md"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "프로비저닝·가상머신 시작 등 변경 커맨드 없음",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 16,
+      "repository": "kevwillow/proxmox-manager-agent-skill",
+      "reference_path": "SKILL.md",
+      "source_url": "https://github.com/kevwillow/proxmox-manager-agent-skill/blob/main/SKILL.md",
+      "root_tree_sha": "ebad4085ff6eeb9d695640e2f5e24a0595531ca7",
+      "previous_classification": "D",
+      "current_classification": "D",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "skills/proxmox-audit/SKILL.md",
+        "docs/VERIFICATION-PLAN.md"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "실행 작업 승인·재부팅·스토리지 변경/되돌림 미구현; 실장비 runbook 필요",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 17,
+      "repository": "eddygk/proxmox-ops",
+      "reference_path": "SKILL.md",
+      "source_url": "https://github.com/eddygk/proxmox-ops/blob/main/SKILL.md",
+      "root_tree_sha": "2bb80ee9e68fce182c1f503a68336e56b75eff14",
+      "previous_classification": "D",
+      "current_classification": "D",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "docs/ADAPTERS.md",
+        "command.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "변경 REST, guest process execution 및 자동 작업 없음",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 18,
+      "repository": "Enzojol/claude-homelab-skills",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/Enzojol/claude-homelab-skills/blob/main/README.md",
+      "root_tree_sha": "864f57b0ffcde30dee56066d5880f3ab12bbb685",
+      "previous_classification": "D",
+      "current_classification": "D",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "SECURITY.md",
+        "docs/VERIFICATION-PLAN.md"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "쓰기 엔진 부재로 destructive workflow guards 미적용",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 19,
+      "repository": "danielrosehill/Proxmox-Mgmt-Plugin",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/danielrosehill/Proxmox-Mgmt-Plugin/blob/master/README.md",
+      "root_tree_sha": "b4c23ab9d52a9a856c37ad0913b153ce054e153d",
+      "previous_classification": "D",
+      "current_classification": "D",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "SECURITY.md",
+        "ai.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "원격 SSH 플러그인 구성과 자격증명 저장소 미운영",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 20,
+      "repository": "Lazarev-Cloud/proxmox-prometheus-exporter",
+      "reference_path": "src/proxmox_node_exporter/collectors/mdadm.py",
+      "source_url": "https://github.com/Lazarev-Cloud/proxmox-prometheus-exporter/blob/main/src/proxmox_node_exporter/collectors/mdadm.py",
+      "root_tree_sha": "56fbde135c65ee6d7293a7f97ff5bb4bd420aa36",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Cumulative host disk/network counters augment existing md RAID/SMART probes; not persistent exporter",
+      "implementation_files": [
+        "src/pve_deepaudit/system_counters.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_counter_rates.py"
+      ],
+      "remaining_gap": "USB 2-bay 실전 SAT/UASP, UPS/ARC, 시간 기반 md 진행 추적·NIC 카운터 없음",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 21,
+      "repository": "prometheus-pve/prometheus-pve-exporter",
+      "reference_path": "README.rst",
+      "source_url": "https://github.com/prometheus-pve/prometheus-pve-exporter/blob/main/README.rst",
+      "root_tree_sha": "19ac2e2b1c6972dea7a629142ebce9cc2498b793",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Two-point offline counter-rate calculations; not native Prometheus server",
+      "implementation_files": [
+        "src/pve_deepaudit/system_counters.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_counter_rates.py"
+      ],
+      "remaining_gap": "상주 Prometheus 지표/카디널리티·장기 시계열 없음",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 22,
+      "repository": "Techdox/trove",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/Techdox/trove/blob/main/README.md",
+      "root_tree_sha": "00afae3166a8ecdd0482477aa3b24fcedd1ae991",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Pseudonymous Docker Compose project/service and data-only health scope",
+      "implementation_files": [
+        "src/pve_deepaudit/docker_inventory.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_docker_projection.py"
+      ],
+      "remaining_gap": "docker ps 기반 상태만, Compose project·heartbeat·에이전트/컨테이너 건강 판정 없음",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 23,
+      "repository": "CISOfy/lynis",
+      "reference_path": "README",
+      "source_url": "https://github.com/CISOfy/lynis/blob/master/README",
+      "root_tree_sha": "9319416fa0726369ab0a48f686155a90363f3f9c",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "adapters.py (import_lynis_report)"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "Lynis 실행/전체 설정 검사는 하지 않으며 lynis-report.dat 일부만 안전하게 파싱",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 24,
+      "repository": "HomeSecExplorer/Proxmox-Hardening-Guide",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/HomeSecExplorer/Proxmox-Hardening-Guide/blob/main/README.md",
+      "root_tree_sha": "d630ff29ca5f89db2a9b416e88634d385fa7f708",
+      "previous_classification": "D",
+      "current_classification": "D",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "SECURITY.md",
+        "management_security.py",
+        "recovery_assurance.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "CIS 규칙별 표준 태그와 Debian/PVE 전용 기준 부재; 하드닝 변경은 기본 제외",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 25,
+      "repository": "didimozg/proxmox-maintenance-scripts",
+      "reference_path": "backup-health-check.sh",
+      "source_url": "https://github.com/didimozg/proxmox-maintenance-scripts/blob/main/backup-health-check.sh",
+      "root_tree_sha": "37d17e02c64e8fce45a0f37f1a19f008bc1489fc",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Known-limited per-local-node backup history completeness reasons",
+      "implementation_files": [
+        "src/pve_deepaudit/backup_history_quality.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_backup_history_quality.py"
+      ],
+      "remaining_gap": "노드별 일자/경보 및 Telegram 자동 알림 없음, 90일 상한·5페이지 특성 다름",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 26,
+      "repository": "tis24dev/proxsave",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/tis24dev/proxsave/blob/main/README.md",
+      "root_tree_sha": "fbdde79cf142f20b9696cfdbc1afaaddc8482b92",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Opt-in private host-config archive checksum and second local file byte match (not restore)",
+      "implementation_files": [
+        "src/pve_deepaudit/config_archive.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_config_archive.py"
+      ],
+      "remaining_gap": "실제 호스트 아카이브 생성·파일 해시/복원 실행은 없음; 외부 operator-attested 시각과 상태만 기록",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 27,
+      "repository": "Palleri/Proxmox-restore-test",
+      "reference_path": "restore.sh",
+      "source_url": "https://github.com/Palleri/Proxmox-restore-test/blob/main/restore.sh",
+      "root_tree_sha": "9e339f85b595111a2b6ba77d75dfba6269c81064",
+      "previous_classification": "E",
+      "current_classification": "E",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "recovery_assurance.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "qmrestore/VM 시작·삭제는 상태를 변경; 실제 복구 시험 수행하지 않음",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 28,
+      "repository": "prometheus-community/smartctl_exporter",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/prometheus-community/smartctl_exporter/blob/master/README.md",
+      "root_tree_sha": "9ddc80bfea2cc39bd3fe39f3dbd970818b7fcc7f",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Cumulative disk IO counters supplement existing SMART snapshot",
+      "implementation_files": [
+        "src/pve_deepaudit/system_counters.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_counter_rates.py"
+      ],
+      "remaining_gap": "일부 속성과 한 시점 상태만, SMART exporter·시계열·SAS controller 전체 미지원",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 29,
+      "repository": "AnalogJ/scrutiny",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/AnalogJ/scrutiny/blob/master/README.md",
+      "root_tree_sha": "79bf60e4fce50f2a241676682f33aa037bbc2882",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "metrics.py",
+        "history.py",
+        "usb_assurance.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "제조사별 threshold 테이블, 완전 시계열, HDD self-test 가동 및 웹 대시보드 없음",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 30,
+      "repository": "proxmoxer/proxmoxer",
+      "reference_path": "README.rst",
+      "source_url": "https://github.com/proxmoxer/proxmoxer/blob/develop/README.rst",
+      "root_tree_sha": "9b6c4f6b6268e6220f5ee3d63fdca86ffe7d6aa4",
+      "previous_classification": "E",
+      "current_classification": "E",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "command.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "원격 프로토콜 클라이언트·인증 세션 직접 제공하지 않음",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 31,
+      "repository": "prometheus/node_exporter",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/prometheus/node_exporter/blob/master/README.md",
+      "root_tree_sha": "8b576ba992d5ccfe0012f889138b9c8a594f91a7",
+      "previous_classification": "U",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Node-exporter-inspired limited procfs disk/network snapshots and bounded offline deltas",
+      "implementation_files": [
+        "src/pve_deepaudit/system_counters.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_counter_rates.py"
+      ],
+      "remaining_gap": "정적 순간값 일부만; diskstats/netdev 변화율과 원시 exporter endpoint 없음",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 32,
+      "repository": "prometheus/blackbox_exporter",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/prometheus/blackbox_exporter/blob/master/README.md",
+      "root_tree_sha": "655fd7785bd2921b436c7b9e829e4c0dc4586259",
+      "previous_classification": "U",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Optional CA-validated remote management TLS handshake only; no DNS/ICMP/gRPC blackbox service",
+      "implementation_files": [
+        "src/pve_deepaudit/management_remote_tls.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_management_remote_tls.py"
+      ],
+      "remaining_gap": "localhost TLS 핑거프린트만 존재; 외부 방문자 관점 접근성/CA 신뢰 검증 없음",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 33,
+      "repository": "osquery/osquery",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/osquery/osquery/blob/master/README.md",
+      "root_tree_sha": "2d52c0cc1eb5631b4c1986821472afcc3eb394b4",
+      "previous_classification": "U",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Fixed osquery package name/version JSON import, identifiers hashed, no SQL execution",
+      "implementation_files": [
+        "src/pve_deepaudit/osquery_adapter.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_osquery_adapter.py"
+      ],
+      "remaining_gap": "osquery SQL·에이전트·게스트 패키지 인벤토리 미구현; 커널/운영체제 표본과 다름",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 34,
+      "repository": "aquasecurity/trivy",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/aquasecurity/trivy/blob/main/README.md",
+      "root_tree_sha": "a2a154d75f577508ff4b5f1312bc0f621806e428",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "adapters.py (import_trivy_report)"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "Trivy 결과 JSON 일부 취약점/오설정만 정규화; DB 시각/제품 manifest/Secrets 인입 제외",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 35,
+      "repository": "wazuh/wazuh",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/wazuh/wazuh/blob/main/README.md",
+      "root_tree_sha": "c5fe976ec7d86de3b457e7d2daf069ce3e86f4c1",
+      "previous_classification": "E",
+      "current_classification": "E",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "SECURITY.md"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "호스트 상주/SIEM·자동 격리 명령을 포함하지 않음",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 36,
+      "repository": "netdata/netdata",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/netdata/netdata/blob/master/README.md",
+      "root_tree_sha": "4dcfa4c9302b61ccc157f5b9414949ee118efcda",
+      "previous_classification": "E",
+      "current_classification": "E",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "reports.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "일회성 audit report는 상주 모니터가 아님",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 37,
+      "repository": "influxdata/telegraf",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/influxdata/telegraf/blob/master/README.md",
+      "root_tree_sha": "ce33063e11d7532e9967fa66d501963bc142f19a",
+      "previous_classification": "E",
+      "current_classification": "E",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "reports.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "상주 Telegraf·플러그인 실행·외부 스토리지 전송 없음",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 38,
+      "repository": "OpenSCAP/openscap",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/OpenSCAP/openscap/blob/main/README.md",
+      "root_tree_sha": "98a7a7b6b818ea67869c76bd99b4fce284804e9d",
+      "previous_classification": "U",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Data-only strict XCCDF TestResult/rule-result parser; no OVAL evaluation or full platform profile validation",
+      "implementation_files": [
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "remaining_gap": "SCAP XML 결과 파서·CPE 대응·rule provenance가 아직 없음",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 39,
+      "repository": "ComplianceAsCode/content",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/ComplianceAsCode/content/blob/master/README.md",
+      "root_tree_sha": "e9fe3aaac49379c45303e0fa6b71f2513311a428",
+      "previous_classification": "U",
+      "current_classification": "U",
+      "reflected_v052": true,
+      "reflected_scope": "Only generic XCCDF rule results accepted; no validated ComplianceAsCode Debian/PVE profile, mapping remains missing",
+      "implementation_files": [
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "remaining_gap": "Debian/PVE 검증된 프로파일과 예외 처리 정책 없음; 실행 스크립트 금지",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 40,
+      "repository": "healthchecks/healthchecks",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/healthchecks/healthchecks/blob/master/README.md",
+      "root_tree_sha": "255075ce65ee0997fd9d3b8dd04e4829a87fad5d",
+      "previous_classification": "U",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Local verified report timestamp and expected interval run-missing classifier; no ping/notification",
+      "implementation_files": [
+        "src/pve_deepaudit/heartbeat.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_heartbeat.py"
+      ],
+      "remaining_gap": "예약된 스캔 미실행/run-missing·heartbeat 알림 기능 없음",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 41,
+      "repository": "ytti/oxidized",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/ytti/oxidized/blob/master/README.md",
+      "root_tree_sha": "0752afef8f3c054f25bfb8fb394c3b97050663bc",
+      "previous_classification": "E",
+      "current_classification": "E",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "topology.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "Proxmox 로컬 그래프 ≠ 네트워크 장비 SSH config backup",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 42,
+      "repository": "google/osv-scanner",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/google/osv-scanner/blob/main/README.md",
+      "root_tree_sha": "80fe50567a5d6e0ec408353e2ceacca1561b91be",
+      "previous_classification": "U",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "OSV Scanner existing output results[] package/vulnerability subset, not database attestation or query scanning",
+      "implementation_files": [
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "remaining_gap": "OSV JSON·DB metadata 어댑터 없음; 최신 docs 수정만 확인",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 43,
+      "repository": "anchore/grype",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/anchore/grype/blob/main/README.md",
+      "root_tree_sha": "cd1f23eb50dfb52647090158f453c7359172591f",
+      "previous_classification": "U",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Grype existing output matches[] vulnerability/artifact subset, not SBOM or live container scanning",
+      "implementation_files": [
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "remaining_gap": "Grype JSON·SBOM 검증/KEV/EPSS 타임스탬프 처리 부재",
+      "priority": "P2",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 44,
+      "repository": "netbox-community/netbox",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/netbox-community/netbox/blob/main/README.md",
+      "root_tree_sha": "cf6d3f0319fade2fa0f1c51155f1c11330e58ff3",
+      "previous_classification": "E",
+      "current_classification": "E",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "topology.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "PVE 내부 연결 그래프 외 CMDB/자산 권위 데이터는 불포함",
+      "priority": "제외",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 45,
+      "repository": "pytest-dev/pytest-testinfra",
+      "reference_path": "README.rst",
+      "source_url": "https://github.com/pytest-dev/pytest-testinfra/blob/main/README.rst",
+      "root_tree_sha": "04cccc3969ab786e88e2d67462c409c8778005e8",
+      "previous_classification": "D",
+      "current_classification": "D",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "tests/",
+        "docs/VERIFICATION-PLAN.md"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "실 PVE 8/9 host acceptance는 미수행; 상류 프로젝트는 유지보수 비활성 경고",
+      "priority": "P0",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 46,
+      "repository": "rcourtman/Pulse",
+      "reference_path": "pkg/proxmox/backup_history.go",
+      "source_url": "https://github.com/rcourtman/Pulse/blob/main/pkg/proxmox/backup_history.go",
+      "root_tree_sha": "5697a003dd7dfa29d0996492895fd89041506f8c",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Page-quality reasons, Sys.Audit visibility, timestamp and duplicate UPID scope; local PVE only",
+      "implementation_files": [
+        "src/pve_deepaudit/backup_history_quality.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_backup_history_quality.py"
+      ],
+      "remaining_gap": "DeepAudit은 로컬 한 노드의 최근 90일 최대 5페이지, 동시 offset drift는 완전히 증명하지 못함",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 47,
+      "repository": "Breadth-Security/PVE-Backup-Proofing",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/Breadth-Security/PVE-Backup-Proofing/blob/main/README.md",
+      "root_tree_sha": "d9a70f5beea29b636e3e607cd14c0bfe5a018d9e",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "PBS permission-scoped job metadata only; autonomous restore/proofing remains explicitly outside read-only policy",
+      "implementation_files": [
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_pbs_readonly.py"
+      ],
+      "remaining_gap": "복원 행위 실행 안 함, 외부 성공 주장만 trust=external-unverified",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 48,
+      "repository": "wvogel/backup-sentinel",
+      "reference_path": "README.md",
+      "source_url": "https://github.com/wvogel/backup-sentinel/blob/main/README.md",
+      "root_tree_sha": "0cd654b9270a9344f538b3218fc5ac4683811bc6",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Opt-in PBS GET verify/GC/prune list aggregates; no server-backup/restore topology certification",
+      "implementation_files": [
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_pbs_readonly.py"
+      ],
+      "remaining_gap": "외부 JSON 시각만, PBS store/namespace/replica 토폴로지·실제 verify GET 미수집",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 49,
+      "repository": "proxmox/pve-manager",
+      "reference_path": "PVE/API2/Tasks.pm",
+      "source_url": "https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Tasks.pm",
+      "root_tree_sha": "59c704fe844ad8027a46551ae58a3082f837db15",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "command.py",
+        "collect.py",
+        "backup.py",
+        "management_security.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "실기 PVE 8/9 권한별 실제 응답 검증 없고 90일/5페이지 한계 유지",
+      "priority": "P0",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 50,
+      "repository": "proxmox/qemu-server",
+      "reference_path": "src/PVE/API2/Qemu/Agent.pm",
+      "source_url": "https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu/Agent.pm",
+      "root_tree_sha": "49ab5913f068fe3abff3d57f7137714ea203ddf7",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "collect.py",
+        "command.py",
+        "health.py"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "QGA가 비가동/비설치 VM에 있을 때의 내부 상태, OS process·exec GET 아닌 POST 등 제외",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 51,
+      "repository": "proxmox/pve-container",
+      "reference_path": "src/PVE/API2/LXC.pm",
+      "source_url": "https://github.com/proxmox/pve-container/blob/master/src/PVE/API2/LXC.pm",
+      "root_tree_sha": "15eb5c70bb55bade872f4e794ab3c68ed86b404a",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "collect.py",
+        "command.py",
+        "guest_checks"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "정지 CT 내부 프로브, LXC privileged mount 상세 및 전체 프로그램 감사 없음",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 52,
+      "repository": "openai/codex",
+      "reference_path": "codex-rs/exec/src/cli.rs",
+      "source_url": "https://github.com/openai/codex/blob/main/codex-rs/exec/src/cli.rs",
+      "root_tree_sha": "88c58562580aa4abe2da6ce4d7676bf171682230",
+      "previous_classification": "P",
+      "current_classification": "P",
+      "reflected_v052": false,
+      "reflected_scope": "No additional v0.5.2 implementation; v0.5.1 evidence and intentional read-only boundaries retained",
+      "implementation_files": [
+        "ai.py",
+        "skills/proxmox-audit/SKILL.md"
+      ],
+      "regression_tests": [],
+      "remaining_gap": "새 --ignore-rules 코드 반영; 실제 CLI 설치 버전과 로그인/OS sandbox 증명 안 됨",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    },
+    {
+      "index": 53,
+      "repository": "proxmox/proxmox-backup",
+      "reference_path": "src/api2/admin/verify.rs",
+      "source_url": "https://github.com/proxmox/proxmox-backup/blob/master/src/api2/admin/verify.rs",
+      "root_tree_sha": "4940514b0f05d6cd6a5f711edfdd47c1fa41b537",
+      "previous_classification": "D",
+      "current_classification": "P",
+      "reflected_v052": true,
+      "reflected_scope": "Strict TLS-validated PBS GET read-only endpoints admin/verify, admin/gc, admin/prune; no mutating API or full restore",
+      "implementation_files": [
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "regression_tests": [
+        "tests/test_upstream_pbs_readonly.py"
+      ],
+      "remaining_gap": "PBS native GET/ACL 구현 없음; status.json 외부 주장만 투영, verification truth 미확인",
+      "priority": "P1",
+      "revalidation": "Reviewed source feature vs v0.5.2 native code/test; CI-only test does not confirm real PVE/PBS behavior"
+    }
+  ]
+}
