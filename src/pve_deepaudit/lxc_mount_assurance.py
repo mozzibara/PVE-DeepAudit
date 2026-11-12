@@ -80,7 +80,7 @@ def _idmap(config: dict[str, Any]) -> dict[str, Any]:
     for row in rows:
         if not isinstance(row, str) or len(row) > 200:
             return {**out, "status": "malformed"}
-        match = re.fullmatch(r"(?:lxc\\.idmap\\s*=\\s*)?([ug])\\s+([0-9]{1,10})\\s+([0-9]{1,10})\\s+([0-9]{1,10})", row)
+        match = re.fullmatch(r"(?:lxc\.idmap\s*=\s*)?([ug])\s+([0-9]{1,10})\s+([0-9]{1,10})\s+([0-9]{1,10})", row)
         if not match:
             return {**out, "status": "malformed"}
         typ, guest, host, size = match[1], int(match[2]), int(match[3]), int(match[4])
