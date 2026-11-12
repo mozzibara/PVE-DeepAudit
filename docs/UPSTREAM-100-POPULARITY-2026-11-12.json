@@ -1,0 +1,971 @@
+{
+  "schema": "pve-deepaudit-upstream-top100-popularity-v1",
+  "snapshot_date": "2026-11-12",
+  "counts": {
+    "previous": 53,
+    "new": 47,
+    "total": 100
+  },
+  "ranking_rule": "GitHub stargazers_count descending, then case-folded repository alphabetical",
+  "sources": [
+    "GitHub repository metadata individually checked 2026-11-12 for every added repository",
+    "Existing 53 repository snapshot: docs/UPSTREAM-53-TREES-V050.json",
+    "Existing 53 star snapshot checked 2026-11-12 before expansion"
+  ],
+  "limitations": [
+    "Stars are popularity, not code security or feature correctness",
+    "Newly added repositories are official project, foundation-managed, company-maintained, or canonical read-only mirrors, with different governance models",
+    "No executable integration or third-party code vendoring",
+    "No real PVE/PBS/SMART/QGA hardware acceptance performed",
+    "GitHub license display does not authorize code copying; check source-file licenses and upstream canonical histories"
+  ],
+  "repositories": [
+    {
+      "rank": 1,
+      "repository": "openai/codex",
+      "url": "https://github.com/openai/codex",
+      "stars": 134978,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 52,
+      "category": "Official"
+    },
+    {
+      "rank": 2,
+      "repository": "kubernetes/kubernetes",
+      "url": "https://github.com/kubernetes/kubernetes",
+      "stars": 129017,
+      "origin": "new_reference",
+      "category": "workload",
+      "authority": "CNCF",
+      "deepaudit_reference": "Resource and workload health condition models"
+    },
+    {
+      "rank": 3,
+      "repository": "netdata/netdata",
+      "url": "https://github.com/netdata/netdata",
+      "stars": 81379,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 36,
+      "category": "Monitor"
+    },
+    {
+      "rank": 4,
+      "repository": "grafana/grafana",
+      "url": "https://github.com/grafana/grafana",
+      "stars": 77856,
+      "origin": "new_reference",
+      "category": "observability",
+      "authority": "Grafana Labs",
+      "deepaudit_reference": "Dashboards and alert visualization"
+    },
+    {
+      "rank": 5,
+      "repository": "moby/moby",
+      "url": "https://github.com/moby/moby",
+      "stars": 72268,
+      "origin": "new_reference",
+      "category": "containers",
+      "authority": "Official Moby project",
+      "deepaudit_reference": "Guest container storage, lifecycle and health models"
+    },
+    {
+      "rank": 6,
+      "repository": "ansible/ansible",
+      "url": "https://github.com/ansible/ansible",
+      "stars": 71456,
+      "origin": "new_reference",
+      "category": "configuration",
+      "authority": "Official Ansible project",
+      "deepaudit_reference": "Inventory, configuration checks, idempotent testing"
+    },
+    {
+      "rank": 7,
+      "repository": "prometheus/prometheus",
+      "url": "https://github.com/prometheus/prometheus",
+      "stars": 67564,
+      "origin": "new_reference",
+      "category": "observability",
+      "authority": "CNCF",
+      "deepaudit_reference": "Metrics and alert rules"
+    },
+    {
+      "rank": 8,
+      "repository": "rclone/rclone",
+      "url": "https://github.com/rclone/rclone",
+      "stars": 60968,
+      "origin": "new_reference",
+      "category": "backup",
+      "authority": "Official rclone project",
+      "deepaudit_reference": "Remote storage data transfer and verification"
+    },
+    {
+      "rank": 9,
+      "repository": "etcd-io/etcd",
+      "url": "https://github.com/etcd-io/etcd",
+      "stars": 52599,
+      "origin": "new_reference",
+      "category": "cluster",
+      "authority": "CNCF",
+      "deepaudit_reference": "Distributed state consistency concepts"
+    },
+    {
+      "rank": 10,
+      "repository": "aquasecurity/trivy",
+      "url": "https://github.com/aquasecurity/trivy",
+      "stars": 39251,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 34,
+      "category": "Security"
+    },
+    {
+      "rank": 11,
+      "repository": "firecracker-microvm/firecracker",
+      "url": "https://github.com/firecracker-microvm/firecracker",
+      "stars": 37978,
+      "origin": "new_reference",
+      "category": "virtualization",
+      "authority": "AWS",
+      "deepaudit_reference": "VM isolation and lifecycle patterns, not PVE parity"
+    },
+    {
+      "rank": 12,
+      "repository": "restic/restic",
+      "url": "https://github.com/restic/restic",
+      "stars": 37176,
+      "origin": "new_reference",
+      "category": "backup",
+      "authority": "Official restic project",
+      "deepaudit_reference": "Backup repository checking and restoration"
+    },
+    {
+      "rank": 13,
+      "repository": "opentofu/opentofu",
+      "url": "https://github.com/opentofu/opentofu",
+      "stars": 30814,
+      "origin": "new_reference",
+      "category": "configuration",
+      "authority": "Linux Foundation",
+      "deepaudit_reference": "Declared state versus observed state"
+    },
+    {
+      "rank": 14,
+      "repository": "grafana/loki",
+      "url": "https://github.com/grafana/loki",
+      "stars": 29163,
+      "origin": "new_reference",
+      "category": "logs",
+      "authority": "Grafana Labs",
+      "deepaudit_reference": "Log retention and labels"
+    },
+    {
+      "rank": 15,
+      "repository": "cilium/cilium",
+      "url": "https://github.com/cilium/cilium",
+      "stars": 25822,
+      "origin": "new_reference",
+      "category": "network",
+      "authority": "CNCF",
+      "deepaudit_reference": "Network topology and policy evidence"
+    },
+    {
+      "rank": 16,
+      "repository": "argoproj/argo-cd",
+      "url": "https://github.com/argoproj/argo-cd",
+      "stars": 24596,
+      "origin": "new_reference",
+      "category": "configuration",
+      "authority": "CNCF",
+      "deepaudit_reference": "Configuration drift and audit events"
+    },
+    {
+      "rank": 17,
+      "repository": "osquery/osquery",
+      "url": "https://github.com/osquery/osquery",
+      "stars": 23757,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 33,
+      "category": "Security"
+    },
+    {
+      "rank": 18,
+      "repository": "netbox-community/netbox",
+      "url": "https://github.com/netbox-community/netbox",
+      "stars": 21871,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 44,
+      "category": "Network"
+    },
+    {
+      "rank": 19,
+      "repository": "fail2ban/fail2ban",
+      "url": "https://github.com/fail2ban/fail2ban",
+      "stars": 18999,
+      "origin": "new_reference",
+      "category": "security",
+      "authority": "Official Fail2ban project",
+      "deepaudit_reference": "Host intrusion prevention configuration"
+    },
+    {
+      "rank": 20,
+      "repository": "influxdata/telegraf",
+      "url": "https://github.com/influxdata/telegraf",
+      "stars": 17904,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 37,
+      "category": "Monitor"
+    },
+    {
+      "rank": 21,
+      "repository": "wazuh/wazuh",
+      "url": "https://github.com/wazuh/wazuh",
+      "stars": 17694,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 35,
+      "category": "Security"
+    },
+    {
+      "rank": 22,
+      "repository": "ceph/ceph",
+      "url": "https://github.com/ceph/ceph",
+      "stars": 17221,
+      "origin": "new_reference",
+      "category": "storage",
+      "authority": "Official Ceph project",
+      "deepaudit_reference": "Ceph OSD, pool and placement group health"
+    },
+    {
+      "rank": 23,
+      "repository": "systemd/systemd",
+      "url": "https://github.com/systemd/systemd",
+      "stars": 17027,
+      "origin": "new_reference",
+      "category": "host",
+      "authority": "Official systemd project",
+      "deepaudit_reference": "Units, journal and boot state"
+    },
+    {
+      "rank": 24,
+      "repository": "CISOfy/lynis",
+      "url": "https://github.com/CISOfy/lynis",
+      "stars": 16677,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 23,
+      "category": "Security"
+    },
+    {
+      "rank": 25,
+      "repository": "crowdsecurity/crowdsec",
+      "url": "https://github.com/crowdsecurity/crowdsec",
+      "stars": 15560,
+      "origin": "new_reference",
+      "category": "security",
+      "authority": "CrowdSec",
+      "deepaudit_reference": "Host detection and decision semantics"
+    },
+    {
+      "rank": 26,
+      "repository": "OpenVPN/openvpn",
+      "url": "https://github.com/OpenVPN/openvpn",
+      "stars": 14810,
+      "origin": "new_reference",
+      "category": "network",
+      "authority": "Official OpenVPN project",
+      "deepaudit_reference": "VPN configuration and certificate checks"
+    },
+    {
+      "rank": 27,
+      "repository": "kopia/kopia",
+      "url": "https://github.com/kopia/kopia",
+      "stars": 14654,
+      "origin": "new_reference",
+      "category": "backup",
+      "authority": "Official Kopia project",
+      "deepaudit_reference": "Snapshot and backup consistency"
+    },
+    {
+      "rank": 28,
+      "repository": "coredns/coredns",
+      "url": "https://github.com/coredns/coredns",
+      "stars": 14425,
+      "origin": "new_reference",
+      "category": "network",
+      "authority": "CNCF",
+      "deepaudit_reference": "DNS availability and plugin health"
+    },
+    {
+      "rank": 29,
+      "repository": "cert-manager/cert-manager",
+      "url": "https://github.com/cert-manager/cert-manager",
+      "stars": 14155,
+      "origin": "new_reference",
+      "category": "security",
+      "authority": "CNCF",
+      "deepaudit_reference": "Certificate life cycle and expiration"
+    },
+    {
+      "rank": 30,
+      "repository": "qemu/qemu",
+      "url": "https://github.com/qemu/qemu",
+      "stars": 14020,
+      "origin": "new_reference",
+      "category": "virtualization",
+      "authority": "QEMU official read-only mirror",
+      "deepaudit_reference": "QMP and VM runtime state models"
+    },
+    {
+      "rank": 31,
+      "repository": "prometheus/node_exporter",
+      "url": "https://github.com/prometheus/node_exporter",
+      "stars": 13921,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 31,
+      "category": "Monitor"
+    },
+    {
+      "rank": 32,
+      "repository": "borgbackup/borg",
+      "url": "https://github.com/borgbackup/borg",
+      "stars": 13918,
+      "origin": "new_reference",
+      "category": "backup",
+      "authority": "Official BorgBackup project",
+      "deepaudit_reference": "Backup integrity and restore verification"
+    },
+    {
+      "rank": 33,
+      "repository": "opencontainers/runc",
+      "url": "https://github.com/opencontainers/runc",
+      "stars": 13550,
+      "origin": "new_reference",
+      "category": "containers",
+      "authority": "OCI",
+      "deepaudit_reference": "Container runtime and isolation controls"
+    },
+    {
+      "rank": 34,
+      "repository": "anchore/grype",
+      "url": "https://github.com/anchore/grype",
+      "stars": 13247,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 43,
+      "category": "Security"
+    },
+    {
+      "rank": 35,
+      "repository": "openzfs/zfs",
+      "url": "https://github.com/openzfs/zfs",
+      "stars": 12559,
+      "origin": "new_reference",
+      "category": "storage",
+      "authority": "OpenZFS official project",
+      "deepaudit_reference": "Pool status, resilver, scrub, ZFS event model"
+    },
+    {
+      "rank": 36,
+      "repository": "open-policy-agent/opa",
+      "url": "https://github.com/open-policy-agent/opa",
+      "stars": 12461,
+      "origin": "new_reference",
+      "category": "security",
+      "authority": "CNCF",
+      "deepaudit_reference": "Declarative policy test evaluation"
+    },
+    {
+      "rank": 37,
+      "repository": "google/osv-scanner",
+      "url": "https://github.com/google/osv-scanner",
+      "stars": 11500,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 42,
+      "category": "Security"
+    },
+    {
+      "rank": 38,
+      "repository": "healthchecks/healthchecks",
+      "url": "https://github.com/healthchecks/healthchecks",
+      "stars": 10517,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 40,
+      "category": "Monitor"
+    },
+    {
+      "rank": 39,
+      "repository": "bpftrace/bpftrace",
+      "url": "https://github.com/bpftrace/bpftrace",
+      "stars": 10424,
+      "origin": "new_reference",
+      "category": "host",
+      "authority": "Official bpftrace project",
+      "deepaudit_reference": "Read-only Linux tracing and event observation"
+    },
+    {
+      "rank": 40,
+      "repository": "falcosecurity/falco",
+      "url": "https://github.com/falcosecurity/falco",
+      "stars": 9574,
+      "origin": "new_reference",
+      "category": "security",
+      "authority": "CNCF",
+      "deepaudit_reference": "Runtime security events and detections"
+    },
+    {
+      "rank": 41,
+      "repository": "kata-containers/kata-containers",
+      "url": "https://github.com/kata-containers/kata-containers",
+      "stars": 9125,
+      "origin": "new_reference",
+      "category": "virtualization",
+      "authority": "OpenInfra Foundation",
+      "deepaudit_reference": "Guest isolation models, not PVE implementation"
+    },
+    {
+      "rank": 42,
+      "repository": "prometheus/alertmanager",
+      "url": "https://github.com/prometheus/alertmanager",
+      "stars": 8698,
+      "origin": "new_reference",
+      "category": "observability",
+      "authority": "CNCF",
+      "deepaudit_reference": "Alerts, silencing and routing semantics"
+    },
+    {
+      "rank": 43,
+      "repository": "AnalogJ/scrutiny",
+      "url": "https://github.com/AnalogJ/scrutiny",
+      "stars": 8423,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 29,
+      "category": "SMART"
+    },
+    {
+      "rank": 44,
+      "repository": "kyverno/kyverno",
+      "url": "https://github.com/kyverno/kyverno",
+      "stars": 8335,
+      "origin": "new_reference",
+      "category": "security",
+      "authority": "CNCF",
+      "deepaudit_reference": "Policy evaluation and explicit unknown outcomes"
+    },
+    {
+      "rank": 45,
+      "repository": "fluent/fluent-bit",
+      "url": "https://github.com/fluent/fluent-bit",
+      "stars": 8187,
+      "origin": "new_reference",
+      "category": "logs",
+      "authority": "CNCF",
+      "deepaudit_reference": "Structured log intake and transport"
+    },
+    {
+      "rank": 46,
+      "repository": "open-telemetry/opentelemetry-collector",
+      "url": "https://github.com/open-telemetry/opentelemetry-collector",
+      "stars": 7758,
+      "origin": "new_reference",
+      "category": "observability",
+      "authority": "CNCF",
+      "deepaudit_reference": "Telemetry pipeline and component errors"
+    },
+    {
+      "rank": 47,
+      "repository": "rcourtman/Pulse",
+      "url": "https://github.com/rcourtman/Pulse",
+      "stars": 7082,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 46,
+      "category": "Backup"
+    },
+    {
+      "rank": 48,
+      "repository": "prometheus/blackbox_exporter",
+      "url": "https://github.com/prometheus/blackbox_exporter",
+      "stars": 5940,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 32,
+      "category": "Monitor"
+    },
+    {
+      "rank": 49,
+      "repository": "ossf/scorecard",
+      "url": "https://github.com/ossf/scorecard",
+      "stars": 5828,
+      "origin": "new_reference",
+      "category": "supply_chain",
+      "authority": "OpenSSF",
+      "deepaudit_reference": "Repository supply-chain risk assessment"
+    },
+    {
+      "rank": 50,
+      "repository": "openvswitch/ovs",
+      "url": "https://github.com/openvswitch/ovs",
+      "stars": 4037,
+      "origin": "new_reference",
+      "category": "network",
+      "authority": "Open vSwitch official project",
+      "deepaudit_reference": "Bridge and VLAN topology"
+    },
+    {
+      "rank": 51,
+      "repository": "ytti/oxidized",
+      "url": "https://github.com/ytti/oxidized",
+      "stars": 3658,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 41,
+      "category": "Network"
+    },
+    {
+      "rank": 52,
+      "repository": "ComplianceAsCode/content",
+      "url": "https://github.com/ComplianceAsCode/content",
+      "stars": 2838,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 39,
+      "category": "Security"
+    },
+    {
+      "rank": 53,
+      "repository": "pytest-dev/pytest-testinfra",
+      "url": "https://github.com/pytest-dev/pytest-testinfra",
+      "stars": 2480,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 45,
+      "category": "Test"
+    },
+    {
+      "rank": 54,
+      "repository": "linux-nvme/nvme-cli",
+      "url": "https://github.com/linux-nvme/nvme-cli",
+      "stars": 1895,
+      "origin": "new_reference",
+      "category": "storage",
+      "authority": "Linux NVMe official project",
+      "deepaudit_reference": "NVMe health log and device identity"
+    },
+    {
+      "rank": 55,
+      "repository": "OpenSCAP/openscap",
+      "url": "https://github.com/OpenSCAP/openscap",
+      "stars": 1848,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 38,
+      "category": "Security"
+    },
+    {
+      "rank": 56,
+      "repository": "libvirt/libvirt",
+      "url": "https://github.com/libvirt/libvirt",
+      "stars": 1750,
+      "origin": "new_reference",
+      "category": "virtualization",
+      "authority": "libvirt official read-only mirror",
+      "deepaudit_reference": "Domain runtime states and guest lifecycle"
+    },
+    {
+      "rank": 57,
+      "repository": "prometheus-pve/prometheus-pve-exporter",
+      "url": "https://github.com/prometheus-pve/prometheus-pve-exporter",
+      "stars": 1489,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 21,
+      "category": "Monitor"
+    },
+    {
+      "rank": 58,
+      "repository": "proxmoxer/proxmoxer",
+      "url": "https://github.com/proxmoxer/proxmoxer",
+      "stars": 825,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 30,
+      "category": "API"
+    },
+    {
+      "rank": 59,
+      "repository": "RekklesNA/ProxmoxMCP-Plus",
+      "url": "https://github.com/RekklesNA/ProxmoxMCP-Plus",
+      "stars": 649,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 9,
+      "category": "MCP"
+    },
+    {
+      "rank": 60,
+      "repository": "prometheus-community/smartctl_exporter",
+      "url": "https://github.com/prometheus-community/smartctl_exporter",
+      "stars": 611,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 28,
+      "category": "SMART"
+    },
+    {
+      "rank": 61,
+      "repository": "HomeSecExplorer/Proxmox-Hardening-Guide",
+      "url": "https://github.com/HomeSecExplorer/Proxmox-Hardening-Guide",
+      "stars": 581,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 24,
+      "category": "Security"
+    },
+    {
+      "rank": 62,
+      "repository": "tis24dev/proxsave",
+      "url": "https://github.com/tis24dev/proxsave",
+      "stars": 575,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 26,
+      "category": "Backup"
+    },
+    {
+      "rank": 63,
+      "repository": "proxmox/qemu-server",
+      "url": "https://github.com/proxmox/qemu-server",
+      "stars": 271,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 50,
+      "category": "Official"
+    },
+    {
+      "rank": 64,
+      "repository": "proxmox/proxmox-backup",
+      "url": "https://github.com/proxmox/proxmox-backup",
+      "stars": 261,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 53,
+      "category": "Official"
+    },
+    {
+      "rank": 65,
+      "repository": "proxmox/pve-kernel",
+      "url": "https://github.com/proxmox/pve-kernel",
+      "stars": 208,
+      "origin": "new_reference",
+      "category": "official_pve",
+      "authority": "Proxmox official source mirror",
+      "deepaudit_reference": "Kernel version and reboot signals"
+    },
+    {
+      "rank": 66,
+      "repository": "proxmox/pve-manager",
+      "url": "https://github.com/proxmox/pve-manager",
+      "stars": 109,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 49,
+      "category": "Official"
+    },
+    {
+      "rank": 67,
+      "repository": "proxmox/pve-common",
+      "url": "https://github.com/proxmox/pve-common",
+      "stars": 93,
+      "origin": "new_reference",
+      "category": "official_pve",
+      "authority": "Proxmox official source mirror",
+      "deepaudit_reference": "Common config parsers"
+    },
+    {
+      "rank": 68,
+      "repository": "ry-ops/proxmox-mcp-server",
+      "url": "https://github.com/ry-ops/proxmox-mcp-server",
+      "stars": 77,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 14,
+      "category": "MCP"
+    },
+    {
+      "rank": 69,
+      "repository": "proxmox/pve-docs",
+      "url": "https://github.com/proxmox/pve-docs",
+      "stars": 74,
+      "origin": "new_reference",
+      "category": "official_pve",
+      "authority": "Proxmox official source mirror",
+      "deepaudit_reference": "PVE API and permission reference"
+    },
+    {
+      "rank": 70,
+      "repository": "proxmox/pve-container",
+      "url": "https://github.com/proxmox/pve-container",
+      "stars": 71,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 51,
+      "category": "Official"
+    },
+    {
+      "rank": 71,
+      "repository": "Corsinvest/cv4pve-report",
+      "url": "https://github.com/Corsinvest/cv4pve-report",
+      "stars": 66,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 2,
+      "category": "PVE"
+    },
+    {
+      "rank": 72,
+      "repository": "Techdox/trove",
+      "url": "https://github.com/Techdox/trove",
+      "stars": 65,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 22,
+      "category": "Monitor"
+    },
+    {
+      "rank": 73,
+      "repository": "proxmox/pve-cluster",
+      "url": "https://github.com/proxmox/pve-cluster",
+      "stars": 58,
+      "origin": "new_reference",
+      "category": "official_pve",
+      "authority": "Proxmox official source mirror",
+      "deepaudit_reference": "pmxcfs and quorum; single-node specifics"
+    },
+    {
+      "rank": 74,
+      "repository": "Corsinvest/cv4pve-diag",
+      "url": "https://github.com/Corsinvest/cv4pve-diag",
+      "stars": 56,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 1,
+      "category": "PVE"
+    },
+    {
+      "rank": 75,
+      "repository": "proxmox/pve-firewall",
+      "url": "https://github.com/proxmox/pve-firewall",
+      "stars": 32,
+      "origin": "new_reference",
+      "category": "official_pve",
+      "authority": "Proxmox official source mirror",
+      "deepaudit_reference": "Firewall rule semantics"
+    },
+    {
+      "rank": 76,
+      "repository": "proxmox/pve-access-control",
+      "url": "https://github.com/proxmox/pve-access-control",
+      "stars": 28,
+      "origin": "new_reference",
+      "category": "official_pve",
+      "authority": "Proxmox official source mirror",
+      "deepaudit_reference": "Authentication, TFA and ACL data model"
+    },
+    {
+      "rank": 77,
+      "repository": "proxmox/pve-ha-manager",
+      "url": "https://github.com/proxmox/pve-ha-manager",
+      "stars": 28,
+      "origin": "new_reference",
+      "category": "official_pve",
+      "authority": "Proxmox official source mirror",
+      "deepaudit_reference": "HA state transitions"
+    },
+    {
+      "rank": 78,
+      "repository": "Palleri/Proxmox-restore-test",
+      "url": "https://github.com/Palleri/Proxmox-restore-test",
+      "stars": 26,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 27,
+      "category": "Backup"
+    },
+    {
+      "rank": 79,
+      "repository": "proxmox/pve-storage",
+      "url": "https://github.com/proxmox/pve-storage",
+      "stars": 26,
+      "origin": "new_reference",
+      "category": "official_pve",
+      "authority": "Proxmox official source mirror",
+      "deepaudit_reference": "Storage plugin and status definitions"
+    },
+    {
+      "rank": 80,
+      "repository": "proxmox/pve-network",
+      "url": "https://github.com/proxmox/pve-network",
+      "stars": 19,
+      "origin": "new_reference",
+      "category": "official_pve",
+      "authority": "Proxmox official source mirror",
+      "deepaudit_reference": "SDN zones and VNets"
+    },
+    {
+      "rank": 81,
+      "repository": "Lazarev-Cloud/proxmox-prometheus-exporter",
+      "url": "https://github.com/Lazarev-Cloud/proxmox-prometheus-exporter",
+      "stars": 15,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 20,
+      "category": "Monitor"
+    },
+    {
+      "rank": 82,
+      "repository": "danielrosehill/Proxmox-Mgmt-Plugin",
+      "url": "https://github.com/danielrosehill/Proxmox-Mgmt-Plugin",
+      "stars": 14,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 19,
+      "category": "Skill"
+    },
+    {
+      "rank": 83,
+      "repository": "eddygk/proxmox-ops",
+      "url": "https://github.com/eddygk/proxmox-ops",
+      "stars": 14,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 17,
+      "category": "Skill"
+    },
+    {
+      "rank": 84,
+      "repository": "Sunwood-ai-labs/proxmox-skill",
+      "url": "https://github.com/Sunwood-ai-labs/proxmox-skill",
+      "stars": 12,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 15,
+      "category": "Skill"
+    },
+    {
+      "rank": 85,
+      "repository": "lidless-labs/proxmox-mcp",
+      "url": "https://github.com/lidless-labs/proxmox-mcp",
+      "stars": 11,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 11,
+      "category": "MCP"
+    },
+    {
+      "rank": 86,
+      "repository": "proxmox/pve-guest-common",
+      "url": "https://github.com/proxmox/pve-guest-common",
+      "stars": 11,
+      "origin": "new_reference",
+      "category": "official_pve",
+      "authority": "Proxmox official source mirror",
+      "deepaudit_reference": "Shared VM/LXC settings and storage"
+    },
+    {
+      "rank": 87,
+      "repository": "Breadth-Security/PVE-Backup-Proofing",
+      "url": "https://github.com/Breadth-Security/PVE-Backup-Proofing",
+      "stars": 10,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 47,
+      "category": "Backup"
+    },
+    {
+      "rank": 88,
+      "repository": "kevwillow/proxmox-manager-agent-skill",
+      "url": "https://github.com/kevwillow/proxmox-manager-agent-skill",
+      "stars": 8,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 16,
+      "category": "Skill"
+    },
+    {
+      "rank": 89,
+      "repository": "akmalovaa/proxmox-mcp",
+      "url": "https://github.com/akmalovaa/proxmox-mcp",
+      "stars": 7,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 8,
+      "category": "MCP"
+    },
+    {
+      "rank": 90,
+      "repository": "Bldg-7/proxmox-mcp",
+      "url": "https://github.com/Bldg-7/proxmox-mcp",
+      "stars": 6,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 13,
+      "category": "MCP"
+    },
+    {
+      "rank": 91,
+      "repository": "ahmetem/homelab-proxmox-mcp",
+      "url": "https://github.com/ahmetem/homelab-proxmox-mcp",
+      "stars": 4,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 10,
+      "category": "MCP"
+    },
+    {
+      "rank": 92,
+      "repository": "lidless-labs/proxguard",
+      "url": "https://github.com/lidless-labs/proxguard",
+      "stars": 2,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 4,
+      "category": "PVE"
+    },
+    {
+      "rank": 93,
+      "repository": "NANDI-Services/proxmox-mcp",
+      "url": "https://github.com/NANDI-Services/proxmox-mcp",
+      "stars": 2,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 12,
+      "category": "MCP"
+    },
+    {
+      "rank": 94,
+      "repository": "wvogel/backup-sentinel",
+      "url": "https://github.com/wvogel/backup-sentinel",
+      "stars": 2,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 48,
+      "category": "Backup"
+    },
+    {
+      "rank": 95,
+      "repository": "ascii42/check_pve_health",
+      "url": "https://github.com/ascii42/check_pve_health",
+      "stars": 1,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 5,
+      "category": "PVE"
+    },
+    {
+      "rank": 96,
+      "repository": "Enzojol/claude-homelab-skills",
+      "url": "https://github.com/Enzojol/claude-homelab-skills",
+      "stars": 1,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 18,
+      "category": "Skill"
+    },
+    {
+      "rank": 97,
+      "repository": "3kirt/proxmox-mcp",
+      "url": "https://github.com/3kirt/proxmox-mcp",
+      "stars": 0,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 6,
+      "category": "MCP"
+    },
+    {
+      "rank": 98,
+      "repository": "didimozg/proxmox-maintenance-scripts",
+      "url": "https://github.com/didimozg/proxmox-maintenance-scripts",
+      "stars": 0,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 25,
+      "category": "Backup"
+    },
+    {
+      "rank": 99,
+      "repository": "edymol/proxmox-mcp",
+      "url": "https://github.com/edymol/proxmox-mcp",
+      "stars": 0,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 7,
+      "category": "MCP"
+    },
+    {
+      "rank": 100,
+      "repository": "mlab-sh/mlab-proxmox",
+      "url": "https://github.com/mlab-sh/mlab-proxmox",
+      "stars": 0,
+      "origin": "previously_audited_53",
+      "previous_audit_index": 3,
+      "category": "PVE"
+    }
+  ]
+}

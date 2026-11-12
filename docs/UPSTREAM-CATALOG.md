@@ -1,5 +1,11 @@
 # Research and upstream integration catalog (27 third-party candidates + official references)
 
+
+## Expanded 100-repository research catalog (2026-11-12)
+
+- [GitHub Stars ranked 100-repository catalog](UPSTREAM-100-POPULARITY-2026-11-12.md): original 53 plus 47 vetted upstream discovery candidates, ranked by Star count.
+- [Machine-readable ranked catalog](UPSTREAM-100-POPULARITY-2026-11-12.json): repository identity, provenance, relevance and snapshot Stars.
+- **Important:** the 47 additions are **discovery-level metadata verified**, not equivalent to the 53 earlier code/tree-audited repositories. No new code is imported or executed.
 This document preserves the supplied research leads for implementation planning. **A link in this list does not mean its current repository state, maintenance, security or license has been independently verified.** Nothing in this list is installed, vendored or executed automatically. The first-party PVE DeepAudit native audit engine remains the trusted collection layer; optional upstream tools require opt-in, pinned versions and evidence-format adapters.
 
 ## Core diagnostics / inventory (5)
