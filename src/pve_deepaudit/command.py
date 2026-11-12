@@ -226,10 +226,17 @@ def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
     if len(argv) == 3 and argv[:2] == ("nvme", "smart-log"):
         return bool(re.fullmatch(r"/dev/nvme[0-9]+n[0-9]+", argv[2]))
     if len(argv) >= 4 and argv[0:2] == ("pvesh", "get"):
-        # This additional option is confined to image/rootdir volume inventory.
-        # Never permit it on a generic API path or via an unprojected probe.
-        if argv[3:] == ("--content", "images,rootdir", "--output-format", "json"):
-            return bool(re.fullmatch(rf"/nodes/{NODE}/storage/{STORAGE}/content", argv[2]))
+        # All storage/content GETs must have fixed content filters and be
+        # projected before evidence persistence; generic GET leaks raw volids.
+        if re.fullmatch(rf"/nodes/{NODE}/storage/{STORAGE}/content", argv[2]):
+            return argv[3:] in {
+                ("--content", "backup", "--output-format", "json"),
+                ("--content", "images,rootdir", "--output-format", "json"),
+            }
+        if argv[3:] in {
+                ("--content", "backup", "--output-format", "json"),
+                ("--content", "images,rootdir", "--output-format", "json")}:
+            return False
         return (any(re.fullmatch(p, argv[2]) for p in PVE_PATHS)
                 and (argv[3:] in PVE_OPTIONS or (
                     bool(re.fullmatch(rf"/nodes/{NODE}/tasks", argv[2]))
@@ -709,11 +716,15 @@ class SafeRunner:
         if not allowed(args, guest_enabled=self.guest_enabled):
             raise ValueError("Command rejected by immutable read-only policy")
         if (len(args) == 7 and args[:2] == ("pvesh", "get")
-                and args[3:] == ("--content", "images,rootdir", "--output-format", "json")):
+                and args[3:] in {
+                    ("--content", "images,rootdir", "--output-format", "json"),
+                    ("--content", "backup", "--output-format", "json")}):
             matched = re.fullmatch(
                 rf"/nodes/{NODE}/storage/({STORAGE})/content", args[2])
-            if matched is None or name != "volume-content-" + matched.group(1):
-                raise ValueError("Volume inventory must use its fixed pre-persistence projection")
+            kind = ("volume-content-" if args[4] == "images,rootdir"
+                    else "backup-content-")
+            if matched is None or name != kind + matched.group(1):
+                raise ValueError("Storage inventory must use its fixed pre-persistence projection")
         if args == ("tls-local", "127.0.0.1:8006"):
             from .tls_probe import local_tls_fingerprint
             data = local_tls_fingerprint()
@@ -772,6 +783,20 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 status, stdout, stderr = "error", "", "Volume inventory not observed"
+        if name.startswith("backup-content-"):
+            matched = re.fullmatch(
+                rf"/nodes/{NODE}/storage/({STORAGE})/content", args[2])
+            actual_storage = matched.group(1) if matched else None
+            if status == "ok" and actual_storage is not None and (
+                    name == "backup-content-" + actual_storage):
+                from .volume_assurance import project_backup_content
+                projected = project_backup_content(stdout, actual_storage)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Backup inventory projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                status, stdout, stderr = "error", "", "Backup inventory not observed"
         private_auth_users: list[str] | None = None
         if name in ("pve-users", "pve-tfa-metadata") or name.startswith("token-metadata-"):
             if status == "ok":
