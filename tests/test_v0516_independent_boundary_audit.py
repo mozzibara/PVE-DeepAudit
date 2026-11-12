@@ -12,6 +12,9 @@ from unittest.mock import patch
 
 from pve_deepaudit.command import SafeRunner, allowed
 from pve_deepaudit.evidence import EvidenceStore
+from pve_deepaudit.health import security_checks
+from pve_deepaudit.pool_membership_assurance import pool_hash, project_pool_members
+from pve_deepaudit.schedule_execution_assurance import schedule_execution_assurance
 
 
 class BoundEvidenceProbeSecurity(unittest.TestCase):
@@ -101,6 +104,87 @@ class BoundEvidenceProbeSecurity(unittest.TestCase):
         args = ("pvesh", "get", "/access/users/root@pam/token",
                 "--output-format", "json")
         self._run_forbidden("token-metadata-wrong-digest", args)
+
+
+
+
+class CrossModuleRegressions(unittest.TestCase):
+    @patch("pve_deepaudit.command.shutil.which", return_value="/usr/sbin/pvesh")
+    @patch("pve_deepaudit.command.bounded_capture")
+    def test_acl_does_not_persist_nonroot_name_or_raw_resource_path(
+            self, capture, which):
+        capture.return_value = (
+            json.dumps([
+                {"ugid": "root@pam", "roleid": "Administrator", "path": "/"},
+                {"ugid": "private.employee@pam", "roleid": "Administrator",
+                 "path": "/pool/PRIVATE-TEAM"},
+                {"ugid": "user_with_note@pam", "roleid": "PVEAuditor",
+                 "path": "/vms/SECRET-VM"},
+            ]), "sensitive stderr principal private.employee@pam", 0, False, False)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            rec = SafeRunner(store).run(
+                "security", "pve-acls",
+                ("pvesh", "get", "/access/acl", "--output-format", "json"))
+            self.assertEqual(rec["status"], "ok")
+            body = (store.path / store.manifest()[0]["path"]).read_text()
+            for secret in ("private.employee@pam", "PRIVATE-TEAM",
+                           "user_with_note@pam", "SECRET-VM", "sensitive stderr"):
+                self.assertNotIn(secret, body)
+            values = json.loads(rec["_stdout"])
+            self.assertEqual(len(values), 2)
+            findings = security_checks({"pve-acls": rec})
+            matches = [x for x in findings if x["rule_id"] == "PVE_BROAD_ADMINISTRATOR"]
+            self.assertEqual(len(matches), 1)
+            for finding in matches:
+                self.assertNotIn("private.employee@pam", finding["detail"])
+                self.assertNotIn("PRIVATE-TEAM", finding["detail"])
+            self.assertIn("principal-hmac", matches[0]["detail"])
+
+    def test_pool_and_all_combination_denied_membership_is_unknown_not_yes(self):
+        job = [{"pool": "privatePool", "all": 1, "enabled": 1,
+                "schedule": "daily"}]
+        records = {"backup-jobs": {
+            "id": "J", "status": "ok", "truncated": False,
+            "_stdout": json.dumps(job)},
+            "backup-tasks": {
+                "id": "T", "status": "ok", "truncated": False,
+                "_stdout": "[]"},
+        }
+        guests = [{"type": "qemu", "vmid": "101", "node": "pve"}]
+        unknown, _ = schedule_execution_assurance(records, guests, {}, pool_secret=b"K" * 32)
+        self.assertEqual(unknown["guests"][0]["job_selection"], "uncertain")
+        projected = project_pool_members(json.dumps([{
+            "poolid": "privatePool", "members": [],
+        }]), "privatePool", b"K" * 32)
+        records["pool-members-" + pool_hash(b"K" * 32, "privatePool")] = {
+            "id": "P", "status": "ok", "truncated": False,
+            "_stdout": projected}
+        contradictory, _ = schedule_execution_assurance(
+            records, guests, {}, pool_secret=b"K" * 32)
+        self.assertEqual(contradictory["guests"][0]["job_selection"], "uncertain")
+
+    def test_pool_only_member_known_yet_no_task_execution_proven(self):
+        jobs = [{"pool": "privatePool", "enabled": 1, "schedule": "daily"}]
+        members = project_pool_members(json.dumps([{
+            "poolid": "privatePool", "members": [{"type": "qemu", "vmid": 101}],
+        }]), "privatePool", b"K" * 32)
+        records = {
+            "backup-jobs": {"id": "J", "status": "ok", "truncated": False,
+                            "_stdout": json.dumps(jobs)},
+            "backup-tasks": {"id": "T", "status": "ok", "truncated": False,
+                             "_stdout": "[]"},
+            "pool-members-" + pool_hash(b"K" * 32, "privatePool"): {
+                "id": "P", "status": "ok", "truncated": False,
+                "_stdout": members,
+            },
+        }
+        report, _ = schedule_execution_assurance(
+            records, [{"type": "qemu", "vmid": "101", "node": "pve"}], {},
+            pool_secret=b"K" * 32)
+        self.assertEqual(report["guests"][0]["job_selection"], "declared")
+        self.assertFalse(report["guests"][0]["execution_schedule_missed_proven"])
+        self.assertFalse(report["guests"][0]["restore_proven"])
 
 
 if __name__ == "__main__":
