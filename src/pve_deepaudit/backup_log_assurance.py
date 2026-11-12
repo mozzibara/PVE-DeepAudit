@@ -36,7 +36,7 @@ def guest_vzdump_log_assurance(
         for task in obj:
             if not isinstance(task, dict) or task.get("type") != "vzdump":
                 continue
-            digest = task.get("upid_sha256")
+            digest = task.get("upid_hmac") or task.get("upid_sha256")
             if not isinstance(digest, str) or not _SHA.fullmatch(digest) or digest in task_index:
                 continue
             stamp = task.get("starttime")
@@ -51,8 +51,10 @@ def guest_vzdump_log_assurance(
         log = records.get(f"backup-task-log-{slot}")
         status = records.get(f"backup-task-status-{slot}")
         # An unlinked log is never attributable to any task.
-        log_digest = log.get("_task_upid_sha256") if isinstance(log, dict) else None
-        status_digest = status.get("_task_upid_sha256") if isinstance(status, dict) else None
+        log_digest = (log.get("_task_upid_hmac") or log.get("_task_upid_sha256")
+                      if isinstance(log, dict) else None)
+        status_digest = (status.get("_task_upid_hmac") or status.get("_task_upid_sha256")
+                         if isinstance(status, dict) else None)
         if log is None and status is None:
             continue
         if not isinstance(log_digest, str) or not _SHA.fullmatch(log_digest) or log_digest not in task_index:
