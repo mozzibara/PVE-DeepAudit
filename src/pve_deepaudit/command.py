@@ -266,8 +266,11 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
             userid = item.get("userid")
             if isinstance(userid, str) and re.fullmatch(
                     r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}", userid):
-                items.append({"userid": userid, "enable": item.get("enable"),
-                              "expire": item.get("expire")})
+                enabled = item.get("enable")
+                expires = item.get("expire")
+                items.append({"userid": userid,
+                              "enable": enabled if enabled in (0, 1, "0", "1", True, False) else None,
+                              "expire": expires if type(expires) is int and expires >= 0 else None})
         return json.dumps(items)
     if name == "pve-tfa-metadata":
         methods: dict[str, int] = {}
