@@ -61,8 +61,17 @@ def project_volume_inventory(raw: str, storage: str, secret: bytes, content: str
             vmid = str(vmid)
         elif not isinstance(vmid, str) or not re.fullmatch(r"[1-9][0-9]{1,9}", vmid):
             vmid = None
+        parent = item.get("parent")
+        parent_hash = None
+        if parent is not None:
+            if (not isinstance(parent, str) or not VOLID.fullmatch(parent) or
+                    any(part in ("", ".", "..") for part in parent.split(":", 1)[1].split("/"))):
+                # Never persist an unknown parent selector or silently
+                # classify a linked clone as an orphan.
+                return None
+            parent_hash = _fingerprint(secret, parent)
         projected.append({"volume_hash": digest, "content": content,
-                          "owner_vmid": vmid})
+                          "owner_vmid": vmid, "parent_hash": parent_hash})
     return json.dumps({"scope": "one-storage-single-content-type-visible-volumes",
                        "storage": storage, "content": content,
                        "items": projected},
@@ -141,6 +150,8 @@ def assess_volume_references(records: dict[str, dict[str, Any]],
         "status": "unknown", "volumes_visible": 0, "guest_disk_references": 0,
         "unreferenced_candidates": [], "unreferenced_candidate_total": None,
         "detached_config_references": 0,
+        "linked_clone_parent_references": 0,
+        "linked_parent_volumes_visible": 0,
         "storage_inventories_observed": 0, "storage_inventories_expected": 0,
         "reference_coverage": "unknown", "deletion_safe": False,
         "cross_node_visibility_proven": False, "snapshot_visibility_proven": False,
@@ -225,10 +236,18 @@ def assess_volume_references(records: dict[str, dict[str, Any]],
                 continue
             observed[item["volume_hash"]] = item
     out["volumes_visible"] = len(observed)
+    # PVE API2/Storage/Content.pm exposes an optional parent volume ID for
+    # linked clones. A parent volume can be retained without being mounted
+    # by any current guest config. No guest snapshot references are proven.
+    parents = {str(item.get("parent_hash")) for item in observed.values()
+               if isinstance(item.get("parent_hash"), str) and
+               re.fullmatch(r"[0-9a-f]{64}", item["parent_hash"])}
+    out["linked_clone_parent_references"] = len(parents)
+    out["linked_parent_volumes_visible"] = len(parents & set(observed))
     candidates = sorted(
         [{"volume_hash": h[:16], "content": obj.get("content"),
           "reason": "not-listed-in-visible-guest-disk-config"}
-         for h, obj in observed.items() if h not in seen],
+         for h, obj in observed.items() if h not in seen and h not in parents],
         key=lambda x: x["volume_hash"])
     out["unreferenced_candidate_total"] = len(candidates)
     out["unreferenced_candidates"] = candidates[:100]
