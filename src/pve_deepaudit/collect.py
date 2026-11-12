@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .command import SafeRunner
+from .smart_state import is_explicit_standby
 
 
 def as_json(rec: dict[str, Any]) -> Any | None:
@@ -416,8 +417,10 @@ class Collector:
                 base += ("-n", "standby")
             smart = self.take(f"smart-{name}", (*base, f"/dev/{name}"))
             rc = smart.get("returncode")
-            needs_bridge_fallback = (name.startswith("sd") and isinstance(rc, int)
-                                     and bool(rc & 0x03) and not as_json(smart))
+            needs_bridge_fallback = (name.startswith("sd")
+                                     and str(disk.get("tran") or "").lower() == "usb"
+                                     and isinstance(rc, int) and bool(rc & 0x03)
+                                     and not is_explicit_standby(as_json(smart)))
             if needs_bridge_fallback:
                 self.take(f"smart-sat-{name}", (*base, "-d", "sat", f"/dev/{name}"))
             if name.startswith("nvme"):

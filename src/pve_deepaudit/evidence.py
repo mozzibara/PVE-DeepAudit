@@ -13,7 +13,11 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-SENSITIVE_KEY = re.compile(r"(?i)(?:password|passwd|secret|token|sshkeys|cipassword|authorization|cookie|private[_-]?key|api[_-]?key|access[_-]?token)")
+SENSITIVE_KEY = re.compile(
+    r"(?i)(?:password|passwd|secret|token|credential|auth(?:orization)?|bearer|"
+    r"session[_-]?key|passphrase|sshkeys|cipassword|cookie|private[_-]?key|"
+    r"api[_-]?key|access[_-]?token)"
+)
 
 SECRET_LINE = re.compile(
     r"(?i)(?:password|passwd|secret|api[_-]?key|access[_-]?token|token|sshkeys|cipassword|authorization|cookie|private[_-]?key)\s*(?:[:=]|\s)\s*\S+"
@@ -42,15 +46,24 @@ def _encoded_secret(match: re.Match[str]) -> str:
     token = match.group(0)
     if len(token) > 4096:
         return "[REDACTED: oversized encoded content]"
-    try:
-        normalized = token.replace("-", "+").replace("_", "/")
-        data = base64.b64decode(normalized + "=" * ((-len(normalized)) % 4),
-                                validate=True)
-        decoded = data.decode("utf-8")
-    except (ValueError, UnicodeDecodeError, binascii.Error):
-        return token
-    # Do not persist decoded credentials, even when the original was JSON/base64.
-    return "[REDACTED: encoded credential]" if _secret_shape(decoded) else token
+    candidate = token
+    # Limit decoding work and recognize multiple commonly nested base64 layers.
+    for _ in range(3):
+        try:
+            normalized = candidate.replace("-", "+").replace("_", "/")
+            data = base64.b64decode(normalized + "=" * ((-len(normalized)) % 4),
+                                    validate=True)
+            decoded = data.decode("utf-8")
+        except (ValueError, UnicodeDecodeError, binascii.Error):
+            break
+        if _secret_shape(decoded) or (decoded.startswith(("{", "[")) and
+                                      SENSITIVE_KEY.search(decoded)):
+            return "[REDACTED: encoded credential]"
+        # Only descend when the entire decoded value is itself base64-shaped.
+        if not re.fullmatch(r"[A-Za-z0-9_+/-]{20,}={0,2}", decoded):
+            break
+        candidate = decoded
+    return token
 
 
 def _scrub_value(value: Any, budget: list[int], depth: int = 0) -> Any:
@@ -76,14 +89,21 @@ def _scrub_value(value: Any, budget: list[int], depth: int = 0) -> Any:
             if isinstance(nested, (dict, list)):
                 return json.dumps(_scrub_value(nested, budget, depth + 1),
                                   ensure_ascii=False, separators=(",", ":"))
-        except (ValueError, TypeError, RecursionError):
-            pass
+        except (ValueError, TypeError, RecursionError) as exc:
+            # A nested JSON-looking value that cannot be sanitized must not be
+            # emitted as an opaque escaped string.
+            raise ValueError("Embedded JSON could not be safely redacted") from exc
     if _secret_shape(value):
         return "[REDACTED: possible credential value]"
     if "%" in value:
-        decoded = unquote(value)
-        if decoded != value and _secret_shape(decoded):
-            return "[REDACTED: URL-encoded credential]"
+        decoded = value
+        for _ in range(3):
+            next_decoded = unquote(decoded)
+            if next_decoded == decoded:
+                break
+            decoded = next_decoded
+            if _secret_shape(decoded) or SENSITIVE_KEY.search(decoded):
+                return "[REDACTED: URL-encoded credential]"
     return _B64.sub(_encoded_secret, value)
 
 
@@ -106,7 +126,13 @@ def redact(text: str) -> str:
             return json.dumps(_scrub_value(document, [0]), ensure_ascii=False, indent=2)
         except (RecursionError, ValueError):
             return "[REDACTED: JSON structure exceeded safety limits]"
-    return "\n".join(str(_scrub_value(line, [0])) for line in text.splitlines())
+    result = []
+    for line in text.splitlines():
+        try:
+            result.append(str(_scrub_value(line, [0])))
+        except (RecursionError, ValueError):
+            result.append("[REDACTED: malformed embedded content]")
+    return "\n".join(result)
 
 
 class EvidenceStore:

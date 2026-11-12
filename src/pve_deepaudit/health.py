@@ -19,6 +19,7 @@ from .mdraid_state import mdraid_metrics, mdraid_checks
 from .smart_state import is_explicit_standby
 from .metrics import disk_metrics
 from .topology import build_topology, topology_checks
+from .usb_assurance import usb_checks
 
 
 def _decoded(rec: dict[str, Any] | None) -> Any:
@@ -570,4 +571,5 @@ def assess(collector: Any) -> list[dict[str, Any]]:
                 warn=getattr(collector, "vcpu_warn_ratio", 0.0),
                 critical=getattr(collector, "vcpu_critical_ratio", 0.0)) +
             docker_inventory_checks(docker_inventory(records)) + runtime_checks(records) +
-            topology_checks(build_topology(records, disk_metrics(records))))
+            topology_checks(build_topology(records, disk_metrics(records))) +
+            usb_checks(records))

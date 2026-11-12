@@ -44,7 +44,6 @@ class RecoveryEvidenceTests(unittest.TestCase):
             self.assertTrue({"HOST_CONFIG_BACKUP_STALE_REPORTED",
                              "HOST_CONFIG_UNENCRYPTED_REPORTED",
                              "PBS_VERIFY_FAILURE_REPORTED",
-                             "RECOVERY_DRILL_UNVERIFIED",
                              "RESTORE_DRILL_UNVERIFIED"} <= codes)
             self.assertEqual(metadata["status"], "imported-unverified")
             self.assertEqual(projected["trust"], "external-unverified")

@@ -74,7 +74,14 @@ def disk_metrics(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         sat = records.get("smart-sat-" + name)
         raw = _obj(current)
         alternate = _obj(sat)
-        if alternate and (not raw or not isinstance(raw.get("smart_status"), dict)):
+        primary_exit = _int(current.get("returncode")) if current else None
+        alternate_exit = _int(sat.get("returncode")) if sat else None
+        alternate_usable = bool(alternate and sat and sat.get("status") in ("ok", "error")
+                                and not sat.get("truncated") and
+                                (alternate_exit is None or not (alternate_exit & 0x03)))
+        if alternate_usable and (
+                not raw or not isinstance(raw.get("smart_status"), dict) or
+                (primary_exit is not None and primary_exit & 0x03)):
             raw = alternate
             current = sat
         serial = (str(raw.get("serial_number") or "") if isinstance(raw, dict) else "")
