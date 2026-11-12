@@ -1,7 +1,7 @@
 {
   "schema": "pve-deepaudit-feature-priority-v1",
   "date": "2026-11-12",
-  "registry_version": "0.5.7",
+  "registry_version": "0.5.8",
   "source_registry": "src/pve_deepaudit/data/feature_gaps_v1.json",
   "method": "Expert judgment per named capability: importance 1-5, practicality for single-node PVE 1-5, difficulty 1=easiest 5=hardest. Score=8*importance+8*practicality+4*(6-difficulty), 20..100; score is prioritization not predictive reliability.",
   "caution": "Operator-only items are separated from directly buildable items regardless of score; mutation and daemon services remain intentionally excluded.",
@@ -19,15 +19,15 @@
   ],
   "snapshot_count": 70,
   "status_count": {
-    "missing": 38,
-    "partial": 19,
+    "partial": 20,
+    "missing": 37,
     "blocked_external": 13
   },
   "items": [
     {
       "id": "UP04-token-policy",
       "repository": "lidless-labs/proxguard",
-      "status": "missing",
+      "status": "partial",
       "previous_priority": "P1",
       "importance": 5,
       "practicality": 5,
@@ -37,8 +37,8 @@
       "requires_operator_evidence": false,
       "rationale": "루트 발급 토큰의 과도 권한·만료 정책",
       "delivery_safety": "No host mutation/guest start/RAID action; fixture tests cannot close field blockers",
-      "expected_next_action": "Add safe role- and user-scope attribution without IDs",
-      "closure": "Report token policy coverage and ACL limits, no secret storage",
+      "expected_next_action": "Validate PVE 8/9 root user visibility/ACL semantics and correlate full per-principal policy without storing IDs or secrets",
+      "closure": "Existing bounded root token counts and privsep/expire warnings pass fixture tests; full principal ACL attribution still needs live evidence",
       "rank_overall": 1,
       "rank_buildable": 1
     },
@@ -55,8 +55,8 @@
       "requires_operator_evidence": false,
       "rationale": "LXC 바인드·디바이스 마운트와 특권 모드 위험",
       "delivery_safety": "No host mutation/guest start/RAID action; fixture tests cannot close field blockers",
-      "expected_next_action": "Analyze sanitized CT config plus on-host mount evidence",
-      "closure": "Do not infer escape from broad privilege flag alone",
+      "expected_next_action": "Add independently verified host mount/idmap evidence and real CT privilege semantics on PVE 8/9",
+      "closure": "Bounded LXC mpN bind/device config classification works without raw paths; effective runtime mounts, uid maps and escape state remain unverified",
       "rank_overall": 2,
       "rank_buildable": 2
     },
