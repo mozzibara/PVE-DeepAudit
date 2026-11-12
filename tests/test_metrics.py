@@ -44,10 +44,12 @@ class MetricTests(unittest.TestCase):
 
     def test_history_detects_increment(self):
         before = {"findings": [], "coverage": {}, "metrics": {
-            "disks": [{"identity": "serial-sha256:ABCD",
+            "disks": [{"identity": "serial-sha256:ABCD", "identity_secondary": "model-serial-sha256:TEST",
+                       "model": "WD", "firmware": "FW1",
                        "ata_attributes": {"197": 1}}]}}
         after = {"findings": [], "coverage": {}, "metrics": {
-            "disks": [{"identity": "serial-sha256:ABCD", "device": "/dev/sdb",
+            "disks": [{"identity": "serial-sha256:ABCD", "device": "/dev/sdb", "identity_secondary": "model-serial-sha256:TEST",
+                       "model": "WD", "firmware": "FW1",
                        "evidence_id": "3", "ata_attributes": {"197": 3}}]}}
         changes = diff_reports(before, after)["disk_metric_increases"]
         self.assertEqual(changes[0]["increase"], 2)
