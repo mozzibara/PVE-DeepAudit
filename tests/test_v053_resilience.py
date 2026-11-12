@@ -1,6 +1,11 @@
 """Proxmox official HA/replication/Ceph GET and evidence minimization."""
 import json
 import unittest
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
+from pve_deepaudit.command import SafeRunner
+from pve_deepaudit.evidence import EvidenceStore
 from pve_deepaudit.command import allowed
 from pve_deepaudit.pve_resilience import (
     project_resilience_source, resilience_metrics, resilience_checks)
@@ -49,6 +54,33 @@ class ResilienceTests(unittest.TestCase):
         self.assertNotIn("hidden", projected)
         self.assertEqual(json.loads(projected)["unknown_error_fields"], 2)
         self.assertEqual(json.loads(projected)["explicit_errors"], 1)
+
+    @patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/pvesh")
+    @patch("pve_deepaudit.command.bounded_capture")
+    def test_runner_never_persists_raw_sensitive_ha_and_error(self, capture, which):
+        payload = [{"type": "service", "node": "private-node",
+                    "id": "vm:101", "state": "error",
+                    "status": "secret=SHOULD-NOT-PERSIST"}]
+        capture.return_value = (json.dumps({"data": payload}), "", 0, False, False)
+        with tempfile.TemporaryDirectory() as temp:
+            store = EvidenceStore(Path(temp))
+            runner = SafeRunner(store)
+            result = runner.run("host", "ha-current", (
+                "pvesh", "get", "/cluster/ha/status/current",
+                "--output-format", "json"))
+            self.assertEqual(result["status"], "ok")
+            text = " ".join((store.path / entry["path"]).read_text()
+                            for entry in store.manifest())
+            self.assertNotIn("private-node", text)
+            self.assertNotIn("SHOULD-NOT-PERSIST", text)
+            self.assertNotIn("vm:101", text)
+            capture.return_value = ("SECRET_RAW_API", "token=PRIVATE", 1, False, False)
+            runner.run("host", "replication-status", (
+                "pvesh", "get", "/nodes/pve/replication", "--output-format", "json"))
+            text = " ".join((store.path / entry["path"]).read_text()
+                            for entry in store.manifest())
+            self.assertNotIn("SECRET_RAW_API", text)
+            self.assertNotIn("token=PRIVATE", text)
 
     def test_errors_uninstalled_remain_unknown(self):
         meta = resilience_metrics({"ceph-health": rec("0001", "failure", "error")})
