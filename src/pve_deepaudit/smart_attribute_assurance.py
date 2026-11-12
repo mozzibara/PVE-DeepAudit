@@ -34,13 +34,20 @@ def project_ata_attribute_details(table: Any) -> dict[str, dict[str, Any]]:
         failed = str(attr.get("when_failed") or "").lower().replace("_", "-")
         failed = ("now" if failed in ("now", "failing-now") else
                   "past" if failed in ("past", "in-the-past") else "unknown")
+        # Device-reported normalized threshold can be interpreted without
+        # interpreting raw count units. Firmware-specific warning limits still
+        # require independently verified metadata.
+        threshold_crossed = (
+            normalized <= threshold if normalized is not None and
+            threshold is not None and threshold > 0 else None)
         # No SMART attribute number has a universal vendor-independent raw
         # interpretation. Preserve evidence, but do not invent thresholds.
         comparable_source = "explicit-when-failed-normalized" if failed == "now" and normalized is not None else "vendor-metadata-unavailable"
         out[str(aid)] = {
             "raw_value": raw_value, "normalized_value": normalized,
             "worst_value": worst, "manufacturer_threshold": threshold,
-            "when_failed": failed,
+            "when_failed": failed, "device_threshold_crossed": threshold_crossed,
+            "transformed_value": None,
             "comparable_value": normalized if comparable_source != "vendor-metadata-unavailable" else None,
             "comparable_source": comparable_source,
             "vendor_interpretation": "unverified",
