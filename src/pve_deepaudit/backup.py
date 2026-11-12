@@ -244,13 +244,43 @@ def _task_history_scope(records: dict[str, dict[str, Any]], node: str) -> tuple[
 
 
 def _task_results(records: dict[str, dict[str, Any]]):
-    task_rec = records.get("backup-tasks")
-    data = _get(task_rec)
+    first = records.get("backup-tasks")
+    data = _get(first)
     if not isinstance(data, list):
-        return None, [task_rec["id"]] if task_rec else [], 0, 0, 0, {}
-    tasks = sorted((t for t in data if isinstance(t, dict)),
-                   key=lambda x: _int(x.get("starttime")) or 0, reverse=True)
-    refs = [task_rec["id"]]
+        return None, [first["id"]] if first else [], 0, 0, 0, {}, {
+            "incomplete": True, "bounded": False, "duplicates": 0, "pages": 0,
+        }
+    refs = [first["id"]]
+    pages: list[list[dict[str, Any]]] = [data]
+    incomplete = False
+    for page in range(1, 5):
+        if len(pages[-1]) < 200:
+            break
+        rec = records.get(f"backup-task-page-{page}")
+        payload = _get(rec)
+        if rec:
+            refs.append(rec["id"])
+        if not isinstance(payload, list) or len(payload) > 200:
+            incomplete = True
+            break
+        pages.append(payload)
+    bounded = len(pages[-1]) >= 200
+    tasks: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    duplicate_count = 0
+    for page in pages:
+        for task in page:
+            if not isinstance(task, dict):
+                incomplete = True
+                continue
+            upid = task.get("upid")
+            if isinstance(upid, str) and upid in seen:
+                duplicate_count += 1
+                continue
+            if isinstance(upid, str):
+                seen.add(upid)
+            tasks.append(task)
+    tasks.sort(key=lambda x: _int(x.get("starttime")) or 0, reverse=True)
     failed = succeeded = warnings = 0
     guest_runs: dict[str, str] = {}
     examined = 0
@@ -279,7 +309,6 @@ def _task_results(records: dict[str, dict[str, Any]]):
             warnings += 1
         elif exitstr.startswith(("ERROR", "FAIL", "ABORT", "TASK ERROR")):
             failed += 1
-        # A stopped task with no exit status is unknown, NOT a success.
         log = _get(log_rec)
         task_outcomes: dict[str, str] = {}
         if isinstance(log, list):
@@ -289,23 +318,24 @@ def _task_results(records: dict[str, dict[str, Any]]):
                 if not isinstance(entry, dict):
                     continue
                 line = str(entry.get("t") or "")
-                ok = re.search(r"(?i)\bFinished Backup of (?:VM|CT)\s+(\d+)\b", line)
-                bad = re.search(r"(?i)\b(?:ERROR:\s*)?Backup of (?:VM|CT)\s+(\d+)\s+failed\b", line)
+                ok = re.search(r"(?i)\\bFinished Backup of (?:VM|CT)\\s+(\\d+)\\b", line)
+                bad = re.search(r"(?i)\\b(?:ERROR:\\s*)?Backup of (?:VM|CT)\\s+(\\d+)\\s+failed\\b", line)
                 if ok:
                     task_outcomes.setdefault(ok.group(1), "finished")
                 if bad:
                     task_outcomes[bad.group(1)] = "failed"
-        # Newest task wins; an older failure must not replace a newer success.
-        for vmid, result in task_outcomes.items():
-            guest_runs.setdefault(vmid, result)
-    return tasks, refs, failed, succeeded, warnings, guest_runs
-
+        for vmid, outcome in task_outcomes.items():
+            guest_runs.setdefault(vmid, outcome)
+    return tasks, refs, failed, succeeded, warnings, guest_runs, {
+        "incomplete": incomplete, "bounded": bounded,
+        "duplicates": duplicate_count, "pages": len(pages),
+    }
 
 def backup_checks(
     records: dict[str, dict[str, Any]],
     guests: list[dict[str, Any]],
     *, max_age_hours: int = 336, now: datetime | None = None,
-    node_name: str = "",
+    node_name: str = "", history_since: int | None = None,
 ) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     current = now or datetime.now(timezone.utc)
@@ -388,7 +418,7 @@ def backup_checks(
             "PVE native backup-policy scope incomplete",
             "Native not-backed-up endpoint unavailable, truncated or contains invalid entries",
             [backend_rec["id"]] if backend_rec else [], "backup/policy"))
-    tasks, task_refs, failures, successes, warnings, guest_runs = _task_results(records)
+    tasks, task_refs, failures, successes, warnings, guest_runs, quality = _task_results(records)
     scope_ok, scope_detail = _task_history_scope(records, node_name)
     permission_rec = records.get("pve-effective-permissions")
     scope_refs = task_refs + ([permission_rec["id"]] if permission_rec else [])
@@ -397,10 +427,25 @@ def backup_checks(
             "Backup task visibility is permission-scoped",
             scope_detail + "; successful API requests do not establish node-wide history",
             scope_refs, "backup/history"))
-    if tasks is not None and len(tasks) >= 200:
+    if tasks is not None and quality["bounded"]:
         findings.append(_emit("BACKUP_HISTORY_WINDOW_LIMIT", "unknown",
             "Backup task history reached the bounded query limit",
-            "200 task records returned; earlier records may be omitted even with Sys.Audit",
+            f"Last observed page filled the 200-record limit across {quality['pages']} page(s); older tasks may be omitted",
+            task_refs, "backup/history"))
+    if tasks is not None and quality["incomplete"]:
+        findings.append(_emit("BACKUP_HISTORY_PAGE_INCOMPLETE", "unknown",
+            "Backup task pagination incomplete",
+            "A required page failed, was malformed, or contains more than the configured limit",
+            task_refs, "backup/history"))
+    if tasks is not None and quality["duplicates"]:
+        findings.append(_emit("BACKUP_HISTORY_PAGE_DRIFT", "unknown",
+            "Overlapping task pages observed",
+            f"{quality['duplicates']} duplicate UPID(s) found; concurrent tasks may have shifted offset pages",
+            task_refs, "backup/history"))
+    if tasks is not None and history_since is not None:
+        findings.append(_emit("BACKUP_HISTORY_TIME_WINDOW", "info",
+            "Backup history is time bounded",
+            "Only tasks from the configured recent 90-day period are queried; this is not complete lifetime history",
             task_refs, "backup/history"))
     if tasks is None:
         findings.append(_emit("BACKUP_HISTORY_UNKNOWN", "unknown",

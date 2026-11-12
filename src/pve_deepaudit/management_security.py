@@ -186,4 +186,39 @@ def management_security_checks(records: dict[str, dict[str, Any]],
             "No TFA entries visible to current caller",
             "Permission-filtered API results do not prove that MFA is absent",
             [tfa["id"]], "pve-auth/tfa"))
+    elif isinstance(tfa_summary, dict):
+        active = tfa_summary.get("enabled_total")
+        disabled_count = tfa_summary.get("disabled_total")
+        uncertain = tfa_summary.get("uncertain_total")
+        if any(type(x) is not int or x < 0 for x in
+               (active, disabled_count, uncertain)) or (
+                active + disabled_count + uncertain != tfa_summary.get("entries_total")):
+            result.append(_emit("PVE_TFA_COVERAGE_UNKNOWN", "unknown",
+                "TFA activation metadata malformed",
+                "TFA entries could not be safely classified into enabled, disabled and unknown",
+                [tfa["id"]], "pve-auth/tfa"))
+        else:
+            if disabled_count:
+                result.append(_emit("PVE_TFA_DISABLED_ENTRIES", "info",
+                    "Disabled TFA entries observed",
+                    f"{disabled_count} second-factor entries are explicitly disabled",
+                    [tfa["id"]], "pve-auth/tfa"))
+            if uncertain:
+                result.append(_emit("PVE_TFA_ACTIVATION_UNKNOWN", "unknown",
+                    "TFA activation flags incomplete",
+                    f"{uncertain} entries have no verified enable flag; enrollment is not proof of active MFA",
+                    [tfa["id"]], "pve-auth/tfa"))
+            if not active:
+                result.append(_emit("PVE_TFA_NO_ACTIVE_VISIBLE", "unknown",
+                    "No confirmed active TFA entries visible",
+                    "Permission-filtered results or disabled/unknown factors cannot prove user MFA posture",
+                    [tfa["id"]], "pve-auth/tfa"))
+    # Even successful per-user token GETs do not prove the entire PVE user
+    # population is visible to the current principal.
+    if isinstance(users, list):
+        result.append(_emit("PVE_TOKEN_SCOPE_UNVERIFIED", "unknown",
+            "Global API-token coverage not established",
+            "The users list and per-user token GETs are permission-scoped; successful calls are not a global audit",
+            [user_rec["id"]] if user_rec and user_rec.get("id") else [],
+            "pve-auth/tokens"))
     return result

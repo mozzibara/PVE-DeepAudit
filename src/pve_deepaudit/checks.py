@@ -21,7 +21,7 @@ DOMAINS = {
     "logs": ["journal", "kernel-warnings"],
     "docker": ["host-docker"],
     "backup": ["backup-policy-not-backed-up", "cluster-storage-config", "backup-jobs", "backup-tasks", "backup-content-",
-               "backup-task-status-", "backup-task-log-", "node-storage"],
+               "backup-task-status-", "backup-task-log-", "backup-task-page-", "node-storage"],
     "guests": ["resources", "qm-list", "pct-list"],
     "guest-snapshots": [],
 }
@@ -107,7 +107,8 @@ def findings_for(collector: Any) -> dict[str, Any]:
     # uncertainty in coverage instead of describing backup as complete.
     backup_uncertain = {
         "BACKUP_HISTORY_UNKNOWN", "BACKUP_HISTORY_VISIBILITY_UNKNOWN",
-        "BACKUP_HISTORY_WINDOW_LIMIT", "BACKUP_ARTIFACT_COVERAGE_UNKNOWN",
+        "BACKUP_HISTORY_WINDOW_LIMIT", "BACKUP_HISTORY_PAGE_INCOMPLETE",
+        "BACKUP_HISTORY_PAGE_DRIFT", "BACKUP_ARTIFACT_COVERAGE_UNKNOWN",
         "BACKUP_VISIBILITY_UNKNOWN", "BACKUP_POLICY_BACKEND_UNKNOWN",
     }
     observed_unknowns = sorted({

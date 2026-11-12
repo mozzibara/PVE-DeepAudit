@@ -116,6 +116,23 @@ PVE_OPTIONS = {
 }
 
 
+def _bounded_task_page_options(options: tuple[str, ...]) -> bool:
+    """Only 90-day, five-page vzdump task queries; no arbitrary API kwargs."""
+    if len(options) != 12:
+        return False
+    if options[:6] != ("--typefilter", "vzdump", "--source", "all", "--limit", "200"):
+        return False
+    if options[6] != "--start" or options[8] != "--since":
+        return False
+    if options[10:] != ("--output-format", "json"):
+        return False
+    offset, since = options[7], options[9]
+    return (offset in {"0", "200", "400", "600", "800"}
+            and bool(re.fullmatch(r"[12][0-9]{9}", since))
+            and 1420070400 <= int(since) <= 4102444800)
+
+
+
 def _safe_proxy_excerpt(raw: str) -> str:
     """Persist only pveproxy access directives, never unrelated env secrets.
 
@@ -158,7 +175,9 @@ def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
         return bool(re.fullmatch(r"/dev/nvme[0-9]+n[0-9]+", argv[2]))
     if len(argv) >= 4 and argv[0:2] == ("pvesh", "get"):
         return (any(re.fullmatch(p, argv[2]) for p in PVE_PATHS)
-                and argv[3:] in PVE_OPTIONS)
+                and (argv[3:] in PVE_OPTIONS or (
+                    bool(re.fullmatch(rf"/nodes/{NODE}/tasks", argv[2]))
+                    and _bounded_task_page_options(argv[3:]))))
     if len(argv) >= 5 and argv[:2] == ("pct", "exec") and guest_enabled:
         return (bool(re.fullmatch(VMID, argv[2]))
                 and argv[3] == "--" and argv[4:] in GUEST_PROBES)
@@ -271,10 +290,13 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
                 items.append({"userid": userid,
                               "enable": enabled if enabled in (0, 1, "0", "1", True, False) else None,
                               "expire": expires if type(expires) is int and expires >= 0 else None})
+            else:
+                return None
         return json.dumps(items)
     if name == "pve-tfa-metadata":
         methods: dict[str, int] = {}
-        total = 0
+        active_methods: dict[str, int] = {}
+        total = enabled_count = disabled_count = uncertain_count = 0
         for item in data:
             if not isinstance(item, dict) or not isinstance(item.get("entries"), list):
                 return None
@@ -285,11 +307,21 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
                 if kind not in ("totp", "webauthn", "u2f", "yubico", "recovery"):
                     kind = "unknown"
                 methods[kind] = methods.get(kind, 0) + 1
+                state = entry.get("enable")
+                if state is True or state in (1, "1") and type(state) is not bool:
+                    enabled_count += 1
+                    active_methods[kind] = active_methods.get(kind, 0) + 1
+                elif state is False or state in (0, "0") and type(state) is not bool:
+                    disabled_count += 1
+                else:
+                    uncertain_count += 1
                 total += 1
                 if total > 1000:
                     return None
         return json.dumps({"visible_users": len(data), "entries_total": total,
-                           "methods": methods, "scope": "caller-permissions"})
+                           "enabled_total": enabled_count, "disabled_total": disabled_count,
+                           "uncertain_total": uncertain_count, "methods": methods,
+                           "enabled_methods": active_methods, "scope": "caller-permissions"})
     if name.startswith("token-metadata-"):
         unrestricted = no_expiry = uncertain = 0
         for item in data:
