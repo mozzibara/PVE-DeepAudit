@@ -4,8 +4,66 @@ A bounded/filtered task-list can support a *window observation*, never
 certify complete lifetime history or actual backup restore correctness.
 """
 from __future__ import annotations
+import json
 from typing import Any
 from .backup import _task_results, _task_history_scope
+
+
+def page_continuity(records: dict[str, dict[str, Any]],
+                    since: int | None, until: int | None) -> dict[str, Any]:
+    """Detect observable page drift without claiming its absence proves completeness."""
+    result = {"status": "unknown", "checked_pages": 0, "inverted_boundaries": 0,
+              "out_of_order_rows": 0, "outside_window_rows": 0,
+              "inconsistent_total_hints": False, "timestamp_schema_unknown": False}
+    if type(since) is not int or type(until) is not int or since > until:
+        return result
+    previous_last: int | None = None
+    hints: set[int] = set()
+    for index in range(5):
+        rec = records.get("backup-tasks" if index == 0 else f"backup-task-page-{index}")
+        if not isinstance(rec, dict) or rec.get("status") != "ok" or rec.get("truncated"):
+            break
+        try:
+            payload = json.loads(rec.get("_stdout", ""))
+            if isinstance(payload, dict) and set(payload) == {"data"}:
+                payload = payload["data"]
+        except (ValueError, TypeError):
+            break
+        if not isinstance(payload, list) or len(payload) > 200:
+            break
+        times: list[int] = []
+        for row in payload:
+            if not isinstance(row, dict):
+                result["timestamp_schema_unknown"] = True
+                continue
+            raw = row.get("starttime")
+            if type(raw) is int:
+                stamp = raw
+            elif isinstance(raw, str) and raw.isascii() and raw.isdecimal() and len(raw) <= 12:
+                stamp = int(raw)
+            else:
+                result["timestamp_schema_unknown"] = True
+                continue
+            if not 0 < stamp < 4102444800:
+                result["timestamp_schema_unknown"] = True
+                continue
+            times.append(stamp)
+            if not since <= stamp <= until:
+                result["outside_window_rows"] += 1
+        result["out_of_order_rows"] += sum(a < b for a, b in zip(times, times[1:]))
+        if times and previous_last is not None and previous_last < times[0]:
+            result["inverted_boundaries"] += 1
+        if times:
+            previous_last = times[-1]
+        hint = rec.get("_task_page_total")
+        if type(hint) is int and hint >= 0:
+            hints.add(hint)
+        result["checked_pages"] += 1
+        if len(payload) < 200:
+            break
+    result["inconsistent_total_hints"] = len(hints) > 1
+    result["status"] = "observed-order-only" if result["checked_pages"] else "unknown"
+    return result
 
 
 def backup_history_quality(records: dict[str, dict[str, Any]],
@@ -32,6 +90,17 @@ def backup_history_quality(records: dict[str, dict[str, Any]],
     if until is None or type(until) is not int or (
             type(since) is int and until < since):
         reasons.append("window-end-not-verified")
+    continuity = page_continuity(records, since, until)
+    if continuity["inverted_boundaries"] or continuity["out_of_order_rows"]:
+        reasons.append("pagination-order-inversion")
+    if continuity["outside_window_rows"]:
+        reasons.append("pagination-row-outside-frozen-window")
+    if continuity["inconsistent_total_hints"]:
+        reasons.append("pagination-total-changed-during-scan")
+    if continuity["timestamp_schema_unknown"]:
+        reasons.append("pagination-unparseable-row-time")
+    if continuity["status"] == "unknown":
+        reasons.append("pagination-continuity-unavailable")
     visible_total = [rec.get("_task_page_total") for key, rec in records.items()
                      if key == "backup-tasks" or key.startswith("backup-task-page-")
                      if isinstance(rec, dict) and type(rec.get("_task_page_total")) is int]
@@ -51,6 +120,7 @@ def backup_history_quality(records: dict[str, dict[str, Any]],
         "invalid_timestamps": q["invalid_timestamps"],
         "bounded": q["bounded"], "incomplete": q["incomplete"],
         "visible_vzdump_tasks": len(tasks) if isinstance(tasks, list) else None,
+        "page_continuity": continuity,
         "succeeded": succeeded, "failed": failed, "warnings": warnings,
         "reasons": reasons, "evidence_ids": refs,
         "lifetime_history_complete": False,
