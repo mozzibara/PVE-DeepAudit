@@ -56,8 +56,11 @@ def build_backup_proof_chain(records: dict[str, dict[str, Any]],
         "status": source_scope, "scope": "single-node-visible-PVE/PBS-and-optional-external-evidence",
         "enabled_scheduled_jobs_visible": scheduled,
         "task_results": {"successful": successes, "failed": failures, "warnings": warnings,
-                         "source_complete": tasks is not None and not q.get("incomplete")
-                         and not q.get("bounded")},
+                         "source_complete": False,
+                         "observed_page_sample_readable": bool(
+                             tasks is not None and not q.get("incomplete")
+                             and not q.get("bounded")),
+                         "reason": "PVE ACL visibility and concurrent offset drift remain unproven"},
         "artifacts_listed": points, "storage_inventories_attempted": stores,
         "artifact_inventory_complete": all_visible,
         "pbs_verify_jobs_last_run_ok": verified_job_count,
