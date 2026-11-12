@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+from .bridge_vlan_runtime import runtime_bridge_vlans
 
 _IFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}\Z")
 _VLAN = re.compile(r"[0-9]{1,4}\Z")
@@ -170,6 +171,13 @@ def build_network_topology(records: dict[str, dict[str, Any]],
         if parent and parent != iface:
             edges.add((parent, iface, "vlan-parent"))
 
+    kernel = runtime_bridge_vlans(records)
+    kernel_ranges = {
+        item["name"]: item["vlan_ranges"] for item in kernel["interfaces"]
+    } if kernel["status"] == "kernel-observed" else {}
+    if kernel["evidence_ids"]:
+        evidence.extend(kernel["evidence_ids"])
+
     guest_links: list[dict[str, Any]] = []
     for guest in guests:
         if not isinstance(guest, dict):
@@ -207,10 +215,15 @@ def build_network_topology(records: dict[str, dict[str, Any]],
                     declared = any(low <= tag <= high for low, high in ranges)
                     if not declared:
                         missing.append(f"{kind}/{vmid}/{key} VLAN not in bridge declaration; forwarding unverified")
+            runtime_member = None
+            if tag is not None and bridge in kernel_ranges:
+                runtime_member = any(lo <= tag <= hi
+                                     for lo, hi in kernel_ranges[bridge])
             guest_links.append({
                 "guest": f"{kind}/{vmid}", "nic": key,
                 "bridge": bridge, "vlan_tag": tag,
                 "vlan_declared_on_bridge": declared,
+                "vlan_in_kernel_bridge_self_membership": runtime_member,
                 "firewall_enabled": _field(raw_net, "firewall") == "1"
                                     if _field(raw_net, "firewall") in ("0", "1") else None,
                 "bridge_observed": bridge in interfaces if bridge else None,
@@ -241,6 +254,12 @@ def build_network_topology(records: dict[str, dict[str, Any]],
         "scope": "single PVE node, PVE node-network and projected guest config; no IP/MAC or SDN proof",
         "interfaces": [interfaces[k] for k in sorted(interfaces)],
         "guest_links": guest_links,
+        "runtime_vlan": {
+            "status": kernel["status"],
+            "interface_count": kernel["interface_count"],
+            "evidence_ids": kernel["evidence_ids"],
+            "scope": "observed-bridge-port-membership-only-not-guest-packet-path",
+        },
         "edges": [{"from": s, "to": d, "relationship": k}
                   for s, d, k in sorted(edges)],
         "evidence_ids": list(dict.fromkeys(evidence)),

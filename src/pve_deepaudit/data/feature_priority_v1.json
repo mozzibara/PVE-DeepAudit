@@ -1,7 +1,7 @@
 {
   "schema": "pve-deepaudit-feature-priority-v1",
   "date": "2026-11-12",
-  "registry_version": "0.5.9",
+  "registry_version": "0.5.10",
   "source_registry": "src/pve_deepaudit/data/feature_gaps_v1.json",
   "method": "Expert judgment per named capability: importance 1-5, practicality for single-node PVE 1-5, difficulty 1=easiest 5=hardest. Score=8*importance+8*practicality+4*(6-difficulty), 20..100; score is prioritization not predictive reliability.",
   "caution": "Operator-only items are separated from directly buildable items regardless of score; mutation and daemon services remain intentionally excluded.",
@@ -73,8 +73,8 @@
       "requires_operator_evidence": false,
       "rationale": "VM/LXC VLAN 정책·물리 네트워크 오연결 탐지",
       "delivery_safety": "No host mutation/guest start/RAID action; fixture tests cannot close field blockers",
-      "expected_next_action": "Add offline bridge-vlan kernel state import if safe",
-      "closure": "Distinguish configuration declaration from actual kernel forwarding",
+      "expected_next_action": "On live PVE 8/9 validate port-level tap/veth membership, bridge VLAN filtering behavior and cluster SDN state without network mutation",
+      "closure": "Node-network bridge VLAN declarations and sanitized Linux kernel bridge-port VLAN memberships cross-checked read-only, with UNKNOWN for unsupported formats; packet forwarding remains unproven",
       "rank_overall": 3,
       "rank_buildable": 3
     },

@@ -1,6 +1,6 @@
 {
   "schema": "pve-deepaudit-feature-gaps-v1",
-  "baseline_version": "0.5.9",
+  "baseline_version": "0.5.10",
   "baseline_commit": "aacec1629597e5c11b3dce9f974ec9c3197dd581",
   "generated_date": "2026-11-12",
   "source_matrix": "docs/UPSTREAM-53-IMPLEMENTATION-LOOP-V052.json",
@@ -163,16 +163,19 @@
           "decision": "open_or_supported",
           "basis": "source-to-target-gap-from-v052-and-target-v056-code-mapping",
           "code_paths": [
-            "src/pve_deepaudit/network_topology.py"
+            "src/pve_deepaudit/network_topology.py",
+            "src/pve_deepaudit/bridge_vlan_runtime.py",
+            "src/pve_deepaudit/command.py"
           ],
           "test_paths": [
-            "tests/test_upstream_network_topology.py"
+            "tests/test_upstream_network_topology.py",
+            "tests/test_upstream_v0510_vlan_runtime.py"
           ],
-          "next_action": "Add offline bridge-vlan kernel state import if safe",
-          "acceptance_criteria": "Distinguish configuration declaration from actual kernel forwarding",
+          "next_action": "On live PVE 8/9 validate port-level tap/veth membership, bridge VLAN filtering behavior and cluster SDN state without network mutation",
+          "acceptance_criteria": "Node-network bridge VLAN declarations and sanitized Linux kernel bridge-port VLAN memberships cross-checked read-only, with UNKNOWN for unsupported formats; packet forwarding remains unproven",
           "requires_real_host": false,
           "carries_source_drift": false,
-          "note": "Unresolved granularity; implementation and validation pending."
+          "note": "v0.5.10 adds fixed bridge -j vlan show and pre-persistence projection; bridge self-membership is not proof that VM/LXC tap forwards VLAN packets."
         },
         {
           "id": "UP02-sdn-vnets",

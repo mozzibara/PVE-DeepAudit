@@ -85,6 +85,15 @@ def scan(args: argparse.Namespace) -> int:
     }
     network = build_network_topology(collector.collected, collector.guests)
     result["findings"].extend(network_topology_checks(network))
+    kernel_vlan = network.get("runtime_vlan", {})
+    result["coverage"]["network-vlan-runtime"] = {
+        "status": "partial" if kernel_vlan.get("status") == "kernel-observed"
+                  else "unavailable",
+        "successful": int(kernel_vlan.get("status") == "kernel-observed"),
+        "attempted": 1,
+        "evidence_ids": kernel_vlan.get("evidence_ids", []),
+        "scope": "kernel-interface-bridge-VLAN-config-only-no-packet-reachability",
+    }
     result["coverage"]["network-topology"] = {
         "status": "partial" if network["status"] != "observed" else "complete",
         "successful": len(network["interfaces"]),

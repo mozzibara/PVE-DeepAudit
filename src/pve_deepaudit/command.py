@@ -60,6 +60,7 @@ STATIC = {
     ("ip", "-j", "addr"),
     ("ip", "-j", "route"),
     ("ip", "-j", "-d", "link", "show"),
+    ("bridge", "-j", "vlan", "show"),
     ("ss", "-tuln"),
     ("systemctl", "--failed", "--no-pager", "--plain"),
     ("journalctl", "--no-pager", "-p", "warning", "-n", "200"),
@@ -685,6 +686,16 @@ class SafeRunner:
                 status, stderr = "error", str(exc)
         else:
             stderr = "Executable not installed or not found on safe system PATH"
+        if name == "bridge-vlan-runtime":
+            if status == "ok":
+                from .bridge_vlan_runtime import project_bridge_vlans
+                minimized = project_bridge_vlans(stdout)
+                if minimized is None:
+                    status, stdout, stderr = "error", "", "Bridge VLAN JSON minimization rejected"
+                else:
+                    stdout, stderr = minimized, ""
+            else:
+                stdout, stderr = "", "Bridge VLAN runtime unavailable"
         if name == "host-docker" or re.fullmatch(r"lxc-[0-9]+-docker", name):
             if status == "ok":
                 projected = _safe_docker_response(stdout)

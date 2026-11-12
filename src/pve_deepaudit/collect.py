@@ -205,6 +205,7 @@ class Collector:
             ("ip-address", ("ip", "-j", "addr")),
             ("ip-route", ("ip", "-j", "route")),
             ("ip-links", ("ip", "-j", "-d", "link", "show")),
+            ("bridge-vlan-runtime", ("bridge", "-j", "vlan", "show")),
             ("sockets", ("ss", "-tuln")),
             ("firewall", ("pvesh", "get", "/cluster/firewall/options", "--output-format", "json")),
             ("cluster-firewall-rules", ("pvesh", "get", "/cluster/firewall/rules", "--output-format", "json")),
