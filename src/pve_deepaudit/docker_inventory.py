@@ -32,6 +32,10 @@ def docker_inventory(records: dict[str, dict[str, Any]]) -> dict[str, Any]:
                   "evidence_id": rec.get("id"), "observed": 0, "malformed": 0}
         sources.append(source)
         if rec.get("status") != "ok" or rec.get("truncated"):
+            source["reason"] = ("truncated" if rec.get("truncated")
+                else "binary-unavailable" if rec.get("status") == "unavailable"
+                else "timeout" if rec.get("status") == "timeout"
+                else "permission-or-runtime-error")
             continue
         rows = rec.get("_stdout", "").splitlines()
         if len(rows) > 1000:
@@ -80,6 +84,12 @@ def docker_inventory(records: dict[str, dict[str, Any]]) -> dict[str, Any]:
                 "state": state, "health": health,
                 "exit_code": exit_code, "evidence_id": rec.get("id"),
                 "health_basis": "docker-ps-status-only",
+                "compose_project_hash": (str(obj["ComposeProjectHash"])
+                    if isinstance(obj.get("ComposeProjectHash"), str) and
+                    re.fullmatch(r"[0-9a-f]{16}", obj["ComposeProjectHash"]) else None),
+                "compose_service_hash": (str(obj["ComposeServiceHash"])
+                    if isinstance(obj.get("ComposeServiceHash"), str) and
+                    re.fullmatch(r"[0-9a-f]{16}", obj["ComposeServiceHash"]) else None),
             })
             source["observed"] += 1
         if source["malformed"]:

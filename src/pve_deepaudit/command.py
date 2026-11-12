@@ -298,6 +298,56 @@ def bounded_capture(argv: list[str], timeout: int, cap: int = OUTPUT_LIMIT) -> t
             rc, overflow, expired)
 
 
+def _safe_docker_response(stdout: str) -> str | None:
+    """Pin docker ps JSON-lines to exact operational fields before persistence.
+
+    Docker's Labels may contain arbitrary secret-bearing operator data.
+    Project only safe key names and one-way hashed Compose identifiers.
+    """
+    projected = []
+    rows = stdout.splitlines()
+    if len(rows) > 1000:
+        return None
+    for line in rows:
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(obj, dict):
+            return None
+        identifier = obj.get("ID", obj.get("Id", ""))
+        if not isinstance(identifier, str) or not re.fullmatch(r"[0-9a-f]{12,64}", identifier):
+            return None
+        name = obj.get("Names", obj.get("Name", ""))
+        if not isinstance(name, str) or not re.fullmatch(r"/?[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", name):
+            return None
+        image = obj.get("Image", "")
+        if not isinstance(image, str) or len(image) > 256:
+            return None
+        state = obj.get("State")
+        status = obj.get("Status", "")
+        if state is not None and not isinstance(state, str):
+            return None
+        if not isinstance(status, str) or len(status) > 256:
+            return None
+        doc = {"ID": identifier, "Names": name, "Image": image,
+               "State": state or "unknown", "Status": status}
+        labels = obj.get("Labels", "")
+        if isinstance(labels, str) and len(labels) <= 10000:
+            import hashlib
+            for field, target in (("project", "ComposeProjectHash"),
+                                  ("service", "ComposeServiceHash")):
+                match = re.search(
+                    rf"(?:^|,)com\.docker\.compose\.{field}=([^,]*)", labels)
+                if match and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", match.group(1)):
+                    doc[target] = hashlib.sha256(
+                        match.group(1).encode()).hexdigest()[:16]
+        projected.append(json.dumps(doc, separators=(",", ":"), ensure_ascii=True))
+    return "\n".join(projected)
+
+
 def _safe_auth_response(name: str, stdout: str) -> str | None:
     """Whitelist authentication metadata before writing *any* evidence.
 
@@ -538,6 +588,15 @@ class SafeRunner:
                 status, stderr = "error", str(exc)
         else:
             stderr = "Executable not installed or not found on safe system PATH"
+        if name == "host-docker" or re.fullmatch(r"lxc-[0-9]+-docker", name):
+            if status == "ok":
+                projected = _safe_docker_response(stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Docker metadata projection failed"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "Docker metadata unavailable; source not inspected"
         if name in ("pve-users", "pve-tfa-metadata") or name.startswith("token-metadata-"):
             if status == "ok":
                 projected = _safe_auth_response(name, stdout)
