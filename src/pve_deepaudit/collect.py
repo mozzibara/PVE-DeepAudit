@@ -330,9 +330,15 @@ class Collector:
                 if selected >= 64:
                     break
                 selected += 1
-                self.take(f"volume-content-{ident}",
-                          ("pvesh", "get", f"/nodes/{node}/storage/{ident}/content",
-                           "--content", "images,rootdir", "--output-format", "json"))
+                # PVE::Storage::volume_list($cfg, ..., $content) accepts
+                # ONE content kind per request; a comma string selects none.
+                # Both responses are HMAC-minimized before persistence.
+                for kind in ("images", "rootdir"):
+                    if kind not in kinds:
+                        continue
+                    self.take(f"volume-content-{kind}-{ident}",
+                              ("pvesh", "get", f"/nodes/{node}/storage/{ident}/content",
+                               "--content", kind, "--output-format", "json"))
         resources = self.take("resources", ("pvesh", "get", "/cluster/resources",
                                             "--type", "vm", "--output-format", "json"))
         qm = self.take("qm-list", ("qm", "list"))
