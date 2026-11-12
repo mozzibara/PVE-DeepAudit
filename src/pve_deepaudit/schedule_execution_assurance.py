@@ -107,7 +107,9 @@ def schedule_execution_assurance(
             "recovery_point_freshness": artifact_status,
             "artifact_listed": bool(backups.get((guest["type"], vmid))),
             "execution_schedule_missed_proven": False,
-            "task_history_complete": task_reliable,
+            "task_history_complete": False,
+            "task_page_sample_consistent": task_reliable,
+            "task_history_gap_free_proven": False,
             "restore_proven": False,
         })
     findings = []
