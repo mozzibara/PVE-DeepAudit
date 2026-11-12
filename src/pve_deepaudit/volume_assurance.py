@@ -24,9 +24,10 @@ def _fingerprint(secret: bytes, volid: str) -> str:
     return hmac.new(secret, volid.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def project_volume_inventory(raw: str, storage: str, secret: bytes) -> str | None:
+def project_volume_inventory(raw: str, storage: str, secret: bytes, content: str) -> str | None:
     """Reject malformed or oversized metadata, never persist raw volumes."""
-    if not isinstance(raw, str) or len(raw) > 240000 or not STORAGE.fullmatch(storage):
+    if (not isinstance(raw, str) or len(raw) > 240000 or
+            not STORAGE.fullmatch(storage) or content not in ('images', 'rootdir')):
         return None
     try:
         payload = json.loads(raw)
@@ -50,18 +51,21 @@ def project_volume_inventory(raw: str, storage: str, secret: bytes) -> str | Non
         if digest in seen:
             return None
         seen.add(digest)
+        # Official Content.pm returns volid/format/vmid, not a guaranteed
+        # "content" property. The fixed single-type GET filter is authoritative.
         kind = item.get("content")
-        if kind is not None and kind not in ("images", "rootdir"):
+        if kind is not None and kind != content:
             return None
         vmid = item.get("vmid")
         if type(vmid) is int and 100 <= vmid <= 9999999999:
             vmid = str(vmid)
         elif not isinstance(vmid, str) or not re.fullmatch(r"[1-9][0-9]{1,9}", vmid):
             vmid = None
-        projected.append({"volume_hash": digest, "content": kind or "unknown",
+        projected.append({"volume_hash": digest, "content": content,
                           "owner_vmid": vmid})
-    return json.dumps({"scope": "one-storage-visible-image-volumes",
-                       "storage": storage, "items": projected},
+    return json.dumps({"scope": "one-storage-single-content-type-visible-volumes",
+                       "storage": storage, "content": content,
+                       "items": projected},
                       separators=(",", ":"))
 
 
@@ -148,18 +152,20 @@ def assess_volume_references(records: dict[str, dict[str, Any]],
         return out, []
     if not isinstance(listed, list) or len(listed) > 128:
         return out, []
-    names = set()
+    expected: set[tuple[str, str]] = set()
     for item in listed:
         if not isinstance(item, dict) or not isinstance(item.get("storage"), str):
             return out, []
         name = item["storage"]
         if not STORAGE.fullmatch(name):
             return out, []
-        contents = str(item.get("content") or "")
-        if set(contents.split(",")) & {"images", "rootdir"}:
-            names.add(name)
-    out["storage_inventories_expected"] = len(names)
-    if not names:
+        contents = {value.strip() for value in str(item.get("content") or "").split(",")}
+        for kind in ("images", "rootdir"):
+            if (kind in contents and
+                    str(item.get("active", "1")).lower() not in ("0", "false")):
+                expected.add((name, kind))
+    out["storage_inventories_expected"] = len(expected)
+    if not expected:
         out["reference_coverage"] = "no-eligible-active-storages-observed"
         return out, []
     out["evidence_ids"].append(storage_rec["id"])
@@ -183,8 +189,8 @@ def assess_volume_references(records: dict[str, dict[str, Any]],
     partial = len(guests) > 1024 or any(
         not isinstance(g, dict) or not isinstance(g.get("config"), dict)
         or g.get("config_status") != "ok" for g in guests)
-    for name in sorted(names):
-        rec = records.get("volume-content-" + name)
+    for name, kind in sorted(expected):
+        rec = records.get("volume-content-" + kind + "-" + name)
         if isinstance(rec, dict) and isinstance(rec.get("id"), str):
             out["evidence_ids"].append(rec["id"])
         if not isinstance(rec, dict) or rec.get("status") != "ok" or rec.get("truncated"):
@@ -195,12 +201,19 @@ def assess_volume_references(records: dict[str, dict[str, Any]],
         except (TypeError, ValueError):
             partial = True
             continue
-        if not isinstance(data, dict) or data.get("storage") != name or not isinstance(data.get("items"), list):
+        if (not isinstance(data, dict) or data.get("storage") != name or
+                data.get("content") != kind or not isinstance(data.get("items"), list)
+                or len(data["items"]) > 1200):
             partial = True
             continue
         out["storage_inventories_observed"] += 1
         for item in data["items"]:
-            if not isinstance(item, dict) or not re.fullmatch(r"[0-9a-f]{64}", str(item.get("volume_hash") or "")):
+            if (not isinstance(item, dict) or
+                    item.get("content") != kind or
+                    not re.fullmatch(r"[0-9a-f]{64}", str(item.get("volume_hash") or ""))):
+                partial = True
+                continue
+            if item["volume_hash"] in observed:
                 partial = True
                 continue
             observed[item["volume_hash"]] = item
