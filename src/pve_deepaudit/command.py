@@ -132,19 +132,25 @@ PVE_OPTIONS = {
 
 
 def _bounded_task_page_options(options: tuple[str, ...]) -> bool:
-    """Only 90-day, five-page vzdump task queries; no arbitrary API kwargs."""
-    if len(options) != 12:
+    """Allow fixed five-page 90-day task window; optional pinned end cutoff."""
+    if len(options) not in (12, 14):
         return False
     if options[:6] != ("--typefilter", "vzdump", "--source", "all", "--limit", "200"):
         return False
     if options[6] != "--start" or options[8] != "--since":
         return False
-    if options[10:] != ("--output-format", "json"):
+    if options[7] not in {"0", "200", "400", "600", "800"}:
         return False
-    offset, since = options[7], options[9]
-    return (offset in {"0", "200", "400", "600", "800"}
-            and bool(re.fullmatch(r"[12][0-9]{9}", since))
-            and 1420070400 <= int(since) <= 4102444800)
+    since = options[9]
+    if not re.fullmatch(r"[12][0-9]{9}", since) or not 1420070400 <= int(since) <= 4102444800:
+        return False
+    if len(options) == 12:
+        return options[10:] == ("--output-format", "json")
+    until = options[11]
+    return (options[10] == "--until" and
+            options[12:] == ("--output-format", "json") and
+            bool(re.fullmatch(r"[12][0-9]{9}", until)) and
+            int(since) <= int(until) <= min(4102444800, int(since) + 93 * 86400))
 
 
 
@@ -324,13 +330,14 @@ def _task_state(value: Any) -> str | None:
     return None
 
 
-def _safe_task_index(stdout: str) -> tuple[str, list[dict[str, Any]]] | None:
-    """Projection before evidence persistence; raw UPIDs remain ephemeral."""
-    try:
-        document = json.loads(stdout)
-        if isinstance(document, dict) and set(document) == {"data"}:
-            document = document["data"]
-    except (ValueError, TypeError):
+def _safe_task_index(stdout: str, expected_node: str | None = None) -> tuple[str, list[dict[str, Any]]] | None:
+    """Fail closed on malformed/duplicate fields BEFORE storing a page.
+
+    Exact raw UPIDs are transient only for subsequent status/log GETs.
+    """
+    from .task_response import decode_task_page
+    document = decode_task_page(stdout, expected_node=expected_node)
+    if document is None:
         return None
     if not isinstance(document, list) or len(document) > 200:
         return None
@@ -767,7 +774,9 @@ class SafeRunner:
         private_tasks: list[dict[str, Any]] | None = None
         if _TASK_INDEX.fullmatch(name):
             if status == "ok":
-                indexed = _safe_task_index(stdout)
+                node_match = re.fullmatch(r"/nodes/([A-Za-z0-9][A-Za-z0-9_.-]{0,100})/tasks", args[2])
+                indexed = _safe_task_index(stdout, expected_node=node_match.group(1)
+                                           if node_match else None)
                 if indexed is None:
                     status, stdout, stderr = "error", "", "PVE task page projection rejected"
                 else:
