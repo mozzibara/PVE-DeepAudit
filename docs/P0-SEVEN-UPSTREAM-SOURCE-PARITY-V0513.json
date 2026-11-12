@@ -1,0 +1,351 @@
+{
+  "schema": "pve-deepaudit-p0-seven-source-parity-v1",
+  "audit_date": "2026-11-12",
+  "baseline_main": "a607a6f9f2900785a79f291b880bb4aea27d3b5d",
+  "target_branch": "audit/v0512-p0-seven-upstream-source-parity",
+  "source_commit_pins": {
+    "manager": "59c704fe844ad8027a46551ae58a3082f837db15",
+    "storage": "50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e",
+    "network": "4529016c03589b2fa44ba22b5401a73a6aabe08e",
+    "firewall": "82888bc0a16a989e2858f47dc56c73741fd36d5b",
+    "pbs": "4940514b0f05d6cd6a5f711edfdd47c1fa41b537",
+    "zfs": "91bb4127d167893d770467b36f56bf159f9717dd",
+    "pulse": "07cd8538ad9fe9c1b6c4b3d08a86190eec3afdb0",
+    "scrutiny": "79bf60e4fce50f2a241676682f33aa037bbc2882",
+    "exporter": "9ddc80bfea2cc39bd3fe39f3dbd970818b7fcc7f"
+  },
+  "scope": "function + data model + selected upstream test / source-specific behavior; source tests inspected, not executed; production PVE/PBS unverified",
+  "caveat": "proxmox/proxmox-backup public GitHub mirror is historical; do not use it as 2026 live PBS API compatibility proof.",
+  "entries": [
+    {
+      "id": "F03",
+      "name": "PBS 작업→백업 목록→개별 검증 상태→복원 증거",
+      "verdict": "부분 일치·공식 필드 보완",
+      "upstream": [
+        [
+          "proxmox/pve-storage",
+          "50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e",
+          "src/PVE/Storage/PBSPlugin.pm",
+          "list_volumes(): vm/ct → qemu/lxc, verification.state; UPID·encrypted fingerprint is sensitive"
+        ],
+        [
+          "proxmox/pve-storage",
+          "50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e",
+          "src/PVE/API2/Storage/Content.pm",
+          "GET /nodes/{node}/storage/{storage}/content; caller access per volume"
+        ],
+        [
+          "proxmox/proxmox-backup",
+          "4940514b0f05d6cd6a5f711edfdd47c1fa41b537",
+          "src/server/verify_job.rs",
+          "do_verification_job()/verify_all_backups() processes configured namespace, selective verification, job state"
+        ],
+        [
+          "proxmox/proxmox-backup",
+          "4940514b0f05d6cd6a5f711edfdd47c1fa41b537",
+          "tests/verify-api.rs",
+          "verify_root_api(): schema/router validation, NOT actual restores"
+        ]
+      ],
+      "local": [
+        "project_backup_content()",
+        "_latest_artifacts()",
+        "build_backup_proof_chain()",
+        "collect_pbs_readonly()"
+      ],
+      "data": "PVE backup row: subtype/format/vmid/ctime/verification{state,upid}; projections retain ONLY type, vmid, bounded timestamp/size, allowlisted verification_state; drop UPID/volid/notes/fingerprint.",
+      "changes": [
+        "verification.state safe import (ok/failed/unknown)",
+        "per-visible-artifact verification status counts without claiming cryptographic completeness"
+      ],
+      "tests": [
+        "PBSBackupSourceTests.test_snapshot_verification_metadata_not_restore_proof",
+        "PBSBackupSourceTests.test_failed_and_malformed_verification_fields_are_bounded"
+      ],
+      "gap": "PBS GitHub mirror is historical; namespace-level authoritative chunk and manifest verify, verified_at, restore drill and ACL completeness remain UNKNOWN.",
+      "priority": "P1/live"
+    },
+    {
+      "id": "F04",
+      "name": "PVE images/rootdir 목록과 실제 게스트 참조 대조",
+      "verdict": "P0 실제 오류 수정",
+      "upstream": [
+        [
+          "proxmox/pve-storage",
+          "50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e",
+          "src/PVE/Storage.pm",
+          "volume_list() sets $cts=[$content] without parsing comma-list; one content kind each"
+        ],
+        [
+          "proxmox/pve-storage",
+          "50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e",
+          "src/PVE/API2/Storage/Content.pm",
+          "index(): permitted GET, returned volid/format/owner vmid, content property not guaranteed"
+        ],
+        [
+          "proxmox/pve-storage",
+          "50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e",
+          "src/test/list_volumes_test.pm",
+          "list_volumes scenarios for image/rootdir/backup and plugin differences"
+        ],
+        [
+          "proxmox/pve-storage",
+          "50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e",
+          "src/test/run_volume_access_tests.pl",
+          "per-volume caller permission filtering"
+        ]
+      ],
+      "local": [
+        "Collector._node()",
+        "SafeRunner.allowed()",
+        "SafeRunner.run()",
+        "project_volume_inventory()",
+        "assess_volume_references()"
+      ],
+      "data": "Before: one --content images,rootdir request (empty/unsupported). After: independent --content images and --content rootdir GET, each bound to expected evidence name/content and per-run HMAC. Guest config includes unusedN.",
+      "changes": [
+        "split into two validated read-only GETs (opt-in only)",
+        "project content type from GET selector, not absent response field",
+        "denied or missing type => partial, never deletion_safe",
+        "reject unprojected/malformed storage GET at capture boundary"
+      ],
+      "tests": [
+        "PVEStorageSourceTests.test_single_content_filter_and_both_volume_kinds",
+        "PVEStorageSourceTests.test_permission_denial_in_one_type_never_proves_complete",
+        "PVEStorageSourceTests.test_rootdir_pre_persistence_projection_and_name_binding"
+      ],
+      "gap": "Storage-specific volume ID escaping, snapshot parents, other node/cluster permission completeness and real PVE 8/9 live GET remain unverified.",
+      "priority": "P0 fixed + P0/live"
+    },
+    {
+      "id": "F05",
+      "name": "SDN·방화벽 설정과 Linux bridge 런타임 비교",
+      "verdict": "부분 일치; 유효 패킷 정책 미검증",
+      "upstream": [
+        [
+          "proxmox/pve-network",
+          "4529016c03589b2fa44ba22b5401a73a6aabe08e",
+          "src/PVE/API2/Network/SDN/Nodes/Status.pm",
+          "SDN node status routes to fabrics/zones/vnets with distinct configuration views"
+        ],
+        [
+          "proxmox/pve-network",
+          "4529016c03589b2fa44ba22b5401a73a6aabe08e",
+          "src/test/run_test_vnets_blackbox.pl",
+          "black-box SDN and IPAM configuration tests"
+        ],
+        [
+          "proxmox/pve-network",
+          "4529016c03589b2fa44ba22b5401a73a6aabe08e",
+          "src/test/run_test_zones.pl",
+          "node interface, zone plugin and VLAN-awareness mocked tests"
+        ],
+        [
+          "proxmox/pve-firewall",
+          "82888bc0a16a989e2858f47dc56c73741fd36d5b",
+          "src/PVE/FirewallSimulator.pm",
+          "simulate_firewall(): packet/bridge/interface/rule semantics beyond structural flag counts"
+        ]
+      ],
+      "local": [
+        "build_network_topology()",
+        "runtime_bridge_vlans()",
+        "sdn_relationships()",
+        "network_runtime_assurance()"
+      ],
+      "data": "Caller-visible zone/vnet HMAC relationship + PVE node/guest bridge tags + kernel bridge-port VLAN ranges + explicit PVE firewall enable flags. No OVS flow or effective packet path claim.",
+      "changes": [
+        "No change; upstream tests confirm selected config-only scope, not runtime equivalence"
+      ],
+      "tests": [
+        "PVEFirewallSDNSourceTests.test_configuration_is_not_packet_enforcement",
+        "F05NetworkRuntimeTests.test_running_guest_missing_kernel_tag_is_configuration_candidate"
+      ],
+      "gap": "SDN runtime node status, nft backend effective chain mapping, OVS flow semantics, trunk/QinQ and packet forwarding proof still absent.",
+      "priority": "P1/code or P0/live"
+    },
+    {
+      "id": "F07",
+      "name": "ZFS 데이터 오류·vdev 카운터와 LVM/mdRAID",
+      "verdict": "P0 데이터 오류 사각지대·파일명 노출 수정",
+      "upstream": [
+        [
+          "openzfs/zfs",
+          "91bb4127d167893d770467b36f56bf159f9717dd",
+          "cmd/zpool/zpool_main.c",
+          "zpool_do_status(): pool/vdev READ WRITE CKSUM and separate permanent error summary"
+        ],
+        [
+          "openzfs/zfs",
+          "91bb4127d167893d770467b36f56bf159f9717dd",
+          "tests/zfs-tests/tests/functional/cli_root/zpool_status/zpool_status_-v.ksh",
+          "text_errcount()/JSON errcount; named failed files, read permission differences"
+        ],
+        [
+          "proxmox/pve-storage",
+          "50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e",
+          "src/PVE/Storage.pm",
+          "volume_list() and storage plugin activated/read scopes differ from physical device status"
+        ]
+      ],
+      "local": [
+        "project_zpool_status()",
+        "evaluate_storage_correlations()",
+        "mdraid_metrics()",
+        "disk_metrics()"
+      ],
+      "data": "Separates ZFS vdev counters from errors: N data errors; HMAC projects pool/opaque vdev names and discards filename/action free text before EvidenceStore. Counts may represent shared parent/leaf events.",
+      "changes": [
+        "report ZFS_REPORTED_DATA_ERRORS when vdev counters are zero",
+        "pre-persistence remove file paths, by-id serials and opaque pool names"
+      ],
+      "tests": [
+        "OpenZFSSourceTests.test_permanent_data_error_with_zero_vdev_counters",
+        "OpenZFSSourceTests.test_no_known_error_is_not_full_integrity_proof",
+        "OpenZFSSourceTests.test_zpool_status_projection_drops_file_paths_and_by_id_serial",
+        "OpenZFSSourceTests.test_runner_zpool_drops_raw_file_paths_before_evidence"
+      ],
+      "gap": "Scrub/resilver correctness, OpenZFS JSON structured fallback, by-id/udev mapping, multi-disk correlation and full file restorability require live proof.",
+      "priority": "P0 fixed + P0/live"
+    },
+    {
+      "id": "F08",
+      "name": "PVE 작업 페이지·UPID 중복·범위 검증",
+      "verdict": "제한된 구현 일치; 근본적 offset drift 미해결",
+      "upstream": [
+        [
+          "proxmox/pve-manager",
+          "59c704fe844ad8027a46551ae58a3082f837db15",
+          "PVE/API2/Tasks.pm",
+          "node_tasks(): source=archive/active/all, since/until, start/limit, scope Sys.Audit, result total"
+        ],
+        [
+          "rcourtman/Pulse",
+          "07cd8538ad9fe9c1b6c4b3d08a86190eec3afdb0",
+          "internal/monitoring/backup_task_history.go",
+          "readBackupTaskHistory()/retainUnreadBackupTasks(): bounded live window vs separately persisted history"
+        ],
+        [
+          "rcourtman/Pulse",
+          "07cd8538ad9fe9c1b6c4b3d08a86190eec3afdb0",
+          "internal/monitoring/backup_task_history_test.go",
+          "TestVzdumpGuestResultMissingVerdictIsUnknown: gaps/truncated per-guest logs cannot prove task success"
+        ]
+      ],
+      "local": [
+        "Collector._node()",
+        "select_backup_task_sample_upids()",
+        "_task_results()",
+        "page_continuity()",
+        "backup_history_quality()"
+      ],
+      "data": "Fixed 90-day start/end, at most 5×200 results, HMAC UPIDs, page total hints, order/temporal checks; labels gap_free_proven=False always.",
+      "changes": [
+        "New pinned regression: cross-page order inversion still cannot prove lifetime coverage"
+      ],
+      "tests": [
+        "PVETasksPulseSourceTests.test_offset_page_inversion_without_claiming_lifetime_coverage",
+        "F08TaskPageTests.test_total_hint_change_detected_across_full_first_page"
+      ],
+      "gap": "Concurrent inserts/removals of archived tasks and ACL visibility can cause undetectable gaps; active+archive source ordering not guaranteed globally.",
+      "priority": "P1/code or P0/live"
+    },
+    {
+      "id": "F09",
+      "name": "백업 예약·게스트 선택·실제 실행 증거",
+      "verdict": "P0 노드 제한 선택 오류 수정",
+      "upstream": [
+        [
+          "proxmox/pve-manager",
+          "59c704fe844ad8027a46551ae58a3082f837db15",
+          "PVE/API2/Backup.pm",
+          "index(): schedule (systemd subset), enabled, next-run, repeat-missed; jobs root Sys.Audit"
+        ],
+        [
+          "proxmox/pve-manager",
+          "59c704fe844ad8027a46551ae58a3082f837db15",
+          "test/vzdump_guest_included_test.pl",
+          "get_included_guests(): all, exclude, pool, explicit VMIDs and node-limited selection"
+        ],
+        [
+          "healthchecks/healthchecks",
+          "255075ce65ee0997fd9d3b8dd04e4829a87fad5d",
+          "hc/api/tests/test_check_going_down_after.py",
+          "declared period/grace operational heartbeat semantics are not durable PVE scheduler proof"
+        ]
+      ],
+      "local": [
+        "_selection()",
+        "_selection_on_node()",
+        "schedule_execution_assurance()",
+        "evaluate_backup_freshness()",
+        "schedule_status()"
+      ],
+      "data": "Guest type/vmid and optional guest node, job node/enabled/schedule/VMID/pool/skip; records task logs and observed artifact freshness separately, execution_schedule_missed_proven=False.",
+      "changes": [
+        "node-limited job selection now excludes other nodes; missing guest node => uncertain"
+      ],
+      "tests": [
+        "PVESchedulerSourceTests.test_node_limited_jobs_do_not_select_other_node",
+        "F09ScheduleAssuranceTests.test_schedule_declared_but_no_sample_is_unknown_not_missed"
+      ],
+      "gap": "Pool membership, next-run/repeat-missed, calendar TZ/DST, effective ACL and proven missed scheduler trigger remain unavailable.",
+      "priority": "P0 fixed + P1/code"
+    },
+    {
+      "id": "F14",
+      "name": "SMART 제조사 속성·정규화 임계값·안정 디스크 ID",
+      "verdict": "부분 일치; 예측 실패 점수 금지 유지",
+      "upstream": [
+        [
+          "AnalogJ/scrutiny",
+          "79bf60e4fce50f2a241676682f33aa037bbc2882",
+          "webapp/backend/pkg/models/collector/smartctl_exit_status_test.go",
+          "SmartctlExitStatus_IsFatal(): bit 1/2 open/CLI failure fatal, nonfatal SMART failure/history bits distinct"
+        ],
+        [
+          "AnalogJ/scrutiny",
+          "79bf60e4fce50f2a241676682f33aa037bbc2882",
+          "collector/pkg/collector/metrics_power_mode_test.go",
+          "-n standby options recognized for no-spin-up sampling"
+        ],
+        [
+          "AnalogJ/scrutiny",
+          "79bf60e4fce50f2a241676682f33aa037bbc2882",
+          "collector/pkg/detect/wwn_test.go",
+          "WWN normalized from manufacturer/device strings"
+        ],
+        [
+          "prometheus-community/smartctl_exporter",
+          "9ddc80bfea2cc39bd3fe39f3dbd970818b7fcc7f",
+          "smartctl.go",
+          "mineExitStatus()/mineDevice()/mineNvmePercentageUsed(): fields and firmware labels, not generic failure prediction"
+        ],
+        [
+          "prometheus-community/smartctl_exporter",
+          "9ddc80bfea2cc39bd3fe39f3dbd970818b7fcc7f",
+          "smartctl_test.go",
+          "TestBuildDeviceLabel() boundaries"
+        ]
+      ],
+      "local": [
+        "smart_checks()",
+        "disk_metrics()",
+        "smart_model_assurance()",
+        "project_ata_attribute_details()",
+        "history.diff_reports()"
+      ],
+      "data": "smartctl JSON normalized/raw/worst/thresh/when_failed, firmware, hashed WWN/serial, health status, USB collision state; ATA history only with matched stable primary+secondary/model/nonempty firmware.",
+      "changes": [
+        "No change; previous v0.5.12 tests already preserve Scrutiny bitmask distinction, vendor-unknown raw values and collision boundaries"
+      ],
+      "tests": [
+        "SMARTSourceTests.test_device_threshold_and_identity_scope_no_predictive_claim",
+        "test_scrutiny_safety.ExitStatusTests.test_nonfatal_smart_command_checksum_bit",
+        "test_v0511_release_safety.ReleaseSafetyTests.test_raw_ata_unit_not_inferred_and_device_reported_threshold_explicit"
+      ],
+      "gap": "Vendor HDD firmware-specific raw units, SAT/UASP bridge-specific failure cases, self-test run histories and SMART thresholds cannot be generalized without actual device fixtures.",
+      "priority": "P1/live"
+    }
+  ]
+}
