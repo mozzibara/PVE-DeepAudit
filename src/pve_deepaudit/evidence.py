@@ -24,11 +24,11 @@ SECRET_INLINE = re.compile(
 
 
 _SENSITIVE_ASSIGNMENT = re.compile(
-    r'(?i)(?:["\\\\]*[A-Za-z0-9_.-]*(?:password|passwd|secret|token|sshkeys|cipassword|authorization|cookie|private[_-]?key|api[_-]?key)["\\\\]*\\s*[:=])'
+    r'(?i)(?:password|passwd|secret|token|sshkeys|cipassword|authorization|cookie|private[_-]?key|api[_-]?key)["\\]*\s*[:=]'
 )
-_URL_CREDENTIAL = re.compile(r'(?i)://[^/@\\s]+:[^/@\\s]+@')
+_URL_CREDENTIAL = re.compile(r'(?i)://[^/@\s]+:[^/@\s]+@')
 _PEM_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
-_JWT = re.compile(r"\\beyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\b")
+_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
 _B64 = re.compile(r"(?<![A-Za-z0-9_+/-])[A-Za-z0-9_+/-]{20,}={0,2}(?![A-Za-z0-9_+/-])")
 
 
