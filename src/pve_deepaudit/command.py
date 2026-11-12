@@ -753,6 +753,17 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Access metadata unavailable or permission denied"
+        if re.fullmatch(r"qemu-[1-9][0-9]{1,9}-agent-(?:os|filesystems|interfaces)", name):
+            if status == "ok":
+                from .qga_assurance import project_qga_get
+                area = name.rsplit("-", 1)[-1]
+                projected = project_qga_get(area, stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "QGA projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "QGA GET unavailable, denied or timed out"
         elif name in ("sdn-zones", "sdn-vnets"):
             if status == "ok":
                 from .sdn_assurance import project_sdn_response
