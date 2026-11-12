@@ -226,6 +226,10 @@ def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
     if len(argv) == 3 and argv[:2] == ("nvme", "smart-log"):
         return bool(re.fullmatch(r"/dev/nvme[0-9]+n[0-9]+", argv[2]))
     if len(argv) >= 4 and argv[0:2] == ("pvesh", "get"):
+        # This additional option is confined to image/rootdir volume inventory.
+        # Never permit it on a generic API path or via an unprojected probe.
+        if argv[3:] == ("--content", "images,rootdir", "--output-format", "json"):
+            return bool(re.fullmatch(rf"/nodes/{NODE}/storage/{STORAGE}/content", argv[2]))
         return (any(re.fullmatch(p, argv[2]) for p in PVE_PATHS)
                 and (argv[3:] in PVE_OPTIONS or (
                     bool(re.fullmatch(rf"/nodes/{NODE}/tasks", argv[2]))
@@ -704,6 +708,12 @@ class SafeRunner:
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         if not allowed(args, guest_enabled=self.guest_enabled):
             raise ValueError("Command rejected by immutable read-only policy")
+        if (len(args) == 6 and args[:2] == ("pvesh", "get")
+                and args[3:] == ("--content", "images,rootdir", "--output-format", "json")):
+            matched = re.fullmatch(
+                rf"/nodes/{NODE}/storage/({STORAGE})/content", args[2])
+            if matched is None or name != "volume-content-" + matched.group(1):
+                raise ValueError("Volume inventory must use its fixed pre-persistence projection")
         if args == ("tls-local", "127.0.0.1:8006"):
             from .tls_probe import local_tls_fingerprint
             data = local_tls_fingerprint()
