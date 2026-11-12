@@ -10,6 +10,7 @@ from . import __version__
 from .adapters import import_findings, import_lynis_report, import_trivy_report
 from .ai import analyze
 from .recovery_assurance import import_recovery_evidence
+from .external_security_adapters import import_security_scan
 from .checks import findings_for
 from .collect import Collector
 from .command import SafeRunner
@@ -114,6 +115,26 @@ def scan(args: argparse.Namespace) -> int:
                 "severity": "unknown", "title": "Trivy report unavailable",
                 "detail": str(exc)[:200], "evidence_ids": [failure["id"]],
                 "source": "adapter:trivy"})
+    for kind, attr in (("osv", "osv_report"), ("grype", "grype_report"),
+                       ("scap", "scap_report")):
+        for spec in getattr(args, attr, []):
+            try:
+                imported, metadata = import_security_scan(kind, spec, store)
+                result["findings"].extend(imported)
+                adapters.append(metadata)
+            except (ValueError, OSError):
+                # Input paths, arbitrary XML/JSON, exception repr and scanner
+                # error messages are untrusted and never copied to reports.
+                failure = store.record("external-security", "scanner-import-rejected",
+                    ["import-security-report", kind], "error", "",
+                    "Malformed/unavailable/bounded external scan report",
+                    None, 0.0, 300)
+                result["findings"].append({
+                    "rule_id": "EXTERNAL_SCANNER_IMPORT_FAILED",
+                    "severity": "unknown", "title": "External scanner report unavailable",
+                    "detail": f"{kind} input invalid or unsupported; scan results unverified",
+                    "evidence_ids": [failure["id"]],
+                    "source": f"external:{kind}:unverified"})
     recovery_metrics = []
     recovery_imported = 0
     recovery_rejected = 0
@@ -240,6 +261,15 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--trivy-report", action="append", default=[],
                         metavar="NAME=/absolute/trivy.json",
                         help="Import existing Trivy vulnerability/misconfiguration JSON only")
+    p_scan.add_argument("--osv-report", action="append", default=[],
+                        metavar="LABEL=/absolute/osv.json",
+                        help="Data-only import of OSV-Scanner JSON; no scan execution")
+    p_scan.add_argument("--grype-report", action="append", default=[],
+                        metavar="LABEL=/absolute/grype.json",
+                        help="Data-only import of Grype JSON; no scan execution")
+    p_scan.add_argument("--scap-report", action="append", default=[],
+                        metavar="LABEL=/absolute/xccdf-results.xml",
+                        help="Data-only import of XCCDF TestResult XML, DTD forbidden")
     p_scan.add_argument("--recovery-evidence", action="append", default=[],
                         metavar="LABEL=/absolute/recovery.json",
                         help="Import pre-existing allowlisted PBS/host-config/restore-test metadata; never run restores")
