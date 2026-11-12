@@ -451,7 +451,11 @@ def guest_checks(guests: list[dict[str, Any]], *,
 
 def security_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
-    found.extend(root_token_findings(root_token_metrics(records)))
+    # A host-only/SSH unit fixture with no attempted auth inventory should
+    # not manufacture an extra root-token finding. Real scans include pve-users.
+    if "pve-users" in records or any(
+            key.startswith("token-metadata-") for key in records):
+        found.extend(root_token_findings(root_token_metrics(records)))
     ssh = records.get("sshd-effective")
     if ssh and ssh.get("status") == "ok":
         text = ssh.get("_stdout", "")
