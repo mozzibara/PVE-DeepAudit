@@ -20,6 +20,7 @@ from .verify import verify_run
 from .realhost import evaluate_run
 from .attest import seal_run, verify_seal
 from .history import compare_files, _read as read_audit_report
+from .heartbeat import schedule_status
 from .metrics import disk_metrics
 from .capacity import storage_metrics, storage_trends
 from .pressure import pressure_metrics, vcpu_allocation
@@ -352,6 +353,16 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result["ok"] else 1
     p_vseal.set_defaults(func=do_vseal)
+    p_schedule = commands.add_parser("schedule-check",
+        help="Offline run-missing check against one integrity-verified completed run")
+    p_schedule.add_argument("run_dir", type=Path)
+    p_schedule.add_argument("--expected-hours", type=int, required=True)
+    p_schedule.add_argument("--grace-hours", type=int, default=2)
+    def do_schedule(a: argparse.Namespace) -> int:
+        result = schedule_status(a.run_dir, a.expected_hours, a.grace_hours)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result["state"] == "run-missing" else 2 if result["state"] == "unknown" else 0
+    p_schedule.set_defaults(func=do_schedule)
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")
