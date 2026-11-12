@@ -449,7 +449,10 @@ def scan(args: argparse.Namespace) -> int:
     if (continuity.get("inverted_boundaries") or
             continuity.get("out_of_order_rows") or
             continuity.get("outside_window_rows") or
-            continuity.get("inconsistent_total_hints")):
+            continuity.get("inconsistent_total_hints") or
+            continuity.get("terminal_total_disagreement") or
+            continuity.get("reported_total_below_observed_rows") or
+            continuity.get("unexpected_page_after_short_page")):
         result["findings"].append({
             "rule_id": "BACKUP_TASK_PAGE_CONTINUITY_UNCERTAIN",
             "severity": "unknown",

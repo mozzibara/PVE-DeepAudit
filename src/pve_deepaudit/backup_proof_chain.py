@@ -56,8 +56,11 @@ def build_backup_proof_chain(records: dict[str, dict[str, Any]],
         "status": source_scope, "scope": "single-node-visible-PVE/PBS-and-optional-external-evidence",
         "enabled_scheduled_jobs_visible": scheduled,
         "task_results": {"successful": successes, "failed": failures, "warnings": warnings,
-                         "source_complete": tasks is not None and not q.get("incomplete")
-                         and not q.get("bounded")},
+                         "source_complete": False,
+                         "observed_page_sample_readable": bool(
+                             tasks is not None and not q.get("incomplete")
+                             and not q.get("bounded")),
+                         "reason": "PVE ACL visibility and concurrent offset drift remain unproven"},
         "artifacts_listed": points, "storage_inventories_attempted": stores,
         "artifact_inventory_complete": all_visible,
         "pbs_verify_jobs_last_run_ok": verified_job_count,
@@ -74,6 +77,24 @@ def build_backup_proof_chain(records: dict[str, dict[str, Any]],
         "note": "A PBS verify job last-run OK is NOT snapshot-by-snapshot verification and an external restore claim is NOT a locally witnessed restore",
     }
     findings: list[dict[str, Any]] = []
+    # PVE PBSPlugin list_volumes exposes *last recorded* per-artifact
+    # verification.state. Failed is an observed warning, not failed restore.
+    # Counts are limited to caller-visible volumes (ACL and namespaces).
+    if observed_verifications["failed"]:
+        findings.append({
+            "rule_id": "PBS_VISIBLE_ARTIFACT_LAST_VERIFY_FAILED",
+            "severity": "warning",
+            "title": "PBS-backed stored backups report failed verification",
+            "detail": (
+                f"{observed_verifications['failed']} caller-visible backup"
+                " artifacts report a failed last verification state;"
+                " verify status age, namespace/ACL, and test recoverability"
+                " independently; no destructive action is performed"
+            ),
+            "target": "backup/pbs-visible-artifacts",
+            "evidence_ids": refs[:128],
+            "source": "native:p1-backup-verification",
+        })
     if points or successes or verified_job_count:
         findings.append({
             "rule_id": "BACKUP_PROOF_CHAIN_RESTORE_UNVERIFIED", "severity": "unknown",

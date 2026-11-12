@@ -14,7 +14,12 @@ def page_continuity(records: dict[str, dict[str, Any]],
     """Detect observable page drift without claiming its absence proves completeness."""
     result = {"status": "unknown", "checked_pages": 0, "inverted_boundaries": 0,
               "out_of_order_rows": 0, "outside_window_rows": 0,
-              "inconsistent_total_hints": False, "timestamp_schema_unknown": False}
+              "inconsistent_total_hints": False, "timestamp_schema_unknown": False,
+              "terminal_total_disagreement": False,
+              "reported_total_below_observed_rows": False,
+              "unexpected_page_after_short_page": False,
+              "observed_rows": 0, "stable_total_hint": None,
+              "terminal_page_observed": False}
     if type(since) is not int or type(until) is not int or since > until:
         return result
     previous_last: int | None = None
@@ -50,6 +55,7 @@ def page_continuity(records: dict[str, dict[str, Any]],
             times.append(stamp)
             if not since <= stamp <= until:
                 result["outside_window_rows"] += 1
+        result["observed_rows"] += len(payload)
         result["out_of_order_rows"] += sum(a < b for a, b in zip(times, times[1:]))
         if times and previous_last is not None and previous_last < times[0]:
             result["inverted_boundaries"] += 1
@@ -60,8 +66,22 @@ def page_continuity(records: dict[str, dict[str, Any]],
             hints.add(hint)
         result["checked_pages"] += 1
         if len(payload) < 200:
+            result["terminal_page_observed"] = True
+            # Collector stops at a short page. If records claim later pages
+            # anyway, page acquisition or artifact alignment is inconsistent.
+            result["unexpected_page_after_short_page"] = any(
+                f"backup-task-page-{later}" in records
+                for later in range(index + 1, 5))
             break
     result["inconsistent_total_hints"] = len(hints) > 1
+    if len(hints) == 1:
+        reported = next(iter(hints))
+        result["stable_total_hint"] = reported
+        result["reported_total_below_observed_rows"] = (
+            reported < result["observed_rows"])
+        result["terminal_total_disagreement"] = (
+            result["terminal_page_observed"] and
+            reported != result["observed_rows"])
     result["status"] = "observed-order-only" if result["checked_pages"] else "unknown"
     return result
 
@@ -97,6 +117,12 @@ def backup_history_quality(records: dict[str, dict[str, Any]],
         reasons.append("pagination-row-outside-frozen-window")
     if continuity["inconsistent_total_hints"]:
         reasons.append("pagination-total-changed-during-scan")
+    if continuity["terminal_total_disagreement"]:
+        reasons.append("pagination-terminal-total-mismatch")
+    if continuity["reported_total_below_observed_rows"]:
+        reasons.append("pagination-observed-rows-exceed-total")
+    if continuity["unexpected_page_after_short_page"]:
+        reasons.append("pagination-page-after-terminal")
     if continuity["timestamp_schema_unknown"]:
         reasons.append("pagination-unparseable-row-time")
     if continuity["status"] == "unknown":

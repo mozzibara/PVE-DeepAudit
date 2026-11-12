@@ -4,6 +4,23 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## P1 evidence-correctness wave 1 (v0.5.14)
+
+P1 development began from the v0.5.13 pinned upstream re-audit.
+Implemented four source-bounded, read-only improvements: **PBS visible
+per-artifact last verification failure warning (F03)**, **HMAC-sanitized
+linked-clone parent-volume references (F04)**, **task page total/terminal
+mismatch and impossibly short/extra pages (F08)**, and **PVE scheduled
+next-run/repeat-missed declaration parsing (F09)**. Task page evidence is
+never treated as global gap-free history, and no last-verify success is
+treated as restore proof. Extra image/rootdir volume GETs remain
+explicitly opt-in through `--volume-inventory` (may wake disk hardware).
+
+[14-item ranked P1 roadmap and implementation ledger](docs/P1-REPRIORITIZATION-V0514.md).
+Physical PVE/PBS, USB SAT/UASP, packet reachability, and restore
+acceptance remain unverified. 14 candidates are tracked; only the
+first four code-oriented items are implemented in this wave.
+
 ## Source-audited P0 semantics (v0.5.13)
 
 Seven P0 features were re-audited against **pinned Proxmox official source,
