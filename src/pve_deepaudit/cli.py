@@ -38,6 +38,8 @@ from .config_archive import inspect_host_archives
 from .management_remote_tls import probe_management_tls
 from .network_topology import build_network_topology, network_topology_checks
 from .feature_gaps import load_feature_registry, select_features, format_feature_gaps
+from .lxc_mount_assurance import lxc_mount_inventory
+from .root_token_assurance import root_token_metrics
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -363,6 +365,8 @@ def scan(args: argparse.Namespace) -> int:
                     "cluster": cluster_status(collector.collected),
                     "resilience": resilience,
                     "mdraid": mdraid_metrics(collector.collected),
+                    "lxc_mounts": lxc_mount_inventory(collector.guests),
+                    "root_token_policy": root_token_metrics(collector.collected),
                     "docker": docker_inventory(collector.collected),
                     "recovery_assurance": recovery_metrics,
                     "pbs_readonly": pbs_live,
