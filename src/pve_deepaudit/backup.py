@@ -307,7 +307,7 @@ def _task_results(records: dict[str, dict[str, Any]], *, with_quality: bool = Fa
     for key, record in records.items():
         if not isinstance(record, dict):
             continue
-        sha = record.get("_task_upid_sha256")
+        sha = record.get("_task_upid_hmac") or record.get("_task_upid_sha256")
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
             continue
         if key.startswith("backup-task-status-"):
@@ -321,7 +321,7 @@ def _task_results(records: dict[str, dict[str, Any]], *, with_quality: bool = Fa
         if task.get("type") not in (None, "vzdump"):
             continue
         upid = task.get("upid")
-        stored_digest = task.get("upid_sha256")
+        stored_digest = task.get("upid_hmac") or task.get("upid_sha256")
         if isinstance(stored_digest, str) and re.fullmatch(r"[0-9a-f]{64}", stored_digest):
             digest = stored_digest
         elif isinstance(upid, str) and re.fullmatch(r"UPID:[A-Za-z0-9_.:@!-]{8,240}", upid):
