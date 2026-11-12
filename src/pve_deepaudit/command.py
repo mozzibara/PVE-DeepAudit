@@ -1004,6 +1004,12 @@ class SafeRunner:
                                                     "/", "/boot", "/boot/efi",
                                                     "/proc", "/sys", "/dev", "[SWAP]"):
                                                 continue
+                                            if key in ("serial", "wwn") and (
+                                                    not isinstance(v, str) or
+                                                    v.strip().lower() in (
+                                                        "", "none", "null", "unknown",
+                                                        "n/a", "0", "0000000000000000")):
+                                                continue
                                             if isinstance(v, str) and v:
                                                 sensitive_strings.append((key, v))
                                         walk(item.get("children"), depth + 1)
