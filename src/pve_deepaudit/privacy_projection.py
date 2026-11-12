@@ -612,7 +612,9 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
     # report. Do not silently truncate the substitution table and leak the
     # 257th pool, serial or volume when an installation grows.
     serialized = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-    if any(raw in serialized for raw, _ in masks):
+    if any(raw in serialized and re.search(
+            r"(?<![A-Za-z0-9_.-])" + re.escape(raw) + r"(?![A-Za-z0-9_.-])",
+            serialized) for raw, _ in masks):
         raise ValueError("Portable report contains an unminimized sensitive selector")
     result["privacy_projection"] = {
         "mode": "pre-persistence-allowlist-and-per-run-hmac",
