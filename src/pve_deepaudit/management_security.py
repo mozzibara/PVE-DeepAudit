@@ -10,6 +10,7 @@ from email.utils import parsedate_to_datetime
 import json
 import re
 from typing import Any
+from .auth_assurance import tfa_principal_coverage
 
 
 def _emit(code: str, severity: str, title: str, detail: str,
@@ -319,6 +320,22 @@ def management_security_checks(records: dict[str, dict[str, Any]],
                     "No confirmed active TFA entries visible",
                     "Permission-filtered results or disabled/unknown factors cannot prove user MFA posture",
                     [tfa["id"]], "pve-auth/tfa"))
+    principal_coverage = tfa_principal_coverage(users, tfa_summary, now=current)
+    if principal_coverage["status"] != "observed-partial":
+        result.append(_emit("PVE_TFA_PRINCIPAL_COVERAGE_UNKNOWN", "unknown",
+            "Cannot correlate per-account second factor enrollment",
+            "PVE users/TFA API denied, malformed or lacked hashed principal detail",
+            [x["id"] for x in (user_rec, tfa) if x and x.get("id")], "pve-auth/tfa"))
+    elif principal_coverage["no_enabled_factor_observed"]:
+        result.append(_emit("PVE_TFA_ACCOUNT_FACTOR_UNCONFIRMED", "warning",
+            "Active visible accounts without confirmed enabled second factor",
+            f"{principal_coverage['no_enabled_factor_observed']} of {principal_coverage['active_visible']} visible active accounts have no confirmed enabled authentication factor; caller ACLs may hide additional entries",
+            [x["id"] for x in (user_rec, tfa) if x and x.get("id")], "pve-auth/tfa"))
+    if principal_coverage["status"] == "observed-partial" and principal_coverage["uncertain_factor"]:
+        result.append(_emit("PVE_TFA_PRINCIPAL_ACTIVATION_UNKNOWN", "unknown",
+            "Second factor state is uncertain for active visible accounts",
+            f"{principal_coverage['uncertain_factor']} visible active accounts have ambiguous factor activation; recovery-only is not counted as an active second factor",
+            [x["id"] for x in (user_rec, tfa) if x and x.get("id")], "pve-auth/tfa"))
     # Even successful per-user token GETs do not prove the entire PVE user
     # population is visible to the current principal.
     if isinstance(users, list):
