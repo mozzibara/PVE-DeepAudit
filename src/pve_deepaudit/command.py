@@ -225,6 +225,11 @@ def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
         return bool(re.fullmatch(r"/dev/md[0-9]+", argv[2]))
     if len(argv) == 3 and argv[:2] == ("nvme", "smart-log"):
         return bool(re.fullmatch(r"/dev/nvme[0-9]+n[0-9]+", argv[2]))
+    if (len(argv) == 7 and argv[:4] == ("pvesh", "get", "/pools", "--poolid")
+            and argv[5:] == ("--output-format", "json")):
+        # Pool.Audit permission-scoped GET; exact binding and HMAC projection
+        # are enforced by SafeRunner before any report/evidence record.
+        return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", argv[4]))
     if len(argv) >= 4 and argv[0:2] == ("pvesh", "get"):
         # All storage/content GETs must have fixed content filters and be
         # projected before evidence persistence; generic GET leaks raw volids.
@@ -728,6 +733,13 @@ class SafeRunner:
                       else "volume-content-" + args[4] + "-")
             if matched is None or name != prefix + matched.group(1):
                 raise ValueError("Storage inventory must use its fixed pre-persistence projection")
+        pool_selector = (
+            len(args) == 7 and args[:4] == ("pvesh", "get", "/pools", "--poolid")
+            and args[5:] == ("--output-format", "json"))
+        if pool_selector:
+            from .pool_membership_assurance import pool_hash
+            if name != "pool-members-" + pool_hash(self._volume_join_key, args[4]):
+                raise ValueError("Pool membership GET must use HMAC-bound selector")
         if args == ("tls-local", "127.0.0.1:8006"):
             from .tls_probe import local_tls_fingerprint
             data = local_tls_fingerprint()
@@ -752,6 +764,16 @@ class SafeRunner:
                 status, stderr = "error", str(exc)
         else:
             stderr = "Executable not installed or not found on safe system PATH"
+        if pool_selector:
+            if status == "ok":
+                from .pool_membership_assurance import project_pool_members
+                projected = project_pool_members(stdout, args[4], self._volume_join_key)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Pool membership projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "Pool GET unavailable, denied or malformed"
         if name == "zfs-device-aliases":
             if args != ("ls", "-l", "/dev/disk/by-id"):
                 raise ValueError("ZFS by-id alias probe requires fixed read-only command")
@@ -922,8 +944,12 @@ class SafeRunner:
                 stdout, stderr = "", "PVE resilience GET unavailable"
         # Never allow a later generic exception logger to reintroduce raw
         # certificate PEM, auth data, or nft rule comments.
+        # Raw pool names and comments must not appear in persisted argv.
+        stored_args = list(args)
+        if pool_selector:
+            stored_args[4] = "<redacted-pool>"
         record = self.store.record(
-            category, name, list(args), status, stdout, stderr, rc,
+            category, name, stored_args, status, stdout, stderr, rc,
             round(time.monotonic() - started, 3), OUTPUT_LIMIT
         )
         if private_auth_users is not None and status == "ok":
