@@ -40,11 +40,13 @@ def project_bridge_vlans(stdout: str) -> str | None:
             if type(low) is not int or type(high) is not int or not 1 <= low <= high <= 4094:
                 return None
             bucket.add((low, high))
+            if len(bucket) > 256:
+                return None
     result = {
         "status": "kernel-observed",
         "interface_count": len(mapped),
         "interfaces": [{"name": name,
-                        "vlan_ranges": [[lo, hi] for lo, hi in sorted(mapped[name])][:256]}
+                        "vlan_ranges": [[lo, hi] for lo, hi in sorted(mapped[name])]}
                        for name in sorted(mapped)],
         "scope": "bridge-port-VLAN-configuration-observed-not-packet-reachability",
     }
@@ -78,10 +80,14 @@ def runtime_bridge_vlans(records: dict[str, dict[str, Any]]) -> dict[str, Any]:
     if not isinstance(source, list) or len(source) > 512:
         return out
     safe: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for row in source:
         if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not (
                 _NAME.fullmatch(row["name"])):
             return out
+        if row["name"] in seen:
+            return out
+        seen.add(row["name"])
         ranges = row.get("vlan_ranges")
         if not isinstance(ranges, list) or len(ranges) > 256:
             return out
