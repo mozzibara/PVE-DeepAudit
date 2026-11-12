@@ -395,6 +395,14 @@ def backup_checks(
                     [jobs_rec["id"]], f"backup/storage/{storage}"))
 
     artifacts, complete, artifact_refs, storage_count = _latest_artifacts(records)
+    storage_items = _get(records.get("node-storage"))
+    if isinstance(storage_items, list) and any(
+            isinstance(x, dict) and str(x.get("type", "")).lower() == "pbs"
+            for x in storage_items):
+        findings.append(_emit("PBS_VERIFICATION_NOT_OBSERVED", "unknown",
+            "PVE inventory does not independently prove PBS verification",
+            "PBS verify/GC/prune and restore success require separately sourced evidence; a stored volume is not a successful restore",
+            artifact_refs, "backup/pbs"))
     if not complete:
         findings.append(_emit("BACKUP_ARTIFACT_COVERAGE_UNKNOWN", "unknown",
             "Backup storage inventory incomplete",

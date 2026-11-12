@@ -9,6 +9,7 @@ import sys
 from . import __version__
 from .adapters import import_findings, import_lynis_report, import_trivy_report
 from .ai import analyze
+from .recovery_assurance import import_recovery_evidence
 from .checks import findings_for
 from .collect import Collector
 from .command import SafeRunner
@@ -97,6 +98,37 @@ def scan(args: argparse.Namespace) -> int:
                 "severity": "unknown", "title": "Trivy report unavailable",
                 "detail": str(exc)[:200], "evidence_ids": [failure["id"]],
                 "source": "adapter:trivy"})
+    recovery_metrics = []
+    recovery_imported = 0
+    recovery_rejected = 0
+    for spec in getattr(args, "recovery_evidence", []):
+        try:
+            extra, meta, projected = import_recovery_evidence(spec, store)
+            result["findings"].extend(extra)
+            adapters.append(meta)
+            recovery_metrics.append(projected)
+            recovery_imported += 1
+        except (ValueError, OSError, json.JSONDecodeError):
+            # Do not persist raw source content, input paths or exception repr.
+            failure = store.record("adapter", "recovery-evidence-rejected",
+                                   ["import-recovery-evidence"], "error", "",
+                                   "Invalid or unavailable recovery evidence input",
+                                   None, 0.0, 1000)
+            result["findings"].append({
+                "rule_id": "RECOVERY_EVIDENCE_IMPORT_FAILED", "severity": "unknown",
+                "title": "Recovery metadata import failed",
+                "detail": "Schema/path/size validation failed; no recovery status may be inferred",
+                "evidence_ids": [failure["id"]],
+                "source": "adapter:recovery-assurance"})
+            recovery_rejected += 1
+    result["coverage"]["recovery-assurance"] = {
+        "status": ("not-collected" if not recovery_imported and not recovery_rejected
+                   else "partial" if recovery_rejected else "partial"),
+        "successful": recovery_imported,
+        "attempted": recovery_imported + recovery_rejected,
+        "scope": "externally-supplied-unverified-only",
+        "note": "Never claims a restore was executed or PBS APIs were queried"
+    }
     report = {
         "schema_version": "1", "tool_version": __version__,
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -113,7 +145,8 @@ def scan(args: argparse.Namespace) -> int:
                     "vcpu_allocation": vcpu_allocation(collector.collected, summary.get("node", "")),
                     "cluster": cluster_status(collector.collected),
                     "mdraid": mdraid_metrics(collector.collected),
-                    "docker": docker_inventory(collector.collected)},
+                    "docker": docker_inventory(collector.collected),
+                    "recovery_assurance": recovery_metrics},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
@@ -155,6 +188,9 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--trivy-report", action="append", default=[],
                         metavar="NAME=/absolute/trivy.json",
                         help="Import existing Trivy vulnerability/misconfiguration JSON only")
+    p_scan.add_argument("--recovery-evidence", action="append", default=[],
+                        metavar="LABEL=/absolute/recovery.json",
+                        help="Import pre-existing allowlisted PBS/host-config/restore-test metadata; never run restores")
     p_scan.add_argument("--timeout", type=int, default=20)
     p_scan.add_argument("--snapshot-max-age-days", type=int, default=30,
                         help="Warn about guest snapshots older than N days; 0 disables age checks")

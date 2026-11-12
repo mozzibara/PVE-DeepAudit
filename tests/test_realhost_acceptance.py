@@ -29,6 +29,13 @@ class RealHostAcceptanceTests(unittest.TestCase):
             ("pve-custom-cert-key-present", ["test", "-f", "/etc/pve/local/pveproxy-ssl.key"], ""),
             ("legacy-firewall-unit", ["systemctl", "is-enabled", "pve-firewall"], "disabled"),
             ("nft-firewall-unit", ["systemctl", "is-enabled", "proxmox-firewall"], "enabled"),
+            ("legacy-firewall-active", ["systemctl", "is-active", "pve-firewall"], "inactive"),
+            ("nft-firewall-active", ["systemctl", "is-active", "proxmox-firewall"], "active"),
+            ("nft-tables", ["nft", "-j", "list", "tables"], '{"total_tables":1,"proxmox_tables":1}'),
+            ("pve-live-tls", ["tls-local", "127.0.0.1:8006"],
+             '{"state":"observed","sha256":"' + "a" * 64 + '"}'),
+            ("pve-certificates-info", ["pvesh", "get",
+                                      "/nodes/pve/certificates/info", "--output-format", "json"], "[]"),
         ]
         if bad_command:
             entries.append(("unexpected", ["pvesh", "delete", "/nodes/pve"], "oops"))
