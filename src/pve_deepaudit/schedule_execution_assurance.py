@@ -55,6 +55,21 @@ def schedule_execution_assurance(
     jobs = [j for j in raw_jobs if isinstance(j, dict)]
     result["scheduled_jobs_visible"] = sum(
         _enabled(job) and bool(str(job.get("schedule") or "").strip()) for job in jobs)
+    # These are PVE calendar *declarations*, not observed fires. Constrain
+    # next-run to an integer epoch to avoid trusting free-form job metadata.
+    active_jobs = [j for j in jobs if _enabled(j) and
+                   bool(str(j.get("schedule") or "").strip())]
+    next_runs = [j["next-run"] for j in active_jobs
+                 if type(j.get("next-run")) is int and
+                 946684800 <= j["next-run"] <= 4102444800]
+    result["scheduled_jobs_next_run_visible"] = len(next_runs)
+    result["scheduled_jobs_next_run_missing_or_invalid"] = (
+        len(active_jobs) - len(next_runs))
+    result["scheduled_jobs_repeat_missed_enabled"] = sum(
+        str(j.get("repeat-missed", "0")).lower() in ("1", "true")
+        for j in active_jobs)
+    result["schedule_execution_not_proven_by_next_run"] = True
+    result["calendar_timezone_dst_validation_proven"] = False
     task_reliable = bool(tasks is not None and
                          not quality.get("incomplete") and not quality.get("bounded") and
                          not quality.get("duplicates"))
@@ -72,11 +87,22 @@ def schedule_execution_assurance(
         choices = [_selection_on_node(j, vmid, guest.get("node")) for j in jobs]
         scheduled = ("declared" if "yes" in choices else
                      "uncertain" if "unknown" in choices else "not-declared-visible")
+        covered_jobs = [job for job, choice in zip(jobs, choices)
+                        if choice == "yes"]
+        selected_next_runs = [
+            j["next-run"] for j in covered_jobs
+            if type(j.get("next-run")) is int
+            and 946684800 <= j["next-run"] <= 4102444800]
         guest_report = policy.get(target)
         artifact_status = (guest_report.get("status") if isinstance(guest_report, dict)
                            else "not-evaluated-no-private-policy")
         result["guests"].append({
             "guest": target, "job_selection": scheduled,
+            "earliest_declared_next_run_epoch": (
+                min(selected_next_runs) if selected_next_runs else None),
+            "repeat_missed_declared_on_selected_job": any(
+                str(j.get("repeat-missed", "0")).lower() in ("1", "true")
+                for j in covered_jobs),
             "sampled_backup_log": guest_runs.get(vmid, "not-observed"),
             "recovery_point_freshness": artifact_status,
             "artifact_listed": bool(backups.get((guest["type"], vmid))),
