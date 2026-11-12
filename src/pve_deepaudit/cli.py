@@ -62,6 +62,7 @@ def scan(args: argparse.Namespace) -> int:
         raise ValueError("Invalid management-host value")
     runner.expected_management_host = host
     collector = Collector(runner)
+    collector.enable_volume_inventory = bool(getattr(args, "volume_inventory", False))
     if not 0 <= args.vcpu_warn_ratio <= 64 or not 0 <= args.vcpu_critical_ratio <= 64:
         raise ValueError("vCPU ratio thresholds must be between 0 and 64 (0 disables)")
     if args.vcpu_warn_ratio and args.vcpu_critical_ratio and args.vcpu_warn_ratio > args.vcpu_critical_ratio:
@@ -477,6 +478,7 @@ def scan(args: argparse.Namespace) -> int:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "read_only_policy": True, "guest_probes_enabled": args.guest_probes,
         "wake_disks_enabled": args.wake_disks,
+        "volume_inventory_enabled": bool(getattr(args, "volume_inventory", False)),
         "backup_max_age_hours": args.backup_max_age_hours,
         "snapshot_max_age_days": args.snapshot_max_age_days,
         "snapshot_warn_count": args.snapshot_warn_count,
@@ -637,6 +639,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Optional warning for visible running QEMU vCPU / physical logical CPU ratio; 0 disables")
     p_scan.add_argument("--vcpu-critical-ratio", type=float, default=0.0,
                         help="Optional critical vCPU allocation ratio; 0 disables")
+    p_scan.add_argument("--volume-inventory", action="store_true",
+                        help="Opt-in: read storage image/rootdir metadata; may wake sleeping storage, never delete")
     p_scan.add_argument("--wake-disks", action="store_true",
                         help="Opt-in: SMART collection may wake sleeping HDDs")
     p_scan.set_defaults(func=scan)
