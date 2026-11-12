@@ -149,6 +149,9 @@ class Collector:
             ("backup-jobs", ("pvesh", "get", "/cluster/backup", "--output-format", "json")),
             ("backup-policy-not-backed-up", ("pvesh", "get", "/cluster/backup-info/not-backed-up", "--output-format", "json")),
             ("cluster-status", ("pvesh", "get", "/cluster/status", "--output-format", "json")),
+            ("ha-current", ("pvesh", "get", "/cluster/ha/status/current", "--output-format", "json")),
+            ("ha-resources", ("pvesh", "get", "/cluster/ha/resources", "--output-format", "json")),
+            ("ceph-health", ("pvesh", "get", "/cluster/ceph/status", "--output-format", "json")),
         ):
             self.take(key, args)
         hostname = self.collected["hostname"]["_stdout"].strip().split("\n")[0]
@@ -175,6 +178,8 @@ class Collector:
     def _node(self, node: str) -> None:
         self.take("node-status", ("pvesh", "get", f"/nodes/{node}/status",
                                   "--output-format", "json"))
+        self.take("replication-status", ("pvesh", "get",
+                  f"/nodes/{node}/replication", "--output-format", "json"))
         self.take("node-storage", ("pvesh", "get", f"/nodes/{node}/storage",
                                    "--output-format", "json"))
         for key, suffix in (

@@ -28,6 +28,7 @@ from .metrics import disk_metrics
 from .capacity import storage_metrics, storage_trends
 from .pressure import pressure_metrics, vcpu_allocation
 from .pve_status import cluster_status
+from .pve_resilience import resilience_metrics, resilience_checks
 from .docker_inventory import docker_inventory
 from .mdraid_state import mdraid_metrics
 from .topology import build_topology
@@ -69,6 +70,14 @@ def scan(args: argparse.Namespace) -> int:
     collector.snapshot_critical_count = args.snapshot_critical_count
     summary = collector.scan()
     result = findings_for(collector)
+    resilience = resilience_metrics(collector.collected)
+    result["findings"].extend(resilience_checks(resilience))
+    result["coverage"]["resilience"] = {
+        "status": "partial" if resilience["successful"] else "unavailable",
+        "successful": resilience["successful"], "attempted": resilience["attempted"],
+        "evidence_ids": resilience["evidence_ids"],
+        "scope": "optional HA/Ceph/replication and caller-filtered GETs",
+    }
     network = build_network_topology(collector.collected, collector.guests)
     result["findings"].extend(network_topology_checks(network))
     result["coverage"]["network-topology"] = {
@@ -351,6 +360,7 @@ def scan(args: argparse.Namespace) -> int:
                     "pressure": pressure_metrics(collector.collected),
                     "vcpu_allocation": vcpu_allocation(collector.collected, summary.get("node", "")),
                     "cluster": cluster_status(collector.collected),
+                    "resilience": resilience,
                     "mdraid": mdraid_metrics(collector.collected),
                     "docker": docker_inventory(collector.collected),
                     "recovery_assurance": recovery_metrics,

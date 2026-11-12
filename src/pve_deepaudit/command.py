@@ -88,6 +88,10 @@ PVE_PATHS = (
     r"/cluster/backup",
     r"/cluster/backup-info/not-backed-up",
     r"/cluster/status",
+    r"/cluster/ha/status/current",
+    r"/cluster/ha/resources",
+    r"/cluster/ceph/status",
+    rf"/nodes/{NODE}/replication",
     r"/cluster/firewall/options",
     r"/cluster/firewall/rules",
     r"/access/users",
@@ -627,6 +631,16 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Firewall metadata unavailable"
+        if name in ("ha-current", "ha-resources", "replication-status", "ceph-health"):
+            if status == "ok":
+                from .pve_resilience import project_resilience_source
+                projected = project_resilience_source(name, stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Resilience metadata projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "PVE resilience GET unavailable"
         # Never allow a later generic exception logger to reintroduce raw
         # certificate PEM, auth data, or nft rule comments.
         return self.store.record(
