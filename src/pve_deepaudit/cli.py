@@ -12,6 +12,7 @@ from .ai import analyze
 from .recovery_assurance import import_recovery_evidence
 from .external_security_adapters import import_security_scan
 from .osquery_adapter import import_osquery_packages
+from .backup_history_quality import backup_history_quality
 from .checks import findings_for
 from .collect import Collector
 from .command import SafeRunner
@@ -300,6 +301,15 @@ def scan(args: argparse.Namespace) -> int:
                          if k in collector.collected],
         "scope": "cumulative counters only; rates require two timestamped reports",
     }
+    task_quality = backup_history_quality(
+        collector.collected, collector.node_name, collector.backup_task_since)
+    result["coverage"]["backup-history-quality"] = {
+        "status": "partial",
+        "successful": int(task_quality["window_source_readable"]),
+        "attempted": 1, "evidence_ids": task_quality["evidence_ids"],
+        "scope": "permission-scoped-bounded-90-day-local-node-history",
+        "note": "Lifetime completeness and restores are never established",
+    }
     report = {
         "schema_version": "1", "tool_version": __version__,
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -320,6 +330,7 @@ def scan(args: argparse.Namespace) -> int:
                     "recovery_assurance": recovery_metrics,
                     "pbs_readonly": pbs_live,
                     "host_config_integrity": host_archive,
+                    "backup_history_quality": task_quality,
                     "osquery_packages": osquery_results,
                     "management_tls_remote": remote_management,
                     "system_counters": counter_snapshot(
