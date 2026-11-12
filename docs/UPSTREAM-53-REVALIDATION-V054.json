@@ -20,7 +20,12 @@
     "changes": [
       "Ceph source: consistent OSD total/up/in observation and down/out warnings with UNKNOWN for contradictions",
       "cv4pve-report source: conservative bridge/bond physical uplink candidate and VLAN declaration projection"
-    ]
+    ],
+    "changed_upstream_scopes": {
+      "41": "Oxidized CHANGELOG/docs/lib/spec changed; remains excluded independent network-device config service",
+      "46": "Pulse cmd/pulse-agent startup persisted agent-ID rules changed; no backup history collector root subtree change detected",
+      "52": "Codex codex-rs app-server/core/config/exec-server and others changed; runtime OAuth/sandbox compatibility remains to be confirmed on real host"
+    }
   },
   "runtime_acceptance": "PENDING: physical PVE 8/9, USB SAT/UASP, PBS restore, OAuth on actual host",
   "items": [
@@ -31,7 +36,9 @@
       "previous_tree_sha": "1a14d80a15cfc409a11cd5a5ec9d68f97dd38d90",
       "observed_tree_sha": "1a14d80a15cfc409a11cd5a5ec9d68f97dd38d90",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "전수 규칙·kernel pending reboot·고아 이미지·HA/Ceph·컴플라이언스 매핑 없음; 단일 노드에서 효과 있는 정적 감지부터 적용"
     },
     {
       "index": 2,
@@ -40,7 +47,9 @@
       "previous_tree_sha": "d2c1d51e83ceeb2c6f7635dd43b8b124e6752220",
       "observed_tree_sha": "d2c1d51e83ceeb2c6f7635dd43b8b124e6752220",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "브리지-본딩-게스트 NIC의 종단 연결, VLAN/SDN 및 RRD 장기 추세/Excel/SVG 출력 없음"
     },
     {
       "index": 3,
@@ -49,7 +58,9 @@
       "previous_tree_sha": "35a6b699c4c7c91c2293d48a69817e425bc50244",
       "observed_tree_sha": "35a6b699c4c7c91c2293d48a69817e425bc50244",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "백업 snapshot verification·권한별 필드·TLS 원격 체인·노드 API 스키마 실증 일부 없음"
     },
     {
       "index": 4,
@@ -58,7 +69,9 @@
       "previous_tree_sha": "e3efbee328603c5f6234d4f2ed44963d4e27f0fe",
       "observed_tree_sha": "e3efbee328603c5f6234d4f2ed44963d4e27f0fe",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "활성 TFA 총계만 부분 제공, root 계정 토큰 존재와 사용자별 정책 귀속·NFS/CIFS 심화 불가; 자동 조치 제외"
     },
     {
       "index": 5,
@@ -67,7 +80,9 @@
       "previous_tree_sha": "03901fafc24fb66bebc80cbee7ceed3194dd2b7e",
       "observed_tree_sha": "03901fafc24fb66bebc80cbee7ceed3194dd2b7e",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "일회성 수집이라 누적 네트워크 I/O, replication·HA·Ceph와 다중 노드 비교 없음"
     },
     {
       "index": 6,
@@ -76,7 +91,9 @@
       "previous_tree_sha": "90c762d44a3419b6273e74126eb42d9738ee0449",
       "observed_tree_sha": "90c762d44a3419b6273e74126eb42d9738ee0449",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "동일 MCP 프로토콜/원격 토큰 제어 평면은 미구현; DeepAudit은 로컬 pvesh 고정 allowlist"
     },
     {
       "index": 7,
@@ -85,7 +102,9 @@
       "previous_tree_sha": "8d5cba0d4498247b2ab72e8de07aa2dfc72a0e6c",
       "observed_tree_sha": "8d5cba0d4498247b2ab72e8de07aa2dfc72a0e6c",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "알 수 없는 비밀 인코딩의 완전 차단 불가능; Compose·inspect 건강 상태·정교한 unavailable reason 없음"
     },
     {
       "index": 8,
@@ -94,7 +113,9 @@
       "previous_tree_sha": "ff252d4d82d1d740685ceeddfe5bfd3087167f8b",
       "observed_tree_sha": "ff252d4d82d1d740685ceeddfe5bfd3087167f8b",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "D",
+      "priority": "제외",
+      "remaining_gap_at_v052": "MCP 위험등급 계층 및 guest lifecycle 도구 없음; 로컬 감사에는 원격 운영 권한 불필요"
     },
     {
       "index": 9,
@@ -103,7 +124,9 @@
       "previous_tree_sha": "c5236e28f5588b1de2609590a379210b0e74dcdd",
       "observed_tree_sha": "c5236e28f5588b1de2609590a379210b0e74dcdd",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "D",
+      "priority": "제외",
+      "remaining_gap_at_v052": "장기 실행 작업 생성, QGA exec, VM lifecycle 조작 제외"
     },
     {
       "index": 10,
@@ -112,7 +135,9 @@
       "previous_tree_sha": "75cb70b97de4251b444e2065c33618f7da152dcf",
       "observed_tree_sha": "75cb70b97de4251b444e2065c33618f7da152dcf",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "PBS·고급 ZFS 상태 및 원격 API 토큰 보호 없는 직접 호스트 관찰 일부만 반영"
     },
     {
       "index": 11,
@@ -121,7 +146,9 @@
       "previous_tree_sha": "d4528888f9298cd5b2d273deaa491c7661c54ca2",
       "observed_tree_sha": "d4528888f9298cd5b2d273deaa491c7661c54ca2",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "D",
+      "priority": "제외",
+      "remaining_gap_at_v052": "읽기 외 프로세스/게스트 파일/작업 실행 API 제외"
     },
     {
       "index": 12,
@@ -130,7 +157,9 @@
       "previous_tree_sha": "2ab28dfa893ef7d9f2c5707b36b7451680c30e43",
       "observed_tree_sha": "2ab28dfa893ef7d9f2c5707b36b7451680c30e43",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "E",
+      "priority": "제외",
+      "remaining_gap_at_v052": "임의 SSH·제어 도구를 사용하면 독립 read-only 경계 위반"
     },
     {
       "index": 13,
@@ -139,7 +168,9 @@
       "previous_tree_sha": "f0a60edc68a8c3778c819c34f7dc109d6e5202e0",
       "observed_tree_sha": "f0a60edc68a8c3778c819c34f7dc109d6e5202e0",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "D",
+      "priority": "제외",
+      "remaining_gap_at_v052": "MCP 서버 및 elevated operation tier를 의도적으로 제공하지 않음"
     },
     {
       "index": 14,
@@ -148,7 +179,9 @@
       "previous_tree_sha": "fead98516d20d903e576cb0e1bda51cfa90655be",
       "observed_tree_sha": "fead98516d20d903e576cb0e1bda51cfa90655be",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "허용된 PVE GET 일부만 사용; SDN/HA/task wait·network API 전 범위 제외"
     },
     {
       "index": 15,
@@ -157,7 +190,9 @@
       "previous_tree_sha": "beb81e570f0ac6ca5832e671cc5d14870ff7873b",
       "observed_tree_sha": "beb81e570f0ac6ca5832e671cc5d14870ff7873b",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "D",
+      "priority": "제외",
+      "remaining_gap_at_v052": "프로비저닝·가상머신 시작 등 변경 커맨드 없음"
     },
     {
       "index": 16,
@@ -166,7 +201,9 @@
       "previous_tree_sha": "ebad4085ff6eeb9d695640e2f5e24a0595531ca7",
       "observed_tree_sha": "ebad4085ff6eeb9d695640e2f5e24a0595531ca7",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "D",
+      "priority": "P2",
+      "remaining_gap_at_v052": "실행 작업 승인·재부팅·스토리지 변경/되돌림 미구현; 실장비 runbook 필요"
     },
     {
       "index": 17,
@@ -175,7 +212,9 @@
       "previous_tree_sha": "2bb80ee9e68fce182c1f503a68336e56b75eff14",
       "observed_tree_sha": "2bb80ee9e68fce182c1f503a68336e56b75eff14",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "D",
+      "priority": "제외",
+      "remaining_gap_at_v052": "변경 REST, guest process execution 및 자동 작업 없음"
     },
     {
       "index": 18,
@@ -184,7 +223,9 @@
       "previous_tree_sha": "864f57b0ffcde30dee56066d5880f3ab12bbb685",
       "observed_tree_sha": "864f57b0ffcde30dee56066d5880f3ab12bbb685",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "D",
+      "priority": "제외",
+      "remaining_gap_at_v052": "쓰기 엔진 부재로 destructive workflow guards 미적용"
     },
     {
       "index": 19,
@@ -193,7 +234,9 @@
       "previous_tree_sha": "b4c23ab9d52a9a856c37ad0913b153ce054e153d",
       "observed_tree_sha": "b4c23ab9d52a9a856c37ad0913b153ce054e153d",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "D",
+      "priority": "P2",
+      "remaining_gap_at_v052": "원격 SSH 플러그인 구성과 자격증명 저장소 미운영"
     },
     {
       "index": 20,
@@ -202,7 +245,9 @@
       "previous_tree_sha": "56fbde135c65ee6d7293a7f97ff5bb4bd420aa36",
       "observed_tree_sha": "56fbde135c65ee6d7293a7f97ff5bb4bd420aa36",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "USB 2-bay 실전 SAT/UASP, UPS/ARC, 시간 기반 md 진행 추적·NIC 카운터 없음"
     },
     {
       "index": 21,
@@ -211,7 +256,9 @@
       "previous_tree_sha": "19ac2e2b1c6972dea7a629142ebce9cc2498b793",
       "observed_tree_sha": "19ac2e2b1c6972dea7a629142ebce9cc2498b793",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "상주 Prometheus 지표/카디널리티·장기 시계열 없음"
     },
     {
       "index": 22,
@@ -220,7 +267,9 @@
       "previous_tree_sha": "00afae3166a8ecdd0482477aa3b24fcedd1ae991",
       "observed_tree_sha": "00afae3166a8ecdd0482477aa3b24fcedd1ae991",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "docker ps 기반 상태만, Compose project·heartbeat·에이전트/컨테이너 건강 판정 없음"
     },
     {
       "index": 23,
@@ -229,7 +278,9 @@
       "previous_tree_sha": "9319416fa0726369ab0a48f686155a90363f3f9c",
       "observed_tree_sha": "9319416fa0726369ab0a48f686155a90363f3f9c",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "Lynis 실행/전체 설정 검사는 하지 않으며 lynis-report.dat 일부만 안전하게 파싱"
     },
     {
       "index": 24,
@@ -238,7 +289,9 @@
       "previous_tree_sha": "d630ff29ca5f89db2a9b416e88634d385fa7f708",
       "observed_tree_sha": "d630ff29ca5f89db2a9b416e88634d385fa7f708",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "D",
+      "priority": "P2",
+      "remaining_gap_at_v052": "CIS 규칙별 표준 태그와 Debian/PVE 전용 기준 부재; 하드닝 변경은 기본 제외"
     },
     {
       "index": 25,
@@ -247,7 +300,9 @@
       "previous_tree_sha": "37d17e02c64e8fce45a0f37f1a19f008bc1489fc",
       "observed_tree_sha": "37d17e02c64e8fce45a0f37f1a19f008bc1489fc",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "노드별 일자/경보 및 Telegram 자동 알림 없음, 90일 상한·5페이지 특성 다름"
     },
     {
       "index": 26,
@@ -256,7 +311,9 @@
       "previous_tree_sha": "fbdde79cf142f20b9696cfdbc1afaaddc8482b92",
       "observed_tree_sha": "fbdde79cf142f20b9696cfdbc1afaaddc8482b92",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "실제 호스트 아카이브 생성·파일 해시/복원 실행은 없음; 외부 operator-attested 시각과 상태만 기록"
     },
     {
       "index": 27,
@@ -265,7 +322,9 @@
       "previous_tree_sha": "9e339f85b595111a2b6ba77d75dfba6269c81064",
       "observed_tree_sha": "9e339f85b595111a2b6ba77d75dfba6269c81064",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "E",
+      "priority": "제외",
+      "remaining_gap_at_v052": "qmrestore/VM 시작·삭제는 상태를 변경; 실제 복구 시험 수행하지 않음"
     },
     {
       "index": 28,
@@ -274,7 +333,9 @@
       "previous_tree_sha": "9ddc80bfea2cc39bd3fe39f3dbd970818b7fcc7f",
       "observed_tree_sha": "9ddc80bfea2cc39bd3fe39f3dbd970818b7fcc7f",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "일부 속성과 한 시점 상태만, SMART exporter·시계열·SAS controller 전체 미지원"
     },
     {
       "index": 29,
@@ -283,7 +344,9 @@
       "previous_tree_sha": "79bf60e4fce50f2a241676682f33aa037bbc2882",
       "observed_tree_sha": "79bf60e4fce50f2a241676682f33aa037bbc2882",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "제조사별 threshold 테이블, 완전 시계열, HDD self-test 가동 및 웹 대시보드 없음"
     },
     {
       "index": 30,
@@ -292,7 +355,9 @@
       "previous_tree_sha": "9b6c4f6b6268e6220f5ee3d63fdca86ffe7d6aa4",
       "observed_tree_sha": "9b6c4f6b6268e6220f5ee3d63fdca86ffe7d6aa4",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "E",
+      "priority": "제외",
+      "remaining_gap_at_v052": "원격 프로토콜 클라이언트·인증 세션 직접 제공하지 않음"
     },
     {
       "index": 31,
@@ -301,7 +366,9 @@
       "previous_tree_sha": "8b576ba992d5ccfe0012f889138b9c8a594f91a7",
       "observed_tree_sha": "8b576ba992d5ccfe0012f889138b9c8a594f91a7",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "정적 순간값 일부만; diskstats/netdev 변화율과 원시 exporter endpoint 없음"
     },
     {
       "index": 32,
@@ -310,7 +377,9 @@
       "previous_tree_sha": "655fd7785bd2921b436c7b9e829e4c0dc4586259",
       "observed_tree_sha": "655fd7785bd2921b436c7b9e829e4c0dc4586259",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "localhost TLS 핑거프린트만 존재; 외부 방문자 관점 접근성/CA 신뢰 검증 없음"
     },
     {
       "index": 33,
@@ -319,7 +388,9 @@
       "previous_tree_sha": "2d52c0cc1eb5631b4c1986821472afcc3eb394b4",
       "observed_tree_sha": "2d52c0cc1eb5631b4c1986821472afcc3eb394b4",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "osquery SQL·에이전트·게스트 패키지 인벤토리 미구현; 커널/운영체제 표본과 다름"
     },
     {
       "index": 34,
@@ -328,7 +399,9 @@
       "previous_tree_sha": "a2a154d75f577508ff4b5f1312bc0f621806e428",
       "observed_tree_sha": "a2a154d75f577508ff4b5f1312bc0f621806e428",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "Trivy 결과 JSON 일부 취약점/오설정만 정규화; DB 시각/제품 manifest/Secrets 인입 제외"
     },
     {
       "index": 35,
@@ -337,7 +410,9 @@
       "previous_tree_sha": "c5fe976ec7d86de3b457e7d2daf069ce3e86f4c1",
       "observed_tree_sha": "c5fe976ec7d86de3b457e7d2daf069ce3e86f4c1",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "E",
+      "priority": "제외",
+      "remaining_gap_at_v052": "호스트 상주/SIEM·자동 격리 명령을 포함하지 않음"
     },
     {
       "index": 36,
@@ -346,7 +421,9 @@
       "previous_tree_sha": "4dcfa4c9302b61ccc157f5b9414949ee118efcda",
       "observed_tree_sha": "4dcfa4c9302b61ccc157f5b9414949ee118efcda",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "E",
+      "priority": "제외",
+      "remaining_gap_at_v052": "일회성 audit report는 상주 모니터가 아님"
     },
     {
       "index": 37,
@@ -355,7 +432,9 @@
       "previous_tree_sha": "ce33063e11d7532e9967fa66d501963bc142f19a",
       "observed_tree_sha": "ce33063e11d7532e9967fa66d501963bc142f19a",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "E",
+      "priority": "제외",
+      "remaining_gap_at_v052": "상주 Telegraf·플러그인 실행·외부 스토리지 전송 없음"
     },
     {
       "index": 38,
@@ -364,7 +443,9 @@
       "previous_tree_sha": "98a7a7b6b818ea67869c76bd99b4fce284804e9d",
       "observed_tree_sha": "98a7a7b6b818ea67869c76bd99b4fce284804e9d",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "SCAP XML 결과 파서·CPE 대응·rule provenance가 아직 없음"
     },
     {
       "index": 39,
@@ -373,7 +454,9 @@
       "previous_tree_sha": "e9fe3aaac49379c45303e0fa6b71f2513311a428",
       "observed_tree_sha": "e9fe3aaac49379c45303e0fa6b71f2513311a428",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "PVE8/9·Debian별 실제 정책 규칙 적용성, 정식 프로파일 승인 및 OVAL 수행은 여전히 실증되지 않음"
     },
     {
       "index": 40,
@@ -382,7 +465,9 @@
       "previous_tree_sha": "255075ce65ee0997fd9d3b8dd04e4829a87fad5d",
       "observed_tree_sha": "255075ce65ee0997fd9d3b8dd04e4829a87fad5d",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "예약된 스캔 미실행/run-missing·heartbeat 알림 기능 없음"
     },
     {
       "index": 41,
@@ -391,7 +476,9 @@
       "previous_tree_sha": "0752afef8f3c054f25bfb8fb394c3b97050663bc",
       "observed_tree_sha": "466e8ac2f6cf21636f0b3118e9db61db670299de",
       "changed": true,
-      "classification_at_v052": null
+      "classification_at_v052": "E",
+      "priority": "제외",
+      "remaining_gap_at_v052": "Proxmox 로컬 그래프 ≠ 네트워크 장비 SSH config backup"
     },
     {
       "index": 42,
@@ -400,7 +487,9 @@
       "previous_tree_sha": "80fe50567a5d6e0ec408353e2ceacca1561b91be",
       "observed_tree_sha": "80fe50567a5d6e0ec408353e2ceacca1561b91be",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "OSV JSON·DB metadata 어댑터 없음; 최신 docs 수정만 확인"
     },
     {
       "index": 43,
@@ -409,7 +498,9 @@
       "previous_tree_sha": "cd1f23eb50dfb52647090158f453c7359172591f",
       "observed_tree_sha": "cd1f23eb50dfb52647090158f453c7359172591f",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P2",
+      "remaining_gap_at_v052": "Grype JSON·SBOM 검증/KEV/EPSS 타임스탬프 처리 부재"
     },
     {
       "index": 44,
@@ -418,7 +509,9 @@
       "previous_tree_sha": "cf6d3f0319fade2fa0f1c51155f1c11330e58ff3",
       "observed_tree_sha": "cf6d3f0319fade2fa0f1c51155f1c11330e58ff3",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "E",
+      "priority": "제외",
+      "remaining_gap_at_v052": "PVE 내부 연결 그래프 외 CMDB/자산 권위 데이터는 불포함"
     },
     {
       "index": 45,
@@ -427,7 +520,9 @@
       "previous_tree_sha": "04cccc3969ab786e88e2d67462c409c8778005e8",
       "observed_tree_sha": "04cccc3969ab786e88e2d67462c409c8778005e8",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "D",
+      "priority": "P0",
+      "remaining_gap_at_v052": "실 PVE 8/9 host acceptance는 미수행; 상류 프로젝트는 유지보수 비활성 경고"
     },
     {
       "index": 46,
@@ -436,7 +531,9 @@
       "previous_tree_sha": "5697a003dd7dfa29d0996492895fd89041506f8c",
       "observed_tree_sha": "c5a0fa930d351a6661e200d4556e16cbe0898e8a",
       "changed": true,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "DeepAudit은 로컬 한 노드의 최근 90일 최대 5페이지, 동시 offset drift는 완전히 증명하지 못함"
     },
     {
       "index": 47,
@@ -445,7 +542,9 @@
       "previous_tree_sha": "d9a70f5beea29b636e3e607cd14c0bfe5a018d9e",
       "observed_tree_sha": "d9a70f5beea29b636e3e607cd14c0bfe5a018d9e",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "복원 행위 실행 안 함, 외부 성공 주장만 trust=external-unverified"
     },
     {
       "index": 48,
@@ -454,7 +553,9 @@
       "previous_tree_sha": "0cd654b9270a9344f538b3218fc5ac4683811bc6",
       "observed_tree_sha": "0cd654b9270a9344f538b3218fc5ac4683811bc6",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "외부 JSON 시각만, PBS store/namespace/replica 토폴로지·실제 verify GET 미수집"
     },
     {
       "index": 49,
@@ -463,7 +564,9 @@
       "previous_tree_sha": "59c704fe844ad8027a46551ae58a3082f837db15",
       "observed_tree_sha": "59c704fe844ad8027a46551ae58a3082f837db15",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P0",
+      "remaining_gap_at_v052": "실기 PVE 8/9 권한별 실제 응답 검증 없고 90일/5페이지 한계 유지"
     },
     {
       "index": 50,
@@ -472,7 +575,9 @@
       "previous_tree_sha": "49ab5913f068fe3abff3d57f7137714ea203ddf7",
       "observed_tree_sha": "49ab5913f068fe3abff3d57f7137714ea203ddf7",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "QGA가 비가동/비설치 VM에 있을 때의 내부 상태, OS process·exec GET 아닌 POST 등 제외"
     },
     {
       "index": 51,
@@ -481,7 +586,9 @@
       "previous_tree_sha": "15eb5c70bb55bade872f4e794ab3c68ed86b404a",
       "observed_tree_sha": "15eb5c70bb55bade872f4e794ab3c68ed86b404a",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "정지 CT 내부 프로브, LXC privileged mount 상세 및 전체 프로그램 감사 없음"
     },
     {
       "index": 52,
@@ -490,7 +597,9 @@
       "previous_tree_sha": "88c58562580aa4abe2da6ce4d7676bf171682230",
       "observed_tree_sha": "c0cc9fc820f62e4dbdde68214dd6d792d6c8a7ee",
       "changed": true,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "새 --ignore-rules 코드 반영; 실제 CLI 설치 버전과 로그인/OS sandbox 증명 안 됨"
     },
     {
       "index": 53,
@@ -499,7 +608,9 @@
       "previous_tree_sha": "4940514b0f05d6cd6a5f711edfdd47c1fa41b537",
       "observed_tree_sha": "4940514b0f05d6cd6a5f711edfdd47c1fa41b537",
       "changed": false,
-      "classification_at_v052": null
+      "classification_at_v052": "P",
+      "priority": "P1",
+      "remaining_gap_at_v052": "PBS native GET/ACL 구현 없음; status.json 외부 주장만 투영, verification truth 미확인"
     }
   ]
 }
