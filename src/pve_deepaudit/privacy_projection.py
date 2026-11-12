@@ -611,14 +611,13 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
     # Fail closed if any original sensitive selector survives in a portable
     # report. Do not silently truncate the substitution table and leak the
     # 257th pool, serial or volume when an installation grows.
-    serialized = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    # Inspect actual JSON string values/keys rather than matching serialized
+    # JSON bytes: a numeric-only serial may happen to equal an unrelated
+    # SMART counter, or "null" a legitimate JSON keyword, neither of which
+    # constitutes the original sensitive *string* being persisted.
     for raw, label in masks:
-        if raw not in serialized:
-            continue
         pattern = re.compile(
             r"(?<![A-Za-z0-9_.-])" + re.escape(raw) + r"(?![A-Za-z0-9_.-])")
-        if not pattern.search(serialized):
-            continue
         def where(obj: Any, path: str = "report", depth: int = 0) -> str | None:
             if depth > 32:
                 return None
@@ -628,6 +627,8 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
                 for key, val in obj.items():
                     segment = str(key) if re.fullmatch(
                         r"[A-Za-z_][A-Za-z_0-9]{0,60}", str(key)) else "[dynamic]"
+                    if pattern.search(str(key)):
+                        return path + ".[sensitive-key]"
                     located = where(val, path + "." + segment, depth + 1)
                     if located:
                         return located
@@ -637,11 +638,13 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
                     if located:
                         return located
             return None
-        # Report the *schema path only*, not the sensitive value or HMAC.
-        raise ValueError(
-            "Portable report contains unminimized sensitive selector at " +
-            str(where(result) or "opaque-serialized-field") +
-            " category=" + str(label.split("-hmac:", 1)[0])[:40])
+        leaked_path = where(result)
+        if leaked_path:
+            # Report schema path only: no private value or HMAC in exceptions.
+            raise ValueError(
+                "Portable report contains unminimized sensitive selector at " +
+                leaked_path + " category=" +
+                str(label.split("-hmac:", 1)[0])[:40])
     result["privacy_projection"] = {
         "mode": "pre-persistence-allowlist-and-per-run-hmac",
         "source_evidence_minimized": [
