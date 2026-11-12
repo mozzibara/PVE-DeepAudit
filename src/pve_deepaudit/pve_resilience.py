@@ -36,10 +36,16 @@ def project_resilience_source(name: str, raw: str) -> str | None:
             osd = osd["osdmap"]
         if not isinstance(osd, dict):
             osd = {}
+        total = _count(osd.get("num_osds"))
+        up = _count(osd.get("num_up_osds"))
+        in_count = _count(osd.get("num_in_osds"))
+        complete = None not in (total, up, in_count)
+        coherent = (up <= total and in_count <= total) if complete else None
         safe = {"source": name, "health": status,
-                "osd_total": _count(osd.get("num_osds")),
-                "osd_up": _count(osd.get("num_up_osds")),
-                "osd_in": _count(osd.get("num_in_osds"))}
+                "osd_total": total, "osd_up": up, "osd_in": in_count,
+                "osd_counts_coherent": coherent,
+                "osd_down": total - up if coherent else None,
+                "osd_out": total - in_count if coherent else None}
         return json.dumps(safe, separators=(",", ":"))
     if not isinstance(doc, list) or len(doc) > 2000 or any(
             not isinstance(x, dict) for x in doc):
@@ -144,8 +150,19 @@ def resilience_checks(meta: dict[str, Any]) -> list[dict[str, Any]]:
             add("PVE_REPLICATION_SCHEMA_UNKNOWN", "unknown",
                 "One or more replication job error fields use an unrecognized schema")
     ceph = probes.get("ceph-health", {})
-    if ceph.get("state") == "observed" and ceph.get("health") in ("HEALTH_WARN", "HEALTH_ERR"):
-        add("PVE_CEPH_HEALTH_WARN" if ceph["health"] == "HEALTH_WARN" else "PVE_CEPH_HEALTH_ERR",
-            "warning" if ceph["health"] == "HEALTH_WARN" else "critical",
-            f"Ceph explicitly reports {ceph['health']}; does not prove data loss")
+    if ceph.get("state") == "observed":
+        if ceph.get("health") in ("HEALTH_WARN", "HEALTH_ERR"):
+            add("PVE_CEPH_HEALTH_WARN" if ceph["health"] == "HEALTH_WARN" else "PVE_CEPH_HEALTH_ERR",
+                "warning" if ceph["health"] == "HEALTH_WARN" else "critical",
+                f"Ceph explicitly reports {ceph['health']}; does not prove data loss")
+        if ceph.get("osd_counts_coherent") is False:
+            add("PVE_CEPH_OSD_COUNTER_CONTRADICTION", "unknown",
+                "Reported OSD up/in counts exceed the total; OSD availability cannot be certified")
+        elif ceph.get("osd_counts_coherent") is True:
+            if ceph.get("osd_down", 0) > 0:
+                add("PVE_CEPH_OSDS_DOWN", "warning",
+                    f"{ceph['osd_down']} caller-visible OSD(s) reported down; PG health and data integrity are not inferred")
+            if ceph.get("osd_out", 0) > 0:
+                add("PVE_CEPH_OSDS_OUT", "warning",
+                    f"{ceph['osd_out']} caller-visible OSD(s) reported out; no recovery action is taken")
     return result
