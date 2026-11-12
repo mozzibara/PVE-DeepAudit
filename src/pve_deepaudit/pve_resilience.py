@@ -71,12 +71,20 @@ def project_resilience_source(name: str, raw: str) -> str | None:
         safe = {"source": name, "resources_visible": len(doc),
                 "configuration_errors": errors}
     else:
-        errors = sum(row.get("error") not in (None, False, "") for row in doc
-                     if not isinstance(row.get("error"), (dict, list)))
+        errors = 0
+        uncertain = 0
+        for row in doc:
+            error = row.get("error")
+            if isinstance(error, str):
+                errors += int(bool(error.strip()))
+            elif error is not None and error is not False:
+                # Unknown upstream schema cannot be interpreted as a clean run.
+                uncertain += 1
         indeterminate = sum(row.get("last_sync") is None and
                             row.get("last-sync") is None for row in doc)
         safe = {"source": name, "jobs_visible": len(doc),
-                "explicit_errors": errors, "missing_sync_time": indeterminate}
+                "explicit_errors": errors, "unknown_error_fields": uncertain,
+                "missing_sync_time": indeterminate}
     safe["scope"] = "caller-permission-scoped-not-cluster-exhaustive"
     return json.dumps(safe, separators=(",", ":"))
 
@@ -129,8 +137,12 @@ def resilience_checks(meta: dict[str, Any]) -> list[dict[str, Any]]:
     if res.get("state") == "observed" and res.get("configuration_errors", 0) > 0:
         add("PVE_HA_CONFIG_ERROR", "warning", "HA resource configuration errors visible")
     repl = probes.get("replication-status", {})
-    if repl.get("state") == "observed" and repl.get("explicit_errors", 0) > 0:
-        add("PVE_REPLICATION_ERROR", "warning", "Visible replication jobs report errors")
+    if repl.get("state") == "observed":
+        if repl.get("explicit_errors", 0) > 0:
+            add("PVE_REPLICATION_ERROR", "warning", "Visible replication jobs report errors")
+        if repl.get("unknown_error_fields", 0) > 0:
+            add("PVE_REPLICATION_SCHEMA_UNKNOWN", "unknown",
+                "One or more replication job error fields use an unrecognized schema")
     ceph = probes.get("ceph-health", {})
     if ceph.get("state") == "observed" and ceph.get("health") in ("HEALTH_WARN", "HEALTH_ERR"):
         add("PVE_CEPH_HEALTH_WARN" if ceph["health"] == "HEALTH_WARN" else "PVE_CEPH_HEALTH_ERR",

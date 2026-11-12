@@ -40,6 +40,16 @@ class ResilienceTests(unittest.TestCase):
                          "PVE_HA_CONFIG_ERROR", "PVE_REPLICATION_ERROR",
                          "PVE_CEPH_HEALTH_WARN"} <= rules)
 
+    def test_malformed_replication_errors_never_prove_clean_state(self):
+        projected = project_resilience_source("replication-status", json.dumps([
+            {"error": {"detail": "PASSWORD=hidden-secret"}},
+            {"error": ["hidden-failure"]},
+            {"error": "ERROR", "id": "hidden-id"}]))
+        self.assertIsInstance(projected, str)
+        self.assertNotIn("hidden", projected)
+        self.assertEqual(json.loads(projected)["unknown_error_fields"], 2)
+        self.assertEqual(json.loads(projected)["explicit_errors"], 1)
+
     def test_errors_uninstalled_remain_unknown(self):
         meta = resilience_metrics({"ceph-health": rec("0001", "failure", "error")})
         self.assertEqual(meta["successful"], 0)

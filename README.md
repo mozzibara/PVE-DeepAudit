@@ -4,7 +4,7 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.5.2)
+## Implemented scope (v0.5.3)
 
 | Area | Native collection |
 | --- | --- |
@@ -13,6 +13,7 @@ The scanner inventories the host and every discovered QEMU VM/LXC and records in
 | NVMe / ZFS / LVM / RAID | nvme smart-log, zpool/zfs, pvs/vgs/lvs, md RAID resync/recovery state and SMART standby separation |
 | Network / USB | ip address/route, listening sockets, lsusb -t, UAS provenance limits, USB disk identity and observed md RAID member ancestry |
 | Errors / services | journal warnings, failed systemd units |
+| PVE HA / replication / Ceph | Fixed read-only official GETs, permission-scoped status counts and explicit error/health signals; pre-persistence redaction of node/resource/FSID identifiers |
 | Docker | host docker ps -a, opt-in running LXC docker ps -a |
 | PVE security | legacy/nft service and sanitized nft table/hook/rule counts, certificate file and GET metadata, loopback TLS SHA-256, optional expected SAN match, time sync, core services, projected active/disabled TFA and token scope |
 | Backups | jobs and artifacts, Sys.Audit-scoped tasks with 90-day bounded pagination (5 × 200), duplicate UPID/incomplete page detection, optional offline PBS/host configuration/restore assurance |
@@ -502,3 +503,9 @@ sudo .venv/bin/pve-deepaudit scan --management-probe-host pve.example.invalid:80
 ### XCCDF/ComplianceAsCode policy inventory (v0.5.2)
 
 --compliance-benchmark LABEL=/absolute/benchmark.xml imports bounded external XCCDF Benchmark/Profile metadata. Only hashed profile identifiers and explicitly selected rule counts are retained. No OVAL evaluation, generated Bash/Ansible remediation, verified Debian/PVE policy applicability, or CIS compliance certification occurs.
+
+## v0.5.3 — HA/replication/Ceph non-mutating discovery
+
+Four fixed Proxmox API GET calls now observe caller-visible `/cluster/ha/status/current`, `/cluster/ha/resources`, `/nodes/{node}/replication`, and `/cluster/ceph/status`. The probe never enables HA, starts/stops guests, triggers replication, initializes Ceph, alters firewall rules, or modifies the host. A missing optional service or insufficient ACL returns `PVE_RESILIENCE_SOURCE_UNKNOWN`, **not healthy**; a successful GET never claims complete cluster scope. Only structured counts and explicit HEALTH_WARN/HEALTH_ERR are saved, not raw Ceph FSID, resource names, node names or task errors. To see the new result, inspect `metrics.resilience` and `coverage.resilience` in `report.json` after an authorized scan. Actual PVE 8/9 integration remains pending.
+
+Details: [v0.5.3 read-only resilience verification](docs/RESILIENCE-ASSURANCE-V053.md).
