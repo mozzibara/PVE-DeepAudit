@@ -28,7 +28,8 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
         raise ValueError("Invalid audit report manifest")
     expected_types = {
         "findings": list, "coverage": dict, "summary": dict,
-        "metrics": dict, "topology": dict, "adapters": list,
+        "metrics": dict, "topology": dict, "network_topology": dict,
+        "adapters": list,
     }
     for field, expected_type in expected_types.items():
         if field in report and not isinstance(report[field], expected_type):
@@ -118,7 +119,7 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
     for index, disk in enumerate(metrics.get("disks", [])):
         if isinstance(disk, dict) and disk.get("evidence_id"):
             check_ref(disk["evidence_id"], f"disk[{index}]")
-    for name in ("storages", "pressure"):
+    for name in ("storages", "pressure", "osquery_packages", "compliance_profiles"):
         items = metrics.get(name, [])
         if not isinstance(items, list):
             problems.append(f"metrics[{name}]: expected a list")
@@ -128,7 +129,7 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
                 problems.append(f"metrics[{name}][{index}]: malformed")
             elif entry.get("evidence_id"):
                 check_ref(entry["evidence_id"], f"metrics[{name}][{index}]")
-    for name in ("vcpu_allocation", "cluster", "mdraid", "docker"):
+    for name in ("vcpu_allocation", "cluster", "mdraid", "docker", "pbs_readonly", "system_counters", "host_config_integrity", "management_tls_remote", "backup_history_quality"):
         obj = metrics.get(name, {})
         if not isinstance(obj, dict):
             problems.append(f"metrics[{name}]: expected an object")
@@ -159,6 +160,14 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
             problems.append("topology: malformed evidence references")
         for eid in topology.get("evidence_ids", []) if isinstance(topology.get("evidence_ids", []), list) else []:
             check_ref(eid, "topology")
+    network = report.get("network_topology", {})
+    if isinstance(network, dict):
+        refs = network.get("evidence_ids", [])
+        if not isinstance(refs, list):
+            problems.append("network_topology: malformed evidence references")
+        else:
+            for eid in refs:
+                check_ref(eid, "network_topology")
     for index, adapter in enumerate(report.get("adapters", [])):
         if not isinstance(adapter, dict):
             problems.append(f"adapter[{index}]: malformed")

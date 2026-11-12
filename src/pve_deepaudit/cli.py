@@ -10,6 +10,10 @@ from . import __version__
 from .adapters import import_findings, import_lynis_report, import_trivy_report
 from .ai import analyze
 from .recovery_assurance import import_recovery_evidence
+from .external_security_adapters import import_security_scan
+from .osquery_adapter import import_osquery_packages
+from .compliance_profiles import import_compliance_benchmark
+from .backup_history_quality import backup_history_quality
 from .checks import findings_for
 from .collect import Collector
 from .command import SafeRunner
@@ -19,6 +23,7 @@ from .verify import verify_run
 from .realhost import evaluate_run
 from .attest import seal_run, verify_seal
 from .history import compare_files, _read as read_audit_report
+from .heartbeat import schedule_status
 from .metrics import disk_metrics
 from .capacity import storage_metrics, storage_trends
 from .pressure import pressure_metrics, vcpu_allocation
@@ -26,6 +31,11 @@ from .pve_status import cluster_status
 from .docker_inventory import docker_inventory
 from .mdraid_state import mdraid_metrics
 from .topology import build_topology
+from .system_counters import counter_snapshot
+from .pbs_readonly import collect_pbs_readonly
+from .config_archive import inspect_host_archives
+from .management_remote_tls import probe_management_tls
+from .network_topology import build_network_topology, network_topology_checks
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -59,6 +69,15 @@ def scan(args: argparse.Namespace) -> int:
     collector.snapshot_critical_count = args.snapshot_critical_count
     summary = collector.scan()
     result = findings_for(collector)
+    network = build_network_topology(collector.collected, collector.guests)
+    result["findings"].extend(network_topology_checks(network))
+    result["coverage"]["network-topology"] = {
+        "status": "partial" if network["status"] != "observed" else "complete",
+        "successful": len(network["interfaces"]),
+        "attempted": len(network["interfaces"]) + len(network["missing"]),
+        "evidence_ids": network["evidence_ids"],
+        "scope": "observed-node-network-and-minimized-guest-config",
+        "note": "does not prove packets, VLAN connectivity, or external exposure"}
     adapters = []
     for spec in args.adapter:
         try:
@@ -103,6 +122,74 @@ def scan(args: argparse.Namespace) -> int:
                 "severity": "unknown", "title": "Trivy report unavailable",
                 "detail": str(exc)[:200], "evidence_ids": [failure["id"]],
                 "source": "adapter:trivy"})
+    for kind, attr in (("osv", "osv_report"), ("grype", "grype_report"),
+                       ("scap", "scap_report")):
+        for spec in getattr(args, attr, []):
+            try:
+                imported, metadata = import_security_scan(kind, spec, store)
+                result["findings"].extend(imported)
+                adapters.append(metadata)
+            except (ValueError, OSError):
+                # Input paths, arbitrary XML/JSON, exception repr and scanner
+                # error messages are untrusted and never copied to reports.
+                failure = store.record("external-security", "scanner-import-rejected",
+                    ["import-security-report", kind], "error", "",
+                    "Malformed/unavailable/bounded external scan report",
+                    None, 0.0, 300)
+                result["findings"].append({
+                    "rule_id": "EXTERNAL_SCANNER_IMPORT_FAILED",
+                    "severity": "unknown", "title": "External scanner report unavailable",
+                    "detail": f"{kind} input invalid or unsupported; scan results unverified",
+                    "evidence_ids": [failure["id"]],
+                    "source": f"external:{kind}:unverified"})
+    osquery_results = []
+    for spec in args.osquery_report:
+        try:
+            extra, meta, packages = import_osquery_packages(spec, store)
+            result["findings"].extend(extra)
+            adapters.append(meta)
+            osquery_results.append(packages)
+        except (ValueError, OSError):
+            failure = store.record("external-security", "osquery-import-rejected",
+                ["import-osquery-package-rows"], "error", "",
+                "Invalid osquery data-only input", None, 0.0, 256)
+            result["findings"].append({
+                "rule_id": "OSQUERY_IMPORT_UNAVAILABLE", "severity": "unknown",
+                "title": "osquery package inventory unavailable",
+                "detail": "Operator-supplied fixed-schema package results rejected; no query was executed",
+                "evidence_ids": [failure["id"]],
+                "source": "external:osquery:unverified"})
+    result["coverage"]["osquery-packages"] = {
+        "status": "not-collected" if not args.osquery_report else "partial",
+        "successful": len(osquery_results), "attempted": len(args.osquery_report),
+        "evidence_ids": [x["evidence_id"] for x in osquery_results],
+        "scope": "operator-exported-JSON-not-live-agent-or-CVE-evaluation",
+    }
+    compliance_profiles = []
+    for spec in args.compliance_benchmark:
+        try:
+            findings, meta, projected = import_compliance_benchmark(spec, store)
+            result["findings"].extend(findings)
+            adapters.append(meta)
+            compliance_profiles.append(projected)
+        except (ValueError, OSError):
+            rec = store.record("external-compliance", "compliance-profile-rejected",
+                 ["import-xccdf-policy"], "error", "",
+                 "Unsupported, unavailable or untrusted XCCDF benchmark input",
+                 None, 0.0, 250)
+            result["findings"].append({
+                "rule_id": "COMPLIANCE_PROFILE_IMPORT_UNKNOWN",
+                "severity": "unknown", "title": "XCCDF policy import unavailable",
+                "detail": "Benchmark shape not verified; no compliance conclusion",
+                "evidence_ids": [rec["id"]],
+                "source": "external:compliance-policy:unverified"})
+    result["coverage"]["compliance-policy"] = {
+        "status": "not-collected" if not args.compliance_benchmark else "partial",
+        "successful": len(compliance_profiles),
+        "attempted": len(args.compliance_benchmark),
+        "evidence_ids": [x["evidence_id"] for x in compliance_profiles],
+        "scope": "XCCDF policy metadata only; no platform mapping or CIS evaluation",
+    }
     recovery_metrics = []
     recovery_imported = 0
     recovery_rejected = 0
@@ -126,6 +213,101 @@ def scan(args: argparse.Namespace) -> int:
                 "evidence_ids": [failure["id"]],
                 "source": "adapter:recovery-assurance"})
             recovery_rejected += 1
+    pbs_live = {"status": "not-collected", "evidence_ids": [],
+                "scope": "explicit opt-in only"}
+    if args.pbs_url or args.pbs_token_file or args.pbs_ca_file:
+        if not args.pbs_url or not args.pbs_token_file:
+            raise ValueError("--pbs-url and --pbs-token-file are required together")
+        try:
+            pbs_live, pbs_findings = collect_pbs_readonly(
+                args.pbs_url, Path(args.pbs_token_file), store,
+                ca_file=Path(args.pbs_ca_file) if args.pbs_ca_file else None,
+                timeout=args.timeout)
+            result["findings"].extend(pbs_findings)
+        except (OSError, ValueError):
+            # Do not expose private certificate/token filenames or credentials.
+            failure = store.record("pbs-readonly", "pbs-configuration-rejected",
+                                   ["pbs-config-check"], "error", "",
+                                   "PBS opt-in endpoint/token/CA configuration is invalid",
+                                   None, 0.0, 512)
+            pbs_live = {"status": "unavailable", "evidence_ids": [failure["id"]],
+                        "scope": "no trustworthy PBS API data",
+                        "trust": "not-established"}
+            result["findings"].append({
+                "rule_id": "PBS_READONLY_CONFIGURATION_UNKNOWN", "severity": "unknown",
+                "title": "PBS read-only connection could not be established",
+                "detail": "HTTPS origin, private token or CA trust could not be verified",
+                "evidence_ids": [failure["id"]], "source": "native:pbs-authenticated-get"})
+    result["coverage"]["pbs-readonly"] = {
+        "status": "not-collected" if pbs_live["status"] == "not-collected" else "partial",
+        "successful": sum(isinstance(x, dict) and "visible_jobs" in x
+                          for x in pbs_live.get("jobs", {}).values()),
+        "attempted": len(pbs_live.get("jobs", {})) if pbs_live.get("jobs")
+                     else int(bool(pbs_live["evidence_ids"])),
+        "evidence_ids": pbs_live["evidence_ids"],
+        "scope": "permission-scoped-authenticated-GET-not-restore-proof",
+    }
+    host_archive = {"status": "not-collected", "evidence_ids": [],
+                    "scope": "explicit opt-in private local files"}
+    if args.host_config_archive or args.host_config_copy:
+        try:
+            host_archive, host_findings = inspect_host_archives(
+                args.host_config_archive, args.host_config_copy, store)
+            result["findings"].extend(host_findings)
+        except (OSError, ValueError):
+            rec = store.record("host-config-integrity", "archive-config-rejected",
+                ["hash-host-config-archive"], "error", "",
+                "Invalid host config archive input", None, 0.0, 300)
+            host_archive = {"status": "unavailable", "evidence_ids": [rec["id"]],
+                            "scope": "no trusted file integrity observation"}
+            result["findings"].append({
+                "rule_id": "HOST_CONFIG_ARCHIVE_INPUT_UNKNOWN", "severity": "unknown",
+                "title": "Host configuration archive inputs invalid",
+                "detail": "No integrity conclusions can be drawn",
+                "evidence_ids": [rec["id"]], "source": "native:read-only-local-archive"})
+    result["coverage"]["host-config-integrity"] = {
+        "status": "not-collected" if host_archive["status"] == "not-collected" else "partial",
+        "successful": len(host_archive.get("archives", [])),
+        "attempted": len(host_archive["evidence_ids"]),
+        "evidence_ids": host_archive["evidence_ids"],
+        "scope": "file checksum only; no restore or independent media claim"
+    }
+    remote_management = {"status": "not-collected", "evidence_ids": [],
+                         "scope": "operator opt-in CA-verified hostname TLS"}
+    if args.management_probe_host or args.management_probe_ca_file:
+        if args.management_probe_host:
+            try:
+                local_rec = collector.collected.get("pve-live-tls")
+                local_fingerprint = None
+                if local_rec and local_rec.get("status") == "ok":
+                    body = json.loads(local_rec.get("_stdout", "{}"))
+                    local_fingerprint = body.get("sha256") if isinstance(body, dict) else None
+                remote_management, remote_findings = probe_management_tls(
+                    args.management_probe_host, store,
+                    ca_file=Path(args.management_probe_ca_file)
+                        if args.management_probe_ca_file else None,
+                    localhost_sha256=local_fingerprint)
+                result["findings"].extend(remote_findings)
+            except (ValueError, OSError, json.JSONDecodeError):
+                rec = store.record("management-external-tls", "remote-tls-config-error",
+                    ["tls-ca-verified", "configured-endpoint"], "error", "",
+                    "Untrusted management TLS configuration", None, 0.0, 512)
+                remote_management = {"status": "unknown", "evidence_ids": [rec["id"]],
+                                     "scope": "CA/endpoint configuration invalid"}
+        else:
+            rec = store.record("management-external-tls", "remote-tls-target-missing",
+                               ["tls-ca-verified"], "error", "",
+                               "Missing opt-in management target", None, 0.0, 300)
+            remote_management = {"status": "unknown", "evidence_ids": [rec["id"]],
+                                 "scope": "target unspecified"}
+    result["coverage"]["management-remote-tls"] = {
+        "status": "not-collected" if remote_management["status"] == "not-collected"
+                  else "partial",
+        "successful": 1 if remote_management["status"] == "observed" else 0,
+        "attempted": int(bool(remote_management["evidence_ids"])),
+        "evidence_ids": remote_management["evidence_ids"],
+        "scope": "host-vantage-CA-trust-not-internet-reachability",
+    }
     result["coverage"]["recovery-assurance"] = {
         "status": ("not-collected" if not recovery_imported and not recovery_rejected
                    else "partial" if recovery_rejected else "partial"),
@@ -133,6 +315,26 @@ def scan(args: argparse.Namespace) -> int:
         "attempted": recovery_imported + recovery_rejected,
         "scope": "externally-supplied-unverified-only",
         "note": "Never claims a restore was executed or PBS APIs were queried"
+    }
+    result["coverage"]["cumulative-counters"] = {
+        "status": ("complete" if all(collector.collected.get(k, {}).get("status") == "ok"
+                     for k in ("host-netdev", "host-diskstats")) else "partial"),
+        "successful": sum(collector.collected.get(k, {}).get("status") == "ok"
+                          for k in ("host-netdev", "host-diskstats")),
+        "attempted": 2,
+        "evidence_ids": [collector.collected[k]["id"] for k in
+                         ("host-netdev", "host-diskstats")
+                         if k in collector.collected],
+        "scope": "cumulative counters only; rates require two timestamped reports",
+    }
+    task_quality = backup_history_quality(
+        collector.collected, collector.node_name, collector.backup_task_since)
+    result["coverage"]["backup-history-quality"] = {
+        "status": "partial",
+        "successful": int(task_quality["window_source_readable"]),
+        "attempted": 1, "evidence_ids": task_quality["evidence_ids"],
+        "scope": "permission-scoped-bounded-90-day-local-node-history",
+        "note": "Lifetime completeness and restores are never established",
     }
     report = {
         "schema_version": "1", "tool_version": __version__,
@@ -151,8 +353,17 @@ def scan(args: argparse.Namespace) -> int:
                     "cluster": cluster_status(collector.collected),
                     "mdraid": mdraid_metrics(collector.collected),
                     "docker": docker_inventory(collector.collected),
-                    "recovery_assurance": recovery_metrics},
+                    "recovery_assurance": recovery_metrics,
+                    "pbs_readonly": pbs_live,
+                    "host_config_integrity": host_archive,
+                    "backup_history_quality": task_quality,
+                    "osquery_packages": osquery_results,
+                    "compliance_profiles": compliance_profiles,
+                    "management_tls_remote": remote_management,
+                    "system_counters": counter_snapshot(
+                        collector.collected, disk_metrics(collector.collected))},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
+        "network_topology": network,
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
     }
@@ -193,9 +404,40 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--trivy-report", action="append", default=[],
                         metavar="NAME=/absolute/trivy.json",
                         help="Import existing Trivy vulnerability/misconfiguration JSON only")
+    p_scan.add_argument("--compliance-benchmark", action="append", default=[],
+                        metavar="LABEL=/absolute/xccdf-benchmark.xml",
+                        help="Import XCCDF profile metadata only (no evaluation or PVE/CIS compliance claim)")
+    p_scan.add_argument("--osquery-report", action="append", default=[],
+                        metavar="LABEL=/absolute/packages.json",
+                        help="Data-only osquery name/version package rows; never run SQL")
+    p_scan.add_argument("--osv-report", action="append", default=[],
+                        metavar="LABEL=/absolute/osv.json",
+                        help="Data-only import of OSV-Scanner JSON; no scan execution")
+    p_scan.add_argument("--grype-report", action="append", default=[],
+                        metavar="LABEL=/absolute/grype.json",
+                        help="Data-only import of Grype JSON; no scan execution")
+    p_scan.add_argument("--scap-report", action="append", default=[],
+                        metavar="LABEL=/absolute/xccdf-results.xml",
+                        help="Data-only import of XCCDF TestResult XML, DTD forbidden")
     p_scan.add_argument("--recovery-evidence", action="append", default=[],
                         metavar="LABEL=/absolute/recovery.json",
                         help="Import pre-existing allowlisted PBS/host-config/restore-test metadata; never run restores")
+    p_scan.add_argument("--host-config-archive", action="append", default=[],
+                        metavar="LABEL=/absolute/backup-file",
+                        help="Opt-in private existing Proxmox host config archive byte checksum (no restore)")
+    p_scan.add_argument("--host-config-copy", action="append", default=[],
+                        metavar="LABEL=/absolute/copy-file",
+                        help="Optional second file for matching named host config archive SHA-256")
+    p_scan.add_argument("--pbs-url", default="",
+                        help="Opt-in PBS HTTPS origin; GET verify/GC/prune job metadata only")
+    p_scan.add_argument("--pbs-token-file", default="",
+                        help="Absolute 0600 file containing PBSAPIToken=ID:SECRET; never logged")
+    p_scan.add_argument("--pbs-ca-file", default="",
+                        help="Optional trusted PEM CA for strict PBS HTTPS certificate validation")
+    p_scan.add_argument("--management-probe-host", default="",
+                        help="Opt-in remote TLS hostname/IP[:port] probe (trusted CA enforced; from scan host only)")
+    p_scan.add_argument("--management-probe-ca-file", default="",
+                        help="Optional private trusted PEM CA for remote PVE management TLS probe")
     p_scan.add_argument("--management-host", default="",
                         help="Optional DNS/IP name expected in served PVE TLS certificate SAN; only Boolean match persisted")
     p_scan.add_argument("--timeout", type=int, default=20)
@@ -269,6 +511,16 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result["ok"] else 1
     p_vseal.set_defaults(func=do_vseal)
+    p_schedule = commands.add_parser("schedule-check",
+        help="Offline run-missing check against one integrity-verified completed run")
+    p_schedule.add_argument("run_dir", type=Path)
+    p_schedule.add_argument("--expected-hours", type=int, required=True)
+    p_schedule.add_argument("--grace-hours", type=int, default=2)
+    def do_schedule(a: argparse.Namespace) -> int:
+        result = schedule_status(a.run_dir, a.expected_hours, a.grace_hours)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result["state"] == "run-missing" else 2 if result["state"] == "unknown" else 0
+    p_schedule.set_defaults(func=do_schedule)
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")

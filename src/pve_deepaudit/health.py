@@ -488,6 +488,17 @@ def security_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 
+def reboot_request_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Passive reboot sentinel; never infer version ordering from kernel strings."""
+    rec = records.get("reboot-required")
+    if rec and rec.get("status") == "ok" and rec.get("returncode") in (0, None):
+        return [_finding("PVE_REBOOT_SENTINEL_PRESENT", "warning",
+            "Host has an explicit reboot-required sentinel",
+            "/run/reboot-required exists; this is not proof that a specific kernel is outdated, and no reboot action will be attempted",
+            [rec["id"]], "host/reboot")]
+    return []
+
+
 def runtime_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for key, rec in records.items():
@@ -561,6 +572,7 @@ def assess(collector: Any) -> list[dict[str, Any]]:
                           node_name=getattr(collector, "node_name", ""),
                           history_since=getattr(collector, "backup_task_since", None)) +
             cluster_checks(cluster_status(records)) + guest_lock_checks(collector.guests) +
+             reboot_request_checks(records) +
             security_checks(records) + extended_security_checks(records) +
             pressure_checks(pressure_metrics(records)) +
             vcpu_allocation_checks(vcpu_allocation(records, getattr(collector, "node_name", "")),

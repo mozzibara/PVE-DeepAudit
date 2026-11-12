@@ -107,6 +107,35 @@ def render_markdown(report: dict[str, Any]) -> str:
                   f"Devices: {len(topology.get('nodes', []))}, links: {len(topology.get('edges', []))}, "
                   f"md arrays: {len(topology.get('arrays', []))}",
                   "This is inferred from lsblk/udev/mdstat, not a guarantee of physical topology.", ""])
+    network = report.get("network_topology", {})
+    pbs = report.get("metrics", {}).get("pbs_readonly", {})
+    history = report.get("metrics", {}).get("backup_history_quality", {})
+    archive = report.get("metrics", {}).get("host_config_integrity", {})
+    counters = report.get("metrics", {}).get("system_counters", {})
+    lines.extend(["", "## Network adjacency (metadata-only)", "",
+        f"State: {_markdown(network.get('status', 'unavailable'))}; "
+        f"node interfaces: {len(network.get('interfaces', []))}; "
+        f"guest NICs: {len(network.get('guest_links', []))}; "
+        f"links: {len(network.get('edges', []))}.",
+        "IP/MAC omitted; VLAN and end-to-end packet reachability not tested.", "",
+        "## PBS optional GET observation", "",
+        f"Status: {_markdown(pbs.get('status', 'not-collected'))}; "
+        f"permission-scoped job groups: {len(pbs.get('jobs', {}))}.",
+        "Job lists are not independent verify/restore proof.", "",
+        "## Backup collection quality", "",
+        f"Status: {_markdown(history.get('status', 'not-collected'))}; "
+        f"visible tasks: {_markdown(history.get('visible_vzdump_tasks', '?'))}; "
+        f"incomplete reasons: {_markdown(', '.join(history.get('reasons', [])) or 'none observed')}.",
+        "The bounded 90-day history can never establish lifetime completeness.", "",
+        "## Host config archive integrity", "",
+        f"Status: {_markdown(archive.get('status', 'not-collected'))}; "
+        f"hashed archive files: {len(archive.get('archives', []))}.",
+        "Checksum identity does not prove restoreability or independent offsite storage.", "",
+        "## Kernel cumulative counters", "",
+        f"Status: {_markdown(counters.get('status', 'not-collected'))}; "
+        f"interfaces: {len(counters.get('interfaces', {}))}; "
+        f"stable disk identities: {len(counters.get('disks', {}))}.",
+        "Counter rates require two reports, and identical NIC names can be reused.", ""])
     lines.extend(["", "## Limitations", "",
                   "- Errors, missing probes, skipped and truncated evidence are not healthy states.",
                   "- Backups reported as completed still require independent integrity/restore verification.",
@@ -170,6 +199,18 @@ def render_html(report: dict[str, Any]) -> str:
         for x in (docker.get("containers", []) if isinstance(docker, dict) else []))
     docker_status = esc(docker.get("status", "not-collected") if isinstance(docker, dict) else "not-collected")
     topology = report.get("topology", {})
+    network = report.get("network_topology", {})
+    pbs = report.get("metrics", {}).get("pbs_readonly", {})
+    history = report.get("metrics", {}).get("backup_history_quality", {})
+    network_summary = (
+        "Status: " + esc(network.get("status", "unavailable")) +
+        "; interfaces: " + str(len(network.get("interfaces", []))) +
+        "; guest NICs: " + str(len(network.get("guest_links", []))) +
+        "; links: " + str(len(network.get("edges", []))))
+    pbs_summary = ("Status: " + esc(pbs.get("status", "not-collected")) +
+                   "; job groups: " + str(len(pbs.get("jobs", {}))))
+    history_summary = ("Status: " + esc(history.get("status", "not-collected")) +
+                       "; visible tasks: " + esc(history.get("visible_vzdump_tasks", "?")))
     topology_summary = (f"Observed block nodes: {len(topology.get('nodes', []))}; "
                         f"relationships: {len(topology.get('edges', []))}; "
                         f"status: {esc(topology.get('status', 'unavailable'))}")
@@ -210,7 +251,13 @@ small{color:#586474}a{color:#1859a9}"""
         docker_rows + '</tbody></table>' +
         '<small>Docker ps observations do not verify restart policies or full guest internals.</small>' +
         '<h2>Storage topology</h2><p>' + topology_summary + '</p>'
-        '<small>Inferred topology, not proof of physical connections. Review original evidence.</small>'
+        '<small>Inferred topology, not proof of physical connections. Review original evidence.</small>' +
+        '<h2>Network topology</h2><p>' + network_summary + '</p>' +
+        '<small>IP/MAC omitted; VLAN forwarding not independently tested.</small>' +
+        '<h2>PBS job observation</h2><p>' + pbs_summary + '</p>' +
+        '<small>Permission-scoped GETs are not restore proofs.</small>' +
+        '<h2>Backup history collection</h2><p>' + history_summary + '</p>' +
+        '<small>90-day bounded history is not lifetime-complete.</small>'
         '</body></html>'
     )
 

@@ -104,6 +104,7 @@ class Collector:
         self.take("hostname", ("hostname",))
         self.take("uname", ("uname", "-a"))
         self.take("pveversion", ("pveversion", "-v"))
+        self.take("reboot-required", ("test", "-f", "/run/reboot-required"))
         self.take("sshd-effective", ("sshd", "-T"))
         self.take("pveproxy-defaults", ("cat", "/etc/default/pveproxy"))
         self.take("kernel-warnings", ("journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200"))
@@ -113,6 +114,8 @@ class Collector:
         self.take("sensors", ("sensors", "-j"))
         self.take("lsusb", ("lsusb", "-t"))
         self.take("mdstat", ("cat", "/proc/mdstat"))
+        self.take("host-netdev", ("cat", "/proc/net/dev"))
+        self.take("host-diskstats", ("cat", "/proc/diskstats"))
         for res in ("cpu", "memory", "io"):
             self.take(f"pressure-{res}", ("cat", f"/proc/pressure/{res}"))
         self.take("mdadm-scan", ("mdadm", "--detail", "--scan"))
