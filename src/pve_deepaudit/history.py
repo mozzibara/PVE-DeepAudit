@@ -109,6 +109,7 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
     changes = []
     normalized_changes = []
     identity_conflicts = []
+    ata_trend_uncertainties = []
     for key in sorted(set(old_disks) & set(new_disks)):
         old, now = old_disks[key], new_disks[key]
         secondary_before = old.get("identity_secondary")
@@ -143,7 +144,21 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
                             "trend": "observed-only-vendor-meaning-unverified",
                             "evidence_id": now.get("evidence_id"),
                         })
+        comparable_ata_firmware = (isinstance(old.get("firmware"), str)
+                                   and bool(old.get("firmware"))
+                                   and old.get("firmware") == now.get("firmware")
+                                   and isinstance(old.get("model"), str)
+                                   and bool(old.get("model"))
+                                   and old.get("model") == now.get("model"))
+        if not comparable_ata_firmware and (
+                old.get("ata_attributes") or now.get("ata_attributes")):
+            ata_trend_uncertainties.append({
+                "device_identity": key,
+                "reason": "model-or-firmware-unmatched; ATA raw units cannot be compared",
+            })
         for group in ("ata_attributes", "nvme", "scsi"):
+            if group == "ata_attributes" and not comparable_ata_firmware:
+                continue
             before = old.get(group, {})
             after = now.get(group, {})
             if not isinstance(before, dict) or not isinstance(after, dict):
@@ -231,6 +246,7 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
         "storage_usage_deltas": storage_changes,
         "disk_metric_increases": changes,
         "disk_ata_normalized_changes": normalized_changes,
+        "disk_ata_trend_uncertainties": ata_trend_uncertainties,
         "previous_created_at": previous.get("created_at"),
         "current_created_at": current.get("created_at"),
         "new_findings": new,
