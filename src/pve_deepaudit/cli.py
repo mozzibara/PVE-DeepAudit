@@ -40,6 +40,7 @@ from .network_topology import build_network_topology, network_topology_checks
 from .feature_gaps import load_feature_registry, select_features, format_feature_gaps
 from .lxc_mount_assurance import lxc_mount_inventory
 from .root_token_assurance import root_token_metrics
+from .feature_priority import load_priorities, select_priorities, render_priorities
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -407,6 +408,20 @@ def main(argv: list[str] | None = None) -> int:
         description="Evidence-first Proxmox read-only audit; no start/stop/modify actions")
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
+    p_prior = commands.add_parser(
+        "feature-priorities", help="Offline scoring of 70 unresolved upstream feature gaps")
+    p_prior.add_argument("--lane", choices=("buildable", "external", "all"),
+                         default="buildable", help="Separate code work from physical acceptance")
+    p_prior.add_argument("--top", type=int, default=20,
+                         help="Rows 1..70 (sorted by weighted score)")
+    p_prior.add_argument("--format", choices=("text", "json", "markdown"),
+                         default="markdown")
+    def do_feature_priorities(a: argparse.Namespace) -> int:
+        priorities = load_priorities()
+        rows = select_priorities(priorities, lane=a.lane, top=a.top)
+        print(render_priorities(priorities, rows, fmt=a.format))
+        return 0
+    p_prior.set_defaults(func=do_feature_priorities)
     p_gaps = commands.add_parser(
         "feature-gaps", help="Offline 34-upstream/feature-level implementation backlog")
     p_gaps.add_argument("--repo", default="", help="Case-insensitive upstream substring")
