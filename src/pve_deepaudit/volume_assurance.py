@@ -65,6 +65,63 @@ def project_volume_inventory(raw: str, storage: str, secret: bytes) -> str | Non
                       separators=(",", ":"))
 
 
+def project_backup_content(raw: str, storage: str) -> str | None:
+    """F03: discard raw backup volids, filenames, user descriptions and notes.
+
+    A backup-list item is not verified backup media. Only bounded fields used
+    by backup.py and backup_expectations.py are allowed into evidence.
+    """
+    if not isinstance(raw, str) or len(raw) > 240000 or not STORAGE.fullmatch(storage):
+        return None
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and set(parsed) == {"data"}:
+            parsed = parsed["data"]
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(parsed, list) or len(parsed) > 1200:
+        return None
+    projected = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            return None
+        owner = item.get("vmid")
+        if type(owner) is int:
+            vmid = owner if 100 <= owner <= 9999999999 else None
+        elif isinstance(owner, str) and re.fullmatch(r"[1-9][0-9]{1,9}", owner):
+            vmid = int(owner)
+        else:
+            vmid = None
+        subtype = str(item.get("subtype") or item.get("type") or "").lower()
+        if subtype in ("qemu", "vm"):
+            kind = "qemu"
+        elif subtype in ("lxc", "ct"):
+            kind = "lxc"
+        else:
+            volume = item.get("volid")
+            if not isinstance(volume, str) or len(volume) > 512:
+                kind = "unknown"
+            elif re.search(r"(?:/vm/|vzdump-qemu-)", volume):
+                kind = "qemu"
+            elif re.search(r"(?:/ct/|vzdump-lxc-)", volume):
+                kind = "lxc"
+            else:
+                kind = "unknown"
+        safe = {"type": kind, "vmid": vmid}
+        for field in ("ctime", "size"):
+            val = item.get(field)
+            if type(val) is int and 0 <= val <= 2 ** 63 - 1:
+                safe[field] = val
+        for field in ("protected", "encrypted"):
+            val = item.get(field)
+            if type(val) is bool:
+                safe[field] = val
+            elif type(val) is int and val in (0, 1):
+                safe[field] = bool(val)
+        projected.append(safe)
+    return json.dumps(projected, separators=(",", ":"))
+
+
 def assess_volume_references(records: dict[str, dict[str, Any]],
                              guests: list[dict[str, Any]], *,
                              secret: bytes | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
