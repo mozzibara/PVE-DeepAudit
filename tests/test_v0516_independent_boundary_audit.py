@@ -165,6 +165,22 @@ class CrossModuleRegressions(unittest.TestCase):
             records, guests, {}, pool_secret=b"K" * 32)
         self.assertEqual(contradictory["guests"][0]["job_selection"], "uncertain")
 
+    def test_malformed_vmid_pool_lookup_returns_unknown(self):
+        from pve_deepaudit.pool_membership_assurance import pool_guest_membership
+        secret = b"K" * 32
+        response = project_pool_members(json.dumps([{
+            "poolid": "privatePool", "members": [{"type": "qemu", "vmid": 101}],
+        }]), "privatePool", secret)
+        records = {
+            "pool-members-" + pool_hash(secret, "privatePool"): {
+                "id": "P", "status": "ok", "truncated": False, "_stdout": response,
+            },
+        }
+        for bad in (101, None, 0.5, {}, [], True):
+            with self.subTest(bad=bad):
+                self.assertEqual(pool_guest_membership(
+                    records, "privatePool", "qemu", bad, secret), "unknown")
+
     def test_pool_only_member_known_yet_no_task_execution_proven(self):
         jobs = [{"pool": "privatePool", "enabled": 1, "schedule": "daily"}]
         members = project_pool_members(json.dumps([{
