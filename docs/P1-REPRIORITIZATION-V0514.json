@@ -97,11 +97,12 @@
       "value": 5,
       "feas": 3,
       "source": 4,
-      "status": "next-code-candidate",
+      "status": "implemented-v0515-scoped",
       "change": "per-guest completed/error/unknown backed by numbered, untruncated log lines; missing verdict unknown",
       "ref": "rcourtman/Pulse/internal/monitoring/backup_task_history_test.go",
       "score": 82,
-      "rank": 7
+      "rank": 7,
+      "delivery": "limited evidence-only code implementation; full upstream scope remains unproven"
     },
     {
       "id": "P1-14",
@@ -125,11 +126,12 @@
       "value": 5,
       "feas": 2,
       "source": 4,
-      "status": "next-code-candidate",
+      "status": "implemented-v0515-scoped",
       "change": "separate configured, kernel-observed, policy-simulated and packet-verified layers",
       "ref": "proxmox/pve-firewall/src/PVE/FirewallSimulator.pm",
       "score": 78,
-      "rank": 9
+      "rank": 9,
+      "delivery": "limited evidence-only code implementation; full upstream scope remains unproven"
     },
     {
       "id": "P1-09",
@@ -201,5 +203,7 @@
       "score": 58,
       "rank": 14
     }
-  ]
+  ],
+  "current_release": "0.5.15",
+  "remaining_code_gaps_note": "P1-09 ZFS stable by-id, P1-10 pool membership and P1-13 calendar semantics remain code candidates; others require live/permissioned probes."
 }

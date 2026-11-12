@@ -44,6 +44,7 @@ from .root_token_assurance import root_token_metrics
 from .backup_expectations import load_backup_expectations, evaluate_backup_freshness
 from .feature_priority import load_priorities, select_priorities, render_priorities
 from .backup_proof_chain import build_backup_proof_chain
+from .backup_log_assurance import guest_vzdump_log_assurance
 from .storage_risk_assurance import evaluate_storage_correlations
 from .volume_assurance import assess_volume_references
 from .network_runtime_assurance import network_runtime_assurance
@@ -441,9 +442,12 @@ def scan(args: argparse.Namespace) -> int:
     chain_p0, chain_p0_findings = build_backup_proof_chain(
         collector.collected, collector.guests, pbs_live, recovery_metrics,
         expected_backups)
+    guest_logs_p1, guest_logs_findings = guest_vzdump_log_assurance(
+        collector.collected)
     for findings_p0 in (
             storage_p0_findings, volumes_p0_findings, network_p0_findings,
-            schedule_p0_findings, smart_p0_findings, chain_p0_findings):
+            schedule_p0_findings, smart_p0_findings, chain_p0_findings,
+            guest_logs_findings):
         result["findings"].extend(findings_p0)
     continuity = task_quality.get("page_continuity", {})
     if (continuity.get("inverted_boundaries") or
@@ -478,6 +482,12 @@ def scan(args: argparse.Namespace) -> int:
             "evidence_ids": ids,
             "scope": "selected read-only evidence; never global/restore/packet proof",
         }
+    result["coverage"]["p1-vzdump-guest-log-samples"] = {
+        "status": "partial" if guest_logs_p1["status"] != "unknown" else "unavailable",
+        "successful": int(guest_logs_p1["status"] != "unknown"), "attempted": 1,
+        "evidence_ids": guest_logs_p1["evidence_ids"],
+        "scope": "sampled-only-per-guest-logs-not-complete-history-or-backup-restorability",
+    }
     result["coverage"]["p0-task-continuity"] = {
         "status": "partial" if continuity.get("status") != "unknown" else "unavailable",
         "successful": int(continuity.get("status") != "unknown"), "attempted": 1,
@@ -506,6 +516,7 @@ def scan(args: argparse.Namespace) -> int:
                     "volume_references": volumes_p0,
                     "network_policy_assurance": network_p0,
                     "backup_proof_chain": chain_p0,
+                    "guest_backup_log_samples": guest_logs_p1,
                     "backup_schedule_assurance": schedule_p0,
                     "smart_model_assurance": smart_p0,
                     "lxc_mounts": lxc_mount_inventory(collector.guests),

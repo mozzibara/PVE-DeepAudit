@@ -73,8 +73,29 @@ def network_runtime_assurance(network: dict[str, Any],
             rec["id"] for k in ("firewall", "node-firewall", "nft-ruleset")
             if isinstance((rec := records.get(k)), dict) and isinstance(rec.get("id"), str)
         ]))
+    # Three independent proof levels: declared PVE config, kernel bridge
+    # membership, and observed firewall rule *structure*. None validates a
+    # packet path or applies PVE firewall simulation rules.
+    sdn = network.get("sdn") if isinstance(network, dict) else None
+    sdn = sdn if isinstance(sdn, dict) else {}
+    missing_zone_refs = sdn.get("orphaned_vnet_hashes")
+    if not isinstance(missing_zone_refs, list) or len(missing_zone_refs) > 512:
+        missing_zone_refs = []
+    sdn_zone_unresolved = sum(
+        isinstance(h, str) and len(h) == 16 and
+        all(c in "0123456789abcdef" for c in h)
+        for h in missing_zone_refs)
+    # A firewall service or nftables table is only structural evidence.
+    nft_service = records.get("nft-firewall-active")
+    nft_service_active = (
+        True if isinstance(nft_service, dict)
+        and nft_service.get("status") == "ok"
+        and str(nft_service.get("_stdout") or "").strip() == "active"
+        else None)
+    declared = bool(links or global_firewall is not None or node_firewall is not None)
     result = {
-        "status": "partial" if kernel_observed else "unknown",
+        "status": "partial" if (kernel_observed or declared or sdn.get("status") == "observed-partial")
+                  else "unknown",
         "scope": "caller-visible-PVE-config-plus-Linux-bridge-kernel-metadata",
         "live_guest_port_vlan_mismatch_candidates": len(conflicts),
         "live_guest_vlan_port_not_observed": unknown_ports,
@@ -83,7 +104,19 @@ def network_runtime_assurance(network: dict[str, Any],
         "cluster_firewall_enabled": global_firewall,
         "node_firewall_enabled": node_firewall,
         "nft_proxmox_tables_observed": nft_tables,
-        "sdn_status": network.get("sdn", {}).get("status", "unknown"),
+        "nft_firewall_service_active_observed": nft_service_active,
+        "firewall_backend_classification": (
+            "nft-structure-observed" if nft_tables is not None
+            else "unknown"),
+        "sdn_status": sdn.get("status", "unknown"),
+        "sdn_vnets_with_unobserved_zone_count": sdn_zone_unresolved,
+        "policy_evidence_layers": {
+            "pve_config": "observed-scoped" if declared else "unknown",
+            "bridge_port_membership": "observed-scoped" if kernel_observed else "unknown",
+            "nft_rule_structure": "observed-scoped" if nft_tables is not None else "unknown",
+            "effective_firewall_evaluation": "unknown",
+            "actual_packet_path": "unknown",
+        },
         "ovs_forwarding_proven": False, "network_reachability_proven": False,
         "firewall_effective_enforcement_proven": False,
         "evidence_ids": refs[:128],
@@ -104,4 +137,18 @@ def network_runtime_assurance(network: dict[str, Any],
                 "evidence_ids": result["evidence_ids"],
                 "source": "native:p0-network-assurance",
             })
+    if sdn_zone_unresolved:
+        findings.append({
+            "rule_id": "PVE_SDN_VNET_ZONE_NOT_IN_VISIBLE_CONFIG",
+            "severity": "unknown",
+            "title": "Visible SDN VNet points to a zone not in caller-visible zones",
+            "detail": (
+                f"{sdn_zone_unresolved} VNet-to-zone relationships unresolved;"
+                " permissions or incomplete SDN scope can hide a valid zone;"
+                " packet forwarding and effective firewall policy remain unknown"
+            ),
+            "target": "network/pve-sdn-visible-config",
+            "evidence_ids": result["evidence_ids"],
+            "source": "native:p1-network-proof-layers",
+        })
     return result, findings
