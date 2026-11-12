@@ -184,6 +184,9 @@ class Collector:
         self.take("cpu", ("lscpu", "-J"))
         self.take("sensors", ("sensors", "-j"))
         self.take("lsusb", ("lsusb", "-t"))
+        # Directory metadata only: no opening disks, SMART spin-up, or resets.
+        # Raw by-id labels are HMAC projected by SafeRunner before persistence.
+        self.take("zfs-device-aliases", ("ls", "-l", "/dev/disk/by-id"))
         self.take("mdstat", ("cat", "/proc/mdstat"))
         self.take("host-netdev", ("cat", "/proc/net/dev"))
         self.take("host-diskstats", ("cat", "/proc/diskstats"))
