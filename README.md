@@ -4,7 +4,7 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.5.6)
+## Implemented scope (v0.5.7)
 
 | Area | Native collection |
 | --- | --- |
@@ -544,3 +544,19 @@ array. md names can be reassigned; `identity_verified` remains false.
 No SMART self-test, RAID rebuild/scrub or guest action is invoked.
 
 Details: [v0.5.6 md RAID observation limitations](docs/MDRAID-HISTORY-V056.md).
+
+## v0.5.7 — feature-level follow-up for the 34 partially adopted upstreams
+
+The [34-reference / 141-feature tracker](docs/PARTIAL-34-FEATURE-GAPS-V057.md) is now maintained in the shipped, read-only JSON registry `src/pve_deepaudit/data/feature_gaps_v1.json`. Each individually stable `UPxx-slug` feature contains a status, P0–P2 priority, exact source-tree SHA, relevant implementation/test paths (when already supported), next action, and explicit acceptance criterion.
+
+Current breakdown: **37 bounded implemented**, **19 partial**, **38 missing**, **13 blocked on external/physical acceptance**, and **34 deliberately excluded**. Thus **70 open feature records** and no assertion that all 34 upstream projects are feature-complete. Evidence-path validation proves files exist, not that a feature is functionally equivalent to its upstream.
+
+```bash
+# Static inventory: no PVE host commands and no write/remote actions.
+.venv/bin/pve-deepaudit feature-gaps --open-only
+.venv/bin/pve-deepaudit feature-gaps --open-only --priority P0
+.venv/bin/pve-deepaudit feature-gaps --repo rcourtman/Pulse --format markdown
+.venv/bin/pve-deepaudit feature-gaps --status missing --format json
+```
+
+**Important:** Original v0.5.2 gap text remains as historical evidence and may be stale after v0.5.3–0.5.6 corrections. Review actual selected upstream source and local code before promoting a feature status. PVE 8/9, USB/SAT/UASP, PBS recovery, and non-root Codex sandbox require real operator evidence; GitHub Actions fixtures never close those blockers.
