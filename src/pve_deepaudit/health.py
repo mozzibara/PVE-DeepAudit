@@ -15,6 +15,8 @@ from .security_extensions import extended_security_checks
 from .pressure import pressure_metrics, pressure_checks, vcpu_allocation, vcpu_allocation_checks
 from .pve_status import cluster_status, cluster_checks, guest_lock_checks
 from .docker_inventory import docker_inventory, docker_inventory_checks
+from .mdraid_state import mdraid_metrics, mdraid_checks
+from .smart_state import is_explicit_standby
 from .metrics import disk_metrics
 from .topology import build_topology, topology_checks
 
@@ -63,6 +65,12 @@ def smart_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         bitmask = _num(exit_code)
         if bitmask is not None and bitmask < 0:
             bitmask = None
+        standby = is_explicit_standby(obj)
+        if standby:
+            found.append(_finding("SMART_STANDBY", "info",
+                "Disk explicitly reports standby",
+                f"{key}: smartctl states the device is sleeping; health is not verified in this scan",
+                evidence, target))
         if status not in ("ok", "error") or rec.get("truncated"):
             found.append(_finding("SMART_UNAVAILABLE", "unknown",
                 "SMART status unavailable", f"{key}: {status}, truncated={rec.get('truncated')}",
@@ -81,7 +89,7 @@ def smart_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                 "SMART status unavailable", f"{key}: query did not return usable data",
                 evidence, target))
         # A successful smartctl invocation may still lack disk-health information.
-        if isinstance(obj, dict) and smart.get("passed") is None and not (
+        if isinstance(obj, dict) and not standby and smart.get("passed") is None and not (
             isinstance(obj.get("ata_smart_attributes"), dict) or
             isinstance(obj.get("nvme_smart_health_information_log"), dict)):
             found.append(_finding("SMART_HEALTH_UNKNOWN", "unknown",
@@ -543,6 +551,7 @@ def runtime_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def assess(collector: Any) -> list[dict[str, Any]]:
     records = collector.collected
     return (smart_checks(records) + storage_checks(records) +
+            mdraid_checks(mdraid_metrics(records)) +
             storage_capacity_checks(storage_metrics(records, getattr(collector, "node_name", ""))) +
             lvm_thin_checks(records) +
             storage_dependency_checks(records, collector.guests) +

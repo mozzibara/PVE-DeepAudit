@@ -22,6 +22,7 @@ from .capacity import storage_metrics, storage_trends
 from .pressure import pressure_metrics, vcpu_allocation
 from .pve_status import cluster_status
 from .docker_inventory import docker_inventory
+from .mdraid_state import mdraid_metrics
 from .topology import build_topology
 
 def scan(args: argparse.Namespace) -> int:
@@ -110,6 +111,7 @@ def scan(args: argparse.Namespace) -> int:
                     "pressure": pressure_metrics(collector.collected),
                     "vcpu_allocation": vcpu_allocation(collector.collected, summary.get("node", "")),
                     "cluster": cluster_status(collector.collected),
+                    "mdraid": mdraid_metrics(collector.collected),
                     "docker": docker_inventory(collector.collected)},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
         "coverage": result["coverage"], "adapters": adapters,
