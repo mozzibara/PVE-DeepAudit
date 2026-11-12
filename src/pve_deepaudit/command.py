@@ -346,7 +346,7 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
     return None
 
 
-def _safe_certificate_response(stdout: str) -> str | None:
+def _safe_certificate_response(stdout: str, expected_host: str = "") -> str | None:
     """PVE returns *PEM* in certificates/info; never store it.
 
     Project only official certificate scalar metadata, excluding subject,
@@ -372,18 +372,29 @@ def _safe_certificate_response(stdout: str) -> str | None:
             return None
         before, after, bits = (item.get("notbefore"),
                                item.get("notafter"), item.get("public-key-bits"))
-        if any(type(x) is not int or x < 0 for x in (before, after, bits)):
+        if any(x is not None and (type(x) is not int or x < 0)
+               for x in (before, after, bits)):
             return None
         san = item.get("san")
-        if san is not None and not isinstance(san, list):
+        if san is not None and (not isinstance(san, list)
+                                or any(not isinstance(x, str) for x in san)
+                                or len(san) > 500):
             return None
+        san_matches = None
+        if expected_host and san is not None:
+            query = expected_host.casefold().rstrip(".")
+            candidates = [x.casefold().rstrip(".") for x in san]
+            san_matches = any(x == query or (
+                x.startswith("*.") and query.endswith(x[1:]) and
+                query.count(".") == x.count(".")) for x in candidates)
         type_name = str(item.get("public-key-type") or "").lower()
         if not re.fullmatch(r"[a-z0-9_.-]{1,40}", type_name):
             type_name = "unknown"
         output.append({"file": filename, "sha256": fp,
                        "notbefore": before, "notafter": after,
                        "san_entries": len(san) if san is not None else None,
-                       "key_bits": bits, "key_type": type_name})
+                       "key_bits": bits, "key_type": type_name,
+                       "san_matches_requested_host": san_matches})
     return json.dumps(output)
 
 
@@ -466,7 +477,8 @@ class SafeRunner:
                 stdout, stderr = "", "Access metadata unavailable or permission denied"
         elif name == "pve-certificates-info":
             if status == "ok":
-                projected = _safe_certificate_response(stdout)
+                projected = _safe_certificate_response(
+                    stdout, getattr(self, "expected_management_host", ""))
                 if projected is None:
                     status, stdout, stderr = "error", "", "Certificate metadata projection failed"
                 else:

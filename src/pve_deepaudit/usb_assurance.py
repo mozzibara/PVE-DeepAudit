@@ -31,7 +31,7 @@ def usb_checks(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                 continue
             visited.add(current)
             for dst in children.get(current, set()):
-                if dst.startswith("/dev/md") and dst[6:].isdigit():
+                if dst.startswith("/dev/md") and dst[7:].isdigit():
                     member_raid.add(dst)
                 queue.append((dst, depth + 1))
     found = []

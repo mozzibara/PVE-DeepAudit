@@ -33,6 +33,11 @@ def scan(args: argparse.Namespace) -> int:
     runner.wake_disks = args.wake_disks
     if args.backup_max_age_hours < 0 or args.backup_max_age_hours > 8760:
         raise ValueError("Backup max age must be from 0 to 8760 hours")
+    import re
+    host = getattr(args, "management_host", "")
+    if host and (len(host) > 253 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*", host)):
+        raise ValueError("Invalid management-host value")
+    runner.expected_management_host = host
     collector = Collector(runner)
     if not 0 <= args.vcpu_warn_ratio <= 64 or not 0 <= args.vcpu_critical_ratio <= 64:
         raise ValueError("vCPU ratio thresholds must be between 0 and 64 (0 disables)")
@@ -191,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--recovery-evidence", action="append", default=[],
                         metavar="LABEL=/absolute/recovery.json",
                         help="Import pre-existing allowlisted PBS/host-config/restore-test metadata; never run restores")
+    p_scan.add_argument("--management-host", default="",
+                        help="Optional DNS/IP name expected in served PVE TLS certificate SAN; only Boolean match persisted")
     p_scan.add_argument("--timeout", type=int, default=20)
     p_scan.add_argument("--snapshot-max-age-days", type=int, default=30,
                         help="Warn about guest snapshots older than N days; 0 disables age checks")

@@ -160,10 +160,15 @@ def management_security_checks(records: dict[str, dict[str, Any]],
                 "Served TLS certificate does not match PVE API candidates",
                 "Localhost listener SHA-256 fingerprint does not match enumerated PVE certificates; investigate overrides or proxying",
                 [x["id"] for x in (live, api_cert) if x and x.get("id")], "pveproxy/tls"))
-        elif matched[0].get("notafter", 0) < current.timestamp():
+        elif type(matched[0].get("notafter")) is int and matched[0]["notafter"] < current.timestamp():
             result.append(_emit("PVE_TLS_LIVE_EXPIRED", "critical",
                 "Loopback TLS served certificate is expired",
                 "Served certificate fingerprint matched expired PVE certificate metadata",
+                [x["id"] for x in (live, api_cert) if x and x.get("id")], "pveproxy/tls"))
+        if matched and matched[0].get("san_matches_requested_host") is False:
+            result.append(_emit("PVE_CERT_SAN_HOST_MISMATCH", "warning",
+                "Served TLS certificate does not include expected management host",
+                "User-specified management-host is not in the served certificate SAN; name is not persisted",
                 [x["id"] for x in (live, api_cert) if x and x.get("id")], "pveproxy/tls"))
     time = _rec(records, "time-sync")
     if not _valid(time):
