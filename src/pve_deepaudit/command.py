@@ -470,7 +470,7 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
                     r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}", userid):
                 enabled = item.get("enable")
                 expires = item.get("expire")
-                items.append({"userid": userid,
+                items.append({"principal_sha256": hashlib.sha256(userid.encode("utf-8")).hexdigest(),
                               "enable": enabled if enabled in (0, 1, "0", "1", True, False) else None,
                               "expire": expires if type(expires) is int and expires >= 0 else None})
             else:
@@ -480,9 +480,20 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
         methods: dict[str, int] = {}
         active_methods: dict[str, int] = {}
         total = enabled_count = disabled_count = uncertain_count = 0
+        principals: dict[str, dict[str, int]] = {}
         for item in data:
             if not isinstance(item, dict) or not isinstance(item.get("entries"), list):
                 return None
+            userid = item.get("userid")
+            if not isinstance(userid, str) or not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}", userid):
+                return None
+            principal = hashlib.sha256(userid.encode("utf-8")).hexdigest()
+            if principal in principals:
+                return None
+            counts = {"enabled": 0, "disabled": 0, "uncertain": 0,
+                      "enabled_factors": 0, "recovery": 0}
+            principals[principal] = counts
             for entry in item["entries"]:
                 if not isinstance(entry, dict):
                     return None
@@ -490,21 +501,29 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
                 if kind not in ("totp", "webauthn", "u2f", "yubico", "recovery"):
                     kind = "unknown"
                 methods[kind] = methods.get(kind, 0) + 1
+                if kind == "recovery":
+                    counts["recovery"] += 1
                 state = entry.get("enable")
                 if state is True or state in (1, "1") and type(state) is not bool:
                     enabled_count += 1
+                    counts["enabled"] += 1
+                    if kind not in ("recovery", "unknown"):
+                        counts["enabled_factors"] += 1
                     active_methods[kind] = active_methods.get(kind, 0) + 1
                 elif state is False or state in (0, "0") and type(state) is not bool:
                     disabled_count += 1
+                    counts["disabled"] += 1
                 else:
                     uncertain_count += 1
+                    counts["uncertain"] += 1
                 total += 1
                 if total > 1000:
                     return None
         return json.dumps({"visible_users": len(data), "entries_total": total,
                            "enabled_total": enabled_count, "disabled_total": disabled_count,
                            "uncertain_total": uncertain_count, "methods": methods,
-                           "enabled_methods": active_methods, "scope": "caller-permissions"})
+                           "enabled_methods": active_methods, "principals": principals,
+                           "scope": "caller-permissions"})
     if name.startswith("token-metadata-"):
         unrestricted = no_expiry = uncertain = 0
         for item in data:
@@ -705,8 +724,19 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Docker metadata unavailable; source not inspected"
+        private_auth_users: list[str] | None = None
         if name in ("pve-users", "pve-tfa-metadata") or name.startswith("token-metadata-"):
             if status == "ok":
+                if name == "pve-users":
+                    try:
+                        original_users = json.loads(stdout)
+                        if isinstance(original_users, dict) and set(original_users) == {"data"}:
+                            original_users = original_users["data"]
+                        if isinstance(original_users, list) and len(original_users) <= 1000:
+                            private_auth_users = [v["userid"] for v in original_users
+                                if isinstance(v, dict) and isinstance(v.get("userid"), str)]
+                    except (ValueError, TypeError, KeyError):
+                        pass
                 projected = _safe_auth_response(name, stdout)
                 if projected is None:
                     status, stdout, stderr = "error", "", "Access metadata projection failed"
@@ -770,6 +800,9 @@ class SafeRunner:
             category, name, list(args), status, stdout, stderr, rc,
             round(time.monotonic() - started, 3), OUTPUT_LIMIT
         )
+        if private_auth_users is not None and status == "ok":
+            # Ephemeral account selectors; never part of stored evidence.
+            record["_private_user_index"] = private_auth_users
         if private_tasks is not None:
             # Used only for immediate GET detail selection; never in manifest,
             # report, evidence JSON or saved probe stdout.
