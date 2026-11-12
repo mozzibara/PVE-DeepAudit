@@ -114,6 +114,53 @@ class AdjacentDiskSourceTests(unittest.TestCase):
                 self.assertNotIn(private, json.dumps(body))
             self.assertEqual(state["_private_task_index"][0]["upid"], UPID)
 
+    @patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/pvesh")
+    @patch("pve_deepaudit.command.bounded_capture")
+    def test_backup_task_log_persists_hmac_not_guest_vmid(self, cap, which):
+        cap.return_value = (json.dumps([{
+            "t": "INFO: Finished Backup of VM 101"
+        }, {"t": "Backup of CT 102 failed"}]), "", 0, False, False)
+        args = ("pvesh", "get", f"/nodes/pve/tasks/{UPID}/log",
+                "--start", "0", "--limit", "3000", "--output-format", "json")
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            runner = SafeRunner(store)
+            row = runner.run("host", "backup-task-log-0", args)
+            self.assertEqual(row["status"], "ok")
+            self.assertEqual(json.loads(row["_stdout"]), [
+                {"t": "Finished Backup of VM 101"},
+                {"t": "Backup of CT 102 failed"}])
+            evidence = (store.path / store.manifest()[0]["path"]).read_text()
+            self.assertNotIn("Finished Backup of VM 101", evidence)
+            self.assertNotIn("Backup of CT 102", evidence)
+            self.assertNotIn(UPID, evidence)
+            body = json.loads(json.loads(evidence)["stdout"])
+            self.assertEqual({x["outcome"] for x in body}, {"finished", "failed"})
+            self.assertTrue(all(len(x["guest_hmac"]) == 32 for x in body))
+
+    @patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/pvesh")
+    @patch("pve_deepaudit.command.bounded_capture")
+    def test_not_backed_up_policy_hides_guest_ids_from_evidence(self, cap, which):
+        cap.return_value = (json.dumps([
+            {"type": "qemu", "vmid": 101, "name": "PERSONAL-POLICY-GUEST"},
+            {"type": "lxc", "vmid": 102, "notes": "SECRET-POLICY-NOTE"},
+        ]), "", 0, False, False)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            row = SafeRunner(store).run(
+                "backup", "backup-policy-not-backed-up",
+                ("pvesh", "get", "/cluster/backup-info/not-backed-up",
+                 "--output-format", "json"))
+            self.assertEqual(row["status"], "ok")
+            body = (store.path / store.manifest()[0]["path"]).read_text()
+            self.assertNotIn("PERSONAL-POLICY-GUEST", body)
+            self.assertNotIn("SECRET-POLICY-NOTE", body)
+            payload = json.loads(json.loads(body)["stdout"])
+            self.assertEqual([x["type"] for x in payload], ["qemu", "lxc"])
+            self.assertTrue(all("vmid_hmac" in x and "vmid" not in x
+                                for x in payload))
+            self.assertEqual(len(json.loads(row["_stdout"])), 2)
+
     def test_rendered_disk_and_smart_finding_identity_use_identical_hmac(self):
         original = "serial-sha256:" + "a" * 24
         report = {
