@@ -708,7 +708,7 @@ class SafeRunner:
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         if not allowed(args, guest_enabled=self.guest_enabled):
             raise ValueError("Command rejected by immutable read-only policy")
-        if (len(args) == 6 and args[:2] == ("pvesh", "get")
+        if (len(args) == 7 and args[:2] == ("pvesh", "get")
                 and args[3:] == ("--content", "images,rootdir", "--output-format", "json")):
             matched = re.fullmatch(
                 rf"/nodes/{NODE}/storage/({STORAGE})/content", args[2])
