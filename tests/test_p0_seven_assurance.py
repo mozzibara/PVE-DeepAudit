@@ -328,6 +328,40 @@ class P0AdditionalSafetyTests(unittest.TestCase):
         self.assertEqual(status["unreferenced_candidates"], [])
         self.assertEqual(findings, [])
 
+    @patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/pvesh")
+    @patch("pve_deepaudit.command.bounded_capture")
+    def test_backup_inventory_is_projected_before_persist(self, capture, which):
+        capture.return_value = (
+            json.dumps([{"volid": "pbs:backup/vm/101/2026-11-12",
+                         "vmid": 101, "subtype": "qemu", "ctime": 1790000000,
+                         "secret_note": "BACKUP-SECRET-PATH"}]),
+            "", 0, False, False)
+        args = ("pvesh", "get", "/nodes/pve/storage/pbs/content",
+                "--content", "backup", "--output-format", "json")
+        with tempfile.TemporaryDirectory() as temp:
+            store = EvidenceStore(Path(temp))
+            row = SafeRunner(store).run("host", "backup-content-pbs", args)
+            self.assertEqual(row["status"], "ok")
+            parsed = json.loads(row["_stdout"])
+            self.assertEqual(parsed[0]["type"], "qemu")
+            self.assertEqual(parsed[0]["vmid"], 101)
+            body = (store.path / store.manifest()[0]["path"]).read_text()
+            self.assertNotIn("BACKUP-SECRET-PATH", body)
+            self.assertNotIn("pbs:backup/vm/101", body)
+            self.assertIn("ctime", body)
+
+    def test_storage_api_requires_projected_name_and_fixed_filter(self):
+        base = ("pvesh", "get", "/nodes/pve/storage/pbs/content")
+        self.assertFalse(allowed(base + ("--output-format", "json")))
+        self.assertFalse(allowed(("pvesh", "get", "/access/users",
+                                  "--content", "backup", "--output-format", "json")))
+        with tempfile.TemporaryDirectory() as temp:
+            store = EvidenceStore(Path(temp))
+            with self.assertRaises(ValueError):
+                SafeRunner(store).run("host", "not-projected",
+                    base + ("--content", "backup", "--output-format", "json"))
+            self.assertEqual(store.manifest(), [])
+
     def test_unprojected_volume_api_get_is_denied_before_execution(self):
         args = ("pvesh", "get", "/nodes/pve/storage/local/content",
                 "--content", "images,rootdir", "--output-format", "json")
