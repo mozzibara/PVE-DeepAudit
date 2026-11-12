@@ -122,6 +122,13 @@ def project_backup_content(raw: str, storage: str) -> str | None:
                 safe[field] = val
             elif type(val) is int and val in (0, 1):
                 safe[field] = bool(val)
+        # PBSPlugin.pm includes per-snapshot verification metadata. Preserve
+        # only allowlisted state, never the UPID or arbitrary failure text.
+        verification = item.get("verification")
+        if isinstance(verification, dict):
+            reported = verification.get("state")
+            state = reported.strip().lower() if isinstance(reported, str) else ""
+            safe["verification_state"] = state if state in ("ok", "failed") else "unknown"
         projected.append(safe)
     return json.dumps(projected, separators=(",", ":"))
 
