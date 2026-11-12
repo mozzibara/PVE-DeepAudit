@@ -4,7 +4,7 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
-## Implemented scope (v0.5.1)
+## Implemented scope (v0.5.2)
 
 | Area | Native collection |
 | --- | --- |
@@ -456,3 +456,44 @@ The verification gate still cannot independently validate an actual PVE 8/9
 node, full-datastore PBS restore or remote firewall enforcement. For the
 change-level threat model, reproducible fixtures, limitations and acceptance
 criteria, see [independent v0.5.1 audit](docs/INDEPENDENT-SECURITY-ACCURACY-AUDIT-V051-2026-11-12.md).
+
+
+## v0.5.2 — 53-upstream iterative gap convergence
+
+The new source-by-source verification report (docs/UPSTREAM-53-IMPLEMENTATION-LOOP-V052-2026-11-12.md) compares each reference with the newly implemented feature modules and regression tests. Partial implementations are not upstream replacements.
+
+### Newly implemented observations
+
+- PVE node-network and minimized guest configs: interface–bond–bridge–guest NIC–VLAN adjacency without IP/MAC values.
+- Opt-in CA-validated PBS metadata GET for verify, garbage collection and prune job lists. Only permission-scoped aggregate status counts persist, never the token, job IDs, store names or raw API responses.
+- Root account API token count, explicitly insecure NFS/CIFS mount options, and read-only host reboot-required sentinel.
+- Kernel /proc/net/dev and /proc/diskstats cumulative counters; time-bounded two-report delta calculations when disk IDs are stable.
+- Docker Compose project/service identifiers hashed during pre-persistence projection and explicit unavailable-source reasons.
+- Optional pre-existing host-config archive SHA-256 + second-file byte equality, not restore or offsite evidence.
+- Optional CA-trusted remote management TLS handshake from the scan host, no HTTP.
+- Strict offline OSV, Grype, XCCDF and osquery report parsers; no external scanner executed or vulnerability database fetched.
+- Offline missing scheduled-audit check and source-scoped PVE backup history pagination quality metadata.
+
+### New optional commands
+
+~~~bash
+# Default still runs host-local read-only PVE/OS probes.
+sudo .venv/bin/pve-deepaudit scan --output /var/lib/pve-deepaudit/runs
+
+# Only if explicitly authorized for this PBS server and private 0600 token:
+sudo .venv/bin/pve-deepaudit scan --pbs-url https://pbs.example.invalid:8007 --pbs-token-file /absolute/private/pbs-token --pbs-ca-file /absolute/private/pbs-ca.pem --output /var/lib/pve-deepaudit/runs
+
+# Import pre-existing third-party results without executing their tools:
+sudo .venv/bin/pve-deepaudit scan --osv-report a=/absolute/osv.json --grype-report b=/absolute/grype.json --scap-report c=/absolute/xccdf.xml --osquery-report d=/absolute/packages.json --output /var/lib/pve-deepaudit/runs
+
+# Local existing archive integrity checks, no archive restore:
+sudo .venv/bin/pve-deepaudit scan --host-config-archive pve=/absolute/private/config.tar --host-config-copy pve=/absolute/private/copy.tar --output /var/lib/pve-deepaudit/runs
+
+# CA-verified, operator-approved TLS hostname probe from scan host only:
+sudo .venv/bin/pve-deepaudit scan --management-probe-host pve.example.invalid:8006 --management-probe-ca-file /absolute/pve-ca.pem --output /var/lib/pve-deepaudit/runs
+
+# Offline missing-run detection from the last verified audit:
+.venv/bin/pve-deepaudit schedule-check /absolute/RUN_DIR --expected-hours 24 --grace-hours 2
+~~~
+
+**Operational boundaries:** Neither real PVE 8/9 hardware acceptance nor a PBS restore has been run. No guest lifecycle change, backup creation, restore, prune/GC execution, RAID modification, SMART self-test or active internet-facing scan is part of this tool. Secrets and operational metadata must remain in private output directories.

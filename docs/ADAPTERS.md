@@ -68,3 +68,18 @@ Unknown fields, credentials, unexpected timestamps or symlinked input are
 rejected. The source file itself is never attached to the report and the
 import does not authenticate to PBS or perform a restore. Every finding is
 marked external/unverified, not native confirmation of recoverability.
+
+
+## v0.5.2 opt-in adapters
+
+| Feature | CLI interface | Accepted evidence | Trust |
+| --- | --- | --- | --- |
+| OSV Scanner | --osv-report LABEL=/absolute/osv.json | results/packages/vulnerabilities, hashed package IDs | external-unverified, no scan run |
+| Grype | --grype-report LABEL=/absolute/grype.json | matches with vulnerability + artifact, hashed package IDs | external-unverified, severity claimed |
+| XCCDF/OpenSCAP | --scap-report LABEL=/absolute/xccdf.xml | bounded TestResult/rule-result; DTD/entity forbidden | external-unverified, policy profile applicability unknown |
+| osquery | --osquery-report LABEL=/absolute/packages.json | exact name/version JSON rows, hashed values | external-unverified, no SQL execution |
+| PBS | --pbs-url, --pbs-token-file, --pbs-ca-file | authenticated read-only verify/GC/prune counts | permissions filtered; not restore proof |
+| Host archive | --host-config-archive, --host-config-copy | local SHA-256 and byte equality | not disaster recovery certification |
+| Management TLS | --management-probe-host, --management-probe-ca-file | CA/hostname validated TLS handshake | scan-host vantage only |
+
+Input bytes are never stored as raw scanner reports. Security scanner files are limited to 1 MB and invalid formats result in unknown findings. External source hashes indicate input byte identity, not authenticity. ComplianceAsCode Debian/PVE-specific rule applicability is not automatically validated.

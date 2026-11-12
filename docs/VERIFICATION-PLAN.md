@@ -264,3 +264,19 @@ coding CI; neither real version is claimed verified in this release.
 - On production hosts, do not run mutation tests, restore operations, SMART
   self-tests or pveproxy/nft reconfiguration. Real-host PVE 8/PVE 9 acceptance
   remains PENDING until actual operator-generated scans are reviewed.
+
+
+## v0.5.2 source-by-source test and physical acceptance
+
+Run the Python 3.11 and 3.13 unittest CI for all upstream-focused suites: test_upstream_network_topology, test_upstream_pbs_readonly, test_upstream_proxguard_scope, test_upstream_external_security_adapters, test_upstream_heartbeat, test_upstream_counter_rates, test_upstream_docker_projection, test_upstream_config_archive, test_upstream_management_remote_tls, test_upstream_reboot_sentinel, test_upstream_osquery_adapter, test_upstream_backup_history_quality and test_v052_summary_semantics.
+
+New source-by-source audit records are in UPSTREAM-53-IMPLEMENTATION-LOOP-V052.json. Source code from third parties was not vendored, and optional scanner/MCP servers were not executed.
+
+**P0 remains pending:** operator-approved physical PVE 8 and 9 host validation; PVE ACL visibility, 2-bay USB SAT/UASP/SMART/device identity, md RAID restart/reset under actual conditions, isolated PBS restore drill, and actual Codex OAuth login. Native PBS GET verifies only the caller-visible scheduled jobs and cannot replace restore testing or comprehensive PBS datastore audit.
+
+Additional physical checks:
+- Compare NIC/bridge/VLAN PVE views with the generated network topology, never claim packet connectivity from config alone.
+- Confirm private PBS token scope and trusted CA; authenticate in a deliberately read-only account. Never run verify/GC/prune jobs through the collector.
+- Hash a pre-existing host archive and a copy with mode 0600; independently establish correct archive contents, offsite media and a restore runbook.
+- Confirm remote management TLS from a trusted authorized probe host; a success on the PVE host does not establish public internet reachability.
+- Validate that unavailable scanner data, malformed input, missing scheduler runs and incomplete task pagination remain unknown rather than healthy.

@@ -82,3 +82,13 @@ Use a private security report in the repository; avoid posting secrets, full aud
 - The official PVE archive API can return its final status in the `status`
   field. A permission-filtered or 90-day task archive never certifies complete
   lifetime backup history or a successful restoration.
+
+
+## v0.5.2 optional network and external-data threat model
+
+- PBS is opt-in only. Three bounded HTTPS GET requests to verify/GC/prune job listings require a private nonsymlinked token file and TLS hostname/CA validation. No redirect, authentication bypass, raw response storage, job execution or restore verification. Permission-filtered counts never prove full datastore visibility.
+- Management TLS opt-in performs a single CA-trusted, hostname-validated handshake against an explicitly provided host/port. It does not send HTTP, prove remote internet exposure or observe firewall efficacy from external networks. No target name is persisted.
+- Host archive opt-in streams SHA-256 from existing mode-0600 regular files with size/time/inode checks, never extracts private archives. Matching bytes are not proof of independent media, content quality, encryption or restore success.
+- Imported osquery/OSV/Grype/SCAP JSON/XML is bounded and projected to hashed identifiers and limited rule states; no scanner/SQL executes. Vulnerability DB provenance, policy applicability and origin authenticity remain external-unverified.
+- Docker arbitrary labels are eliminated before evidence persistence. Network IP/MAC fields are excluded from the portable relationship graph. Hashed labels and local interface names can still be identifying metadata; preserve private artifacts.
+- Schedule-check and two-point performance rates are local observations, not secure third-party schedulers or bandwidth throughput certifications. All mutating PVE/MCP/guest commands remain excluded.

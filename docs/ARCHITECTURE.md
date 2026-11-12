@@ -58,3 +58,18 @@ states are distinct. The data-only recovery assurance schema accepts
 operator-supplied PBS verify/GC/prune, host config archive and restore-drill
 statuses without executing those operations; the resulting trust remains
 `external-unverified`.
+
+
+## v0.5.2 optional read-only extensions
+
+- network_topology.py joins existing PVE node-network GET evidence with minimized guest NIC configuration.
+- pbs_readonly.py issues at most three explicitly authorized TLS-validated PBS job-list GETs, projecting counts before saving. No PBS backup verification or restore is executed.
+- external_security_adapters.py and osquery_adapter.py accept only existing bounded offline result documents, emitting external-unverified findings.
+- heartbeat.py checks whether the last locally verified audit timestamp meets a caller-declared schedule; it cannot attest independent scheduler execution.
+- system_counters.py collects two fixed procfs files; history.py derives cautious rates for consecutive reports.
+- config_archive.py streams private pre-existing archive SHA-256 and byte-level copy comparisons; no extraction/restoration.
+- management_remote_tls.py performs a single opt-in CA/hostname validated TLS handshake; no arbitrary HTTP, no active WAN scanning.
+- backup_history_quality.py preserves permission, page, time and UPID drift limits; full historical completion is never claimed.
+- Existing immutable read-only allowlist expands only with /proc/net/dev, /proc/diskstats and test -f /run/reboot-required.
+
+Do not infer any PVE/PBS real-host compatibility, physical USB performance or verified disaster recovery from CI fixtures.
