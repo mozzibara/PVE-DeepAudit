@@ -20,6 +20,7 @@ from .smart_state import is_explicit_standby, smart_exit_bits
 from .metrics import disk_metrics
 from .topology import build_topology, topology_checks
 from .usb_assurance import usb_checks
+from .lxc_mount_assurance import lxc_mount_findings
 
 
 def _decoded(rec: dict[str, Any] | None) -> Any:
@@ -408,6 +409,7 @@ def guest_checks(guests: list[dict[str, Any]], *,
                 evidence, target))
             continue
         if kind == "lxc":
+            found.extend(lxc_mount_findings(guest))
             unpriv = _num(cfg.get("unprivileged", 0))
             if unpriv == 0:
                 found.append(_finding("LXC_PRIVILEGED", "warning",
