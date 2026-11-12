@@ -100,7 +100,7 @@ class LxcSecurityTests(unittest.TestCase):
         self.assertEqual(len(out["guests"]), 2)
         self.assertIn("no effective mounts", out["scope"])
         self.assertNotIn("/host/secrets", json.dumps(out))
-        self.assertEqual(out["status"], "observed-config-only")
+        self.assertEqual(out["status"], "partial")
 
 
 class RootTokenSecurityTests(unittest.TestCase):
