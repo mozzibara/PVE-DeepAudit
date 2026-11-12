@@ -103,6 +103,9 @@ def _projection(data: Any) -> dict[str, Any]:
         else:
             outcomes["unknown"] += 1
     return {"visible_jobs": len(data), "last_run_state_counts": outcomes,
+            "snapshot_verification": "unknown", "snapshot_count_verified": None,
+            "datastore_acl_completeness": "unknown", "namespace_coverage": "unknown",
+            "restore_proven": False, "all_datastores_visible_proven": False,
             "scope": "caller-visible-job-list-only-not-all-datastores"}
 
 
@@ -125,6 +128,8 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
         "status": "partial", "trust": "authenticated-pbs-api-permission-scoped",
         "endpoint_hash": endpoint_sha256[:16], "jobs": {},
         "evidence_ids": [], "requested_gets": len(PATHS),
+        "restore_proven": False, "snapshot_verification": "unknown",
+        "all_datastores_visible_proven": False,
         "scope": "PBS GET /admin/{verify,gc,prune}; no snapshots, credentials, logs or restore operations",
     }
     findings: list[dict[str, Any]] = []

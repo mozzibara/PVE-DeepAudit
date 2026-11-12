@@ -30,7 +30,8 @@ class LxcSecurityTests(unittest.TestCase):
                   mp1="/dev/disk/by-id/PRIVATE-SERIAL,mp=/dev/nas,ro=1",
                   mp2="local-lvm:vm-101-disk-2,mp=/data")
         summary = inspect_lxc_config(g)
-        self.assertEqual(summary["status"], "observed-config")
+        # No lxc.idmap was supplied: mount syntax observed, ID mapping UNKNOWN.
+        self.assertEqual(summary["status"], "partial")
         self.assertEqual([m["kind"] for m in summary["mounts"]],
                          ["bind", "device", "managed-volume"])
         self.assertEqual([m["readonly_configured"] for m in summary["mounts"]],
@@ -99,7 +100,7 @@ class LxcSecurityTests(unittest.TestCase):
         self.assertEqual(len(out["guests"]), 2)
         self.assertIn("no effective mounts", out["scope"])
         self.assertNotIn("/host/secrets", json.dumps(out))
-        self.assertEqual(out["status"], "observed-config-only")
+        self.assertEqual(out["status"], "partial")
 
 
 class RootTokenSecurityTests(unittest.TestCase):

@@ -403,6 +403,22 @@ def guest_checks(guests: list[dict[str, Any]], *,
                     snap_evidence,
                     f"{target}/snapshot/{snapshot.get('name_hash')}"))
 
+        if kind == "qemu" and guest.get("status") == "running":
+            probes = guest.get("agent_probes")
+            if not isinstance(probes, dict):
+                found.append(_finding("QGA_COVERAGE_UNKNOWN", "unknown",
+                    "QEMU Guest Agent per-command coverage unavailable",
+                    f"{target}: guest OS/filesystem/network evidence not individually verified",
+                    guest.get("internal_evidence", []), target))
+            else:
+                for area in ("os", "filesystems", "interfaces"):
+                    state = probes.get(area)
+                    if not isinstance(state, dict) or state.get("status") != "ok":
+                        found.append(_finding("QGA_PROBE_UNKNOWN", "unknown",
+                            "QEMU Guest Agent data unavailable",
+                            f"{target}/{area}: GET unavailable, denied or timed out; other agent probes remain independent",
+                            [state["evidence_id"]] if isinstance(state, dict)
+                                and isinstance(state.get("evidence_id"), str) else [], target))
         cfg = guest.get("config")
         if not isinstance(cfg, dict):
             found.append(_finding("GUEST_CONFIG_UNKNOWN", "unknown",

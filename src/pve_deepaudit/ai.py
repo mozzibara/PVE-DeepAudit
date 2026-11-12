@@ -15,6 +15,26 @@ from .safeio import read_regular_bounded
 
 MAX_SUMMARY = 70_000
 
+# This is a CLI policy contract, not evidence that the OS enforced sandboxing.
+CODEX_READONLY_EXEC_ARGS = (
+    "exec", "--sandbox", "read-only", "--ignore-user-config",
+    "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "-",
+)
+
+
+def codex_cli_contract(args: tuple[str, ...] | list[str] | None = None) -> dict[str, Any]:
+    """Flag-level fail-closed contract. Live sandbox assurance is external."""
+    argv = tuple(args) if isinstance(args, (tuple, list)) else CODEX_READONLY_EXEC_ARGS
+    recognized = argv == CODEX_READONLY_EXEC_ARGS
+    return {
+        "status": "specified-but-os-enforcement-unverified" if recognized else "rejected",
+        "allowed": recognized, "os_sandbox_proven": False,
+        "credential_isolation_proven": False, "network_block_proven": False,
+        "scope": "exact CLI argv only; no filesystem/network/runtime attestation",
+    }
+
+
+
 def _prompt(report: dict[str, Any]) -> str:
     compact = {
         "created_at": report.get("created_at"),
@@ -156,10 +176,11 @@ def analyze(report_file: Path, *, timeout: int = 240) -> Path:
         env["CODEX_HOME"] = os.environ["CODEX_HOME"]
     # OPENAI_API_KEY and provider tokens are intentionally not forwarded.
     with tempfile.TemporaryDirectory(prefix="pve-ai-") as temp_dir:
+        command = [cli, *CODEX_READONLY_EXEC_ARGS]
+        if not codex_cli_contract(command[1:])["allowed"]:
+            raise RuntimeError("Codex safe execution contract rejected")
         stdout, stderr, returncode = _bounded_codex(
-            [cli, "exec", "--sandbox", "read-only",
-             "--ignore-user-config", "--ignore-rules", "--ephemeral",
-             "--skip-git-repo-check", "-"],
+            command,
             prompt, cwd=temp_dir, env=env,
             timeout=min(max(10, timeout), 600))
     if returncode:

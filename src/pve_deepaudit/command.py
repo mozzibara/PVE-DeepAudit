@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import json
 import hashlib
+import hmac
 import re
 import selectors
 import shutil
@@ -99,6 +100,8 @@ PVE_PATHS = (
     r"/access/users",
     rf"/nodes/{NODE}/certificates/info",
     r"/access/tfa",
+    r"/cluster/sdn/vnets",
+    r"/cluster/sdn/zones",
     r"/access/users/[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}/token",
     r"/access/permissions",
     r"/storage",
@@ -132,19 +135,25 @@ PVE_OPTIONS = {
 
 
 def _bounded_task_page_options(options: tuple[str, ...]) -> bool:
-    """Only 90-day, five-page vzdump task queries; no arbitrary API kwargs."""
-    if len(options) != 12:
+    """Allow fixed five-page 90-day task window; optional pinned end cutoff."""
+    if len(options) not in (12, 14):
         return False
     if options[:6] != ("--typefilter", "vzdump", "--source", "all", "--limit", "200"):
         return False
     if options[6] != "--start" or options[8] != "--since":
         return False
-    if options[10:] != ("--output-format", "json"):
+    if options[7] not in {"0", "200", "400", "600", "800"}:
         return False
-    offset, since = options[7], options[9]
-    return (offset in {"0", "200", "400", "600", "800"}
-            and bool(re.fullmatch(r"[12][0-9]{9}", since))
-            and 1420070400 <= int(since) <= 4102444800)
+    since = options[9]
+    if not re.fullmatch(r"[12][0-9]{9}", since) or not 1420070400 <= int(since) <= 4102444800:
+        return False
+    if len(options) == 12:
+        return options[10:] == ("--output-format", "json")
+    until = options[11]
+    return (options[10] == "--until" and
+            options[12:] == ("--output-format", "json") and
+            bool(re.fullmatch(r"[12][0-9]{9}", until)) and
+            int(since) <= int(until) <= min(4102444800, int(since) + 93 * 86400))
 
 
 
@@ -324,13 +333,14 @@ def _task_state(value: Any) -> str | None:
     return None
 
 
-def _safe_task_index(stdout: str) -> tuple[str, list[dict[str, Any]]] | None:
-    """Projection before evidence persistence; raw UPIDs remain ephemeral."""
-    try:
-        document = json.loads(stdout)
-        if isinstance(document, dict) and set(document) == {"data"}:
-            document = document["data"]
-    except (ValueError, TypeError):
+def _safe_task_index(stdout: str, expected_node: str | None = None) -> tuple[str, list[dict[str, Any]]] | None:
+    """Fail closed on malformed/duplicate fields BEFORE storing a page.
+
+    Exact raw UPIDs are transient only for subsequent status/log GETs.
+    """
+    from .task_response import decode_task_page
+    document = decode_task_page(stdout, expected_node=expected_node)
+    if document is None:
         return None
     if not isinstance(document, list) or len(document) > 200:
         return None
@@ -446,7 +456,7 @@ def _safe_docker_response(stdout: str) -> str | None:
     return "\n".join(projected)
 
 
-def _safe_auth_response(name: str, stdout: str) -> str | None:
+def _safe_auth_response(name: str, stdout: str, *, principal_key: bytes | None = None) -> str | None:
     """Whitelist authentication metadata before writing *any* evidence.
 
     Raw TFA entries might include credential material. Never retain them,
@@ -460,6 +470,16 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
         return None
     if not isinstance(data, list) or len(data) > 1000:
         return None
+    if principal_key is not None and (not isinstance(principal_key, bytes)
+                                      or len(principal_key) < 32):
+        return None
+
+    def principal_digest(userid: str) -> str:
+        # The production runner uses a per-scan ephemeral HMAC key. Bare SHA
+        # is reserved for direct legacy fixtures without an injected key.
+        return (hmac.new(principal_key, userid.encode("utf-8"), hashlib.sha256).hexdigest()
+                if principal_key is not None else hashlib.sha256(userid.encode("utf-8")).hexdigest())
+
     if name == "pve-users":
         items = []
         for item in data:
@@ -470,7 +490,7 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
                     r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}", userid):
                 enabled = item.get("enable")
                 expires = item.get("expire")
-                items.append({"userid": userid,
+                items.append({"principal_sha256": principal_digest(userid),
                               "enable": enabled if enabled in (0, 1, "0", "1", True, False) else None,
                               "expire": expires if type(expires) is int and expires >= 0 else None})
             else:
@@ -480,9 +500,20 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
         methods: dict[str, int] = {}
         active_methods: dict[str, int] = {}
         total = enabled_count = disabled_count = uncertain_count = 0
+        principals: dict[str, dict[str, int]] = {}
         for item in data:
             if not isinstance(item, dict) or not isinstance(item.get("entries"), list):
                 return None
+            userid = item.get("userid")
+            if not isinstance(userid, str) or not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}", userid):
+                return None
+            principal = principal_digest(userid)
+            if principal in principals:
+                return None
+            counts = {"enabled": 0, "disabled": 0, "uncertain": 0,
+                      "enabled_factors": 0, "recovery": 0}
+            principals[principal] = counts
             for entry in item["entries"]:
                 if not isinstance(entry, dict):
                     return None
@@ -490,21 +521,29 @@ def _safe_auth_response(name: str, stdout: str) -> str | None:
                 if kind not in ("totp", "webauthn", "u2f", "yubico", "recovery"):
                     kind = "unknown"
                 methods[kind] = methods.get(kind, 0) + 1
+                if kind == "recovery":
+                    counts["recovery"] += 1
                 state = entry.get("enable")
                 if state is True or state in (1, "1") and type(state) is not bool:
                     enabled_count += 1
+                    counts["enabled"] += 1
+                    if kind not in ("recovery", "unknown"):
+                        counts["enabled_factors"] += 1
                     active_methods[kind] = active_methods.get(kind, 0) + 1
                 elif state is False or state in (0, "0") and type(state) is not bool:
                     disabled_count += 1
+                    counts["disabled"] += 1
                 else:
                     uncertain_count += 1
+                    counts["uncertain"] += 1
                 total += 1
                 if total > 1000:
                     return None
         return json.dumps({"visible_users": len(data), "entries_total": total,
                            "enabled_total": enabled_count, "disabled_total": disabled_count,
                            "uncertain_total": uncertain_count, "methods": methods,
-                           "enabled_methods": active_methods, "scope": "caller-permissions"})
+                           "enabled_methods": active_methods, "principals": principals,
+                           "scope": "caller-permissions"})
     if name.startswith("token-metadata-"):
         unrestricted = no_expiry = uncertain = 0
         for item in data:
@@ -658,6 +697,7 @@ class SafeRunner:
         self.store = store
         self.guest_enabled = guest_enabled
         self.timeout = max(1, min(timeout, 120))
+        self._auth_join_key = os.urandom(32)
 
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         if not allowed(args, guest_enabled=self.guest_enabled):
@@ -705,15 +745,48 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Docker metadata unavailable; source not inspected"
+        private_auth_users: list[str] | None = None
         if name in ("pve-users", "pve-tfa-metadata") or name.startswith("token-metadata-"):
             if status == "ok":
-                projected = _safe_auth_response(name, stdout)
+                if name == "pve-users":
+                    try:
+                        original_users = json.loads(stdout)
+                        if isinstance(original_users, dict) and set(original_users) == {"data"}:
+                            original_users = original_users["data"]
+                        if isinstance(original_users, list) and len(original_users) <= 1000:
+                            private_auth_users = [v["userid"] for v in original_users
+                                if isinstance(v, dict) and isinstance(v.get("userid"), str)]
+                    except (ValueError, TypeError, KeyError):
+                        pass
+                projected = _safe_auth_response(name, stdout,
+                                               principal_key=self._auth_join_key)
                 if projected is None:
                     status, stdout, stderr = "error", "", "Access metadata projection failed"
                 else:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Access metadata unavailable or permission denied"
+        if re.fullmatch(r"qemu-[1-9][0-9]{1,9}-agent-(?:os|filesystems|interfaces)", name):
+            if status == "ok":
+                from .qga_assurance import project_qga_get
+                area = name.rsplit("-", 1)[-1]
+                projected = project_qga_get(area, stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "QGA projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "QGA GET unavailable, denied or timed out"
+        elif name in ("sdn-zones", "sdn-vnets"):
+            if status == "ok":
+                from .sdn_assurance import project_sdn_response
+                projected = project_sdn_response(name, stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "SDN schema projection failed"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "SDN permission/schema/endpoint unavailable"
         elif name == "pve-certificates-info":
             if status == "ok":
                 projected = _safe_certificate_response(
@@ -735,9 +808,14 @@ class SafeRunner:
             else:
                 stdout, stderr = "", "Firewall metadata unavailable"
         private_tasks: list[dict[str, Any]] | None = None
+        private_task_total: int | None = None
         if _TASK_INDEX.fullmatch(name):
             if status == "ok":
-                indexed = _safe_task_index(stdout)
+                from .task_response import safe_task_total
+                private_task_total = safe_task_total(stdout)
+                node_match = re.fullmatch(r"/nodes/([A-Za-z0-9][A-Za-z0-9_.-]{0,100})/tasks", args[2])
+                indexed = _safe_task_index(stdout, expected_node=node_match.group(1)
+                                           if node_match else None)
                 if indexed is None:
                     status, stdout, stderr = "error", "", "PVE task page projection rejected"
                 else:
@@ -770,6 +848,11 @@ class SafeRunner:
             category, name, list(args), status, stdout, stderr, rc,
             round(time.monotonic() - started, 3), OUTPUT_LIMIT
         )
+        if private_auth_users is not None and status == "ok":
+            # Ephemeral account selectors; never part of stored evidence.
+            record["_private_user_index"] = private_auth_users
+        if private_task_total is not None and status == "ok":
+            record["_task_page_total"] = private_task_total
         if private_tasks is not None:
             # Used only for immediate GET detail selection; never in manifest,
             # report, evidence JSON or saved probe stdout.

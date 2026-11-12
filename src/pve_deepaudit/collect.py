@@ -210,6 +210,8 @@ class Collector:
             ("firewall", ("pvesh", "get", "/cluster/firewall/options", "--output-format", "json")),
             ("cluster-firewall-rules", ("pvesh", "get", "/cluster/firewall/rules", "--output-format", "json")),
             ("pve-users", ("pvesh", "get", "/access/users", "--output-format", "json")),
+            ("sdn-zones", ("pvesh", "get", "/cluster/sdn/zones", "--output-format", "json")),
+            ("sdn-vnets", ("pvesh", "get", "/cluster/sdn/vnets", "--output-format", "json")),
             ("pve-acls", ("pvesh", "get", "/access/acl", "--output-format", "json")),
             ("pve-effective-permissions", ("pvesh", "get", "/access/permissions", "--output-format", "json")),
             ("cluster-storage-config", ("pvesh", "get", "/storage", "--output-format", "json")),
@@ -263,14 +265,15 @@ class Collector:
         # Fixed 90-day history, at most five pages. The server can reorder
         # concurrent tasks; downstream analysis deduplicates UPIDs and treats
         # page errors/full final pages as incomplete.
-        self.backup_task_since = int((datetime.now(timezone.utc) -
-                                      timedelta(days=90)).timestamp())
+        self.backup_task_until = int(datetime.now(timezone.utc).timestamp())
+        self.backup_task_since = self.backup_task_until - 90 * 86400
         for page in range(5):
             key = "backup-tasks" if page == 0 else f"backup-task-page-{page}"
             rec = self.take(key, ("pvesh", "get", f"/nodes/{node}/tasks",
                 "--typefilter", "vzdump", "--source", "all",
                 "--limit", "200", "--start", str(page * 200),
-                "--since", str(self.backup_task_since), "--output-format", "json"))
+                "--since", str(self.backup_task_since), "--until",
+                str(self.backup_task_until), "--output-format", "json"))
             data = as_json(rec)
             if not isinstance(data, list) or len(data) != 200:
                 break
@@ -389,6 +392,10 @@ class Collector:
                 guest["config"] = None
             if guest["status"] != "running":
                 guest["internal_probe"] = "skipped:not-running"
+                if kind == "qemu":
+                    guest["agent_probes"] = {x: {"status": "not-observed-stopped",
+                                               "evidence_id": None}
+                                             for x in ("os", "filesystems", "interfaces")}
             elif kind == "qemu":
                 osinfo = self.take(
                     f"qemu-{vmid}-agent-os",
@@ -397,6 +404,8 @@ class Collector:
                      "--output-format", "json"), "guest")
                 guest["internal_probe"] = "agent-os-info:" + osinfo["status"]
                 guest["internal_evidence"] = [osinfo["id"]]
+                guest["agent_probes"] = {
+                    "os": {"status": osinfo["status"], "evidence_id": osinfo["id"]}}
                 for label, suffix in (("filesystems", "get-fsinfo"),
                                       ("interfaces", "network-get-interfaces")):
                     detail = self.take(
@@ -405,6 +414,8 @@ class Collector:
                          f"/nodes/{node}/qemu/{vmid}/agent/{suffix}",
                          "--output-format", "json"), "guest")
                     guest["internal_evidence"].append(detail["id"])
+                    guest["agent_probes"][label] = {
+                        "status": detail["status"], "evidence_id": detail["id"]}
                 guest["deep_probe"] = "skipped:no-safe-qga-shell-execution"
             elif self.runner.guest_enabled:
                 ids = []
@@ -427,14 +438,14 @@ class Collector:
         self.take("pve-tfa-metadata",
                   ("pvesh", "get", "/access/tfa", "--output-format", "json"),
                   "security")
-        users = as_json(self.collected.get("pve-users", {"status": "error", "truncated": True}))
+        user_record = self.collected.get("pve-users", {})
+        users = user_record.get("_private_user_index") if isinstance(user_record, dict) else None
+        # Production identifiers are transient; legacy fixtures without private
+        # selectors do not justify per-account token GETs.
         if not isinstance(users, list):
             return
         # Never expand beyond 32 users: mark incomplete coverage in checks.
-        for user in users[:32]:
-            if not isinstance(user, dict):
-                continue
-            userid = user.get("userid")
+        for userid in users[:32]:
             if not isinstance(userid, str) or not re.fullmatch(
                     r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}@[A-Za-z0-9][A-Za-z0-9_.-]{0,30}", userid):
                 continue
