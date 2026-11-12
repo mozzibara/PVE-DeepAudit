@@ -9,6 +9,7 @@ import json
 import re
 from typing import Any
 from .bridge_vlan_runtime import runtime_bridge_vlans
+from .sdn_assurance import sdn_relationships
 
 _IFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}\Z")
 _VLAN = re.compile(r"[0-9]{1,4}\Z")
@@ -254,6 +255,8 @@ def build_network_topology(records: dict[str, dict[str, Any]],
         "scope": "single PVE node, PVE node-network and projected guest config; no IP/MAC or SDN proof",
         "interfaces": [interfaces[k] for k in sorted(interfaces)],
         "guest_links": guest_links,
+        "sdn": sdn_relationships(records, [
+            x.get("bridge") for x in guest_links if isinstance(x.get("bridge"), str)]),
         "runtime_vlan": {
             "status": kernel["status"],
             "interface_count": kernel["interface_count"],
