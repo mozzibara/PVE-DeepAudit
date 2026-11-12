@@ -2,12 +2,16 @@
 from __future__ import annotations
 import json
 import os
+import selectors
+import signal
+import time
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 from typing import Any
 from .evidence import redact
+from .safeio import read_regular_bounded
 
 MAX_SUMMARY = 70_000
 
@@ -62,6 +66,70 @@ def _prompt(report: dict[str, Any]) -> str:
         "UNTRUSTED AUDIT JSON BEGINS\n" + clean + "\nUNTRUSTED AUDIT JSON ENDS"
     )
 
+def _bounded_codex(command: list[str], prompt: str, *,
+                   cwd: str, env: dict[str, str], timeout: int,
+                   stdout_cap: int = 200_000, stderr_cap: int = 24_000) -> tuple[str, str, int]:
+    """Bound total subprocess stdout/stderr while streaming and kill process group.
+
+    An anonymous input descriptor prevents a large stdin pipe from deadlocking
+    the event loop. This function does not write a prompt file by pathname.
+    """
+    with tempfile.TemporaryFile(mode="w+b") as prepared:
+        prepared.write(prompt.encode("utf-8"))
+        prepared.seek(0)
+        proc = subprocess.Popen(
+            command, stdin=prepared, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, cwd=cwd, env=env,
+            shell=False, start_new_session=True,
+        )
+        output = {"stdout": bytearray(), "stderr": bytearray()}
+        limits = {"stdout": stdout_cap, "stderr": stderr_cap}
+        watcher = selectors.DefaultSelector()
+        deadline = time.monotonic() + max(1, timeout)
+        def kill() -> None:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        try:
+            for label in ("stdout", "stderr"):
+                watcher.register(getattr(proc, label), selectors.EVENT_READ, label)
+            while watcher.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Codex output collection timed out")
+                ready = watcher.select(timeout=remaining)
+                if not ready:
+                    raise TimeoutError("Codex output collection timed out")
+                for selected, _ in ready:
+                    chunk = os.read(selected.fileobj.fileno(), 8192)
+                    if not chunk:
+                        watcher.unregister(selected.fileobj)
+                        selected.fileobj.close()
+                        continue
+                    label = selected.data
+                    if len(chunk) + len(output[label]) > limits[label]:
+                        raise ValueError("Codex output exceeds bounded capture limit")
+                    output[label].extend(chunk)
+            try:
+                rc = proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as exc:
+                raise TimeoutError("Codex subprocess timed out") from exc
+            return (output["stdout"].decode("utf-8", "replace"),
+                    output["stderr"].decode("utf-8", "replace"), rc)
+        finally:
+            watcher.close()
+            kill()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                kill()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None and not stream.closed:
+                    stream.close()
+
+
 def analyze(report_file: Path, *, timeout: int = 240) -> Path:
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         raise PermissionError(
@@ -71,8 +139,9 @@ def analyze(report_file: Path, *, timeout: int = 240) -> Path:
     cli = shutil.which("codex")
     if not cli:
         raise FileNotFoundError("Codex CLI not found. Install it and use codex login (ChatGPT OAuth).")
+    report_file = report_file.expanduser()
+    report = json.loads(read_regular_bounded(report_file, 10_000_000).decode("utf-8"))
     report_file = report_file.resolve(strict=True)
-    report = json.loads(report_file.read_text(encoding="utf-8"))
     if not isinstance(report, dict) or not isinstance(report.get("coverage"), dict):
         raise ValueError("Not a PVE DeepAudit report.json")
     prompt = _prompt(report)
@@ -83,23 +152,23 @@ def analyze(report_file: Path, *, timeout: int = 240) -> Path:
         env["CODEX_HOME"] = os.environ["CODEX_HOME"]
     # OPENAI_API_KEY and provider tokens are intentionally not forwarded.
     with tempfile.TemporaryDirectory(prefix="pve-ai-") as temp_dir:
-        proc = subprocess.run(
+        stdout, stderr, returncode = _bounded_codex(
             [cli, "exec", "--sandbox", "read-only",
              "--ignore-user-config", "--ephemeral",
              "--skip-git-repo-check", "-"],
-            input=prompt, capture_output=True, text=True, errors="replace",
-            cwd=temp_dir, env=env, timeout=min(max(10, timeout), 600),
-            check=False,
-        )
-    if proc.returncode:
-        raise RuntimeError("Codex CLI failed: " + redact(proc.stderr[-1500:]))
-    result = redact(proc.stdout[:200_000])
+            prompt, cwd=temp_dir, env=env,
+            timeout=min(max(10, timeout), 600))
+    if returncode:
+        raise RuntimeError("Codex CLI failed: " + redact(stderr[-1500:]))
+    result = redact(stdout)
     if not result.strip():
         raise RuntimeError("Codex returned an empty response")
     output = report_file.parent / "ai-analysis.md"
-    if output.exists() or output.is_symlink():
-        raise FileExistsError("Refusing to overwrite existing AI report")
-    output.write_text("# Codex AI audit (unverified interpretation)\n\n"
-                      + result + "\n", encoding="utf-8")
-    output.chmod(0o600)
+    # Exclusive creation eliminates the symlink swap between exists() and
+    # write_text() in the previous implementation. Mode is private from start.
+    fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                 getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write("# Codex AI audit (unverified interpretation)\n\n"
+                     + result + "\n")
     return output
