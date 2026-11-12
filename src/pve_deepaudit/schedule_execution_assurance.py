@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from .backup import _get, _selection, _task_results, _latest_artifacts
+from .backup import _get, _selection, _enabled, _task_results, _latest_artifacts
 
 
 def schedule_execution_assurance(
@@ -33,7 +33,8 @@ def schedule_execution_assurance(
     if not isinstance(raw_jobs, list) or len(raw_jobs) > 500:
         return result, []
     jobs = [j for j in raw_jobs if isinstance(j, dict)]
-    result["scheduled_jobs_visible"] = len(jobs)
+    result["scheduled_jobs_visible"] = sum(
+        _enabled(job) and bool(str(job.get("schedule") or "").strip()) for job in jobs)
     task_reliable = bool(tasks is not None and
                          not quality.get("incomplete") and not quality.get("bounded") and
                          not quality.get("duplicates"))
