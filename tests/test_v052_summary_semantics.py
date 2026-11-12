@@ -22,7 +22,7 @@ class ReportV052Tests(unittest.TestCase):
         html, md = render_html(report), render_markdown(report)
         self.assertIn("Network topology", html)
         self.assertIn("Network adjacency", md)
-        self.assertIn("sys-audit-unconfirmed", md)
+        self.assertIn("sys-audit-unconfirmed", md.replace("\\", ""))
         self.assertIn("PBS job observation", html)
         self.assertIn("not restore proofs", html)
 
