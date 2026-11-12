@@ -79,6 +79,19 @@ class LxcSecurityTests(unittest.TestCase):
         self.assertIn("GUEST_CONFIG_UNKNOWN",
                       {f["rule_id"] for f in guest_checks([g])})
 
+    def test_bounded_mount_inventory_truncation_is_partial(self):
+        many_mounts = {f"mp{i}": f"/mnt/host{i},mp=/mnt/ct{i}"
+                       for i in range(101)}
+        summary = inspect_lxc_config(guest("1", **many_mounts))
+        self.assertEqual(summary["status"], "partial")
+        self.assertTrue(summary["mount_list_truncated"])
+        self.assertEqual(len(summary["mounts"]), 100)
+        guests = [guest("1") for _ in range(1025)]
+        full = lxc_mount_inventory(guests)
+        self.assertEqual(full["status"], "partial")
+        self.assertTrue(full["truncated"])
+        self.assertEqual(len(full["guests"]), 1024)
+
     def test_no_mount_probes_or_runtime_escape_claim(self):
         guests = [guest("0", mp0="/host/secrets,mp=/container/secrets"),
                   guest("1", mp0="local:vm-200-disk-0,mp=/data")]
