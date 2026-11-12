@@ -40,6 +40,9 @@ def evaluate_storage_correlations(records: dict[str, dict[str, Any]],
         "zfs_counter_sum_unique_physical_errors_proven": False,
         "zfs_counter_semantics": "reported-row-sums-may-double-count-parent-vdev-and-pool",
         "zfs_direct_disk_matches": 0, "zfs_unmapped_vdev_rows": 0,
+        "zfs_reported_data_errors": None,
+        "zfs_data_error_pools": None,
+        "zfs_error_summary_complete": False,
         "md_arrays": None, "md_degraded_observed": None,
         "lvm_thin_pools_observed": None,
         "zfs_error_history_not_live_failure": True,
@@ -77,12 +80,22 @@ def evaluate_storage_correlations(records: dict[str, dict[str, Any]],
             valid = 0
             bad = 0
             counted = set()
+            data_error_by_pool: dict[str, int] = {}
             for line in text.splitlines()[:4000]:
                 pm = _POOL.match(line)
                 if pm:
                     pool = pm.group(1) if _SAFE.fullmatch(pm.group(1)) else None
                     if pool:
                         pools.add(pool)
+                    continue
+                if pool is not None and line.lstrip().startswith("errors:"):
+                    match_count = re.match(r"^\s*errors:\s*(\d{1,15})\s+data errors?\b", line)
+                    if match_count:
+                        data_error_by_pool[pool] = int(match_count.group(1))
+                    elif re.match(r"^\s*errors:\s*No known data errors\b", line, re.I):
+                        data_error_by_pool[pool] = 0
+                    else:
+                        bad += 1
                     continue
                 match = _VDEV.match(line)
                 if not match or pool is None:
@@ -109,6 +122,25 @@ def evaluate_storage_correlations(records: dict[str, dict[str, Any]],
                     result["zfs_direct_disk_matches"] += 1
                 else:
                     result["zfs_unmapped_vdev_rows"] += 1
+            if data_error_by_pool:
+                result["zfs_reported_data_errors"] = sum(data_error_by_pool.values())
+                result["zfs_data_error_pools"] = sum(
+                    n > 0 for n in data_error_by_pool.values())
+                result["zfs_error_summary_complete"] = (
+                    len(data_error_by_pool) == len(pools) and bad == 0)
+                if result["zfs_reported_data_errors"] > 0:
+                    findings.append({
+                        "rule_id": "ZFS_REPORTED_DATA_ERRORS",
+                        "severity": "critical",
+                        "title": "ZFS reports unrecovered data errors in pool status",
+                        "detail": (f"{result['zfs_data_error_pools']} pools report"
+                                   " nonzero data-error counts; failed file names are"
+                                   " not included; per-file recoverability must be"
+                                   " examined separately by the operator"),
+                        "target": "storage/zfs-data-errors",
+                        "evidence_ids": refs,
+                        "source": "native:p0-storage-correlation",
+                    })
             if valid:
                 result["zfs_pool_count"] = len(pools)
                 result["zfs_vdev_rows"] = valid
