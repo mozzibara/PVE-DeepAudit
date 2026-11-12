@@ -59,6 +59,49 @@ def _mount(value: Any) -> tuple[str, bool | None]:
     return kind, ro
 
 
+
+def _idmap(config: dict[str, Any]) -> dict[str, Any]:
+    """Conservative static LXC idmap; never map host or guest UIDs ourselves."""
+    value = config.get("lxc.idmap")
+    out = {"status": "not-observed", "ranges": 0,
+           "overlap": False, "host_root_mapped": False,
+           "scope": "static-declaration-only-not-effective-kernel-credentials"}
+    if value is None:
+        return out
+    if isinstance(value, list):
+        rows = value
+    elif isinstance(value, str):
+        rows = [x.strip() for x in value.splitlines() if x.strip()]
+    else:
+        return {**out, "status": "malformed"}
+    if not rows or len(rows) > 64:
+        return {**out, "status": "malformed"}
+    ranges: dict[str, list[tuple[int, int, int]]] = {"u": [], "g": []}
+    for row in rows:
+        if not isinstance(row, str) or len(row) > 200:
+            return {**out, "status": "malformed"}
+        match = re.fullmatch(r"(?:lxc\\.idmap\\s*=\\s*)?([ug])\\s+([0-9]{1,10})\\s+([0-9]{1,10})\\s+([0-9]{1,10})", row)
+        if not match:
+            return {**out, "status": "malformed"}
+        typ, guest, host, size = match[1], int(match[2]), int(match[3]), int(match[4])
+        if size < 1 or guest + size > 2 ** 32 or host + size > 2 ** 32:
+            return {**out, "status": "malformed"}
+        ranges[typ].append((guest, host, size))
+    overlap = False
+    root_host = False
+    for typ in ("u", "g"):
+        rs = ranges[typ]
+        for i, (guest, host, size) in enumerate(rs):
+            root_host |= host == 0
+            for other_guest, other_host, other_size in rs[:i]:
+                if max(guest, other_guest) < min(guest + size, other_guest + other_size):
+                    overlap = True
+                if max(host, other_host) < min(host + size, other_host + other_size):
+                    overlap = True
+    return {**out, "status": "invalid" if overlap or root_host else "observed-config",
+            "ranges": sum(map(len, ranges.values())),
+            "overlap": overlap, "host_root_mapped": root_host}
+
 def inspect_lxc_config(guest: dict[str, Any]) -> dict[str, Any] | None:
     """Only already projected PVE guest config; never open host mount paths."""
     if not isinstance(guest, dict) or guest.get("type") != "lxc":
@@ -77,18 +120,21 @@ def inspect_lxc_config(guest: dict[str, Any]) -> dict[str, Any] | None:
     keys = [key for key in sorted(config) if isinstance(key, str)
             and _MOUNT.fullmatch(key)]
     too_many = len(keys) > 100
+    mapping = _idmap(config)
     mounts = []
     for key in keys[:100]:
         kind, readonly = _mount(config[key])
-        mounts.append({"key": key, "kind": kind, "readonly_configured": readonly})
+        mounts.append({"key": key, "kind": kind, "readonly_configured": readonly,
+                       "effective_readonly": None, "readonly_proven": False})
     mode = _mode(config)
-    incomplete = too_many or mode in (
+    incomplete = too_many or mapping["status"] != "observed-config" or mode in (
         "unknown", "default-unprivileged-not-observed") or any(
             x["kind"] == "unknown" for x in mounts)
     return {
         "guest": f"lxc/{vmid}",
         "status": "partial" if incomplete else "observed-config",
-        "mode": mode, "mounts": mounts,
+        "mode": mode, "mounts": mounts, "idmap": mapping,
+        "mounts_omitted": max(0, len(keys) - 100),
         "mount_list_truncated": too_many,
         "evidence_ids": [guest["config_evidence"]] if isinstance(
             guest.get("config_evidence"), str) else [],
@@ -118,6 +164,15 @@ def lxc_mount_findings(guest: dict[str, Any]) -> list[dict[str, Any]]:
         add("LXC_PRIVILEGE_MODE_UNVERIFIED", "unknown",
             "LXC privilege mode cannot be classified",
             f"{name}: malformed projected privilege setting, no effective isolation claim", name)
+    idmap = info.get("idmap", {})
+    if idmap.get("status") in ("invalid", "malformed"):
+        add("LXC_IDMAP_STATIC_RISK", "warning" if idmap["status"] == "invalid" else "unknown",
+            "LXC ID map declaration needs review",
+            f"{name}: idmap overlap, host root mapping or malformed mapping observed; actual kernel isolation not verified", name)
+    if info.get("mounts_omitted", 0):
+        add("LXC_MOUNT_SCAN_TRUNCATED", "unknown",
+            "LXC bind mount inventory exceeded inspection cap",
+            f"{name}: {info['mounts_omitted']} mount declarations not inspected", name)
     for mount in info["mounts"]:
         key, kind = mount["key"], mount["kind"]
         target = f"{name}/{key}"
