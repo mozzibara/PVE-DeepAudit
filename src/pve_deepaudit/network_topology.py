@@ -40,10 +40,12 @@ def _int_vlan(value: Any) -> int | None:
 
 def _flag(value: Any) -> bool | None:
     """PVE 0/1 are explicit; unexpected settings must not become False."""
-    if value is True or value == 1 or value == "1":
-        return True
-    if value is False or value == 0 or value == "0":
-        return False
+    if type(value) is bool:
+        return value
+    if type(value) is int and value in (0, 1):
+        return bool(value)
+    if type(value) is str and value in ("0", "1"):
+        return value == "1"
     return None
 
 
@@ -53,7 +55,7 @@ def _vlan_ranges(value: Any) -> tuple[list[list[int]] | None, bool]:
         return None, False
     if not isinstance(value, str) or len(value) > 1024:
         return None, True
-    words = re.split(r"[\\s,;]+", value.strip())
+    words = re.split(r"[\s,;]+", value.strip())
     if not words or len(words) > 64 or any(not w for w in words):
         return None, True
     result: list[list[int]] = []
