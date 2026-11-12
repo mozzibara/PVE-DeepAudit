@@ -7,6 +7,7 @@ evidence never means a healthy pool or a recoverable filesystem.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
 from typing import Any
@@ -16,6 +17,53 @@ _VDEV = re.compile(
     r"\s+([0-9]{1,18})\s+([0-9]{1,18})\s+([0-9]{1,18})(?:\s|$)")
 _POOL = re.compile(r"^\s*pool:\s*([^\s]{1,128})\s*$")
 _SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+
+
+def project_zpool_status(raw: str, secret: bytes) -> str | None:
+    """Drop filesystem paths, pool names and opaque vdev identifiers BEFORE disk.
+
+    OpenZFS zpool status -v can emit affected filenames, by-id serials and
+    free-form status/action text. Keep only numerical device-error rows and
+    bounded permanent data-error summaries; HMAC pool and opaque vdev names.
+    The projected text is intentionally not a complete zpool status.
+    """
+    if (not isinstance(raw, str) or len(raw) > 300000 or
+            not isinstance(secret, bytes) or len(secret) < 16):
+        return None
+    safe: list[str] = []
+    lines = raw.splitlines()
+    if len(lines) > 4000:
+        return None
+    for line in lines:
+        pool = _POOL.match(line)
+        if pool:
+            name = pool.group(1)
+            digest = hmac.new(secret, ("pool:" + name).encode(),
+                              hashlib.sha256).hexdigest()[:24]
+            safe.append("pool: pool-" + digest)
+            continue
+        vdev = _VDEV.match(line)
+        if vdev:
+            name, state, read, write, checksum = vdev.groups()
+            if any(int(v) > 10 ** 15 for v in (read, write, checksum)):
+                continue
+            # A bare sdX/nvmeNnM maps directly to a Linux disk path; any
+            # other vdev name (including by-id paths) stays confidential.
+            if not re.fullmatch(r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name):
+                digest = hmac.new(secret, ("vdev:" + name).encode(),
+                                  hashlib.sha256).hexdigest()[:24]
+                name = "vdev-" + digest
+            safe.append(f"  {name} {state} {read} {write} {checksum}")
+            continue
+        if line.lstrip().startswith("errors:"):
+            match = re.match(r"^\s*errors:\s*([0-9]{1,15})\s+data errors?\b", line)
+            if match:
+                safe.append(f"errors: {int(match.group(1))} data errors")
+            elif re.match(r"^\s*errors:\s*No known data errors\b", line, re.I):
+                safe.append("errors: No known data errors")
+            else:
+                safe.append("errors: unrecognized summary")
+    return "\n".join(safe)
 
 
 def _rec(records: dict[str, dict[str, Any]], key: str) -> dict[str, Any] | None:
