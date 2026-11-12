@@ -141,11 +141,12 @@
       "value": 5,
       "feas": 2,
       "source": 4,
-      "status": "next-code-candidate",
+      "status": "implemented-v0516-scoped-byid",
       "change": "by-id path identity only if unique; typed JSON when available, preserve UNKNOWN without invoking scrub",
       "ref": "openzfs/zfs/cmd/zpool/zpool_main.c",
       "score": 78,
-      "rank": 10
+      "rank": 10,
+      "delivery": "HMAC-projected by-id symlink directory aliases joined to unique stable SMART disk IDs; no -j JSON support, reboot or replug stability proof"
     },
     {
       "id": "P1-10",
@@ -155,11 +156,12 @@
       "value": 4,
       "feas": 3,
       "source": 4,
-      "status": "next-code-candidate",
+      "status": "implemented-v0516-permission-scoped",
       "change": "permission-aware pool membership, no speculative selected=yes on pool names",
       "ref": "proxmox/pve-manager/test/vzdump_guest_included_test.pl",
       "score": 76,
-      "rank": 11
+      "rank": 11,
+      "delivery": "PVE Pool.Audit GET /pools --poolid pool, raw selectors redacted; pool-only backup selection resolved yes/no/unknown within caller visibility"
     },
     {
       "id": "P1-11",
@@ -197,13 +199,14 @@
       "value": 3,
       "feas": 2,
       "source": 4,
-      "status": "next-code-candidate",
+      "status": "deferred-canonical-calendar-parser",
       "change": "use official calendar semantics; avoid guessed cron interpretation, not proof of fired backup",
       "ref": "proxmox/pve-manager/PVE/API2/Backup.pm",
       "score": 58,
-      "rank": 14
+      "rank": 14,
+      "delivery": "next-run/repeat-missed native PVE assertions retained; custom timezone/DST simulator intentionally not implemented without parity with PVE calendar-event semantics"
     }
   ],
-  "current_release": "0.5.15",
-  "remaining_code_gaps_note": "P1-09 ZFS stable by-id, P1-10 pool membership and P1-13 calendar semantics remain code candidates; others require live/permissioned probes."
+  "current_release": "0.5.16",
+  "remaining_code_gaps_note": "P1-09 structured OpenZFS JSON and replug identity proof not complete; P1-13 exact PVE calendar DST simulation deferred until canonical implementation verified. Other remaining gaps require specific live APIs, hardware, ACL and/or explicit operator authorization."
 }
