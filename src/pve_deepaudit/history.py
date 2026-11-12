@@ -241,7 +241,20 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
             counter_rates["status"] = "observed"
     except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
         pass
+    private_id_diffs_unavailable = any(
+        isinstance(d, dict) and (
+            d.get("cross_run_identity_comparable") is False or
+            str(d.get("identity") or "").startswith(("serial-hmac:", "wwn-hmac:")))
+        for report in (previous, current)
+        for d in report.get("metrics", {}).get("disks", [])
+        if isinstance(report.get("metrics", {}).get("disks", []), list)
+    )
     return {
+        "disk_identity_comparison_unavailable_per_run_hmac": private_id_diffs_unavailable,
+        "disk_identity_comparison_scope": (
+            "per-run-HMAC-cannot-correlate-cross-scan-identity"
+            if private_id_diffs_unavailable else
+            "legacy-stable-identity-only-when-secondary-and-firmware-match"),
         "mdraid_progress": compare_mdraid_progress(previous, current),
         "docker_changes": docker_delta,
         "counter_rates": counter_rates,
