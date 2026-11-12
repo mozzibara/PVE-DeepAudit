@@ -121,6 +121,33 @@ def management_security_checks(records: dict[str, dict[str, Any]],
             result.append(_emit("PVE_SERVICE_INACTIVE", "warning",
                 "Core PVE service is not active", f"{service}: systemctl is-active is not active",
                 [rec["id"]], "service/" + service))
+    # Unit enablement is configuration, not proof that a firewall is
+    # enforcing packet filters. PVE 8 (legacy) and PVE 9 (nft) may differ.
+    fw_legacy = _rec(records, "legacy-firewall-unit")
+    fw_nft = _rec(records, "nft-firewall-unit")
+    fw = (fw_legacy, fw_nft)
+    observed = [
+        rec.get("_stdout", "").strip().lower()
+        if rec and rec.get("status") in ("ok", "error") and not rec.get("truncated")
+        else None for rec in fw
+    ]
+    fw_refs = [rec["id"] for rec in fw if rec and rec.get("id")]
+    disabled = {"disabled", "masked"}
+    if all(x is None for x in observed):
+        result.append(_emit("PVE_FIREWALL_BACKEND_UNKNOWN", "unknown",
+            "Firewall backend service state unavailable",
+            "Neither pve-firewall nor proxmox-firewall unit enablement was readable",
+            fw_refs, "firewall"))
+    elif all(x in disabled for x in observed):
+        result.append(_emit("PVE_FIREWALL_UNITS_DISABLED", "info",
+            "Both PVE firewall services are disabled",
+            "Unit enablement only; external host nftables or upstream firewall may still apply",
+            fw_refs, "firewall"))
+    elif all(x == "enabled" for x in observed):
+        result.append(_emit("PVE_FIREWALL_DUAL_BACKEND", "info",
+            "Both PVE firewall services appear enabled",
+            "Review effective backend migration; both enabled does not prove either service active",
+            fw_refs, "firewall"))
     user_rec = _rec(records, "pve-users")
     users = _json(user_rec)
     tokens = [v for k, v in records.items()
