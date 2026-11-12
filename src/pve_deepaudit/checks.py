@@ -102,6 +102,24 @@ def findings_for(collector: Any) -> dict[str, Any]:
             "unverified": [v.get("name", "unknown") for v in matched
                            if v["status"] != "ok" or v.get("truncated", False)],
         }
+    # A successful pvesh GET says the endpoint worked, not that it showed
+    # other principals' tasks or all storage objects. Reflect semantic
+    # uncertainty in coverage instead of describing backup as complete.
+    backup_uncertain = {
+        "BACKUP_HISTORY_UNKNOWN", "BACKUP_HISTORY_VISIBILITY_UNKNOWN",
+        "BACKUP_HISTORY_WINDOW_LIMIT", "BACKUP_ARTIFACT_COVERAGE_UNKNOWN",
+        "BACKUP_VISIBILITY_UNKNOWN", "BACKUP_POLICY_BACKEND_UNKNOWN",
+    }
+    observed_unknowns = sorted({
+        f.get("rule_id") for f in findings
+        if isinstance(f, dict) and f.get("rule_id") in backup_uncertain
+    })
+    if observed_unknowns:
+        entry = coverage["backup"]
+        if entry["status"] == "complete":
+            entry["status"] = "partial"
+        entry["semantic_scope"] = "permission-scoped-or-bounded"
+        entry["note"] = "Backup API may be caller-filtered or bounded; " + ", ".join(observed_unknowns)
     running_guests = [g for g in collector.guests if g.get("status") == "running"]
     full = 0
     partial = 0
