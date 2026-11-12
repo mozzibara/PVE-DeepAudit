@@ -4,6 +4,22 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Independent security and cross-feature correctness audit (v0.5.17)
+
+Security hardening after v0.5.16: path-to-projection binding for all
+allowlisted Proxmox API GETs and sensitive fixed commands; pre-persistence
+redaction of per-account token GET arguments; HMAC minimization of
+Administrator ACL principals and paths; complete nested P0/P1 metric
+evidence-reference integrity; conservative mixed pool-selection behavior;
+and explicit failed-guest warning even with conflicting completion log lines.
+Malformed pool VMIDs now remain UNKNOWN rather than raising TypeError.
+
+All changes remain **read-only**. Important residual privacy exposure:
+other generic PVE/SMART/lsblk evidence can contain raw serials, WWNs,
+guest identifiers or storage paths. Reports and evidence files should
+**not be shared publicly** without a separate redaction review.
+[Pinned audit, tests and residual risk register](docs/INDEPENDENT-SECURITY-CROSS-AUDIT-V0517.md).
+
 ## P1 ZFS by-id and Pool.Audit evidence (v0.5.16)
 
 Two additional **bounded, read-only** P1 capabilities:
