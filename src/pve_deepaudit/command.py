@@ -352,7 +352,8 @@ def _task_state(value: Any) -> str | None:
     return None
 
 
-def _safe_task_index(stdout: str, expected_node: str | None = None) -> tuple[str, list[dict[str, Any]]] | None:
+def _safe_task_index(stdout: str, expected_node: str | None = None,
+                     private_key: bytes | None = None) -> tuple[str, list[dict[str, Any]]] | None:
     """Fail closed on malformed/duplicate fields BEFORE storing a page.
 
     Exact raw UPIDs are transient only for subsequent status/log GETs.
@@ -371,8 +372,17 @@ def _safe_task_index(stdout: str, expected_node: str | None = None) -> tuple[str
         upid = row.get("upid")
         normalized: dict[str, Any] = {}
         if isinstance(upid, str) and _RAW_UPID.fullmatch(upid):
-            digest = hashlib.sha256(upid.encode("utf-8")).hexdigest()
-            normalized["upid_sha256"] = digest
+            if private_key is not None:
+                if not isinstance(private_key, bytes) or len(private_key) < 32:
+                    return None
+                digest = hmac.new(private_key, ("task-upid\0" + upid).encode(),
+                                  hashlib.sha256).hexdigest()
+                normalized["upid_hmac"] = digest
+            else:
+                # Legacy test/direct parser compatibility only; production
+                # SafeRunner always supplies a per-run secret.
+                digest = hashlib.sha256(upid.encode("utf-8")).hexdigest()
+                normalized["upid_sha256"] = digest
             private.append({"upid": upid, "starttime": row.get("starttime")})
         elif upid is not None:
             # Unrecognized identifiers cannot be used for detail requests.
@@ -1172,8 +1182,9 @@ class SafeRunner:
                 from .task_response import safe_task_total
                 private_task_total = safe_task_total(stdout)
                 node_match = re.fullmatch(r"/nodes/([A-Za-z0-9][A-Za-z0-9_.-]{0,100})/tasks", args[2])
-                indexed = _safe_task_index(stdout, expected_node=node_match.group(1)
-                                           if node_match else None)
+                indexed = _safe_task_index(
+                    stdout, expected_node=node_match.group(1) if node_match else None,
+                    private_key=self._volume_join_key)
                 if indexed is None:
                     status, stdout, stderr = "error", "", "PVE task page projection rejected"
                 else:
