@@ -87,11 +87,12 @@ def _bounded_codex(command: list[str], prompt: str, *,
         watcher = selectors.DefaultSelector()
         deadline = time.monotonic() + max(1, timeout)
         def kill() -> None:
-            if proc.poll() is None:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            # Even if the parent exits, a descendant can retain stdout and
+            # hang the selector. Signal the *entire* dedicated process group.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         try:
             for label in ("stdout", "stderr"):
                 watcher.register(getattr(proc, label), selectors.EVENT_READ, label)

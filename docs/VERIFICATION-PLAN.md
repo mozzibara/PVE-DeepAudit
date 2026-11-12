@@ -242,3 +242,25 @@ or an inaccessible USB bridge. No gate changes VM, storage or firewall state.
 **Physical acceptance PVE 8: PENDING. Physical acceptance PVE 9: PENDING.**
 No external hardware, network or backup credentials were available to the
 coding CI; neither real version is claimed verified in this release.
+
+## 2026-11-12 independent v0.5.1 audit and retest
+
+- Include official PVE archived task result fixtures: `status=OK`,
+  `status=WARNINGS:n`, an explicit ERROR, RUNNING and stopped-without-exit.
+- Reorder pages and deliberately swap task sample indices: only a matching
+  private UPID digest may attach a log/exitstatus to a task; no unrelated
+  guest may inherit another task's failure or success.
+- Attempt symlink/FIFO/oversized recovery/adapter inputs and mismatched JSON
+  keys/secret strings. No invalid source bytes may be persisted as evidence.
+- A valid subprocess result cannot be reported SMART-passed if its process
+  exit contains fatal bits even when embedded smartctl JSON reports zero.
+- An expired *inactive* candidate TLS certificate is a warning, while an
+  expired cert actually served by pveproxy remains critical. CA-only
+  fingerprint matches do not establish end-entity certificate validity.
+- Verify the selected 90-day window, page drift and missing timestamps
+  downgrade semantic backup coverage even when all available GETs succeed.
+- Codex analyzer output over-limit, stderr overflow and timeout must
+  terminate processes without saving an unbounded or partially trusted result.
+- On production hosts, do not run mutation tests, restore operations, SMART
+  self-tests or pveproxy/nft reconfiguration. Real-host PVE 8/PVE 9 acceptance
+  remains PENDING until actual operator-generated scans are reviewed.
