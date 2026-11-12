@@ -23,10 +23,10 @@ def _mode(config: dict[str, Any]) -> str:
         return "default-unprivileged-not-observed"
     if type(value) is bool:
         return "unprivileged" if value else "privileged"
-    if value in (0, "0"):
-        return "privileged"
-    if value in (1, "1"):
-        return "unprivileged"
+    if type(value) is int and value in (0, 1):
+        return "unprivileged" if value == 1 else "privileged"
+    if type(value) is str and value in ("0", "1"):
+        return "unprivileged" if value == "1" else "privileged"
     return "unknown"
 
 
