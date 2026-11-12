@@ -147,9 +147,10 @@ class SourceProjectionUnitTests(unittest.TestCase):
             self.assertNotIn(secret, projected)
         job = json.loads(projected)[0]
         self.assertEqual(job["schedule"], "daily")
-        self.assertEqual(job["vmid"], "101")
+        self.assertEqual(len(job["vmid_hmac"]), 1)
+        self.assertNotIn("vmid", job)
         self.assertTrue(job["pool"].startswith("pool-hmac:"))
-        self.assertEqual(_selection(job, "101"), "yes")
+        self.assertEqual(_selection(json.loads(fixture_jobs())[0], "101"), "yes")
         self.assertNotEqual(projected, project_backup_jobs(fixture_jobs(), OTHER))
 
     def test_fail_closed_on_malformed_or_oversized_source(self):
