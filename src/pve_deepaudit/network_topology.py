@@ -73,6 +73,23 @@ def _vlan_ranges(value: Any) -> tuple[list[list[int]] | None, bool]:
     return sorted(result), False
 
 
+
+def _trunks(value: Any) -> tuple[list[int] | None, bool]:
+    if value is None:
+        return None, False
+    if not isinstance(value, str) or len(value) > 1024:
+        return None, True
+    items = re.split(r"[;\s]+", value.strip())
+    if not items or len(items) > 128 or any(not x for x in items):
+        return None, True
+    result: set[int] = set()
+    for item in items:
+        vlan = _int_vlan(item)
+        if vlan is None:
+            return None, True
+        result.add(vlan)
+    return sorted(result), False
+
 def _uplink_candidates(bridge: str, interfaces: dict[str, dict[str, Any]],
                        edges: set[tuple[str, str, str]]) -> tuple[list[str], bool]:
     """Trace only static membership toward physical NICs; no packet reachability."""
@@ -208,7 +225,11 @@ def build_network_topology(records: dict[str, dict[str, Any]],
             if not bridge:
                 missing.append(f"{kind}/{vmid}/{key} bridge unconfirmed")
             guest_id = f"{kind}/{vmid}/{key}"
+            trunks, invalid_trunks = _trunks(_field(raw_net, "trunks"))
+            if invalid_trunks:
+                missing.append(f"{guest_id} trunk VLAN declaration malformed")
             declared = None
+            missing_trunk_vlans: list[int] | None = None
             if bridge in interfaces and tag is not None:
                 node_interface = interfaces[bridge]
                 ranges = node_interface.get("declared_vlan_ranges")
@@ -216,12 +237,28 @@ def build_network_topology(records: dict[str, dict[str, Any]],
                     declared = any(low <= tag <= high for low, high in ranges)
                     if not declared:
                         missing.append(f"{kind}/{vmid}/{key} VLAN not in bridge declaration; forwarding unverified")
+            if bridge in interfaces and trunks is not None:
+                bridge_ranges = interfaces[bridge].get("declared_vlan_ranges")
+                if bridge_ranges is not None:
+                    missing_trunk_vlans = [v for v in trunks if not any(
+                        lo <= v <= hi for lo, hi in bridge_ranges)]
+                    if missing_trunk_vlans:
+                        missing.append(f"{guest_id} trunk VLAN not in bridge declaration; forwarding unverified")
             runtime_member = None
             if tag is not None and bridge in kernel_ranges:
                 runtime_member = any(lo <= tag <= hi
                                      for lo, hi in kernel_ranges[bridge])
+            interface_port = ("tap" if kind == "qemu" else "veth") + vmid + "i" + key[3:]
+            tap_ranges = kernel_ranges.get(interface_port)
+            tap_membership = (
+                any(lo <= tag <= hi for lo, hi in tap_ranges)
+                if tag is not None and tap_ranges is not None else None)
             guest_links.append({
                 "guest": f"{kind}/{vmid}", "nic": key,
+                "vlan_trunks": trunks,
+                "trunks_missing_in_declared_bridge": missing_trunk_vlans,
+                "vlan_in_kernel_guest_port_membership": tap_membership,
+                "guest_port_kernel_observed": tap_ranges is not None,
                 "bridge": bridge, "vlan_tag": tag,
                 "vlan_declared_on_bridge": declared,
                 "vlan_in_kernel_bridge_self_membership": runtime_member,
