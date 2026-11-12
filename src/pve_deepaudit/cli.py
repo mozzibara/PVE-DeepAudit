@@ -11,6 +11,7 @@ from .adapters import import_findings, import_lynis_report, import_trivy_report
 from .ai import analyze
 from .recovery_assurance import import_recovery_evidence
 from .external_security_adapters import import_security_scan
+from .osquery_adapter import import_osquery_packages
 from .checks import findings_for
 from .collect import Collector
 from .command import SafeRunner
@@ -139,6 +140,29 @@ def scan(args: argparse.Namespace) -> int:
                     "detail": f"{kind} input invalid or unsupported; scan results unverified",
                     "evidence_ids": [failure["id"]],
                     "source": f"external:{kind}:unverified"})
+    osquery_results = []
+    for spec in args.osquery_report:
+        try:
+            extra, meta, packages = import_osquery_packages(spec, store)
+            result["findings"].extend(extra)
+            adapters.append(meta)
+            osquery_results.append(packages)
+        except (ValueError, OSError):
+            failure = store.record("external-security", "osquery-import-rejected",
+                ["import-osquery-package-rows"], "error", "",
+                "Invalid osquery data-only input", None, 0.0, 256)
+            result["findings"].append({
+                "rule_id": "OSQUERY_IMPORT_UNAVAILABLE", "severity": "unknown",
+                "title": "osquery package inventory unavailable",
+                "detail": "Operator-supplied fixed-schema package results rejected; no query was executed",
+                "evidence_ids": [failure["id"]],
+                "source": "external:osquery:unverified"})
+    result["coverage"]["osquery-packages"] = {
+        "status": "not-collected" if not args.osquery_report else "partial",
+        "successful": len(osquery_results), "attempted": len(args.osquery_report),
+        "evidence_ids": [x["evidence_id"] for x in osquery_results],
+        "scope": "operator-exported-JSON-not-live-agent-or-CVE-evaluation",
+    }
     recovery_metrics = []
     recovery_imported = 0
     recovery_rejected = 0
@@ -296,6 +320,7 @@ def scan(args: argparse.Namespace) -> int:
                     "recovery_assurance": recovery_metrics,
                     "pbs_readonly": pbs_live,
                     "host_config_integrity": host_archive,
+                    "osquery_packages": osquery_results,
                     "management_tls_remote": remote_management,
                     "system_counters": counter_snapshot(
                         collector.collected, disk_metrics(collector.collected))},
@@ -341,6 +366,9 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--trivy-report", action="append", default=[],
                         metavar="NAME=/absolute/trivy.json",
                         help="Import existing Trivy vulnerability/misconfiguration JSON only")
+    p_scan.add_argument("--osquery-report", action="append", default=[],
+                        metavar="LABEL=/absolute/packages.json",
+                        help="Data-only osquery name/version package rows; never run SQL")
     p_scan.add_argument("--osv-report", action="append", default=[],
                         metavar="LABEL=/absolute/osv.json",
                         help="Data-only import of OSV-Scanner JSON; no scan execution")
