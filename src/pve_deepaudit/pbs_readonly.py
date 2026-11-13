@@ -453,6 +453,19 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                         "", 0, 0.0, 5000)
                     result["groups"][target_digest] = {**projected,
                                                         "evidence_id": rec["id"]}
+                    if not projected["snapshot_count_complete"]:
+                        findings.append({
+                            "rule_id": "PBS_GROUP_SNAPSHOT_COUNT_UNKNOWN",
+                            "severity": "unknown",
+                            "title": "PBS caller-visible group snapshot count incomplete",
+                            "detail": (
+                                f"{projected['groups_with_unknown_backup_count']} visible group(s) "
+                                "have missing or malformed backup-count; confirmed zero and "
+                                "unknown counts must not be conflated"
+                            ),
+                            "target": label, "evidence_ids": [rec["id"]],
+                            "source": "native:pbs-inventory",
+                        })
                 except (OSError, ValueError, TimeoutError):
                     rec = store.record("pbs-readonly", label,
                         ["pbs-get", "groups"], "error", "",
@@ -579,6 +592,19 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                         "source": "native:pbs-job-config",
                     })
                 result["evidence_ids"].append(rec["id"])
+    # A blanket "partial" must not survive when every metadata GET failed.
+    # Derive the PBS summary from independently validated observations, not
+    # merely from the presence of attempted request dictionaries.
+    from .coverage_assurance import build_pbs_coverage
+    scoped_coverage = build_pbs_coverage(
+        result, requested=True, inventory=datastore_inventory,
+        job_config=job_config, namespace_children=namespace_children,
+        snapshot_targets=snapshot_targets,
+    )
+    result["status"] = (
+        "partial" if any(row.get("observed", 0) > 0
+                         for row in scoped_coverage.values()) else "unavailable"
+    )
     return result, findings
 
 

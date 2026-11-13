@@ -125,9 +125,14 @@ def project_guest_current(raw: str) -> str | None:
         for key in ("template",):
             if key in data and data[key] in (0, 1, True, False):
                 out[key] = bool(data[key])
-        # Recognized gauges/states are required. Unknown-only JSON does
-        # not establish any real runtime observation.
-        if not out:
+        # A template bit or UNKNOWN-only status is not a trustworthy
+        # runtime observation. A known state OR an observed numeric gauge
+        # is required; if only gauges are available the state remains UNKNOWN.
+        if not any(
+            key in _NUMERIC or
+            (key in ("status", "qmpstatus") and value in (_STATES - {"unknown"}))
+            for key, value in out.items()
+        ):
             return None
         return json.dumps(out, separators=(",", ":"))
     except (ValueError, TypeError, OverflowError):
@@ -157,16 +162,17 @@ def project_storage_status(raw: str) -> str | None:
 
 
 def evaluate_guest_runtime(guests: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Distinguish eligible guests, dispatched GETs, failures and limit skips.
+    """Count trustworthy pending/current data, not just successful HTTP GETs.
 
-    One guest requires two independent observations (pending and current).
-    A partial response can never imply complete coverage across all guests.
+    Unknown API outcomes, malformed projected summaries and per-guest limit
+    skips stay explicit in coverage and in UNKNOWN findings. All findings
+    are bounded and omit guest names, pending values and network identifiers.
     """
     findings: list[dict[str, Any]] = []
     count = {"eligible_guests": len(guests), "probed_guests": 0,
              "skipped_due_to_limit": 0, "skipped_other": 0,
              "attempted": 0, "successful": 0, "failed": 0,
-             "pending": 0, "mismatched": 0}
+             "pending": 0, "mismatched": 0, "runtime_state_unknown": 0}
     evidences: list[str] = []
     inventory_evidence: str | None = None
     for guest in guests:
@@ -177,16 +183,36 @@ def evaluate_guest_runtime(guests: list[dict[str, Any]]) -> tuple[dict[str, Any]
             count["skipped_due_to_limit"] += 1
             continue
         if "runtime_status" not in guest and "pending_status" not in guest:
-            count["skipped_other"] += 1
+            count["skipped_other"] += 2
             continue
         count["probed_guests"] += 1
+        accepted: dict[str, bool] = {}
         for suffix in ("runtime", "pending"):
             status = guest.get(suffix + "_status")
             if status in (None, "not-collected:limit"):
                 count["skipped_other"] += 1
+                accepted[suffix] = False
                 continue
             count["attempted"] += 1
-            if status == "ok":
+            info = guest.get(suffix + "_info")
+            if suffix == "pending":
+                valid = (status == "ok" and isinstance(info, dict)
+                         and type(info.get("pending_changes")) is int
+                         and info["pending_changes"] >= 0)
+            else:
+                valid = (status == "ok" and isinstance(info, dict)
+                         and any(key in info for key in (
+                             "status", "qmpstatus", "mem", "cpu", "uptime",
+                             "cpus", "disk", "diskread", "diskwrite", "netin",
+                             "netout", "maxmem", "balloon", "freemem",
+                             "maxdisk", "swap", "maxswap")))
+                if valid and not any(
+                        isinstance(info.get(key), str)
+                        and info[key] in (_STATES - {"unknown"})
+                        for key in ("status", "qmpstatus")):
+                    count["runtime_state_unknown"] += 1
+            accepted[suffix] = bool(valid)
+            if valid:
                 count["successful"] += 1
             else:
                 count["failed"] += 1
@@ -195,9 +221,9 @@ def evaluate_guest_runtime(guests: list[dict[str, Any]]) -> tuple[dict[str, Any]
                 evidences.append(evidence_id)
         target = f"{guest.get('type', 'guest')}/{guest.get('vmid', 'unknown')}"
         pending = guest.get("pending_info")
-        if guest.get("pending_status") == "ok" and isinstance(pending, dict):
-            changes = pending.get("pending_changes", 0)
-            if type(changes) is int and changes > 0:
+        if accepted.get("pending") and isinstance(pending, dict):
+            changes = pending["pending_changes"]
+            if changes > 0:
                 count["pending"] += 1
                 findings.append({
                     "rule_id": "GUEST_PENDING_CONFIG_NOT_APPLIED", "severity": "warning",
@@ -206,10 +232,12 @@ def evaluate_guest_runtime(guests: list[dict[str, Any]]) -> tuple[dict[str, Any]
                     "target": target,
                     "evidence_ids": [guest["pending_evidence"]], "source": "native:pve-pending"})
         runtime = guest.get("runtime_info")
-        if guest.get("runtime_status") == "ok" and isinstance(runtime, dict):
+        if accepted.get("runtime") and isinstance(runtime, dict):
             actual = runtime.get("status")
             listed = guest.get("status")
-            if actual in _STATES - {"unknown"} and listed in _STATES - {"unknown"} and actual != listed:
+            if (isinstance(actual, str) and isinstance(listed, str)
+                    and actual in (_STATES - {"unknown"})
+                    and listed in (_STATES - {"unknown"}) and actual != listed):
                 count["mismatched"] += 1
                 findings.append({
                     "rule_id": "GUEST_RUNTIME_INVENTORY_MISMATCH", "severity": "warning",
@@ -225,6 +253,27 @@ def evaluate_guest_runtime(guests: list[dict[str, Any]]) -> tuple[dict[str, Any]
                        "because of the safe collection cap; no full-guest coverage claim"),
             "target": "pve/guests",
             "evidence_ids": [inventory_evidence] if inventory_evidence else [],
+            "source": "native:pve-runtime",
+        })
+    if count["failed"] or count["skipped_other"]:
+        findings.append({
+            "rule_id": "GUEST_RUNTIME_PROBE_UNKNOWN", "severity": "unknown",
+            "title": "Some guest runtime/pending observations are not trustworthy",
+            "detail": (f"{count['failed']} attempted GET result(s) failed semantic validation; "
+                       f"{count['skipped_other']} other probe(s) were not collected; "
+                       "no zero-pending or healthy-runtime conclusion for these observations"),
+            "target": "pve/guests",
+            "evidence_ids": list(dict.fromkeys(evidences))[:64],
+            "source": "native:pve-runtime",
+        })
+    if count["runtime_state_unknown"]:
+        findings.append({
+            "rule_id": "GUEST_RUNTIME_STATE_UNKNOWN", "severity": "unknown",
+            "title": "Guest runtime gauges observed without a known state",
+            "detail": (f"{count['runtime_state_unknown']} guest(s) have numeric runtime "
+                       "metadata but no verified running/stopped state"),
+            "target": "pve/guests",
+            "evidence_ids": list(dict.fromkeys(evidences))[:64],
             "source": "native:pve-runtime",
         })
     return {"status": "partial" if count["successful"] else "unavailable",

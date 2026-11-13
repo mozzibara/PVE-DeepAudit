@@ -4,6 +4,14 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Cross-domain UNKNOWN integrity (v0.5.25)
+
+- **UNKNOWN never implies success:** PVE current status that is only `unknown`, invalid pending summaries, failed/omitted guest GETs, and unsupported P0 source states cannot increment semantically verified coverage. An unknown runtime state with observed gauges generates a separate UNKNOWN finding.
+- **Cross-domain PVE coverage:** disagreeing `/cluster/resources` and `qm/pct list` inventories cannot coexist with a `guests=complete` domain. Backup semantic UNKNOWN findings prevent command-level `backup=complete`.
+- **PBS metadata:** all-denied/failed GET collections are `unavailable`, not `partial`; incomplete group counts remain `null` with `PBS_GROUP_SNAPSHOT_COUNT_UNKNOWN`, `observed`/ `incomplete` counters and `successful=0` for count verification.
+- **Portable reports:** JSON `null` and false completeness assertions survive HMAC projection and appear alongside UNKNOWN findings in Markdown/HTML; no restore or integrity proof is inferred.
+- Test-first cross-domain audit: [P0 UNKNOWN propagation notes](docs/P0-UNKNOWN-PROPAGATION-V0525.md), including initial red and full green CI evidence. No new Proxmox/PBS commands or additional system access.
+
 ## P0 read-only counterexamples and fail-closed repair (v0.5.24)
 
 - **PVE pending and runtime:** malformed dict entries, conflicting keys and unsupported deletion markers fail closed instead of being reported as zero pending changes; a current-status payload without recognized state/gauges is UNKNOWN.

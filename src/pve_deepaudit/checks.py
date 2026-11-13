@@ -105,16 +105,15 @@ def findings_for(collector: Any) -> dict[str, Any]:
     # A successful pvesh GET says the endpoint worked, not that it showed
     # other principals' tasks or all storage objects. Reflect semantic
     # uncertainty in coverage instead of describing backup as complete.
-    backup_uncertain = {
-        "BACKUP_HISTORY_UNKNOWN", "BACKUP_HISTORY_VISIBILITY_UNKNOWN",
-        "BACKUP_HISTORY_WINDOW_LIMIT", "BACKUP_HISTORY_PAGE_INCOMPLETE",
-        "BACKUP_HISTORY_PAGE_DRIFT", "BACKUP_HISTORY_ORDER_UNKNOWN",
-        "BACKUP_HISTORY_TIME_WINDOW", "BACKUP_ARTIFACT_COVERAGE_UNKNOWN",
-        "BACKUP_VISIBILITY_UNKNOWN", "BACKUP_POLICY_BACKEND_UNKNOWN",
-    }
+    # The raw API may succeed while semantic backup analysis remains UNKNOWN.
+    # No backup-related UNKNOWN finding may coexist with a "complete" backup
+    # domain. These are bounded, ACL-filtered read-only observations, not proof
+    # that every expected backup exists or can be restored.
     observed_unknowns = sorted({
-        f.get("rule_id") for f in findings
-        if isinstance(f, dict) and f.get("rule_id") in backup_uncertain
+        rule for f in findings
+        if isinstance(f, dict) and f.get("severity") == "unknown"
+        if isinstance((rule := f.get("rule_id")), str)
+        and rule.startswith(("BACKUP_", "PBS_"))
     })
     if observed_unknowns:
         entry = coverage["backup"]
@@ -141,6 +140,11 @@ def findings_for(collector: Any) -> dict[str, Any]:
                                     for g in collector.guests):
         coverage["guest-snapshots"]["status"] = "partial"
         coverage["guest-snapshots"]["note"] = "One or more guest snapshot results are unavailable or invalid"
+    if not inventory_reconciled and coverage["guests"]["status"] == "complete":
+        # A command-level GET success cannot override inconsistent inventories.
+        coverage["guests"]["status"] = "partial"
+        coverage["guests"]["semantic_scope"] = "inventory-sources-unreconciled"
+        coverage["guests"]["note"] = "PVE API and qm/pct guest ID sets did not reconcile"
     coverage["guest-inventory"] = {
         "status": "complete" if inventory_reconciled else "partial" if inventory_successes else "unavailable",
         "successful": inventory_successes, "attempted": 3,
