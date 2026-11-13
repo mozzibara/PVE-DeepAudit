@@ -1,6 +1,7 @@
 """Untrusted external JSON adapter. Imports findings, never executes third-party code."""
 from __future__ import annotations
 
+from .direct_evidence import record_direct
 import hashlib
 import json
 import re
@@ -28,7 +29,7 @@ def import_findings(spec: str, store: Any) -> tuple[list[dict[str, Any]], dict[s
         raise ValueError("Too many adapter findings")
     # Capture provenance without storing arbitrary third-party raw output by default.
     original_hash = hashlib.sha256(raw).hexdigest()
-    rec = store.record("adapter", name, ["import-json", name], "ok",
+    rec = record_direct(store, "adapter", name, ["import-json", name], "ok",
                        f"source_sha256={original_hash}; size={len(raw)}",
                        "", 0, 0.0, 1000)
     results = []
@@ -129,7 +130,7 @@ def import_lynis_report(spec: str, store: Any) -> tuple[list[dict[str, Any]], di
         })
     if len(findings) >= 1000:
         raise ValueError("Lynis findings exceed 999; refusing incomplete import")
-    evidence = store.record("adapter", f"lynis-{name}",
+    evidence = record_direct(store, "adapter", f"lynis-{name}",
         ["import-lynis-report", name], "ok",
         f"source_sha256={digest}; size={size}; version={version}; hardening_index={index}; complete={finished}; malformed_rows={malformed}",
         "", 0, 0.0, 1024)
@@ -201,7 +202,7 @@ def import_trivy_report(spec: str, store: Any) -> tuple[list[dict[str, Any]], di
         if len(findings) >= 1000:
             raise ValueError("Trivy findings exceed 999; refusing incomplete import")
     digest = hashlib.sha256(raw).hexdigest()
-    evidence = store.record("adapter", f"trivy-{name}", ["import-trivy", name],
+    evidence = record_direct(store, "adapter", f"trivy-{name}", ["import-trivy", name],
                             "ok", f"source_sha256={digest}; bytes={len(raw)}",
                             "", 0, 0.0, 1000)
     for finding in findings:
