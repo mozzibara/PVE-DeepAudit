@@ -27,6 +27,8 @@ jobs:
         run: python tools/audit_source_inventory.py --format summary
       - name: Exhaustive allowed-command evidence route inventory
         run: python tools/audit_command_evidence_routes.py --format summary
+      - name: All direct EvidenceStore callsites and projector gates
+        run: python tools/audit_direct_evidence.py --format summary
       - name: Run tests
         run: python -m unittest discover -s tests -v
       - name: CLI smoke test
