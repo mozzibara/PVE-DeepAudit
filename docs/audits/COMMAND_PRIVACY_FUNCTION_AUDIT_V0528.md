@@ -14,12 +14,12 @@ code revision prior to the version-only commit:
 
 | Scope | Functions | AST decision sites | Review candidates |
 | --- | ---: | ---: | ---: |
-| `command.py` | **21** | **580** | 39 |
+| `command.py` | **21** | **585** | 39 |
 | `privacy_projection.py` | **25** | **339** | 10 |
-| Combined | **46** | **919** | **49** |
-| Whole `src/pve_deepaudit/*.py` | **353** | **4,680** | 636 |
+| Combined | **46** | **924** | **49** |
+| Whole `src/pve_deepaudit/*.py` | **353** | **4,685** | 636 |
 
-Whole source inventory remains 71 modules and 4 classes. These are **static
+Whole source inventory remains 71 modules and 5 classes. These are **static
 counts**: a decision site is not a covered test branch and a review candidate
 is not a confirmed defect. The explicit function-shape gate in
 `tests/test_command_privacy_function_matrix_v0528.py` fails if unclassified
@@ -68,6 +68,7 @@ branch coverage is not claimed.
 | P0 — privacy | PVE storage config and node inventory GET persisted backend names, mount paths and possibly remote identifiers | Per-run storage HMAC, explicit flags and numeric capacity only | `project_storage_inventory` |
 | P0 — privacy | PVE QEMU/LXC snapshot list persisted human-assigned names, parents and descriptions | HMAC names/parents, bounded timestamp and explicit VM-state only | `project_guest_snapshot_list` |
 | P0 — privacy | Docker name/image/Compose identifiers persisted raw or used cross-run bare SHA | Production runner uses per-run HMAC with bounded status; transient raw view retains health analysis | `_safe_docker_response`, `SafeRunner.run` |
+| P0 — privacy | A full privacy selector substitution table silently skipped later identifiers | Abort before writing new evidence when the HMAC substitution budget is exceeded | `SafeRunner.run`, `_PrivacyBudgetExceeded` |
 
 Source mappings are **before** EvidenceStore.record. Errors, oversized or
 unsupported input fail closed. No new PVE GET endpoints, write commands or
@@ -88,9 +89,13 @@ process-memory access.
   [run 43416979961](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43416979961).
 - Docker identity/unsalted digest RED:
   [run 43417537545](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43417537545).
+- Exact journal event semantics RED:
+  [run 43418712911](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43418712911).
+- Private selector overflow RED:
+  [run 43418877987](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43418877987).
 - Post-fix
-  [run 43418019414](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43418019414):
-  **702 tests succeeded on Python 3.11 and 3.13**, including compile,
+  [run 43419020694](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43419020694):
+  **704 tests succeeded on Python 3.11 and 3.13**, including compile,
   CLI smoke and unprivileged mock-environment smoke.
 
 Two direct synthetic test families were added:
@@ -120,7 +125,7 @@ the in-process source remains available where needed for existing analyzers.
 
 ## E. Outstanding limitations / next iteration
 
-**NOT COMPLETE:** all 919 AST decision sites have been enumerated, but they
+**NOT COMPLETE:** all 924 AST decision sites have been enumerated, but they
 have not all been dynamically exercised in every response/state combination.
 This patch focused on directly reproducible persistence leaks and command
 gate exceptions. The new test matrix is not comprehensive official PVE 8/9
@@ -131,9 +136,10 @@ metadata families and external adapter reports are not all covered by new
 pre-persistence field-level projections in this PR. General regex-based
 EvidenceStore redaction is best-effort and is not equivalent to a universal
 allowlist. Future audits should inventory every `SafeRunner.run` caller
-and persistence sink and classify unprojected sources explicitly. Per-run
-privacy substitution caps (4096 keys) and possible omission when exceeded
-need a separate fail-closed safety test before any global anonymity claim.
+and persistence sink and classify unprojected sources explicitly. The per-run private selector substitution cap is now checked before
+writing the next evidence record: an overflowing unique-identifier table
+raises `_PrivacyBudgetExceeded` rather than silently dropping identifiers.
+This is tested synthetically but is not a general anonymity guarantee.
 
 **Safety residuals:** a GET is not automatically free of storage side
 effects. Current explicit backend/detail opt-ins are retained, but physical
