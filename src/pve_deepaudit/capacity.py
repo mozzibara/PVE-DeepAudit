@@ -44,10 +44,20 @@ def storage_metrics(records: dict[str, dict[str, Any]], node: str = "") -> list[
         if total is None and used is None:
             # Some compatibility layers use different field names.
             total, used = _int(obj.get("maxdisk")), _int(obj.get("disk"))
-        active = str(obj.get("active", "1")).lower() not in ("0", "false")
+        # Missing or malformed "active" is not positive activation proof.
+        # PVE may omit the field under limited/older API projections.
+        raw_active = obj.get("active")
+        if type(raw_active) is bool:
+            active = raw_active
+        elif type(raw_active) is int and raw_active in (0, 1):
+            active = bool(raw_active)
+        elif isinstance(raw_active, str) and raw_active.lower() in ("0", "1", "true", "false"):
+            active = raw_active.lower() in ("1", "true")
+        else:
+            active = None
         valid = total is not None and used is not None and total > 0 and used <= total
-        status = ("inactive" if not active
-                  else "observed" if valid else "unknown")
+        status = ("inactive" if active is False
+                  else "observed" if active is True and valid else "unknown")
         entries.append({
             "node": node[:100], "storage": storage, "type": str(obj.get("type") or "")[:30],
             "status": status, "used_bytes": used, "total_bytes": total,
@@ -163,7 +173,8 @@ def storage_trends(reports: list[dict[str, Any]]) -> dict[str, Any]:
             entry["days_to_full_estimate"] = round(free / slope, 2)
         outcomes.append(entry)
     return {
-        "status": "observed" if outcomes else "no-valid-storage-history",
+        "status": ("observed" if any(item["status"] == "observed-trend" for item in outcomes)
+                   else "insufficient-data" if outcomes else "no-valid-storage-history"),
         "storages": outcomes,
         "warning": "A statistical extrapolation is not proof of future capacity or backup health. Interpret R² and capacity changes.",
     }
