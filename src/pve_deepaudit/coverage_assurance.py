@@ -42,7 +42,12 @@ def _evidence_ids(value: dict[str, Any]) -> list[str]:
 
 
 def _valid_entry(area: str, entry: Any) -> bool:
-    if not isinstance(entry, dict) or entry.get("status") in _SOURCE_UNKNOWN:
+    if not isinstance(entry, dict):
+        return False
+    entry_state = entry.get("status")
+    if (entry_state is not None and not isinstance(entry_state, str)):
+        return False
+    if entry_state in _SOURCE_UNKNOWN:
         return False
     if area == "pbs-readonly":
         return (type(entry.get("visible_jobs")) is int
