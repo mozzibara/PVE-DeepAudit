@@ -118,7 +118,7 @@ class CounterReportCoverageTests(unittest.TestCase):
     def test_only_one_parsed_counter_channel_is_partial(self):
         from pve_deepaudit.system_counters import counter_coverage
         snapshot = {"status": "partial", "interfaces": {
-            "enp1s0": {"rx_bytes": 1, "tx_bytes": 2}},
+            "enp1s0": {"rx_bytes": 1, "rx_errors": 0, "tx_bytes": 2, "tx_errors": 0}},
             "disks": {}, "evidence_ids": ["1234"]}
         coverage = counter_coverage(snapshot, {})
         self.assertEqual(coverage["status"], "partial")
@@ -127,8 +127,8 @@ class CounterReportCoverageTests(unittest.TestCase):
     def test_both_valid_counter_channels_are_observed_scoped_only(self):
         from pve_deepaudit.system_counters import counter_coverage
         snapshot = {"status": "observed", "interfaces": {
-            "enp1s0": {"rx_bytes": 1, "tx_bytes": 2}},
-            "disks": {"disk-hmac": {"read_ios": 1, "write_ios": 2}},
+            "enp1s0": {"rx_bytes": 1, "rx_errors": 0, "tx_bytes": 2, "tx_errors": 0}},
+            "disks": {"disk-hmac": {"read_ios": 1, "read_sectors_512": 4, "write_ios": 2, "write_sectors_512": 8}},
             "evidence_ids": ["1234"]}
         coverage = counter_coverage(snapshot, {})
         self.assertEqual(coverage["status"], "complete")
