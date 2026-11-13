@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+from .capacity import _storage_active
 
 _MAX = 120_000
 _FIELDS = {
@@ -147,7 +148,13 @@ def project_storage_status(raw: str) -> str | None:
             return None
         out: dict[str, Any] = {}
         for key in _STORAGE_NUM:
-            if key in data and (value := _number(data[key])) is not None:
+            if key not in data:
+                continue
+            if key in {"active", "enabled", "shared"}:
+                state = _storage_active(data[key])
+                if state is not None:
+                    out[key] = int(state)
+            elif (value := _number(data[key])) is not None:
                 out[key] = value
         if data.get("type") in _TYPES:
             out["type"] = data["type"]
@@ -156,7 +163,9 @@ def project_storage_status(raw: str) -> str | None:
             safe = {"images", "rootdir", "vztmpl", "iso", "backup",
                     "snippets", "import"}
             out["content"] = ",".join(sorted(set(k.strip() for k in kinds) & safe))
-        return json.dumps(out, separators=(",", ":"))
+        # An empty projection is not a successful observation. A malformed
+        # activation bit must never be promoted to active or inactive.
+        return json.dumps(out, separators=(",", ":")) if out else None
     except (ValueError, TypeError, OverflowError):
         return None
 
@@ -290,10 +299,15 @@ def evaluate_storage_status(probes: list[dict[str, Any]]) -> tuple[dict[str, Any
             evidences.append(probe["evidence"])
         if probe.get("status") != "ok":
             continue
+        # The individual status GET must contain an interpretable active bit.
+        # A syntactically valid JSON object with no activation observation
+        # cannot count as successful storage status cross-validation.
+        active = _storage_active(probe.get("detail_active"))
+        if active is None:
+            continue
         successes += 1
-        listed = probe.get("list_active")
-        active = probe.get("detail_active")
-        if listed in (0, 1) and active in (0, 1) and listed != active:
+        listed = _storage_active(probe.get("list_active"))
+        if listed is not None and listed != active:
             findings.append({
                 "rule_id": "PVE_STORAGE_STATUS_MISMATCH", "severity": "warning",
                 "title": "Storage detail contradicts node inventory",
