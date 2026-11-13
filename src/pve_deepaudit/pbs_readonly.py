@@ -536,7 +536,7 @@ def project_snapshot_metadata(data: Any, secret: bytes, *, scope: str | None = N
         if type(timestamp) is not int or timestamp < 0 or timestamp > 4102444800:
             return None
         selector = f"{typ}/{name}/{timestamp}"
-        digest = hmac.new(secret, ((scope or "") + "\\0" + selector).encode(), hashlib.sha256).hexdigest()[:24]
+        digest = hmac.new(secret, ((scope or "") + "\0" + selector).encode(), hashlib.sha256).hexdigest()[:24]
         if digest in seen:
             return None
         seen.add(digest)
