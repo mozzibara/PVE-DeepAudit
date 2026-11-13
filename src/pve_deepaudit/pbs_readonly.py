@@ -232,7 +232,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
             label = "pbs-snapshots-" + digest
             try:
                 snapshots, response_digest = _get_json(origin, path, authorization, context, timeout)
-                projected = project_snapshot_metadata(snapshots, private_key)
+                projected = project_snapshot_metadata(snapshots, private_key, scope=target)
                 if projected is None:
                     raise ValueError("PBS snapshot list schema rejected")
                 rec = store.record("pbs-readonly", label, ["pbs-get", "snapshots"],
@@ -514,13 +514,15 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
     return result, findings
 
 
-def project_snapshot_metadata(data: Any, secret: bytes) -> dict[str, Any] | None:
+def project_snapshot_metadata(data: Any, secret: bytes, *, scope: str | None = None) -> dict[str, Any] | None:
     """Official /admin/datastore/{store}/snapshots last verification metadata.
 
     Drop backup IDs, namespace names, owners, comments, fingerprints and files.
     Only the caller-provided namespace is checked; no recursive enumeration.
     """
     if not isinstance(data, list) or len(data) > 1000 or not isinstance(secret, bytes) or len(secret) < 32:
+        return None
+    if scope is not None and (not isinstance(scope, str) or not TARGET.fullmatch(scope)):
         return None
     counts = {"ok": 0, "failed": 0, "unknown": 0, "absent": 0}
     snapshots = []
@@ -534,7 +536,7 @@ def project_snapshot_metadata(data: Any, secret: bytes) -> dict[str, Any] | None
         if type(timestamp) is not int or timestamp < 0 or timestamp > 4102444800:
             return None
         selector = f"{typ}/{name}/{timestamp}"
-        digest = hmac.new(secret, selector.encode(), hashlib.sha256).hexdigest()[:24]
+        digest = hmac.new(secret, ((scope or "") + "\\0" + selector).encode(), hashlib.sha256).hexdigest()[:24]
         if digest in seen:
             return None
         seen.add(digest)
@@ -553,5 +555,6 @@ def project_snapshot_metadata(data: Any, secret: bytes) -> dict[str, Any] | None
     return {"status": "observed-namespace-only", "visible_snapshots": len(snapshots),
             "snapshots": snapshots, "verification": counts,
             "all_namespaces_visible_proven": False, "chunk_verification_performed": False,
+            "snapshot_ids_scope_bound": bool(scope),
             "restore_proven": False,
             "scope": "caller-visible-nonrecursive-namespace-last-reported-verify-state"}
