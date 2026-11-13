@@ -581,7 +581,7 @@ def scan(args: argparse.Namespace) -> int:
     # guest configuration, raw disk serial, WWN or job selector is written.
     report = project_portable_report(
         report, runner._volume_join_key, runner._privacy_values)
-    write_reports(store.path, report)
+    write_reports(store.path, report, secret=runner._volume_join_key)
     print(json.dumps({"report_dir": str(store.path),
                       "guests": len(summary["guests"]),
                       "findings": len(report["findings"]),
