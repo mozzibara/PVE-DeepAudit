@@ -897,6 +897,8 @@ class SafeRunner:
         self._volume_join_key = os.urandom(32)
         self.enable_volume_detail = False
         self.enable_prune_preview = False
+        self.allowed_volume_targets: frozenset[str] = frozenset()
+        self.allowed_prune_targets: frozenset[str] = frozenset()
         # Run-local reporting substitutions, never included in persisted evidence.
         self._privacy_values: dict[str, str] = {}
 
@@ -916,6 +918,8 @@ class SafeRunner:
             volume_detail_match.group(1) + ":" + volume_detail_match.group(2)
             if volume_detail_match else None)
         if volume_detail_target:
+            if volume_detail_target not in self.allowed_volume_targets:
+                raise ValueError("Volume GET target was not explicitly requested")
             if (volume_target(volume_detail_target) is None or
                     name != volume_evidence_name(
                         self._volume_join_key, volume_detail_target)):
@@ -927,6 +931,8 @@ class SafeRunner:
             prune_preview_match.group(1) + ":" + args[4] + ":" + args[6]
             if prune_preview_match and len(args) == 9 else None)
         if prune_preview_target:
+            if prune_preview_target not in self.allowed_prune_targets:
+                raise ValueError("Prune-preview target was not explicitly requested")
             if (preview_target(prune_preview_target) is None or
                     name != preview_evidence_name(
                         self._volume_join_key, prune_preview_target)):
