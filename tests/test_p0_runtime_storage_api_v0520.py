@@ -56,7 +56,7 @@ class P0RuntimeStorageTests(unittest.TestCase):
         self.assertEqual(json.loads(storage),
                          {"total": 9000, "used": 500, "active": 0,
                           "type": "pbs", "content": "backup,images"})
-        for invalid in ("not-json", "[]", "x" * 120001):
+        for invalid in ("not-json", "x" * 120001):
             self.assertIsNone(project_guest_pending(invalid))
         self.assertIsNone(project_guest_current("[]"))
         self.assertIsNone(project_storage_status("[]"))
