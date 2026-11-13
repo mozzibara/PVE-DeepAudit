@@ -161,6 +161,41 @@ class PrivacySemanticDifferentialTests(unittest.TestCase):
         self.assertEqual(out["findings"][0]["severity"], "unknown")
 
 
+class DirectEvidenceIdentityDifferentialTests(unittest.TestCase):
+    def test_direct_guest_ids_are_hmac_and_join_portable_report_in_run(self):
+        from pathlib import Path
+        import tempfile
+        from pve_deepaudit.command import SafeRunner
+        from pve_deepaudit.evidence import EvidenceStore
+        from pve_deepaudit.direct_evidence import record_direct
+
+        def one_run():
+            with tempfile.TemporaryDirectory() as tmp:
+                store = EvidenceStore(Path(tmp))
+                runner = SafeRunner(store)
+                record_direct(store, "adapter", "import-failed",
+                              ["import-json"], "ok",
+                              json.dumps({"vmid": 101, "ctid": 202,
+                                          "userid": OPAQUE, "status": "unknown",
+                                          "count": 0}), "", 0, 0.01, 10000)
+                body = json.loads((store.path / "evidence/0001.json").read_text())
+                durable = json.loads(body["stdout"])
+                self.assertNotIn(OPAQUE, json.dumps(body))
+                for field in ("vmid", "ctid", "userid"):
+                    self.assertIn(field, durable)
+                    self.assertIsInstance(durable[field], str)
+                    self.assertTrue(durable[field].startswith("id-hmac:"))
+                self.assertEqual(durable["count"], 0)
+                self.assertEqual(durable["status"], "unknown")
+                report = project_report({
+                    "summary": {"guests": [{"vmid": 101, "status": "running"}]}},
+                    runner._volume_join_key)
+                guest = report["summary"]["guests"][0]["vmid"]
+                self.assertEqual(durable["vmid"], guest)
+                return guest
+        self.assertNotEqual(one_run(), one_run())
+
+
 class IndirectPersistenceRedTests(unittest.TestCase):
     def _hits(self, source):
         checker = Detector("synthetic")
