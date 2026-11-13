@@ -1155,7 +1155,10 @@ class SafeRunner:
         private_raw_stdout: str | None = None
         source_sensitive = (
             name in ("lsblk", "backup-jobs", "backup-policy-not-backed-up", "node-disks",
-                     "resources", "node-network", "ip-address", "ip-route", "ip-links")
+                     "resources", "node-network", "ip-address", "ip-route", "ip-links",
+                     "node-storage", "cluster-storage-config")
+            or bool(re.fullmatch(
+                r"(?:qemu|lxc)-[1-9][0-9]{1,9}-snapshots", name))
             or bool(re.fullmatch(
                 r"smart-(?:sat-)?(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
             or bool(re.fullmatch(
@@ -1174,7 +1177,8 @@ class SafeRunner:
                     project_lsblk, project_smartctl, project_guest_config,
                     project_backup_jobs, project_udev, project_node_disks,
                     project_nvme_cli, project_backup_policy, project_cluster_resources,
-                    project_network_metadata, token,
+                    project_network_metadata, project_storage_inventory,
+                    project_guest_snapshot_list, token,
                     _wwn as privacy_wwn, _id as privacy_serial,
                 )
                 if name == "lsblk":
@@ -1189,6 +1193,10 @@ class SafeRunner:
                     projected = project_cluster_resources(stdout, self._volume_join_key)
                 elif name in ("ip-address", "ip-route", "ip-links", "node-network"):
                     projected = project_network_metadata(stdout, name)
+                elif name in ("node-storage", "cluster-storage-config"):
+                    projected = project_storage_inventory(stdout, name, self._volume_join_key)
+                elif re.fullmatch(r"(?:qemu|lxc)-[1-9][0-9]{1,9}-snapshots", name):
+                    projected = project_guest_snapshot_list(stdout, self._volume_join_key)
                 elif name.startswith("udev-"):
                     projected = project_udev(stdout, self._volume_join_key)
                 elif name.startswith("nvme-"):
@@ -1278,6 +1286,17 @@ class SafeRunner:
                                     for key in ("id", "pool", "storage"):
                                         if isinstance(job.get(key), str):
                                             sensitive_strings.append(("backup-" + key, job[key]))
+                        elif name in ("node-storage", "cluster-storage-config") and isinstance(obj, list):
+                            for row in obj[:1024]:
+                                if isinstance(row, dict) and isinstance(row.get("storage"), str):
+                                    sensitive_strings.append(("storage-id", row["storage"]))
+                        elif re.fullmatch(r"(?:qemu|lxc)-[1-9][0-9]{1,9}-snapshots", name) and isinstance(obj, list):
+                            for row in obj[:512]:
+                                if isinstance(row, dict):
+                                    for field in ("name", "parent", "description"):
+                                        value = row.get(field)
+                                        if isinstance(value, str) and value and value != "current":
+                                            sensitive_strings.append(("snapshot-" + field, value))
                         elif name == "resources" and isinstance(obj, list):
                             for row in obj[:4096]:
                                 if isinstance(row, dict):
