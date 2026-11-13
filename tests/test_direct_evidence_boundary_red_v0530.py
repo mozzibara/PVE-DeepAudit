@@ -106,6 +106,91 @@ class DirectEvidenceRedTests(unittest.TestCase):
                 self.assertNotIn("private-", saved)
                 self.assertNotIn("sensitive-unknown", saved)
 
+    def test_all_source_category_operation_pairs_are_closed(self):
+        from pve_deepaudit.direct_evidence import (
+            CATEGORY_OPERATIONS, OPERATIONS, record_direct,
+        )
+        self.assertEqual(set().union(*CATEGORY_OPERATIONS.values()),
+                         OPERATIONS)
+        self.assertEqual(len(CATEGORY_OPERATIONS), 7)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            for category, operations in CATEGORY_OPERATIONS.items():
+                for operation in operations:
+                    with self.subTest(category=category, operation=operation):
+                        row = record_direct(
+                            store, category, "fixture-test",
+                            [operation, "PRIVATE-ARGUMENT"], "error", "",
+                            "PRIVATE-PROCESS-ERROR", None, 0.0, 200)
+                        body = (store.path / row["path"]).read_text()
+                        self.assertNotIn("PRIVATE", body)
+            before = len(store.manifest())
+            with self.assertRaises(ValueError):
+                record_direct(store, "operator-policy", "unbound",
+                              ["pbs-get"], "ok", "{}", "", 0, 0.0, 200)
+            self.assertEqual(len(store.manifest()), before)
+
+    def test_legacy_adapter_integrity_metadata_is_bounded_and_preserved(self):
+        from pve_deepaudit.direct_evidence import record_direct
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            good = (
+                "source_sha256=" + "c" * 64 + "; size=125; "
+                "version=3.0.7; hardening_index=71; "
+                "complete=True; malformed_rows=2"
+            )
+            row = record_direct(store, "adapter", "lynis-private-label",
+                                ["import-lynis-report", "private-label"],
+                                "ok", good, "", 0, 0.0, 1024)
+            saved = json.loads((store.path / row["path"]).read_text())
+            projected = json.loads(saved["stdout"])
+            self.assertEqual(projected["hardening_index"], 71)
+            self.assertEqual(projected["source_sha256"], "c" * 64)
+            self.assertEqual(projected["complete"], True)
+            self.assertEqual(projected["version"], "3.0.7")
+            self.assertNotIn("private-label", json.dumps(saved))
+
+    def test_projected_output_exceeding_cap_is_sealed_not_cut_mid_json(self):
+        from pve_deepaudit.direct_evidence import record_direct
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            row = record_direct(store, "pbs-readonly", "pbs-big",
+                                ["pbs-get", "private-datastore"],
+                                "ok", json.dumps({"rows": list(range(300))}),
+                                "", 0, 0.0, 200)
+            saved = json.loads((store.path / row["path"]).read_text())
+            projected = json.loads(saved["stdout"])
+            self.assertEqual(projected["interpreted"], False)
+            self.assertEqual(projected["projected_payload_exceeded_cap"], True)
+            self.assertFalse(saved["truncated"])
+
+    def test_distinct_store_runs_use_distinct_private_hmac_names(self):
+        from pve_deepaudit.direct_evidence import record_direct
+        names = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as tmp:
+                store = EvidenceStore(Path(tmp))
+                rec = record_direct(store, "adapter", "private-target-same",
+                                    ["import-json", "private-target-same"],
+                                    "ok", '{"rows":1}', "", 0, 0.0, 500)
+                names.append(store.manifest()[0]["name"])
+                self.assertEqual(rec["_stdout"], '{"rows":1}')
+        self.assertNotEqual(names[0], names[1])
+
+    def test_no_duplicate_key_or_malformed_object_persists_as_credible_json(self):
+        from pve_deepaudit.direct_evidence import record_direct
+        for payload in ('{"rows":2,"rows":3}',
+                        '{"PRIVATE-HOSTNAME": "PRIVATE-HOST-002"'):
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as tmp:
+                store = EvidenceStore(Path(tmp))
+                rec = record_direct(store, "external-security",
+                                    "scanner-import-rejected",
+                                    ["import-security-report"], "ok",
+                                    payload, "", 0, 0.0, 1000)
+                body = json.loads((store.path / rec["path"]).read_text())
+                self.assertNotIn("PRIVATE-HOST", json.dumps(body))
+                self.assertFalse(json.loads(body["stdout"])["interpreted"])
+
     def test_existing_external_adapter_cannot_store_input_label_in_evidence(self):
         from pve_deepaudit.adapters import import_findings
         with tempfile.TemporaryDirectory() as tmp:
