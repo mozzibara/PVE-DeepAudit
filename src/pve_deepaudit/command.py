@@ -84,6 +84,7 @@ GUEST_PROBES = {
 }
 NODE = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}"
 VMID = r"[1-9][0-9]{1,9}"
+SNAPNAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}"
 STORAGE = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}"
 UPID = r"UPID:[A-Za-z0-9_.:@!-]{8,240}"
 PVE_PATHS = (
@@ -123,12 +124,17 @@ PVE_PATHS = (
     rf"/nodes/{NODE}/qemu/{VMID}/pending",
     rf"/nodes/{NODE}/qemu/{VMID}/status/current",
     rf"/nodes/{NODE}/qemu/{VMID}/snapshot",
+    rf"/nodes/{NODE}/qemu/{VMID}/snapshot/{SNAPNAME}/config",
     rf"/nodes/{NODE}/lxc/{VMID}/snapshot",
+    rf"/nodes/{NODE}/lxc/{VMID}/snapshot/{SNAPNAME}/config",
+    rf"/nodes/{NODE}/lxc/{VMID}/interfaces",
     rf"/nodes/{NODE}/lxc/{VMID}/config",
     rf"/nodes/{NODE}/lxc/{VMID}/pending",
     rf"/nodes/{NODE}/lxc/{VMID}/status/current",
     rf"/nodes/{NODE}/qemu/{VMID}/agent/get-osinfo",
     rf"/nodes/{NODE}/qemu/{VMID}/agent/get-fsinfo",
+    rf"/nodes/{NODE}/qemu/{VMID}/agent/get-disks",
+    rf"/nodes/{NODE}/qemu/{VMID}/agent/get-diskstats",
     rf"/nodes/{NODE}/qemu/{VMID}/agent/network-get-interfaces",
 )
 PVE_OPTIONS = {
@@ -237,6 +243,9 @@ def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
         # are enforced by SafeRunner before any report/evidence record.
         return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", argv[4]))
     if len(argv) >= 4 and argv[0:2] == ("pvesh", "get"):
+        if re.fullmatch(rf"/nodes/{NODE}/rrddata", argv[2]):
+            return argv[3:] == (
+                "--timeframe", "day", "--cf", "AVERAGE", "--output-format", "json")
         # All storage/content GETs must have fixed content filters and be
         # projected before evidence persistence; generic GET leaks raw volids.
         if re.fullmatch(rf"/nodes/{NODE}/storage/{STORAGE}/content", argv[2]):
@@ -796,6 +805,8 @@ def _bound_pve_probe_name(argv: tuple[str, ...]) -> str | None:
     }
     if path in fixed:
         return fixed[path]
+    if re.fullmatch(rf"/nodes/{NODE}/rrddata", path):
+        return "node-rrd-day"
     if path == "/pools":
         return None  # pool names are bound to per-run HMAC in SafeRunner.
     dynamic = (
@@ -818,6 +829,9 @@ def _bound_pve_probe_name(argv: tuple[str, ...]) -> str | None:
     if match:
         return "token-metadata-" + hashlib.sha256(
             match.group(1).encode()).hexdigest()[:16]
+    match = re.fullmatch(rf"/nodes/{NODE}/lxc/({VMID})/interfaces", path)
+    if match:
+        return f"lxc-{match.group(1)}-runtime-interfaces"
     match = re.fullmatch(rf"/nodes/{NODE}/(qemu|lxc)/({VMID})/(pending|status/current)", path)
     if match:
         kind, vmid, suffix = match.groups()
@@ -827,12 +841,13 @@ def _bound_pve_probe_name(argv: tuple[str, ...]) -> str | None:
         kind, vmid, suffix = match.groups()
         return f"{kind}-{vmid}-" + ("config" if suffix == "config" else "snapshots")
     match = re.fullmatch(
-        rf"/nodes/{NODE}/qemu/({VMID})/agent/(get-osinfo|get-fsinfo|network-get-interfaces)", path,
+        rf"/nodes/{NODE}/qemu/({VMID})/agent/(get-osinfo|get-fsinfo|network-get-interfaces|get-disks|get-diskstats)", path,
     )
     if match:
         vmid, suffix = match.groups()
         kind = {"get-osinfo": "os", "get-fsinfo": "filesystems",
-                "network-get-interfaces": "interfaces"}[suffix]
+                "network-get-interfaces": "interfaces", "get-disks": "disks",
+                "get-diskstats": "diskstats"}[suffix]
         return f"qemu-{vmid}-agent-{kind}"
     match = re.fullmatch(rf"/nodes/{NODE}/tasks/({UPID})/(status|log)", path)
     if match:
@@ -868,6 +883,16 @@ class SafeRunner:
         included_match = (re.fullmatch(
             r"/cluster/backup/([A-Za-z0-9_][A-Za-z0-9_-]{0,99})/included_volumes",
             args[2]) if len(args) >= 4 and args[:2] == ("pvesh", "get") else None)
+        snapshot_config_match = (re.fullmatch(
+            rf"/nodes/{NODE}/(qemu|lxc)/({VMID})/snapshot/({SNAPNAME})/config", args[2])
+            if len(args) >= 4 and args[:2] == ("pvesh", "get") else None)
+        if snapshot_config_match:
+            from .privacy_projection import token
+            skind, sid, sname = snapshot_config_match.groups()
+            expected = f"{skind}-{sid}-snapshot-config-" + token(
+                self._volume_join_key, "pve-snapshot-name", sname, length=24)
+            if name != expected or args[3:] != ("--output-format", "json"):
+                raise ValueError("Snapshot config GET requires HMAC-bound evidence name")
         storage_status_match = (re.fullmatch(
             rf"/nodes/{NODE}/storage/({STORAGE})/status", args[2])
             if len(args) >= 4 and args[:2] == ("pvesh", "get") else None)
@@ -889,7 +914,7 @@ class SafeRunner:
             # JSON can be persisted under a label that skips its projector.
             path_is_storage_content = bool(re.fullmatch(
                 rf"/nodes/{NODE}/storage/{STORAGE}/content", args[2]))
-            if not path_is_storage_content and not included_match and not storage_status_match:
+            if not path_is_storage_content and not included_match and not storage_status_match and not snapshot_config_match:
                 expected = _bound_pve_probe_name(args)
                 if expected is None or not (
                     name == expected or
@@ -981,7 +1006,10 @@ class SafeRunner:
             or bool(re.fullmatch(
                 r"(?:udev|nvme)-(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
             or bool(re.fullmatch(r"(?:qemu|lxc)-[1-9][0-9]{1,9}-(?:config|pending|current)", name))
-            or bool(storage_status_match)
+            or bool(storage_status_match) or bool(snapshot_config_match)
+            or name in ("node-rrd-day",)
+            or bool(re.fullmatch(r"lxc-[1-9][0-9]{1,9}-runtime-interfaces", name))
+            or bool(re.fullmatch(r"qemu-[1-9][0-9]{1,9}-agent-(?:disks|diskstats)", name))
         )
         if source_sensitive:
             if status in ("ok", "error") and stdout:
@@ -1005,6 +1033,18 @@ class SafeRunner:
                     projected = project_nvme_cli(stdout, self._volume_join_key)
                 elif name == "node-disks":
                     projected = project_node_disks(stdout, self._volume_join_key)
+                elif snapshot_config_match:
+                    from .p1_api_assurance import project_snapshot_summary
+                    projected = project_snapshot_summary(stdout, self._volume_join_key)
+                elif name == "node-rrd-day":
+                    from .p1_api_assurance import project_rrd
+                    projected = project_rrd(stdout)
+                elif name.endswith("-runtime-interfaces"):
+                    from .p1_api_assurance import project_lxc_interfaces
+                    projected = project_lxc_interfaces(stdout)
+                elif re.fullmatch(r"qemu-[1-9][0-9]{1,9}-agent-(?:disks|diskstats)", name):
+                    from .p1_api_assurance import project_qga_disk
+                    projected = project_qga_disk(stdout, name.rsplit("-", 1)[-1])
                 elif storage_status_match:
                     from .runtime_api_assurance import project_storage_status
                     projected = project_storage_status(stdout)
@@ -1296,6 +1336,9 @@ class SafeRunner:
             stored_args[4] = "<redacted-pool>"
         if included_match:
             stored_args[2] = "/cluster/backup/<redacted-job>/included_volumes"
+        if snapshot_config_match:
+            stored_args[2] = re.sub(r"/snapshot/[^/]+/config$",
+                                    "/snapshot/<redacted-snapshot>/config", stored_args[2])
         if storage_status_match:
             stored_args[2] = re.sub(r"/storage/[^/]+/status$",
                                     "/storage/<redacted-storage>/status", stored_args[2])
