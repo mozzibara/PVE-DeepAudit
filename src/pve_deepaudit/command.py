@@ -171,6 +171,33 @@ def _bounded_task_page_options(options: tuple[str, ...]) -> bool:
 
 
 
+def _safe_journal_events(raw: str) -> str | None:
+    """Store only fixed diagnostic event tokens, never raw journal messages.
+
+    Diagnostic regexes mirror the bounded kernel/USB checks in health.py.
+    Any other text (hostnames, usernames, paths, service log contents) is
+    excluded. A successfully observed empty window stays empty.
+    """
+    if not isinstance(raw, str) or len(raw) > OUTPUT_LIMIT:
+        return None
+    lines = raw.splitlines()
+    if len(lines) > 4096:
+        return None
+    safe: list[str] = []
+    io = re.compile(
+        r"(?i)\\b(?:Buffer I/O error|blk_update_request: I/O error|"
+        r"EXT4-fs error|ZFS:.*I/O error|nvme.*(?:timeout|I/O error))\\b")
+    usb = re.compile(
+        r"(?i)(?:reset\\s+(?:SuperSpeed|high-speed|full-speed)\\s+USB device|"
+        r"uas_eh_abort_handler|uas_eh_device_reset_handler)")
+    for line in lines:
+        if io.search(line):
+            safe.append("Buffer I/O error")
+        if usb.search(line):
+            safe.append("reset SuperSpeed USB device")
+    return "\\n".join(safe)
+
+
 def _safe_proxy_excerpt(raw: str) -> str:
     """Project only literal PVE access settings; never persist shell content.
 
@@ -907,6 +934,19 @@ class SafeRunner:
                        volume_detail_enabled=self.enable_volume_detail,
                        prune_preview_enabled=self.enable_prune_preview):
             raise ValueError("Command rejected by immutable read-only policy")
+        # The collector normally supplies a standby guard; the immutable
+        # command execution boundary must independently enforce it.
+        if (args and args[0] == "smartctl" and "-n" not in args
+                and not getattr(self, "wake_disks", False)):
+            raise ValueError("SMART disk-wakeup probe requires explicit opt-in")
+        journal_commands = {
+            ("journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200"):
+                "kernel-warnings",
+            ("journalctl", "--no-pager", "-p", "warning", "-n", "200"):
+                "journal",
+        }
+        if args in journal_commands and name != journal_commands[args]:
+            raise ValueError("Journal probe requires a projection-bound name")
         from .storage_detail_preview import (
             volume_target, preview_target, volume_evidence_name,
             preview_evidence_name,
@@ -1069,7 +1109,7 @@ class SafeRunner:
         # reach EvidenceStore. Persist a bounded schema allowlist instead.
         private_raw_stdout: str | None = None
         source_sensitive = (
-            name in ("lsblk", "backup-jobs", "backup-policy-not-backed-up", "node-disks")
+            name in ("lsblk", "backup-jobs", "backup-policy-not-backed-up", "node-disks", "resources")
             or bool(re.fullmatch(
                 r"smart-(?:sat-)?(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
             or bool(re.fullmatch(
@@ -1087,7 +1127,7 @@ class SafeRunner:
                 from .privacy_projection import (
                     project_lsblk, project_smartctl, project_guest_config,
                     project_backup_jobs, project_udev, project_node_disks,
-                    project_nvme_cli, project_backup_policy, token,
+                    project_nvme_cli, project_backup_policy, project_cluster_resources, token,
                     _wwn as privacy_wwn, _id as privacy_serial,
                 )
                 if name == "lsblk":
@@ -1098,6 +1138,8 @@ class SafeRunner:
                     projected = project_backup_jobs(stdout, self._volume_join_key)
                 elif name == "backup-policy-not-backed-up":
                     projected = project_backup_policy(stdout, self._volume_join_key)
+                elif name == "resources":
+                    projected = project_cluster_resources(stdout, self._volume_join_key)
                 elif name.startswith("udev-"):
                     projected = project_udev(stdout, self._volume_join_key)
                 elif name.startswith("nvme-"):
@@ -1363,6 +1405,16 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Firewall metadata unavailable"
+        if args in journal_commands:
+            if status == "ok":
+                projected = _safe_journal_events(stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Journal projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                # Diagnostic stderr can include unstructured source content.
+                stdout, stderr = "", "Journal unavailable or incomplete"
         private_tasks: list[dict[str, Any]] | None = None
         private_task_total: int | None = None
         if _TASK_INDEX.fullmatch(name):
