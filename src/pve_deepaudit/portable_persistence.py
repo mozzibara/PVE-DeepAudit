@@ -160,7 +160,7 @@ RISK_FIELDS = frozenset({
     "mountpoint", "device", "image", "model", "firmware", "path",
     "physical_path_hash", "identity", "identity_secondary",
 })
-ID_FIELDS = frozenset({"vmid", "ctid", "guest_id", "nodeid", "owner", "username"})
+ID_FIELDS = frozenset({"vmid", "ctid", "guest_id", "nodeid", "owner", "username", "userid"})
 CANONICAL_TARGETS = frozenset({
     "host", "node", "guest", "qemu", "lxc", "storage", "backup",
     "pbs", "network", "disk", "cluster", "firewall", "unknown",
