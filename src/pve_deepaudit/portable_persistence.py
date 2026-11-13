@@ -72,6 +72,72 @@ source_version version version_family
 read_only unknown_reason unknown_status
 """ .split()) | SAFE_FIELDS
 
+# Reviewed literal field names from the corresponding production analyzers.
+# Scope is limited to that analyzer's metrics subtree: arbitrary imported
+# JSON keys do not become public simply because they look like identifiers.
+# Values still pass _text() / ID_FIELDS and are never blanket-whitelisted.
+SOURCE_METRIC_FIELDS: dict[str, frozenset[str]] = {
+    "smart_model_assurance": frozenset("""
+        device_reported_threshold_crossings smart_passed_threshold_conflicts
+        ata_attribute_details device_threshold_crossed raw_value
+        normalized_value worst_value manufacturer_threshold firmware_unknown
+        disks_seen stable_id_count collision_devices identity_confidence
+        predictive_failure_scoring_enabled vendor_raw_value_interpretation_proven
+        transformed_value comparable_value comparable_source vendor_interpretation
+        previous_failures source_checks
+    """.split()),
+    "pbs_readonly": frozenset("""
+        snapshot_count_verified snapshot_verification namespace_coverage
+        manifest_listed visible_files visible_namespaces
+        all_namespaces_visible_proven all_acl_paths_visible_proven
+        capacity_visible recursive_coverage_proven archive_types
+        bytes_reported content_verified snapshot_count_complete
+        scheduled_jobs namespace_scoped_jobs root_namespace_jobs
+        zero_depth_jobs disabled_jobs no_retention_limit_configured_jobs
+        retention_setting_counts snapshot_integrity_proven
+        verify prune all_jobs_visible_proven
+        snapshot_count_complete explicit_parent_scoped
+    """.split()),
+    "backup_proof_chain": frozenset("""
+        verification_state artifact_observation listed task_results
+        snapshot_verification enabled_scheduled_jobs_visible
+        source_complete observed_page_sample_readable artifacts_listed
+        storage_inventories_attempted artifact_inventory_complete
+        pbs_verify_jobs_last_run_ok pve_pbs_visible_artifact_verification_state_counts
+        pbs_snapshot_manifest_verification pbs_chunk_integrity_verified
+        independently_verified_restore external_recovery_trust
+        external_recovery_reports
+    """.split()),
+    "runtime_api_assurance": frozenset("""
+        probed_guests pending_changes runtime_state_unknown mismatched
+        pending_status runtime_status qmpstatus skipped_other
+        skipped_due_to_limit runtime cpu balloon swap template
+        cpus mem maxmem freemem maxdisk disk diskread diskwrite
+        netin netout maxswap shared snippets
+    """.split()),
+    "network_topology": frozenset("""
+        interface_count physical_uplink_candidates vlan_aware vlan_tag
+        declared_vlan_ranges bridge_ports bond_slaves ovs_ports ovs_bonds
+        bridge_vlan_aware bridge_vids vlan_ranges vlan_aware
+        uplink_scope guest-nic guest_links config_evidence
+        tag bridge nic
+    """.split()),
+    "storage_risk_assurance": frozenset("""
+        zfs_vdev_nonzero_error_rows zfs_reported_data_errors
+        zfs_data_error_pools zfs_pool_count zfs_vdev_rows
+        zfs_vdev_error_counters zfs_direct_disk_matches
+        zfs_unmapped_vdev_rows zfs_byid_unique_alias_matches
+        zfs_byid_aliases_observed zfs_byid_alias_collisions
+        zfs_byid_mapping_scope zfs_error_summary_complete
+        zfs_counter_sum_unique_physical_errors_proven
+        zfs_error_history_not_live_failure filesystem_integrity_proven
+        device_path_attribution_proven md_arrays md_degraded_observed
+        lvm_thin_pools_observed
+    """.split()),
+}
+
+
+
 # Enumerations are domain values and not a blanket allowance for arbitrary
 # alphanumeric strings. Numeric and boolean evidence is retained in full.
 STATES = SAFE_STRINGS | frozenset("""
@@ -94,7 +160,7 @@ RISK_FIELDS = frozenset({
     "mountpoint", "device", "image", "model", "firmware", "path",
     "physical_path_hash", "identity", "identity_secondary",
 })
-ID_FIELDS = frozenset({"vmid", "ctid", "guest_id", "nodeid", "owner", "username"})
+ID_FIELDS = frozenset({"vmid", "ctid", "guest_id", "nodeid", "owner", "username", "userid"})
 CANONICAL_TARGETS = frozenset({
     "host", "node", "guest", "qemu", "lxc", "storage", "backup",
     "pbs", "network", "disk", "cluster", "firewall", "unknown",
@@ -144,6 +210,39 @@ def _source_rule_ids() -> frozenset[str]:
     return frozenset(codes)
 
 
+@lru_cache(maxsize=1)
+def _source_finding_literals() -> dict[str, frozenset[str]]:
+    """Reviewed static finding prose from source-backed rule dictionaries.
+
+    A human-readable message is public only when the exact literal appears
+    with a source-defined rule_id in a production finding. Runtime formatting
+    (paths, users, interfaces, model output) is never implicitly approved.
+    """
+    labels = {"title": set(), "detail": set(), "target": set(), "source": set()}
+    known_rules = _source_rule_ids()
+    root = Path(__file__).resolve().parent
+    for path in sorted(root.glob("*.py")):
+        if path.is_symlink():
+            raise ProjectionFailure("Untrusted source symlink in finding catalog")
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Dict):
+                continue
+            literal: dict[str, str] = {}
+            for key, val in zip(node.keys, node.values):
+                if (isinstance(key, ast.Constant) and isinstance(key.value, str)
+                        and isinstance(val, ast.Constant)
+                        and isinstance(val.value, str)):
+                    literal[key.value] = val.value
+            if literal.get("rule_id") not in known_rules:
+                continue
+            for name in labels:
+                value = literal.get(name)
+                if isinstance(value, str) and 0 < len(value) <= 1200:
+                    labels[name].add(value)
+    return {name: frozenset(values) for name, values in labels.items()}
+
+
 def _tag(secret: bytes, domain: str, value: str) -> str:
     return hmac.new(secret, (domain + "\0" + value).encode("utf-8"),
                     hashlib.sha256).hexdigest()[:32]
@@ -167,6 +266,9 @@ def _text(value: str, field: str, secret: bytes) -> str:
         raise ProjectionFailure("Report string too large")
     if HMAC_TOKEN.fullmatch(value):
         return value  # Already pseudonymized by the source projector.
+    if field in {"title", "detail", "target", "source"} and (
+            value in _source_finding_literals()[field]):
+        return value  # Source-declared constant only; never caller text.
     if field in {"id", "evidence_id", "evidence_ids"} and EVIDENCE_ID.fullmatch(value):
         return value
     if field == "path" and re.fullmatch(r"evidence/[0-9]{4,8}\.json", value):
@@ -231,7 +333,8 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
         raise ProjectionFailure("Invalid run HMAC secret")
     budget = [0]
 
-    def visit(value: Any, field: str = "", depth: int = 0) -> Any:
+    def visit(value: Any, field: str = "", depth: int = 0,
+              source: str = "") -> Any:
         budget[0] += 1
         if budget[0] > MAX_NODES or depth > MAX_DEPTH:
             raise ProjectionFailure("Report structure exceeds bounds")
@@ -252,7 +355,7 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
         if isinstance(value, list):
             if len(value) > 4000:
                 raise ProjectionFailure("Oversized report list")
-            return [visit(item, field, depth + 1) for item in value]
+            return [visit(item, field, depth + 1, source) for item in value]
         if isinstance(value, dict):
             if len(value) > 2500:
                 raise ProjectionFailure("Oversized report object")
@@ -260,7 +363,14 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
             for key, item in value.items():
                 if not isinstance(key, str) or len(key) > 512:
                     raise ProjectionFailure("Invalid or oversized report key")
-                stored_key = key if (key in REPORT_FIELDS or (
+                # Only a known source subtree can retain its reviewed
+                # semantic keys. Unknown source names and dynamic keys
+                # continue to get per-run HMAC labels.
+                source_root = field == "metrics" and key in SOURCE_METRIC_FIELDS
+                child_source = key if source_root else source
+                source_field = key in SOURCE_METRIC_FIELDS.get(source, ())
+                stored_key = key if (key in REPORT_FIELDS or source_root or
+                    source_field or (
                     field == "ata_attributes" and key.isascii() and
                     key.isdecimal() and 1 <= int(key) <= 255) or (
                     field in {"groups", "namespaces", "datastores"} and
@@ -268,7 +378,7 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
                     "field-hmac:" + _tag(secret, "report-key", key))
                 if stored_key in out:
                     raise ProjectionFailure("Projected report keys collide")
-                out[stored_key] = visit(item, key, depth + 1)
+                out[stored_key] = visit(item, key, depth + 1, child_source)
             return out
         raise ProjectionFailure("Unsupported report data type")
 

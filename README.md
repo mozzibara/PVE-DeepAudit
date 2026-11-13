@@ -4,6 +4,14 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Privacy × diagnostic semantic parity and indirect persistence audit (v0.5.32)
+
+- The new [v0.5.32 independent privacy/diagnostic and indirect-sink audit](docs/audits/PRIVACY_SEMANTIC_PARITY_AND_INDIRECT_SINKS_V0532.md) documents synthetic RED/GREEN differential tests, schema preservation, and unresolved external-executor risks.
+- **74 production modules / 39 AST I/O or process candidates / 0 unclassified.** The 39-callsite baseline is also pinned, so a second call within an already registered function requires review. Compared with the v0.5.31 baseline of 32 candidates, the inventory now accounts for import aliases, bound writers, selected dynamic `getattr` and `functools.partial`, `io`/`shutil`/`tempfile`/`logging` and subprocess boundaries. This is *not* runtime I/O or branch coverage.
+- Smart-device thresholds, PBS verification and UNKNOWN-versus-zero, backup proof, guest runtime/pending, network and storage-risk metrics keep reviewed source-specific semantic keys, not a global arbitrary-field allowlist. Numeric/boolean diagnostic facts and valid evidence references remain intact.
+- Direct evidence now HMAC-protects numeric VMID/CTID and principal selectors, sharing the run key with the command/report boundary for same-run joins. Source-defined static finding explanations retain meaning; untrusted free text/dynamic JSON names stay pseudonymized. Offline verifier errors withhold arbitrary injected labels but retain valid internal evidence IDs.
+- Tested in GitHub Actions on Python 3.11 and 3.13, 759 unit tests each, plus inventory and mock CLI scan/verify. Actual PVE/PBS devices, runtime logging/caches of Codex or other subprocesses, host filesystem/swap and third-party code remain unverified and require separate operator-led testing.
+
 ## Pre-persistence privacy boundary for every local file sink (v0.5.31)
 
 - Full production AST inventory: **74 modules, 32 file-I/O/persistence callsites, zero unclassified**; new callsites fail CI unless explicitly registered (`tools/audit_persistence_sinks.py`). Static inventory does not prove 100% runtime branch coverage.
