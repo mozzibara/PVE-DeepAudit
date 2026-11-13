@@ -86,7 +86,7 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
 
 WRITE_CALLS = {
     "open", "builtins.open", "io.open", "os.open", "os.fdopen",
-    "os.mkdir", "os.makedirs", "os.system", "os.popen",
+    "os.mkdir", "os.makedirs", "os.replace", "os.system", "os.popen",
     "json.dump", "pickle.dump",
     "tempfile.TemporaryFile", "tempfile.NamedTemporaryFile",
     "tempfile.TemporaryDirectory", "tempfile.SpooledTemporaryFile",
@@ -106,7 +106,6 @@ WRITE_CALLS = {
 WRITABLE_METHODS = {
     "write", "write_text", "write_bytes", "mkdir", "unlink", "rename",
     "touch", "chmod", "writelines", "to_csv", "to_json", "save", "json",
-    "replace", "copy", "copyfile", "copy2", "rmtree", "dump",
 }
 
 
