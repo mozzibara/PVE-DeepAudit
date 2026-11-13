@@ -56,6 +56,14 @@ def project_disk_by_id_aliases(raw: str, secret: bytes) -> str | None:
         })
         if len(entries) > 1200:
             return None
+    # An arbitrary successful command string with zero matching symlinks
+    # is not proof that the /dev/disk/by-id directory was enumerated.
+    # A real GNU ls -l directory header ("total N") or at least one
+    # recognized symlink record is required.
+    if not entries and not any(
+        re.fullmatch(r"total [0-9]{1,12}", line.strip()) for line in lines
+    ):
+        return None
     return json.dumps({
         "status": "symlink-directory-observed",
         "scope": "local-dev-disk-by-id-symlink-structure-only",
