@@ -75,7 +75,17 @@
     "src/api2/ping.rs",
     "src/api2/pull.rs",
     "src/api2/reader/environment.rs",
-    "src/api2/reader/mod.rs"
+    "src/api2/reader/mod.rs",
+    "src/api2/status.rs",
+    "src/api2/tape/backup.rs",
+    "src/api2/tape/changer.rs",
+    "src/api2/tape/drive.rs",
+    "src/api2/tape/media.rs",
+    "src/api2/tape/mod.rs",
+    "src/api2/tape/restore.rs",
+    "src/api2/version.rs",
+    "src/api2/types/acme.rs",
+    "src/api2/types/mod.rs"
   ],
   "entries": [
     {
@@ -1103,6 +1113,169 @@
       "source": "rust-router-method",
       "path_status": "source-relative-route-unresolved",
       "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/status.rs",
+      "line": 142,
+      "name": "DATASTORE_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/backup.rs",
+      "line": 38,
+      "name": "LIST_TAPE_BACKUP_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/changer.rs",
+      "line": 203,
+      "name": "GET_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/changer.rs",
+      "line": 212,
+      "name": "LIST_CHANGERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "line": 1501,
+      "name": "INVENTORY",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "line": 1509,
+      "name": "CARTRIDGE_MEMORY",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "line": 1513,
+      "name": "VOLUME_STATISTICS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "line": 1515,
+      "name": "READ_LABEL",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "line": 1518,
+      "name": "STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "line": 1527,
+      "name": "LIST_DRIVES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/media.rs",
+      "line": 578,
+      "name": "GET_MEDIA_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/media.rs",
+      "line": 587,
+      "name": "LIST_MEDIA",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/media.rs",
+      "line": 591,
+      "name": "LIST_CONTENT",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/media.rs",
+      "line": 592,
+      "name": "DESTROY_MEDIA",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "/tape/media/destroy",
+      "read_only_semantics": "destructive-GET-NOT-READONLY",
+      "unsafe_reason": "GET invokes destroy_media -> inventory.remove_media; exclude from all audit collections"
+    },
+    {
+      "file": "src/api2/tape/media.rs",
+      "line": 596,
+      "name": "LIST_MEDIA_SETS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/mod.rs",
+      "line": 64,
+      "name": "SCAN_CHANGERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/mod.rs",
+      "line": 66,
+      "name": "SCAN_DRIVES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/version.rs",
+      "line": 21,
+      "name": "VERSION",
+      "method": "GET",
+      "source": "rust-custom-method",
+      "path_status": "/version",
+      "read_only_semantics": "read-only-confirmed"
     }
   ],
   "parse_stats": [
@@ -1595,6 +1768,76 @@
       "named": 0,
       "index_only": 1,
       "unresolved": 1
+    },
+    {
+      "file": "src/api2/status.rs",
+      "get_calls": 4,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/tape/backup.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/tape/changer.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 1,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "get_calls": 9,
+      "named": 6,
+      "index_only": 1,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/tape/media.rs",
+      "get_calls": 8,
+      "named": 5,
+      "index_only": 2,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/tape/mod.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/tape/restore.rs",
+      "get_calls": 3,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 3
+    },
+    {
+      "file": "src/api2/version.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/types/acme.rs",
+      "get_calls": 0,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/types/mod.rs",
+      "get_calls": 0,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 0
     }
   ]
 }
