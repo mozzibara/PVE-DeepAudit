@@ -450,7 +450,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
         try:
             version, _ = _get_json(origin, "version", authorization, context, timeout)
             raw_version = version.get("version") if isinstance(version, dict) else None
-            match = (re.fullmatch(r"4\\.([0-9]{1,2})(?:\\.[0-9]{1,3})?.*", raw_version)
+            match = (re.fullmatch(r"4\.([0-9]{1,2})(?:\.[0-9]{1,3})?.*", raw_version)
                      if isinstance(raw_version, str) and len(raw_version) < 64 else None)
             version_ok = bool(match and int(match.group(1)) >= 2)
             result["server_version"] = "4." + match.group(1) if match else "unknown"
