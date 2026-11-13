@@ -66,6 +66,9 @@ The optional per-snapshot HMAC now includes the selected datastore and
 namespace scope in its preimage, preventing the same backup group and
 timestamp in different namespaces from sharing a report identity.
 This does not provide cross-server or cross-run identity continuity.
+The PBS endpoint pseudonym also now uses a fresh execution-local HMAC;
+the previous stable unsalted SHA-256 of an HTTPS origin could be enumerated
+against candidate hostnames.
 
 Task identifiers, job IDs, datastore names, namespace names, schedules,
 free-text comments, auth header and TLS host names are never persisted.
