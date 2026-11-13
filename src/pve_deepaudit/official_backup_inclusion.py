@@ -11,15 +11,15 @@ import json
 import re
 from typing import Any
 
-JOB_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,99}\\Z")
-SLOT = re.compile(r"(?:scsi|sata|virtio|ide|mp|unused)[0-9]{1,3}|rootfs|efidisk0|tpmstate0\\Z")
-VMID = re.compile(r"[1-9][0-9]{1,9}\\Z")
+JOB_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,99}\Z")
+SLOT = re.compile(r"(?:scsi|sata|virtio|ide|mp|unused)[0-9]{1,3}|rootfs|efidisk0|tpmstate0\Z")
+VMID = re.compile(r"[1-9][0-9]{1,9}\Z")
 
 
 def job_token(secret: bytes, job_id: str) -> str:
     if not isinstance(secret, bytes) or len(secret) < 32 or not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
         raise ValueError("Invalid backup-job selector or ephemeral key")
-    return hmac.new(secret, ("backup-job\\0" + job_id).encode(), hashlib.sha256).hexdigest()[:24]
+    return hmac.new(secret, ("backup-job\0" + job_id).encode(), hashlib.sha256).hexdigest()[:24]
 
 
 def project_included_volumes(raw: str, secret: bytes) -> str | None:
@@ -52,7 +52,7 @@ def project_included_volumes(raw: str, secret: bytes) -> str | None:
             if vmid in seen:
                 return None
             seen.add(vmid)
-            guest_id = hmac.new(secret, ("backup-guest-id\\0" + vmid).encode(), hashlib.sha256).hexdigest()[:32]
+            guest_id = hmac.new(secret, ("backup-guest-id\0" + vmid).encode(), hashlib.sha256).hexdigest()[:32]
             disks = guest.get("children", [])
             if not isinstance(disks, list) or len(disks) > 128:
                 return None
