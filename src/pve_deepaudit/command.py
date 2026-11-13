@@ -985,6 +985,13 @@ class SafeRunner:
         }
         if args in cert_commands and name != cert_commands[args]:
             raise ValueError("Certificate text requires a projection-bound name")
+        network_commands = {
+            ("ip", "-j", "addr"): "ip-address",
+            ("ip", "-j", "route"): "ip-route",
+            ("ip", "-j", "-d", "link", "show"): "ip-links",
+        }
+        if args in network_commands and name != network_commands[args]:
+            raise ValueError("Host network metadata requires a projection-bound name")
         from .storage_detail_preview import (
             volume_target, preview_target, volume_evidence_name,
             preview_evidence_name,
@@ -1147,7 +1154,8 @@ class SafeRunner:
         # reach EvidenceStore. Persist a bounded schema allowlist instead.
         private_raw_stdout: str | None = None
         source_sensitive = (
-            name in ("lsblk", "backup-jobs", "backup-policy-not-backed-up", "node-disks", "resources")
+            name in ("lsblk", "backup-jobs", "backup-policy-not-backed-up", "node-disks",
+                     "resources", "node-network", "ip-address", "ip-route", "ip-links")
             or bool(re.fullmatch(
                 r"smart-(?:sat-)?(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
             or bool(re.fullmatch(
@@ -1165,7 +1173,8 @@ class SafeRunner:
                 from .privacy_projection import (
                     project_lsblk, project_smartctl, project_guest_config,
                     project_backup_jobs, project_udev, project_node_disks,
-                    project_nvme_cli, project_backup_policy, project_cluster_resources, token,
+                    project_nvme_cli, project_backup_policy, project_cluster_resources,
+                    project_network_metadata, token,
                     _wwn as privacy_wwn, _id as privacy_serial,
                 )
                 if name == "lsblk":
@@ -1178,6 +1187,8 @@ class SafeRunner:
                     projected = project_backup_policy(stdout, self._volume_join_key)
                 elif name == "resources":
                     projected = project_cluster_resources(stdout, self._volume_join_key)
+                elif name in ("ip-address", "ip-route", "ip-links", "node-network"):
+                    projected = project_network_metadata(stdout, name)
                 elif name.startswith("udev-"):
                     projected = project_udev(stdout, self._volume_join_key)
                 elif name.startswith("nvme-"):
@@ -1267,6 +1278,28 @@ class SafeRunner:
                                     for key in ("id", "pool", "storage"):
                                         if isinstance(job.get(key), str):
                                             sensitive_strings.append(("backup-" + key, job[key]))
+                        elif name == "resources" and isinstance(obj, list):
+                            for row in obj[:4096]:
+                                if isinstance(row, dict):
+                                    for field in ("name", "pool", "description", "tags"):
+                                        value = row.get(field)
+                                        if isinstance(value, str) and value:
+                                            sensitive_strings.append(("guest-" + field, value))
+                        elif name in ("ip-address", "ip-route", "ip-links", "node-network") and isinstance(obj, list):
+                            private_fields = ("address", "gateway", "local", "peer",
+                                "broadcast", "ifalias", "comments", "cidr",
+                                "netmask", "address6", "gateway6", "hwaddr",
+                                "macaddr", "src", "prefsrc", "dst", "via")
+                            for row in obj[:4096]:
+                                if not isinstance(row, dict):
+                                    continue
+                                for source in (row, *(v for v in row.get("addr_info", [])[:128]
+                                        if isinstance(v, dict))
+                                        if isinstance(row.get("addr_info"), list) else (row,)):
+                                    for field in private_fields:
+                                        value = source.get(field)
+                                        if isinstance(value, str) and value and value != "default":
+                                            sensitive_strings.append(("network-" + field, value))
                         elif isinstance(obj, dict):
                             for key, value in obj.items():
                                 if re.fullmatch(
