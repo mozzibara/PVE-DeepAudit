@@ -86,6 +86,12 @@ def scan(args: argparse.Namespace) -> int:
     collector.snapshot_critical_count = args.snapshot_critical_count
     summary = collector.scan()
     result = findings_for(collector)
+    from .runtime_api_assurance import evaluate_guest_runtime, evaluate_storage_status
+    runtime_coverage, runtime_findings = evaluate_guest_runtime(collector.guests)
+    storage_coverage, storage_findings = evaluate_storage_status(collector.storage_probes)
+    result["coverage"]["pve-guest-pending-runtime"] = runtime_coverage
+    result["coverage"]["pve-storage-detail-status"] = storage_coverage
+    result["findings"].extend(runtime_findings + storage_findings)
     included, included_findings = inclusion_findings(collector.collected)
     plugins, plugins_findings = plugin_scope_assurance(collector.collected, collector.guests)
     result["findings"].extend(included_findings + plugins_findings)
