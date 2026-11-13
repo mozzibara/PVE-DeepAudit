@@ -269,14 +269,15 @@ small{color:#586474}a{color:#1859a9}"""
 
 
 def write_reports(folder: Path, report: dict[str, Any],
-                  *, secret: bytes | None = None) -> None:
+                  *, secret: bytes | None = None,
+                  trusted_manifest: list[dict[str, Any]] | None = None) -> None:
     """Project before any of the three report formats reaches a file.
 
     No pattern-only scrub or renderer is a confidentiality boundary.  Caller
     data must pass semantic field allowlists and the run-private HMAC projector
     even when this function is invoked independently of cli.scan().
     """
-    sanitized = project_report(report, secret)
+    sanitized = project_report(report, secret, trusted_manifest=trusted_manifest)
     # Pre-render every representation first. Any projection/serialization or
     # rendering failure happens before a single report artifact is created.
     contents = (
