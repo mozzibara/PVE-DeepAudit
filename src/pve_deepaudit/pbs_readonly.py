@@ -68,7 +68,9 @@ def _token(path: Path) -> str:
 
 def _get_json(origin: str, path: str, authorization: str,
               context: ssl.SSLContext, timeout: int) -> tuple[Any, str]:
-    if path not in PATHS and path != "version" and not SNAPSHOT_PATH.fullmatch(path):
+    from .pbs_inventory_assurance import is_safe_inventory_path
+    if (path not in PATHS and path != "version" and
+            not SNAPSHOT_PATH.fullmatch(path) and not is_safe_inventory_path(path)):
         raise ValueError("PBS endpoint not in read-only allowlist")
     request = Request(f"{origin}/api2/json/{path}", method="GET",
                       headers={"Authorization": authorization,
@@ -117,8 +119,9 @@ def _projection(data: Any) -> dict[str, Any]:
 def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                          ca_file: Path | None = None,
                          timeout: int = 8,
-                         snapshot_targets: tuple[str, ...] = ()) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Only three PBS GETs, no redirects, no backup job execution."""
+                         snapshot_targets: tuple[str, ...] = (),
+                         datastore_inventory: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Three baseline PBS GETs, plus explicit version-gated 4.2 metadata GETs."""
     if len(snapshot_targets) > 8 or any(
             not isinstance(t, str) or not TARGET.fullmatch(t)
             or any(p in (".", "..") for p in t.split("/"))
@@ -137,6 +140,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
     endpoint_sha256 = hashlib.sha256(origin.encode()).hexdigest()
     result: dict[str, Any] = {
         "status": "partial", "trust": "authenticated-pbs-api-permission-scoped",
+        "datastores": {}, "groups": {}, "files": {}, "namespaces": {},
         "snapshots": {}, "server_version": "not-queried",
         "endpoint_hash": endpoint_sha256[:16], "jobs": {},
         "evidence_ids": [], "requested_gets": len(PATHS),
@@ -237,6 +241,200 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                     None, 0.0, 200)
                 result["snapshots"][digest] = {"status": "unknown", "evidence_id": rec["id"]}
             result["evidence_ids"].append(rec["id"])
+    if datastore_inventory:
+        from .pbs_inventory_assurance import (
+            safe_datastores, project_status, project_groups, project_files,
+            project_namespaces, file_query, is_safe_inventory_path,
+        )
+        private_key = os.urandom(32)
+        version_ok = False
+        try:
+            version, _ = _get_json(origin, "version", authorization, context, timeout)
+            raw_version = version.get("version") if isinstance(version, dict) else None
+            match = re.fullmatch(r"4\\.([0-9]{1,2})(?:\\.[0-9]{1,3})?.*", raw_version) if isinstance(raw_version, str) and len(raw_version) < 64 else None
+            # This collector is intentionally only enabled on the inspected
+            # 4.2+ API family; no silent fallback to old method names.
+            version_ok = bool(match and int(match.group(1)) >= 2)
+            result["server_version"] = "4." + match.group(1) if match else "unknown"
+        except (OSError, ValueError, TimeoutError):
+            result["server_version"] = "unknown"
+        if not version_ok:
+            rec = store.record("pbs-readonly", "pbs-inventory-version",
+                ["pbs-get", "version"], "error", "",
+                "PBS 4.2+ API family could not be established",
+                None, 0.0, 200)
+            result["evidence_ids"].append(rec["id"])
+            findings.append({
+                "rule_id": "PBS_INVENTORY_VERSION_UNKNOWN", "severity": "unknown",
+                "title": "PBS inventory version compatibility not confirmed",
+                "detail": "Extended PBS inventory skipped; API version 4.2+ must be confirmed",
+                "target": "pbs/inventory", "evidence_ids": [rec["id"]],
+                "source": "native:pbs-inventory"})
+        else:
+            # API /admin/datastore is ACL-filtered; never interpret returned
+            # list as proof all datastores or namespaces are visible.
+            try:
+                stores, digest = _get_json(
+                    origin, "admin/datastore", authorization, context, timeout)
+                selected = safe_datastores(stores)
+                if selected is None:
+                    raise ValueError("PBS datastore selector list rejected")
+                rec = store.record("pbs-readonly", "pbs-visible-datastores",
+                    ["pbs-get", "datastores"], "ok",
+                    json.dumps({"visible_datastores": len(selected),
+                        "all_datastores_visible_proven": False,
+                        "response_sha256": digest}), "", 0, 0.0, 5000)
+                result["evidence_ids"].append(rec["id"])
+                result["visible_datastores"] = len(selected)
+            except (OSError, ValueError, TimeoutError):
+                selected = []
+                rec = store.record("pbs-readonly", "pbs-visible-datastores",
+                    ["pbs-get", "datastores"], "error", "",
+                    "PBS datastore list denied, unavailable or schema rejected",
+                    None, 0.0, 200)
+                result["evidence_ids"].append(rec["id"])
+                findings.append({
+                    "rule_id": "PBS_DATASTORE_VISIBILITY_UNKNOWN", "severity": "unknown",
+                    "title": "PBS datastore visibility unavailable",
+                    "detail": "Datastore list could not be inspected under current token permissions",
+                    "target": "pbs/datastores", "evidence_ids": [rec["id"]],
+                    "source": "native:pbs-inventory"})
+            for name in selected:
+                digest = hmac.new(private_key, ("datastore\\0" + name).encode(),
+                                  hashlib.sha256).hexdigest()[:24]
+                label = "pbs-datastore-status-" + digest
+                try:
+                    response, source_digest = _get_json(
+                        origin, f"admin/datastore/{name}/status",
+                        authorization, context, timeout)
+                    projected = project_status(response)
+                    if projected is None:
+                        raise ValueError("PBS datastore status schema rejected")
+                    rec = store.record("pbs-readonly", label,
+                        ["pbs-get", "datastore-status"], "ok",
+                        json.dumps({"response_sha256": source_digest, **projected}),
+                        "", 0, 0.0, 5000)
+                    result["datastores"][digest] = {**projected,
+                                                      "evidence_id": rec["id"]}
+                except (OSError, ValueError, TimeoutError):
+                    rec = store.record("pbs-readonly", label,
+                        ["pbs-get", "datastore-status"], "error", "",
+                        "PBS datastore status denied, unavailable or malformed",
+                        None, 0.0, 200)
+                    result["datastores"][digest] = {
+                        "status": "unknown", "evidence_id": rec["id"]}
+                result["evidence_ids"].append(rec["id"])
+                # Bounded one-level namespace inventory, no recursive crawling.
+                ns_label = "pbs-namespace-" + digest
+                try:
+                    response, source_digest = _get_json(
+                        origin, f"admin/datastore/{name}/namespace?max-depth=1",
+                        authorization, context, timeout)
+                    projected = project_namespaces(response)
+                    if projected is None:
+                        raise ValueError("PBS namespace schema rejected")
+                    rec = store.record("pbs-readonly", ns_label,
+                        ["pbs-get", "namespace"], "ok",
+                        json.dumps({"response_sha256": source_digest, **projected}),
+                        "", 0, 0.0, 5000)
+                    result["namespaces"][digest] = {**projected,
+                                                     "evidence_id": rec["id"]}
+                except (OSError, ValueError, TimeoutError):
+                    rec = store.record("pbs-readonly", ns_label,
+                        ["pbs-get", "namespace"], "error", "",
+                        "PBS namespace list denied, unavailable or malformed",
+                        None, 0.0, 200)
+                    result["namespaces"][digest] = {
+                        "status": "unknown", "evidence_id": rec["id"]}
+                result["evidence_ids"].append(rec["id"])
+            # Group/file inventory only for explicitly selected namespaces;
+            # never recursively traverse all datasets or read backup contents.
+            remaining_files = 8
+            for target in snapshot_targets:
+                store_name, _, namespace = target.partition("/")
+                if store_name not in selected:
+                    continue
+                target_digest = hmac.new(
+                    private_key, ("namespace\\0" + target).encode(),
+                    hashlib.sha256).hexdigest()[:24]
+                group_path = f"admin/datastore/{store_name}/groups"
+                if namespace:
+                    group_path += "?ns=" + quote(namespace, safe="/")
+                if not is_safe_inventory_path(group_path):
+                    continue
+                label = "pbs-groups-" + target_digest
+                try:
+                    rows, source_digest = _get_json(
+                        origin, group_path, authorization, context, timeout)
+                    projected = project_groups(rows)
+                    if projected is None:
+                        raise ValueError("PBS group list schema rejected")
+                    rec = store.record("pbs-readonly", label,
+                        ["pbs-get", "groups"], "ok",
+                        json.dumps({"response_sha256": source_digest, **projected}),
+                        "", 0, 0.0, 5000)
+                    result["groups"][target_digest] = {**projected,
+                                                        "evidence_id": rec["id"]}
+                except (OSError, ValueError, TimeoutError):
+                    rec = store.record("pbs-readonly", label,
+                        ["pbs-get", "groups"], "error", "",
+                        "PBS group list denied, unavailable or malformed",
+                        None, 0.0, 200)
+                    result["groups"][target_digest] = {
+                        "status": "unknown", "evidence_id": rec["id"]}
+                result["evidence_ids"].append(rec["id"])
+                if remaining_files <= 0:
+                    continue
+                snaps_path = f"admin/datastore/{store_name}/snapshots"
+                if namespace:
+                    snaps_path += "?ns=" + quote(namespace, safe="/")
+                try:
+                    snapshots, _ = _get_json(
+                        origin, snaps_path, authorization, context, timeout)
+                    if not isinstance(snapshots, list) or len(snapshots) > 1000:
+                        continue
+                except (OSError, ValueError, TimeoutError):
+                    continue
+                for snapshot in snapshots[:min(2, remaining_files)]:
+                    if not isinstance(snapshot, dict):
+                        continue
+                    path = file_query(store_name, namespace, snapshot)
+                    if path is None:
+                        continue
+                    remaining_files -= 1
+                    snap_key = f"{snapshot['backup-type']}/{snapshot['backup-id']}/{snapshot['backup-time']}"
+                    file_digest = hmac.new(private_key,
+                        ("files\\0" + target + "/" + snap_key).encode(),
+                        hashlib.sha256).hexdigest()[:24]
+                    label = "pbs-files-" + file_digest
+                    try:
+                        rows, source_digest = _get_json(
+                            origin, path, authorization, context, timeout)
+                        projected = project_files(rows)
+                        if projected is None:
+                            raise ValueError("PBS file inventory schema rejected")
+                        rec = store.record("pbs-readonly", label,
+                            ["pbs-get", "files"], "ok",
+                            json.dumps({"response_sha256": source_digest, **projected}),
+                            "", 0, 0.0, 5000)
+                        result["files"][file_digest] = {**projected,
+                                                         "evidence_id": rec["id"]}
+                        if not projected["manifest_listed"]:
+                            findings.append({
+                                "rule_id": "PBS_SNAPSHOT_MANIFEST_NOT_LISTED",
+                                "severity": "unknown",
+                                "title": "PBS snapshot manifest not found in metadata list",
+                                "detail": "The visible file list did not include index.json.blob; metadata consistency requires investigation",
+                                "target": label, "evidence_ids": [rec["id"]],
+                                "source": "native:pbs-inventory"})
+                    except (OSError, ValueError, TimeoutError):
+                        rec = store.record("pbs-readonly", label,
+                            ["pbs-get", "files"], "error", "",
+                            "PBS file list denied, unavailable or schema rejected",
+                            None, 0.0, 200)
+                        result["files"][file_digest] = {
+                            "status": "unknown", "evidence_id": rec["id"]}
+                    result["evidence_ids"].append(rec["id"])
     return result, findings
 
 
