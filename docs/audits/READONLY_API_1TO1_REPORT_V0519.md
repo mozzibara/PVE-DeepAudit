@@ -66,7 +66,7 @@ Pinned sources:
 | `/storage` / `/nodes/{node}/storage` | collected | visible storage only | existing |
 | `/storage/{storage}` | not collected | plugin config consistency, redact credentials/paths | P1 |
 | `/nodes/{node}/storage/{storage}/status` | not collected | per-storage active/space status and relevant errors | P0 |
-| `/nodes/{node}/storage/{storage}/identity` | not collected | backend identity to detect mismatched/remounted USB storage | P0 |
+| `/nodes/{node}/storage/{storage}/identity` | not collected | PBSPlugin calls remote `get_server_identity()`; other plugins may not implement it. Opt-in only; HMAC instance ID | P1 gated |
 | `/nodes/{node}/storage/{storage}/content` | limited GET (backup; opt-in images/rootdir) | no all-content/global/snapshot reference proof | existing partial |
 | `/nodes/{node}/storage/{storage}/content/{volume}` | not collected | per-volume owner/type/reference metadata, volume selectors HMAC | P1 |
 | `/nodes/{node}/storage/{storage}/prunebackups` | not collected | **dry-run only**, snapshot retention preview; don't execute prune | P1 |
@@ -119,7 +119,7 @@ Pinned sources:
 
 ## Implementation order (derived from actual code gaps)
 
-1. **P0-A**: PVE `/nodes/{node}/storage/{storage}/status` and `identity`. Correlate remounted/disabled storage without opening content and without disk wake.
+1. **P0-A**: PVE `/nodes/{node}/storage/{storage}/status` (compare the per-storage view to existing node storage inventory; avoid redundant polling). The optional `identity` GET is **not passive** for PBS: `PBSPlugin::get_identity()` initiates a network request. Never add it as a blanket default or claim zero I/O.
 2. **P0-B**: QEMU/LXC `pending` and `status/current`. Compare source config, pending config and runtime, preserving UNKNOWN for ACL/filtering/absent guest.
 3. **P0-C**: PBS datastore status, group/snapshot-file inventory and verification freshness, **only after** validating live PBS 4.2 router + installed permission model. Do not execute verification/restore or persist metadata identifiers.
 4. **P1-A**: Snapshot-specific guest configuration and QGA bounded error statistics; privacy pre-persistence projections and HMAC identities.
