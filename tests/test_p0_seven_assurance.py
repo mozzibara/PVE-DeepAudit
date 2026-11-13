@@ -159,10 +159,10 @@ class F03ProofChainTests(unittest.TestCase):
         self.assertFalse(proof["guests"][0]["restore_proven"])
         self.assertIn("BACKUP_PROOF_CHAIN_RESTORE_UNVERIFIED", find_codes(findings))
 
-    def test_missing_storage_scope_yields_partial_not_no_backup(self):
+    def test_missing_storage_scope_yields_unavailable_not_no_backup(self):
         result, _ = build_backup_proof_chain(
             {}, [{"type": "lxc", "vmid": "102"}], {}, [], {})
-        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["status"], "unavailable")
         self.assertEqual(result["guests"][0]["artifact_observation"], "unknown")
 
 

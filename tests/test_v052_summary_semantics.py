@@ -31,7 +31,7 @@ class ReportV052Tests(unittest.TestCase):
             "host-netdev": {"id": "1", "status": "ok", "_stdout": ""},
             "host-diskstats": {"id": "2", "status": "ok", "_stdout": ""},
         }
-        self.assertEqual(counter_snapshot(input_records, [])["status"], "partial")
+        self.assertEqual(counter_snapshot(input_records, [])["status"], "unavailable")
 
 
 if __name__ == "__main__":

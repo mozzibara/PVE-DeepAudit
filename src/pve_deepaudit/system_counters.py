@@ -21,7 +21,7 @@ def counter_snapshot(records: dict[str, dict[str, Any]],
     evidence = [x["id"] for x in (network, diskstat)
                 if isinstance(x, dict) and x.get("id")]
     result: dict[str, Any] = {
-        "status": "partial", "interfaces": {}, "disks": {}, "evidence_ids": evidence,
+        "status": "unavailable", "interfaces": {}, "disks": {}, "evidence_ids": evidence,
         "scope": "local Linux cumulative counters; traffic direction and disk IO only",
     }
     if network and network.get("status") == "ok" and not network.get("truncated"):
@@ -54,8 +54,46 @@ def counter_snapshot(records: dict[str, dict[str, Any]],
             if all(x is not None for x in values) and len(result["disks"]) < 512:
                 result["disks"][name] = dict(zip(
                     ("read_ios", "read_sectors_512", "write_ios", "write_sectors_512"), values))
+    if result["interfaces"] or result["disks"]:
+        result["status"] = "partial"
     if (network and network.get("status") == "ok" and not network.get("truncated") and
             diskstat and diskstat.get("status") == "ok" and not diskstat.get("truncated")
             and result["interfaces"]):
         result["status"] = "observed"
     return result
+
+
+def counter_coverage(snapshot: dict[str, Any],
+                     records: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Count semantically parsed counter channels, not command exit statuses.
+
+    'complete' means two bounded families have at least one validated
+    measured key; it is not proof every disk/NIC is visible or rate-safe.
+    """
+    def present(group: str, keys: tuple[str, ...]) -> bool:
+        rows = snapshot.get(group)
+        return (isinstance(rows, dict) and any(
+            isinstance(row, dict) and all(
+                type(row.get(key)) is int and 0 <= row[key] <= 2**64
+                for key in keys)
+            for row in rows.values()))
+    state = snapshot.get("status")
+    observed_net = (state in ("observed", "partial")
+                    and present("interfaces", ("rx_bytes", "rx_errors",
+                                               "tx_bytes", "tx_errors")))
+    observed_disk = (state in ("observed", "partial")
+                     and present("disks", ("read_ios", "read_sectors_512",
+                                            "write_ios", "write_sectors_512")))
+    successes = int(observed_net) + int(observed_disk)
+    return {
+        "status": ("complete" if successes == 2
+                   else "partial" if successes else "unavailable"),
+        "successful": successes, "attempted": 2,
+        "evidence_ids": [
+            records[key]["id"] for key in ("host-netdev", "host-diskstats")
+            if isinstance(records.get(key), dict)
+            and isinstance(records[key].get("id"), str)
+        ],
+        "scope": ("observed-keys-only-cumulative-counters-no-global-NIC-disk-"
+                  "visibility-or-rate-proof"),
+    }

@@ -149,8 +149,9 @@ def evaluate_backup_freshness(
                 "source": "policy:operator-private-backup-expectations",
             })
     return ({
-        "status": "partial" if any(x["status"] == "unknown" for x in reports)
-                  else "scoped-observation",
+        "status": ("not-collected" if not reports
+                   else "partial" if any(x["status"] == "unknown" for x in reports)
+                   else "scoped-observation"),
         "trust": "operator-declared-policy-and-permission-scoped-PVE-backup-list",
         "restorability_proven": False,
         "policies": reports,

@@ -6,7 +6,7 @@ restore assertion proves only its own step. Never promote one into another.
 from __future__ import annotations
 
 from typing import Any
-from .backup import _latest_artifacts, _task_results, _get, _enabled
+from .backup import _latest_artifacts, _task_results, _get, _enabled, _schedule
 
 
 def build_backup_proof_chain(records: dict[str, dict[str, Any]],
@@ -17,14 +17,31 @@ def build_backup_proof_chain(records: dict[str, dict[str, Any]],
     artifacts, all_visible, refs, stores = _latest_artifacts(records)
     tasks, task_refs, failures, successes, warnings, _, q = _task_results(records, with_quality=True)
     jobs = _get(records.get("backup-jobs"))
-    scheduled = sum(isinstance(j, dict) and _enabled(j)
-                    and bool(str(j.get("schedule") or "").strip()) for j in jobs) if isinstance(jobs, list) else None
+    # A count is complete for the visible job list only when every
+    # activation flag is interpretable. Unknown must not be ignored as zero.
+    scheduled = (
+        sum(_enabled(j) is True and _schedule(j) is True
+            for j in jobs)
+        if isinstance(jobs, list) and all(
+            isinstance(j, dict) and _enabled(j) is not None
+            and _schedule(j) is not None for j in jobs)
+        else None
+    )
     verify = pbs.get("jobs", {}).get("verify") if isinstance(pbs, dict) else None
     verified_job_count = (verify.get("last_run_state_counts", {}).get("ok")
                           if isinstance(verify, dict) else None)
     points = sum(len(rows) for rows in artifacts.values())
-    source_scope = ("partial" if not all_visible or tasks is None or
-                    q.get("incomplete") or q.get("bounded") else "observed-scoped")
+    any_artifact_source_ok = any(
+        key.startswith("backup-content-") and isinstance(rec, dict)
+        and rec.get("status") == "ok" and not rec.get("truncated")
+        for key, rec in records.items()
+    )
+    source_scope = (
+        "unavailable" if tasks is None and jobs is None and not any_artifact_source_ok
+        else "partial" if not all_visible or tasks is None or
+             q.get("incomplete") or q.get("bounded")
+        else "observed-scoped"
+    )
     mapped = []
     observed_verifications = {"ok": 0, "failed": 0, "unknown": 0, "absent": 0}
     for rows in artifacts.values():

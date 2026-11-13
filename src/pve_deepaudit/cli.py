@@ -33,7 +33,7 @@ from .pve_resilience import resilience_metrics, resilience_checks
 from .docker_inventory import docker_inventory
 from .mdraid_state import mdraid_metrics
 from .topology import build_topology
-from .system_counters import counter_snapshot
+from .system_counters import counter_snapshot, counter_coverage
 from .pbs_readonly import collect_pbs_readonly
 from .official_backup_inclusion import inclusion_findings
 from .storage_plugin_assurance import plugin_scope_assurance
@@ -395,17 +395,10 @@ def scan(args: argparse.Namespace) -> int:
         "scope": "externally-supplied-unverified-only",
         "note": "Never claims a restore was executed or PBS APIs were queried"
     }
-    result["coverage"]["cumulative-counters"] = {
-        "status": ("complete" if all(collector.collected.get(k, {}).get("status") == "ok"
-                     for k in ("host-netdev", "host-diskstats")) else "partial"),
-        "successful": sum(collector.collected.get(k, {}).get("status") == "ok"
-                          for k in ("host-netdev", "host-diskstats")),
-        "attempted": 2,
-        "evidence_ids": [collector.collected[k]["id"] for k in
-                         ("host-netdev", "host-diskstats")
-                         if k in collector.collected],
-        "scope": "cumulative counters only; rates require two timestamped reports",
-    }
+    counters_for_report = counter_snapshot(
+        collector.collected, disk_metrics(collector.collected))
+    result["coverage"]["cumulative-counters"] = counter_coverage(
+        counters_for_report, collector.collected)
     from .management_security import _json as _security_json
     tfa_principal_metrics = tfa_principal_coverage(
         _security_json(collector.collected.get("pve-users")),
@@ -414,7 +407,8 @@ def scan(args: argparse.Namespace) -> int:
         collector.collected, collector.node_name, collector.backup_task_since,
         getattr(collector, "backup_task_until", None))
     result["coverage"]["backup-history-quality"] = {
-        "status": "partial",
+        "status": ("partial" if task_quality["window_source_readable"]
+                   else "unavailable"),
         "successful": int(task_quality["window_source_readable"]),
         "attempted": 1, "evidence_ids": task_quality["evidence_ids"],
         "scope": "permission-scoped-bounded-90-day-local-node-history",
@@ -459,7 +453,10 @@ def scan(args: argparse.Namespace) -> int:
                 "source": "policy:operator-private-backup-expectations",
             })
     result["coverage"]["backup-expectations"] = {
-        "status": "not-collected" if not expectation_path else "partial",
+        "status": ("not-collected" if expected_backups["status"] == "not-collected"
+                   else "partial" if expected_backups["status"] in
+                        ("partial", "scoped-observation")
+                   else "unavailable"),
         "successful": int(expected_backups["status"] == "scoped-observation"),
         "attempted": int(bool(expectation_path)),
         "evidence_ids": expected_backups["evidence_ids"],
@@ -571,8 +568,7 @@ def scan(args: argparse.Namespace) -> int:
                     "osquery_packages": osquery_results,
                     "compliance_profiles": compliance_profiles,
                     "management_tls_remote": remote_management,
-                    "system_counters": counter_snapshot(
-                        collector.collected, disk_metrics(collector.collected))},
+                    "system_counters": counters_for_report},
         "topology": build_topology(collector.collected, disk_metrics(collector.collected)),
         "network_topology": network,
         "coverage": result["coverage"], "adapters": adapters,

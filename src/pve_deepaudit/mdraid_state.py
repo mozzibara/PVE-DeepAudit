@@ -87,7 +87,14 @@ def mdraid_metrics(records: dict[str, dict[str, Any]]) -> dict[str, Any]:
         if wait:
             current["action"] = wait.group(1).lower()
             current["action_state"] = wait.group(2).lower()
-    result["status"] = "observed"
+    # A successful cat with arbitrary text is not a valid /proc/mdstat
+    # observation. Explicit kernel section markers or an actual parsed md
+    # array are needed even when the correct result is an empty array list.
+    if result["arrays"] or re.search(
+        r"(?m)^\s*(?:Personalities\s*:|unused devices\s*:)",
+        rec["_stdout"],
+    ):
+        result["status"] = "observed"
     return result
 
 

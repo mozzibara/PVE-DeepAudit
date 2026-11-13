@@ -4,6 +4,15 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Source-wide UNKNOWN anti-promotion regression matrix (v0.5.26)
+
+- Classifies **all 71 Python source modules**: 44 deterministic analyzers, seven untrusted import/acceptance boundaries, six cross-layer analyzers/report functions and 14 supporting infrastructure files. The source-inventory test fails CI on any unclassified new source file.
+- Runs **45 empty/unavailable-source probes** over the 44 direct analyzer families, **25 malformed projector cases** and **eight invalid external input boundary cases**, plus targeted red/green tests against actual false-positive results. This is a source-family safety baseline, not 100% function/branch or real-host certification.
+- **No data is unavailable, not healthy:** repaired storage activation/trend, Docker source status, cumulative network/disk counters and their CLI coverage, over-budget network topology, invalid mdstat and disk-by-id source strings.
+- **Backup status is tri-state:** malformed/conflicting enabled/disable/calendar values now yield UNKNOWN, not enabled or unscheduled. Unknown counts stay null in backup proof and explicit UNKNOWN findings; unrequested inclusion and empty expectation policy cannot masquerade as partial success.
+- Offline report diff now recognizes `partial → unavailable` as coverage degradation, not resolution. Existing read-only allowlist, disk standby behavior and HMAC evidence boundaries remain unchanged.
+- Code-level trace, counterexamples and limits: [v0.5.26 UNKNOWN audit](docs/audits/UNKNOWN_ALL_ANALYZERS_V0526.md).
+
 ## Cross-domain UNKNOWN integrity (v0.5.25)
 
 - **UNKNOWN never implies success:** PVE current status that is only `unknown`, invalid pending summaries, failed/omitted guest GETs, and unsupported P0 source states cannot increment semantically verified coverage. An unknown runtime state with observed gauges generates a separate UNKNOWN finding.

@@ -80,7 +80,7 @@ class DockerInventoryTests(unittest.TestCase):
     def test_missing_host_docker_is_not_healthy(self):
         self.assertEqual(docker_inventory({})["status"], "not-collected")
         inv = docker_inventory({"host-docker": rec("0001", [], "error")})
-        self.assertEqual(inv["status"], "partial")
+        self.assertEqual(inv["status"], "unavailable")
         self.assertEqual(inv["sources"][0]["status"], "unavailable")
 
     def test_malformed_line_partial_does_not_suggest_missing_containers(self):
@@ -94,7 +94,7 @@ class DockerInventoryTests(unittest.TestCase):
     def test_truncated_source_never_trusted(self):
         inv = docker_inventory({"host-docker": rec("0001", [
             container("cut")], truncated=True)})
-        self.assertEqual(inv["status"], "partial")
+        self.assertEqual(inv["status"], "unavailable")
         self.assertEqual(inv["containers"], [])
 
     def test_disallow_unknown_source_names(self):
