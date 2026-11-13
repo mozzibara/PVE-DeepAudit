@@ -476,7 +476,7 @@ def project_cluster_resources(raw: str, secret: bytes) -> str | None:
                 vmid = str(vmid)
             if not isinstance(vmid, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", vmid):
                 return None
-            item: dict[str, Any] = {"type": kind, "vmid": vmid}
+            item: dict[str, Any] = {"type": kind, "vmid": int(vmid)}
             state = row.get("status")
             item["status"] = (state if state in ("running", "stopped",
                   "paused", "suspended") else "unknown")
