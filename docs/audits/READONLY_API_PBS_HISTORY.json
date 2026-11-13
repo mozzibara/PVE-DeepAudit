@@ -45,7 +45,17 @@
     "src/api2/config/notifications/sendmail.rs",
     "src/api2/config/notifications/smtp.rs",
     "src/api2/config/notifications/targets.rs",
-    "src/api2/config/prune.rs"
+    "src/api2/config/prune.rs",
+    "src/api2/config/remote.rs",
+    "src/api2/config/sync.rs",
+    "src/api2/config/tape_backup_job.rs",
+    "src/api2/config/tape_encryption_keys.rs",
+    "src/api2/config/traffic_control.rs",
+    "src/api2/config/verify.rs",
+    "src/api2/helpers.rs",
+    "src/api2/mod.rs",
+    "src/api2/node/apt.rs",
+    "src/api2/node/certificates.rs"
   ],
   "entries": [
     {
@@ -686,6 +696,186 @@
       "source": "rust-router-method",
       "path_status": "source-relative-route-unresolved",
       "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/remote.rs",
+      "line": 513,
+      "name": "SCAN_REMOTE_GROUPS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/remote.rs",
+      "line": 516,
+      "name": "SCAN_REMOTE_NAMESPACES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/remote.rs",
+      "line": 525,
+      "name": "SCAN_REMOTE_DATASTORES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/remote.rs",
+      "line": 529,
+      "name": "READ_REMOTE",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/remote.rs",
+      "line": 535,
+      "name": "LIST_REMOTES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/sync.rs",
+      "line": 479,
+      "name": "READ_SYNC_JOB",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/sync.rs",
+      "line": 484,
+      "name": "LIST_SYNC_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/tape_backup_job.rs",
+      "line": 338,
+      "name": "READ_TAPE_BACKUP_JOB",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/tape_backup_job.rs",
+      "line": 343,
+      "name": "LIST_TAPE_BACKUP_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/tape_encryption_keys.rs",
+      "line": 340,
+      "name": "READ_KEY",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/tape_encryption_keys.rs",
+      "line": 345,
+      "name": "LIST_KEYS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/traffic_control.rs",
+      "line": 274,
+      "name": "READ_TRAFFIC_CONTROL",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/traffic_control.rs",
+      "line": 279,
+      "name": "LIST_TRAFFIC_CONTROLS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/verify.rs",
+      "line": 338,
+      "name": "READ_VERIFICATION_JOB",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/verify.rs",
+      "line": 343,
+      "name": "LIST_VERIFICATION_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/apt.rs",
+      "line": 587,
+      "name": "APT_GET_CHANGELOG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/apt.rs",
+      "line": 592,
+      "name": "GET_REPOSITORIES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/apt.rs",
+      "line": 599,
+      "name": "APT_UPDATE_AVAILABLE",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/apt.rs",
+      "line": 602,
+      "name": "GET_VERSIONS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/certificates.rs",
+      "line": 37,
+      "name": "GET_INFO",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
     }
   ],
   "parse_stats": [
@@ -968,6 +1158,76 @@
       "named": 2,
       "index_only": 0,
       "unresolved": 1
+    },
+    {
+      "file": "src/api2/config/remote.rs",
+      "get_calls": 14,
+      "named": 5,
+      "index_only": 1,
+      "unresolved": 8
+    },
+    {
+      "file": "src/api2/config/sync.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/config/tape_backup_job.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/config/tape_encryption_keys.rs",
+      "get_calls": 6,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 4
+    },
+    {
+      "file": "src/api2/config/traffic_control.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/config/verify.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/helpers.rs",
+      "get_calls": 0,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/mod.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/apt.rs",
+      "get_calls": 5,
+      "named": 4,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/certificates.rs",
+      "get_calls": 3,
+      "named": 1,
+      "index_only": 2,
+      "unresolved": 0
     }
   ]
 }
