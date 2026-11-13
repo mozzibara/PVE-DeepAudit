@@ -60,6 +60,9 @@ size bytes uptime ctime mtime time timestamp
 backup_count failed_count successful_count unknown_count
 last_success last_failure last_run
 namespaces datastores snapshots groups jobs
+reported_snapshots snapshot_count_complete groups_with_unknown_backup_count
+pbs-group-metadata pbs-datastore-status pbs-snapshot-files pbs-namespaces
+pbs-namespace-children pbs-snapshot-metadata
 observed missing_rows failed_rows
 limited parser_failed collected inaccessible
 source_version version version_family
@@ -227,7 +230,9 @@ def project_report(report: dict[str, Any], secret: bytes | None = None) -> dict[
                     raise ProjectionFailure("Invalid or oversized report key")
                 stored_key = key if (key in REPORT_FIELDS or (
                     field == "ata_attributes" and key.isascii() and
-                    key.isdecimal() and 1 <= int(key) <= 255)) else (
+                    key.isdecimal() and 1 <= int(key) <= 255) or (
+                    field in {"groups", "namespaces", "datastores"} and
+                    re.fullmatch(r"[0-9a-f]{24,64}", key) is not None)) else (
                     "field-hmac:" + _tag(secret, "report-key", key))
                 if stored_key in out:
                     raise ProjectionFailure("Projected report keys collide")
