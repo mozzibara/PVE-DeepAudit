@@ -9,7 +9,7 @@ import json
 import re
 from datetime import datetime, timezone
 from typing import Any
-from .backup import backup_checks
+from .backup import backup_checks, _enabled
 from .capacity import storage_metrics, storage_capacity_checks
 from .security_extensions import extended_security_checks
 from .pressure import pressure_metrics, pressure_checks, vcpu_allocation, vcpu_allocation_checks
@@ -324,16 +324,25 @@ def storage_dependency_checks(
         for index, job in enumerate(jobs):
             if not isinstance(job, dict):
                 continue
-            if str(job.get("enabled", "1")).lower() in ("0", "false") or str(
-                    job.get("disable", "0")).lower() in ("1", "true"):
+            activation = _enabled(job)
+            if activation is False:
                 continue
             storage = str(job.get("storage") or "local")
             if storage in disabled:
-                found.append(_finding("BACKUP_STORAGE_DISABLED", "warning",
-                    "Enabled backup job uses disabled storage",
-                    f"Job {str(job.get('id') or index)[:80]} refers to disabled storage {storage}",
-                    [x["id"] for x in (config_rec, backup_rec) if x],
-                    f"backup/storage/{storage}"))
+                ids = [x["id"] for x in (config_rec, backup_rec) if x]
+                target = f"backup/storage/{storage}"
+                if activation is None:
+                    found.append(_finding(
+                        "BACKUP_STORAGE_DEPENDENCY_ENABLEMENT_UNKNOWN", "unknown",
+                        "Backup storage dependency activation is indeterminate",
+                        "A backup job references disabled storage, but malformed or "
+                        "conflicting flags cannot prove the job is enabled",
+                        ids, target))
+                else:
+                    found.append(_finding("BACKUP_STORAGE_DISABLED", "warning",
+                        "Enabled backup job uses disabled storage",
+                        f"Job {str(job.get('id') or index)[:80]} refers to disabled storage {storage}",
+                        ids, target))
     for guest in guests:
         config = guest.get("config")
         if not isinstance(config, dict):

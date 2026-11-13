@@ -329,6 +329,7 @@ class Collector:
         self.take("node-status", ("pvesh", "get", f"/nodes/{node}/status",
                                   "--output-format", "json"))
         from .p1_api_assurance import project_rrd
+        from .capacity import _storage_active
         rrd = self.take("node-rrd-day", ("pvesh", "get",
             f"/nodes/{node}/rrddata", "--timeframe", "day", "--cf", "AVERAGE",
             "--output-format", "json"))
@@ -404,6 +405,18 @@ class Collector:
                         r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", ident) or ident in visited:
                     continue
                 visited.add(ident)
+                # Storage status GET can probe a backend. Avoid touching an
+                # inactive or unverified backend solely to cross-check its
+                # activation bit; the node-list evidence remains available.
+                list_active = _storage_active(storage.get("active"))
+                if list_active is not True:
+                    self.storage_probes.append({
+                        "status": "not-collected",
+                        "evidence": self.collected["node-storage"]["id"],
+                        "list_active": list_active,
+                        "detail_active": None,
+                    })
+                    continue
                 digest = token(self.runner._volume_join_key,
                                "pve-storage-selector", ident, length=24)
                 label = "storage-status-" + digest
@@ -429,7 +442,7 @@ class Collector:
                 contents = str(storage.get("content", "")).split(",")
                 if "backup" not in contents and storage.get("type") != "pbs":
                     continue
-                if str(storage.get("active", "1")).lower() in ("0", "false"):
+                if _storage_active(storage.get("active")) is not True:
                     continue
                 self.take(f"backup-content-{identifier}",
                           ("pvesh", "get", f"/nodes/{node}/storage/{identifier}/content",
@@ -445,7 +458,7 @@ class Collector:
                 if not isinstance(ident, str) or not re.fullmatch(
                         r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", ident):
                     continue
-                if str(storage.get("active", "1")).lower() in ("0", "false"):
+                if _storage_active(storage.get("active")) is not True:
                     continue
                 kinds = {v.strip() for v in str(storage.get("content") or "").split(",")}
                 if not kinds.intersection({"images", "rootdir"}):

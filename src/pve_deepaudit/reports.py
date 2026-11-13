@@ -22,6 +22,11 @@ def _evidence_link(eid: Any) -> str:
     return escape(value)
 
 
+def _coverage_number(value: Any) -> str:
+    """A missing, boolean or invalid counter is UNKNOWN, not numeric zero."""
+    return str(value) if type(value) is int and value >= 0 else "?"
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     summary = report.get("summary", {})
     findings = report.get("findings", [])
@@ -53,7 +58,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     for name, item in coverage.items():
         missing = ", ".join(map(str, item.get("unverified", [])))
         lines.append(f"| {_markdown(name)} | {_markdown(item.get('status', 'unknown'))} | "
-                     f"{item.get('successful', 0)} / {item.get('attempted', 0)} | "
+                     f"{_coverage_number(item.get('successful'))} / {_coverage_number(item.get('attempted'))} | "
                      f"{_markdown(missing or '-')} |")
     lines.extend(["", "## Guest inventory and internal inspection", ""])
     for guest in summary.get("guests", []):
@@ -160,7 +165,7 @@ def render_html(report: dict[str, Any]) -> str:
     cov_rows = "\n".join(
         "<tr><td>" + esc(name) + "</td><td>" +
         esc(row.get("status", "")) + "</td><td>" +
-        str(row.get("successful", 0)) + "/" + str(row.get("attempted", 0)) +
+        _coverage_number(row.get("successful")) + "/" + _coverage_number(row.get("attempted")) +
         "</td><td>" + esc(", ".join(map(str, row.get("unverified", [])))) +
         "</td></tr>" for name, row in report.get("coverage", {}).items())
     guests = "\n".join(

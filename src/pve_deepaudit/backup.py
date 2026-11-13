@@ -223,6 +223,7 @@ def _latest_artifacts(records: dict[str, dict[str, Any]]):
         return {}, False, [storage["id"]] if storage else [], 0
     expected: list[str] = []
     disabled = 0
+    unresolved = 0
     for item in data:
         if not isinstance(item, dict):
             continue
@@ -232,15 +233,22 @@ def _latest_artifacts(records: dict[str, dict[str, Any]]):
         contents = str(item.get("content", ""))
         if "backup" not in [part.strip() for part in contents.split(",")] and item.get("type") != "pbs":
             continue
-        if str(item.get("active", "1")).lower() in ("0", "false"):
+        # Do not inventory an unverified or inactive backend. An absent
+        # activation bit cannot certify a complete visible backup list.
+        from .capacity import _storage_active
+        active = _storage_active(item.get("active"))
+        if active is False:
             disabled += 1
+            continue
+        if active is None:
+            unresolved += 1
             continue
         expected.append(name)
     refs = [storage["id"]]
     if not expected:
-        return {}, False, refs, disabled
+        return {}, False, refs, disabled + unresolved
     observed: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    complete = disabled == 0
+    complete = disabled == 0 and unresolved == 0
     for name in expected:
         rec = records.get(f"backup-content-{name}")
         content = _get(rec)
@@ -267,7 +275,7 @@ def _latest_artifacts(records: dict[str, dict[str, Any]]):
                     if item.get("verification_state") in ("ok", "failed", "unknown") else None,
                 "evidence_id": rec["id"],
             })
-    return observed, complete, refs, len(expected) + disabled
+    return observed, complete, refs, len(expected) + disabled + unresolved
 
 
 def _task_history_scope(records: dict[str, dict[str, Any]], node: str) -> tuple[bool, str]:
