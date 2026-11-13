@@ -5,6 +5,7 @@ certificate chain over the operator-supplied network path. It does not prove
 internet reachability, firewall correctness or browser trust elsewhere.
 """
 from __future__ import annotations
+from .direct_evidence import record_direct
 import hashlib
 import ipaddress
 import re
@@ -77,7 +78,7 @@ def probe_management_tls(hostport: str, store: Any, *,
     except (OSError, ssl.SSLError, ValueError):
         pass
     # Never store the hostname/IP or exception traceback, even on TLS errors.
-    rec = store.record("management-external-tls", "trusted-management-remote",
+    rec = record_direct(store, "management-external-tls", "trusted-management-remote",
                        ["tls-ca-verified", "configured-endpoint"], result["status"],
                        json.dumps(result), "", 0 if result["status"] == "observed" else 1,
                        0.0, 5000)
