@@ -150,7 +150,9 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
         except (UnicodeDecodeError, ssl.SSLError) as exc:
             raise ValueError("PBS CA file invalid") from exc
     timeout = max(1, min(timeout, 20))
-    endpoint_sha256 = hashlib.sha256(origin.encode()).hexdigest()
+    # A stable SHA-256 of a hostname is reversible by candidate enumeration.
+    # Use an independent execution-local secret for the endpoint pseudonym.
+    endpoint_sha256 = hmac.new(os.urandom(32), origin.encode(), hashlib.sha256).hexdigest()
     result: dict[str, Any] = {
         "status": "partial", "trust": "authenticated-pbs-api-permission-scoped",
         "datastores": {}, "groups": {}, "files": {}, "namespaces": {},
