@@ -77,8 +77,8 @@ def main() -> int:
         print("| Allowed argv | Evidence name | Durable projector |")
         print("| --- | --- | --- |")
         for entry in report["static"]:
-            print(f"| \`{json.dumps(entry['argv'])}\` | "
-                  f"\`{entry['evidence']}\` | \`{entry['projector']}\` |")
+            print(f"| `{json.dumps(entry['argv'])}` | "
+                  f"`{entry['evidence']}` | `{entry['projector']}` |")
         print()
         print("PVE fixed and regex routes are included in JSON output.")
     else:
