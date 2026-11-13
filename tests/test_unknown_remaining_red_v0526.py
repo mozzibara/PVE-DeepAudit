@@ -136,7 +136,7 @@ class BackupJobEnablementCounterexamples(unittest.TestCase):
             records, [], {}, [], {})
         self.assertIsNone(chain["enabled_scheduled_jobs_visible"])
 
-    def test_empty_operator_backup_policy_is_not_scoped-success(self):
+    def test_empty_operator_backup_policy_is_not_scoped_success(self):
         summary, findings = evaluate_backup_freshness({}, [], [])
         self.assertEqual(summary["status"], "not-collected")
         self.assertEqual(summary["policies"], [])
