@@ -92,6 +92,36 @@ class CommandPrivacyRedCases(unittest.TestCase):
                            json.dumps({"smart_status": {"passed": True}}))
             self.assertEqual(row["status"], "ok")
 
+    def test_guest_exec_name_alias_cannot_bypass_docker_projector(self):
+        argv = ("pct", "exec", "101", "--", "docker", "ps", "-a",
+                "--format", "{{json .}}")
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = SafeRunner(EvidenceStore(Path(tmp)), guest_enabled=True)
+            with patch("pve_deepaudit.command.bounded_capture") as capture:
+                with self.assertRaises(ValueError):
+                    runner.run("guest", "unbound-guest-probe", argv)
+                capture.assert_not_called()
+
+    def test_openssl_certificate_subject_and_san_never_persist(self):
+        argv = ("openssl", "x509", "-in",
+                "/etc/pve/local/pveproxy-ssl.pem", "-noout", "-text")
+        raw = ("Certificate:\\n"
+               "    Signature Algorithm: sha256WithRSAEncryption\\n"
+               "    Subject: CN=PRIVATE-CERT-FQDN\\n"
+               "    X509v3 Subject Alternative Name:\\n"
+               "        DNS:PRIVATE-CERT-ALT-NAME\\n"
+               "    Public-Key: (2048 bit)\\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            runner = SafeRunner(store)
+            row = run_stub(runner, "pve-custom-cert", argv, raw)
+            self.assertEqual(row["status"], "ok")
+            self.assertIn("PRIVATE-CERT-FQDN", row["_stdout"])
+            saved = (store.path / row["path"]).read_text(encoding="utf-8")
+            self.assertNotIn("PRIVATE-CERT-FQDN", saved)
+            self.assertNotIn("PRIVATE-CERT-ALT-NAME", saved)
+            self.assertIn("2048", saved)
+
     def test_guarded_smartctl_remains_available_without_wakeup_opt_in(self):
         argv = ("smartctl", "-j", "-a", "-n", "standby", "/dev/sda")
         with tempfile.TemporaryDirectory() as tmp:
