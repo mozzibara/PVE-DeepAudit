@@ -15,7 +15,17 @@
     "src/api2/access/user.rs",
     "src/api2/admin/datastore.rs",
     "src/api2/admin/gc.rs",
-    "src/api2/admin/metrics.rs"
+    "src/api2/admin/metrics.rs",
+    "src/api2/admin/mod.rs",
+    "src/api2/admin/namespace.rs",
+    "src/api2/admin/prune.rs",
+    "src/api2/admin/sync.rs",
+    "src/api2/admin/traffic_control.rs",
+    "src/api2/admin/verify.rs",
+    "src/api2/backup/environment.rs",
+    "src/api2/backup/mod.rs",
+    "src/api2/backup/upload_chunk.rs",
+    "src/api2/config/access/ad.rs"
   ],
   "entries": [
     {
@@ -251,6 +261,78 @@
       "source": "rust-router-method",
       "path_status": "source-relative-route-unresolved",
       "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/namespace.rs",
+      "line": 173,
+      "name": "LIST_NAMESPACES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/prune.rs",
+      "line": 137,
+      "name": "LIST_PRUNE_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/sync.rs",
+      "line": 132,
+      "name": "LIST_SYNC_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/traffic_control.rs",
+      "line": 55,
+      "name": "SHOW_CURRENT_TRAFFIC",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/verify.rs",
+      "line": 141,
+      "name": "LIST_VERIFICATION_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/backup/mod.rs",
+      "line": 376,
+      "name": "GET_PREVIOUS_BACKUP_TIME",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/access/ad.rs",
+      "line": 341,
+      "name": "READ_AD_REALM",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/access/ad.rs",
+      "line": 346,
+      "name": "LIST_AD_REALMS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
     }
   ],
   "parse_stats": [
@@ -323,6 +405,76 @@
       "named": 1,
       "index_only": 0,
       "unresolved": 2
+    },
+    {
+      "file": "src/api2/admin/mod.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/admin/namespace.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/admin/prune.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/admin/sync.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/admin/traffic_control.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/admin/verify.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/backup/environment.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/backup/mod.rs",
+      "get_calls": 4,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/backup/upload_chunk.rs",
+      "get_calls": 0,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/access/ad.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
     }
   ]
 }
