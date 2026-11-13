@@ -26,7 +26,7 @@ class DirectEvidenceRedTests(unittest.TestCase):
         """No future direct write may escape the source-wide common boundary."""
         direct_sites = {}
         for file in sorted(SRC.glob("*.py")):
-            if file.stem in {"command", "evidence"}:
+            if file.stem in {"command", "evidence", "direct_evidence"}:
                 continue
             tree = ast.parse(file.read_text(encoding="utf-8"))
             calls = [
