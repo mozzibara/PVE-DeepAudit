@@ -80,6 +80,20 @@ class EvidenceRoutingRedCases(unittest.TestCase):
                 self.assertEqual(body["status"], "ok")
                 self.assertIn("projection", json.loads(body["stdout"]))
 
+    def test_arbitrary_caller_category_cannot_be_persisted_as_raw_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = EvidenceStore(Path(temp))
+            runner = SafeRunner(store)
+            with patch("pve_deepaudit.command.shutil.which",
+                       return_value="/usr/bin/mock"):
+                with patch("pve_deepaudit.command.bounded_capture",
+                           return_value=("sample", "", 0, False, False)):
+                    row = runner.run(
+                        "PRIVATE-OPERATOR-PROJECT-5528", "hostname", ("hostname",))
+            saved = (store.path / row["path"]).read_text()
+            self.assertNotIn("PRIVATE-OPERATOR-PROJECT-5528", saved)
+            self.assertIn("caller-category-hmac:", saved)
+
     def test_failed_stderr_never_persists_unstructured_error_text(self):
         with tempfile.TemporaryDirectory() as temp:
             store = EvidenceStore(Path(temp))
