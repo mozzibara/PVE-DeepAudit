@@ -1646,10 +1646,10 @@ class SafeRunner:
             if private_raw_stdout is None:
                 private_raw_stdout = stdout
             stdout = opaque_evidence(evidence_route) if status == "ok" else ""
-        elif status != "ok":
-            # Failed/partial reads can contain arbitrary private text.
-            # Keep any previously accepted transient original in memory only.
-            stdout = ""
+        # Source-specific routes above already validated, bounded and
+        # minimized successful *and partial* source data. In particular,
+        # SMART status bits can be nonzero while its projected numeric
+        # failure counters remain useful; do not erase those safe counters.
         # stderr is an untrusted output channel on *every* probe, including
         # otherwise safely projected successful commands. Never persist it.
         stderr = (
@@ -1660,6 +1660,23 @@ class SafeRunner:
         # in argv metadata. Command identity is carried by its audited route,
         # not by reconstructing source selectors in saved evidence.
         stored_args = [args[0], "projection=" + evidence_route]
+        # Keep historical non-sensitive redaction markers for evidence
+        # interpretability, without storing any actual selector bytes.
+        privacy_markers = {
+            "pool-members": ("<redacted-pool>",),
+            "backup-included": ("<redacted-job>",),
+            "backup-job-detail": ("<redacted-job>",),
+            "volume-detail": ("<redacted-volume>",),
+            "prune-preview": ("<redacted-storage>", "<redacted-vmid>"),
+            "storage-status": ("<redacted-storage>",),
+            "snapshot-config": ("<redacted-snapshot>",),
+            "task-detail": ("[REDACTED: task identifier]",),
+            "backup-content": ("<redacted-storage>",),
+            "volume-content": ("<redacted-storage>",),
+        }
+        stored_args.extend(privacy_markers.get(evidence_route, ()))
+        if name.startswith("token-metadata-"):
+            stored_args.append("<redacted-principal>")
         stored_name = safe_evidence_name(name, evidence_route, self._volume_join_key)
         record = self.store.record(
             category, stored_name, stored_args, status, stdout, stderr, rc,
