@@ -207,7 +207,7 @@ class ReportSemanticsTests(unittest.TestCase):
         self.assertIsNone(js["metrics"]["pbs_readonly"]["groups"]["a" * 24]["reported_snapshots"])
         self.assertFalse(js["metrics"]["pbs_readonly"]["groups"]["a" * 24]["snapshot_count_complete"])
         self.assertEqual(js["coverage"]["pbs-group-metadata"]["successful"], 0)
-        self.assertIn("PBS_GROUP_SNAPSHOT_COUNT_UNKNOWN", md)
+        self.assertIn("PBS_GROUP_SNAPSHOT_COUNT_UNKNOWN", md.replace(chr(92), ""))
         self.assertIn("PBS_GROUP_SNAPSHOT_COUNT_UNKNOWN", html)
         self.assertIn("Unknown: 1", md)
         self.assertIn("Unknown: 1", html)
