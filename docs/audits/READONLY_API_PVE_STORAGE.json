@@ -1,0 +1,262 @@
+{
+  "schema": "deepaudit-upstream-readonly-api-v1",
+  "upstream": "proxmox/pve-storage",
+  "commit": "50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e",
+  "method": "GET",
+  "extraction": "Perl register_method static scan; excludes read-only POST and dynamic dispatch",
+  "files_processed": [
+    "src/PVE/API2/Disks.pm",
+    "src/PVE/API2/Disks/Directory.pm",
+    "src/PVE/API2/Disks/LVM.pm",
+    "src/PVE/API2/Disks/LVMThin.pm",
+    "src/PVE/API2/Disks/ZFS.pm",
+    "src/PVE/API2/Storage/Config.pm",
+    "src/PVE/API2/Storage/Content.pm",
+    "src/PVE/API2/Storage/FileRestore.pm",
+    "src/PVE/API2/Storage/PruneBackups.pm",
+    "src/PVE/API2/Storage/Scan.pm",
+    "src/PVE/API2/Storage/Status.pm"
+  ],
+  "entries": [
+    {
+      "file": "src/PVE/API2/Disks.pm",
+      "line": 42,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Disks.pm",
+      "line": 81,
+      "name": "list",
+      "fragment": "list",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Disks.pm",
+      "line": 179,
+      "name": "smart",
+      "fragment": "smart",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Disks/Directory.pm",
+      "line": 93,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Disks/LVM.pm",
+      "line": 17,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Disks/LVMThin.pm",
+      "line": 18,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Disks/ZFS.pm",
+      "line": 56,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Disks/ZFS.pm",
+      "line": 129,
+      "name": "detail",
+      "fragment": "{name}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Config.pm",
+      "line": 121,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Config.pm",
+      "line": 174,
+      "name": "read",
+      "fragment": "{storage}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Content.pm",
+      "line": 22,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Content.pm",
+      "line": 303,
+      "name": "info",
+      "fragment": "{volume}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/FileRestore.pm",
+      "line": 36,
+      "name": "list",
+      "fragment": "list",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/FileRestore.pm",
+      "line": 149,
+      "name": "download",
+      "fragment": "download",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/PruneBackups.pm",
+      "line": 31,
+      "name": "dryrun",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Scan.pm",
+      "line": 19,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Scan.pm",
+      "line": 59,
+      "name": "nfsscan",
+      "fragment": "nfs",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Scan.pm",
+      "line": 110,
+      "name": "cifsscan",
+      "fragment": "cifs",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Scan.pm",
+      "line": 183,
+      "name": "pbsscan",
+      "fragment": "pbs",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Scan.pm",
+      "line": 249,
+      "name": "iscsiscan",
+      "fragment": "iscsi",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Scan.pm",
+      "line": 300,
+      "name": "lvmscan",
+      "fragment": "lvm",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Scan.pm",
+      "line": 336,
+      "name": "lvmthinscan",
+      "fragment": "lvmthin",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Scan.pm",
+      "line": 376,
+      "name": "zfsscan",
+      "fragment": "zfs",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Status.pm",
+      "line": 68,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Status.pm",
+      "line": 276,
+      "name": "diridx",
+      "fragment": "{storage}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Status.pm",
+      "line": 327,
+      "name": "read_status",
+      "fragment": "{storage}/status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Status.pm",
+      "line": 412,
+      "name": "rrd",
+      "fragment": "{storage}/rrd",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Status.pm",
+      "line": 466,
+      "name": "rrddata",
+      "fragment": "{storage}/rrddata",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Status.pm",
+      "line": 1004,
+      "name": "get_import_metadata",
+      "fragment": "{storage}/import-metadata",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Storage/Status.pm",
+      "line": 1121,
+      "name": "identity",
+      "fragment": "{storage}/identity",
+      "method": "GET",
+      "source": "static-register-method"
+    }
+  ]
+}
