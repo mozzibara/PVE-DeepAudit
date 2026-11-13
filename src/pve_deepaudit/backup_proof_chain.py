@@ -17,8 +17,15 @@ def build_backup_proof_chain(records: dict[str, dict[str, Any]],
     artifacts, all_visible, refs, stores = _latest_artifacts(records)
     tasks, task_refs, failures, successes, warnings, _, q = _task_results(records, with_quality=True)
     jobs = _get(records.get("backup-jobs"))
-    scheduled = sum(isinstance(j, dict) and _enabled(j)
-                    and bool(str(j.get("schedule") or "").strip()) for j in jobs) if isinstance(jobs, list) else None
+    # A count is complete for the visible job list only when every
+    # activation flag is interpretable. Unknown must not be ignored as zero.
+    scheduled = (
+        sum(_enabled(j) is True and bool(str(j.get("schedule") or "").strip())
+            for j in jobs)
+        if isinstance(jobs, list) and all(
+            isinstance(j, dict) and _enabled(j) is not None for j in jobs)
+        else None
+    )
     verify = pbs.get("jobs", {}).get("verify") if isinstance(pbs, dict) else None
     verified_job_count = (verify.get("last_run_state_counts", {}).get("ok")
                           if isinstance(verify, dict) else None)
