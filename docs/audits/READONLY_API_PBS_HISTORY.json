@@ -65,7 +65,17 @@
     "src/api2/node/mod.rs",
     "src/api2/node/network.rs",
     "src/api2/node/report.rs",
-    "src/api2/node/rrd.rs"
+    "src/api2/node/rrd.rs",
+    "src/api2/node/services.rs",
+    "src/api2/node/status.rs",
+    "src/api2/node/subscription.rs",
+    "src/api2/node/syslog.rs",
+    "src/api2/node/tasks.rs",
+    "src/api2/node/time.rs",
+    "src/api2/ping.rs",
+    "src/api2/pull.rs",
+    "src/api2/reader/environment.rs",
+    "src/api2/reader/mod.rs"
   ],
   "entries": [
     {
@@ -1003,6 +1013,96 @@
       "source": "rust-router-method",
       "path_status": "source-relative-route-unresolved",
       "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/services.rs",
+      "line": 361,
+      "name": "GET_SERVICE_STATE",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/services.rs",
+      "line": 370,
+      "name": "LIST_SERVICES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/status.rs",
+      "line": 176,
+      "name": "GET_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/subscription.rs",
+      "line": 241,
+      "name": "GET_SUBSCRIPTION",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/syslog.rs",
+      "line": 165,
+      "name": "GET_SYSLOG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/tasks.rs",
+      "line": 634,
+      "name": "READ_TASK_LOG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/tasks.rs",
+      "line": 635,
+      "name": "GET_TASK_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/tasks.rs",
+      "line": 644,
+      "name": "LIST_TASKS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/time.rs",
+      "line": 113,
+      "name": "GET_TIME",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/ping.rs",
+      "line": 31,
+      "name": "PING",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
     }
   ],
   "parse_stats": [
@@ -1425,6 +1525,76 @@
       "named": 1,
       "index_only": 0,
       "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/services.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/status.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/subscription.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/syslog.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/tasks.rs",
+      "get_calls": 11,
+      "named": 3,
+      "index_only": 1,
+      "unresolved": 7
+    },
+    {
+      "file": "src/api2/node/time.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/ping.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/pull.rs",
+      "get_calls": 0,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/reader/environment.rs",
+      "get_calls": 0,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/reader/mod.rs",
+      "get_calls": 2,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 1
     }
   ]
 }
