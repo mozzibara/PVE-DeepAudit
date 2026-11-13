@@ -86,7 +86,7 @@ class StorageSelectedGETTests(unittest.TestCase):
         self.assertEqual(obj["size_bytes"], 1073741824)
         self.assertEqual(obj["used_bytes"], 1024)
         self.assertTrue(obj["protected"])
-        self.assertEqual(obj["format"], "unknown")  # unrecognized format never leaks
+        self.assertEqual(obj["format"], "vma.zst")  # allowlisted backup format
         self.assertEqual(len(obj["volume_hash"]), 64)
         self.assertNotIn("PRIVATE", info)
         self.assertNotIn("local:", info)
