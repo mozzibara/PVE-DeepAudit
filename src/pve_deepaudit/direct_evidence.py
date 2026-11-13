@@ -15,18 +15,21 @@ import os
 import re
 from typing import Any
 
-CATEGORIES = frozenset({
-    "adapter", "external-security", "external-compliance",
-    "pbs-readonly", "host-config-integrity", "management-external-tls",
-    "operator-policy",
-})
-OPERATIONS = frozenset({
-    "import-json", "import-lynis-report", "import-trivy",
-    "import-security-report", "import-osquery-package-rows",
-    "import-xccdf-policy", "import-recovery-evidence",
-    "hash-host-config-archive", "pbs-get", "tls-ca-verified",
-    "private-bounded-expectation-json",
-})
+# The (category, operation) pair is an immutable and explicit source route.
+# Arbitrary caller-defined labels do not authorize new evidence sources.
+CATEGORY_OPERATIONS = {
+    "adapter": frozenset({"import-json", "import-lynis-report",
+                          "import-trivy", "import-recovery-evidence"}),
+    "external-security": frozenset({"import-security-report",
+                                     "import-osquery-package-rows"}),
+    "external-compliance": frozenset({"import-xccdf-policy"}),
+    "pbs-readonly": frozenset({"pbs-get", "pbs-config-check"}),
+    "host-config-integrity": frozenset({"hash-host-config-archive"}),
+    "management-external-tls": frozenset({"tls-ca-verified"}),
+    "operator-policy": frozenset({"private-bounded-expectation-json"}),
+}
+CATEGORIES = frozenset(CATEGORY_OPERATIONS)
+OPERATIONS = frozenset().union(*CATEGORY_OPERATIONS.values())
 # Explicit known safe literal evidence names. No operator-supplied suffixes.
 FIXED_NAMES = frozenset({
     "import-failed", "lynis-import-failed", "trivy-import-failed",
@@ -235,8 +238,8 @@ def record_direct(store: Any, category: str, name: str, argv: list[str],
         raise ProjectionFailure("Invalid direct evidence name")
     if not isinstance(argv, (list, tuple)) or not argv:
         raise ProjectionFailure("Invalid direct evidence command provenance")
-    if not isinstance(argv[0], str) or argv[0] not in OPERATIONS:
-        raise ProjectionFailure("Unregistered direct evidence operation")
+    if not isinstance(argv[0], str) or argv[0] not in CATEGORY_OPERATIONS[category]:
+        raise ProjectionFailure("Unregistered category/operation evidence route")
     if status not in {"ok", "error", "unavailable", "timeout", "unknown", "observed", "partial"}:
         raise ProjectionFailure("Invalid direct evidence status")
     if not isinstance(stdout, str) or not isinstance(stderr, str):
