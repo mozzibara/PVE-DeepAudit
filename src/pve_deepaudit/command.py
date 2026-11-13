@@ -218,7 +218,9 @@ def _safe_proxy_excerpt(raw: str) -> str:
         selected.append("PVE_DEEPAUDIT_UNSUPPORTED_CONFIG=1")
     return "\n".join(selected)
 
-def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
+def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False,
+            volume_detail_enabled: bool = False,
+            prune_preview_enabled: bool = False) -> bool:
     if argv in STATIC:
         return True
     if argv and argv[0] == "smartctl":
@@ -244,6 +246,24 @@ def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False) -> bool:
         # are enforced by SafeRunner before any report/evidence record.
         return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", argv[4]))
     if len(argv) >= 4 and argv[0:2] == ("pvesh", "get"):
+        # These two API routes are not standard passive GETs. Both can access
+        # storage backends, and prune GET may activate/mount storage. Explicit
+        # independent opt-in is required; no generic GET path admission.
+        from .storage_detail_preview import volume_target, preview_target
+        detail = re.fullmatch(
+            rf"/nodes/{NODE}/storage/({STORAGE})/content/(.+)", argv[2])
+        if detail:
+            return bool(volume_detail_enabled and len(argv) == 5 and
+                        argv[3:] == ("--output-format", "json") and
+                        volume_target(detail.group(1) + ":" + detail.group(2)))
+        prune = re.fullmatch(
+            rf"/nodes/{NODE}/storage/({STORAGE})/prunebackups", argv[2])
+        if prune:
+            return bool(prune_preview_enabled and len(argv) == 9 and
+                        argv[3] == "--type" and argv[5] == "--vmid" and
+                        argv[7:] == ("--output-format", "json") and
+                        preview_target(
+                            prune.group(1) + ":" + argv[4] + ":" + argv[6]))
         if re.fullmatch(rf"/nodes/{NODE}/rrddata", argv[2]):
             return argv[3:] == (
                 "--timeframe", "day", "--cf", "AVERAGE", "--output-format", "json")
@@ -875,12 +895,42 @@ class SafeRunner:
         self.timeout = max(1, min(timeout, 120))
         self._auth_join_key = os.urandom(32)
         self._volume_join_key = os.urandom(32)
+        self.enable_volume_detail = False
+        self.enable_prune_preview = False
         # Run-local reporting substitutions, never included in persisted evidence.
         self._privacy_values: dict[str, str] = {}
 
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
-        if not allowed(args, guest_enabled=self.guest_enabled):
+        if not allowed(args, guest_enabled=self.guest_enabled,
+                       volume_detail_enabled=self.enable_volume_detail,
+                       prune_preview_enabled=self.enable_prune_preview):
             raise ValueError("Command rejected by immutable read-only policy")
+        from .storage_detail_preview import (
+            volume_target, preview_target, volume_evidence_name,
+            preview_evidence_name,
+        )
+        volume_detail_match = (re.fullmatch(
+            rf"/nodes/{NODE}/storage/({STORAGE})/content/(.+)", args[2])
+            if len(args) >= 4 and args[:2] == ("pvesh", "get") else None)
+        volume_detail_target = (
+            volume_detail_match.group(1) + ":" + volume_detail_match.group(2)
+            if volume_detail_match else None)
+        if volume_detail_target:
+            if (volume_target(volume_detail_target) is None or
+                    name != volume_evidence_name(
+                        self._volume_join_key, volume_detail_target)):
+                raise ValueError("Volume detail GET requires bound private selector")
+        prune_preview_match = (re.fullmatch(
+            rf"/nodes/{NODE}/storage/({STORAGE})/prunebackups", args[2])
+            if len(args) >= 4 and args[:2] == ("pvesh", "get") else None)
+        prune_preview_target = (
+            prune_preview_match.group(1) + ":" + args[4] + ":" + args[6]
+            if prune_preview_match and len(args) == 9 else None)
+        if prune_preview_target:
+            if (preview_target(prune_preview_target) is None or
+                    name != preview_evidence_name(
+                        self._volume_join_key, prune_preview_target)):
+                raise ValueError("Prune-preview GET requires bound private selector")
         included_match = (re.fullmatch(
             r"/cluster/backup/([A-Za-z0-9_][A-Za-z0-9_-]{0,99})/included_volumes",
             args[2]) if len(args) >= 4 and args[:2] == ("pvesh", "get") else None)
@@ -924,7 +974,10 @@ class SafeRunner:
             # JSON can be persisted under a label that skips its projector.
             path_is_storage_content = bool(re.fullmatch(
                 rf"/nodes/{NODE}/storage/{STORAGE}/content", args[2]))
-            if not path_is_storage_content and not included_match and not storage_status_match and not snapshot_config_match and not job_detail_match:
+            if (not path_is_storage_content and not included_match and
+                    not storage_status_match and not snapshot_config_match and
+                    not job_detail_match and not volume_detail_target and
+                    not prune_preview_target):
                 expected = _bound_pve_probe_name(args)
                 if expected is None or not (
                     name == expected or
@@ -1018,6 +1071,7 @@ class SafeRunner:
             or bool(re.fullmatch(r"(?:qemu|lxc)-[1-9][0-9]{1,9}-(?:config|pending|current)", name))
             or bool(storage_status_match) or bool(snapshot_config_match)
             or bool(job_detail_match)
+            or bool(volume_detail_target) or bool(prune_preview_target)
             or name in ("node-rrd-day",)
             or bool(re.fullmatch(r"lxc-[1-9][0-9]{1,9}-runtime-interfaces", name))
             or bool(re.fullmatch(r"qemu-[1-9][0-9]{1,9}-agent-(?:disks|diskstats)", name))
@@ -1044,6 +1098,14 @@ class SafeRunner:
                     projected = project_nvme_cli(stdout, self._volume_join_key)
                 elif name == "node-disks":
                     projected = project_node_disks(stdout, self._volume_join_key)
+                elif volume_detail_target:
+                    from .storage_detail_preview import project_volume_detail
+                    projected = project_volume_detail(
+                        stdout, self._volume_join_key, volume_detail_target)
+                elif prune_preview_target:
+                    from .storage_detail_preview import project_prune_preview
+                    projected = project_prune_preview(
+                        stdout, self._volume_join_key, prune_preview_target)
                 elif job_detail_match:
                     from .p1_api_assurance import project_backup_job_detail
                     projected = project_backup_job_detail(stdout, self._volume_join_key)
@@ -1350,6 +1412,11 @@ class SafeRunner:
             stored_args[4] = "<redacted-pool>"
         if included_match:
             stored_args[2] = "/cluster/backup/<redacted-job>/included_volumes"
+        if volume_detail_target:
+            stored_args[2] = "/nodes/<redacted-node>/storage/<redacted-storage>/content/<redacted-volume>"
+        if prune_preview_target:
+            stored_args[2] = "/nodes/<redacted-node>/storage/<redacted-storage>/prunebackups"
+            stored_args[6] = "<redacted-vmid>"
         if job_detail_match:
             stored_args[2] = "/cluster/backup/<redacted-job>"
         if snapshot_config_match:
@@ -1376,6 +1443,9 @@ class SafeRunner:
             # Used only for immediate GET detail selection; never in manifest,
             # report, evidence JSON or saved probe stdout.
             record["_private_task_index"] = private_tasks
+        if volume_detail_target or prune_preview_target:
+            # No downstream analyzer needs raw volume IDs or prune selectors.
+            private_raw_stdout = None
         if private_raw_stdout is not None:
             # This transient in-memory analysis view restores historical
             # parser compatibility without writing raw source bytes to disk.
