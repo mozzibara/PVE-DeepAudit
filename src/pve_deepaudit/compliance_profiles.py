@@ -5,6 +5,7 @@ proving that its Debian controls apply to a Proxmox VE host. All profile/rule
 identifiers are hashed before evidence persistence.
 """
 from __future__ import annotations
+from .direct_evidence import record_direct
 import hashlib
 import json
 from pathlib import Path
@@ -73,7 +74,7 @@ def import_compliance_benchmark(spec: str, store: Any) -> tuple[list[dict[str, A
            "source_sha256": digest,
            "trust": "external-unverified",
            "note": "Only policy shape; Debian/PVE platform version and rule applicability not established"}
-    rec = store.record("external-compliance", "xccdf-profile-" + label,
+    rec = record_direct(store, "external-compliance", "xccdf-profile-" + label,
        ["import-xccdf-policy", label], "ok",
        json.dumps({"source_sha256": digest,
                    "profile_count": len(profiles),
