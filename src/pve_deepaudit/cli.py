@@ -86,6 +86,10 @@ def scan(args: argparse.Namespace) -> int:
     collector.snapshot_critical_count = args.snapshot_critical_count
     summary = collector.scan()
     result = findings_for(collector)
+    from .p1_api_assurance import evaluate_p1_sources
+    p1_coverage, p1_findings = evaluate_p1_sources(collector)
+    result["coverage"].update(p1_coverage)
+    result["findings"].extend(p1_findings)
     from .runtime_api_assurance import evaluate_guest_runtime, evaluate_storage_status
     runtime_coverage, runtime_findings = evaluate_guest_runtime(collector.guests)
     storage_coverage, storage_findings = evaluate_storage_status(collector.storage_probes)
