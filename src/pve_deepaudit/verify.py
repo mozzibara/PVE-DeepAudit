@@ -10,6 +10,16 @@ import json
 from pathlib import Path
 import re
 from typing import Any
+from .portable_persistence import REPORT_FIELDS, HMAC_TOKEN
+
+
+def _safe_diagnostic_field(field: Any) -> str:
+    """Offline verification must never echo an untrusted report key/path."""
+    if isinstance(field, str) and (
+            field in REPORT_FIELDS or HMAC_TOKEN.fullmatch(field)):
+        return field
+    return "[dynamic]"
+
 
 
 def verify_run(run_dir: Path) -> dict[str, Any]:
@@ -81,12 +91,12 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
     }
     expected = {f"{eid}.json" for eid in identifiers}
     for name in sorted(actual - expected):
-        problems.append(f"Unlisted evidence file: {name}")
+        problems.append("Unlisted evidence file (name withheld)")
     for name in sorted(expected - actual):
         problems.append(f"Missing evidence file: {name}")
     def check_ref(raw: Any, origin: str) -> None:
         if not isinstance(raw, str) or raw not in identifiers:
-            problems.append(f"{origin}: missing evidence ID {raw!r}")
+            problems.append(f"{origin}: invalid or missing evidence ID (value withheld)")
     for index, finding in enumerate(report.get("findings", [])):
         if not isinstance(finding, dict) or not isinstance(finding.get("evidence_ids"), list):
             problems.append(f"finding[{index}]: malformed finding references")
@@ -95,13 +105,13 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
             check_ref(eid, f"finding[{index}]")
     for area, value in report.get("coverage", {}).items():
         if not isinstance(value, dict):
-            problems.append(f"coverage[{area}]: malformed")
+            problems.append(f"coverage[{_safe_diagnostic_field(area)}]: malformed")
             continue
         if not isinstance(value.get("evidence_ids", []), list):
             problems.append(f"coverage[{area}]: malformed evidence references")
             continue
         for eid in value.get("evidence_ids", []):
-            check_ref(eid, f"coverage[{area}]")
+            check_ref(eid, f"coverage[{_safe_diagnostic_field(area)}]")
     for index, guest in enumerate(report.get("summary", {}).get("guests", [])):
         if not isinstance(guest, dict):
             problems.append(f"guest[{index}]: malformed")
@@ -168,7 +178,7 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
             return
         if isinstance(value, dict):
             for field, sub in value.items():
-                target = f"{origin}.{field}"
+                target = f"{origin}.{_safe_diagnostic_field(field)}"
                 if field == "evidence_id":
                     if sub not in (None, ""):
                         check_ref(sub, target)
