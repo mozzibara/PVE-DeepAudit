@@ -1,0 +1,1843 @@
+{
+  "schema": "deepaudit-upstream-readonly-api-v1",
+  "upstream": "proxmox/proxmox-backup",
+  "commit": "4940514b0f05d6cd6a5f711edfdd47c1fa41b537",
+  "method": "GET",
+  "source_age": "historical PBS 3.2.4 mirror (2024), NOT current PBS 4.2",
+  "extraction": "Rust .get(&API_METHOD_...) route references; custom GET and index-only routes tracked separately",
+  "files_processed": [
+    "src/api2/access/acl.rs",
+    "src/api2/access/domain.rs",
+    "src/api2/access/mod.rs",
+    "src/api2/access/openid.rs",
+    "src/api2/access/role.rs",
+    "src/api2/access/tfa.rs",
+    "src/api2/access/user.rs",
+    "src/api2/admin/datastore.rs",
+    "src/api2/admin/gc.rs",
+    "src/api2/admin/metrics.rs",
+    "src/api2/admin/mod.rs",
+    "src/api2/admin/namespace.rs",
+    "src/api2/admin/prune.rs",
+    "src/api2/admin/sync.rs",
+    "src/api2/admin/traffic_control.rs",
+    "src/api2/admin/verify.rs",
+    "src/api2/backup/environment.rs",
+    "src/api2/backup/mod.rs",
+    "src/api2/backup/upload_chunk.rs",
+    "src/api2/config/access/ad.rs",
+    "src/api2/config/access/ldap.rs",
+    "src/api2/config/access/mod.rs",
+    "src/api2/config/access/openid.rs",
+    "src/api2/config/access/tfa.rs",
+    "src/api2/config/acme.rs",
+    "src/api2/config/changer.rs",
+    "src/api2/config/datastore.rs",
+    "src/api2/config/drive.rs",
+    "src/api2/config/media_pool.rs",
+    "src/api2/config/metrics/influxdbhttp.rs",
+    "src/api2/config/metrics/influxdbudp.rs",
+    "src/api2/config/metrics/mod.rs",
+    "src/api2/config/mod.rs",
+    "src/api2/config/notifications/gotify.rs",
+    "src/api2/config/notifications/matchers.rs",
+    "src/api2/config/notifications/mod.rs",
+    "src/api2/config/notifications/sendmail.rs",
+    "src/api2/config/notifications/smtp.rs",
+    "src/api2/config/notifications/targets.rs",
+    "src/api2/config/prune.rs",
+    "src/api2/config/remote.rs",
+    "src/api2/config/sync.rs",
+    "src/api2/config/tape_backup_job.rs",
+    "src/api2/config/tape_encryption_keys.rs",
+    "src/api2/config/traffic_control.rs",
+    "src/api2/config/verify.rs",
+    "src/api2/helpers.rs",
+    "src/api2/mod.rs",
+    "src/api2/node/apt.rs",
+    "src/api2/node/certificates.rs",
+    "src/api2/node/config.rs",
+    "src/api2/node/disks/directory.rs",
+    "src/api2/node/disks/mod.rs",
+    "src/api2/node/disks/zfs.rs",
+    "src/api2/node/dns.rs",
+    "src/api2/node/journal.rs",
+    "src/api2/node/mod.rs",
+    "src/api2/node/network.rs",
+    "src/api2/node/report.rs",
+    "src/api2/node/rrd.rs",
+    "src/api2/node/services.rs",
+    "src/api2/node/status.rs",
+    "src/api2/node/subscription.rs",
+    "src/api2/node/syslog.rs",
+    "src/api2/node/tasks.rs",
+    "src/api2/node/time.rs",
+    "src/api2/ping.rs",
+    "src/api2/pull.rs",
+    "src/api2/reader/environment.rs",
+    "src/api2/reader/mod.rs",
+    "src/api2/status.rs",
+    "src/api2/tape/backup.rs",
+    "src/api2/tape/changer.rs",
+    "src/api2/tape/drive.rs",
+    "src/api2/tape/media.rs",
+    "src/api2/tape/mod.rs",
+    "src/api2/tape/restore.rs",
+    "src/api2/version.rs",
+    "src/api2/types/acme.rs",
+    "src/api2/types/mod.rs"
+  ],
+  "entries": [
+    {
+      "file": "src/api2/access/acl.rs",
+      "line": 276,
+      "name": "READ_ACL",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/domain.rs",
+      "line": 143,
+      "name": "LIST_DOMAINS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/mod.rs",
+      "line": 267,
+      "name": "LIST_PERMISSIONS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/role.rs",
+      "line": 59,
+      "name": "LIST_ROLES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/tfa.rs",
+      "line": 262,
+      "name": "LIST_TFA",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/tfa.rs",
+      "line": 266,
+      "name": "LIST_USER_TFA",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/tfa.rs",
+      "line": 271,
+      "name": "GET_TFA_ENTRY",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/user.rs",
+      "line": 772,
+      "name": "READ_TOKEN",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/user.rs",
+      "line": 778,
+      "name": "LIST_TOKENS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/user.rs",
+      "line": 786,
+      "name": "READ_USER",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/user.rs",
+      "line": 792,
+      "name": "LIST_USERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2347,
+      "name": "GET_ACTIVE_OPERATIONS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2349,
+      "name": "CATALOG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2362,
+      "name": "LIST_SNAPSHOT_FILES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2366,
+      "name": "GARBAGE_COLLECTION_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2372,
+      "name": "GET_GROUP_NOTES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2378,
+      "name": "LIST_GROUPS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2389,
+      "name": "GET_NOTES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2395,
+      "name": "GET_PROTECTION",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2407,
+      "name": "GET_RRD_STATS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2411,
+      "name": "LIST_SNAPSHOTS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2414,
+      "name": "STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2427,
+      "name": "GET_DATASTORE_LIST",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/gc.rs",
+      "line": 51,
+      "name": "LIST_ALL_GC_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/gc.rs",
+      "line": 54,
+      "name": "LIST_ALL_GC_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/metrics.rs",
+      "line": 48,
+      "name": "LIST_METRIC_SERVERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/namespace.rs",
+      "line": 173,
+      "name": "LIST_NAMESPACES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/prune.rs",
+      "line": 137,
+      "name": "LIST_PRUNE_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/sync.rs",
+      "line": 132,
+      "name": "LIST_SYNC_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/traffic_control.rs",
+      "line": 55,
+      "name": "SHOW_CURRENT_TRAFFIC",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/verify.rs",
+      "line": 141,
+      "name": "LIST_VERIFICATION_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/backup/mod.rs",
+      "line": 376,
+      "name": "GET_PREVIOUS_BACKUP_TIME",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/access/ad.rs",
+      "line": 341,
+      "name": "READ_AD_REALM",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/access/ad.rs",
+      "line": 346,
+      "name": "LIST_AD_REALMS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/access/ldap.rs",
+      "line": 361,
+      "name": "READ_LDAP_REALM",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/access/ldap.rs",
+      "line": 366,
+      "name": "LIST_LDAP_REALMS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/access/openid.rs",
+      "line": 276,
+      "name": "READ_OPENID_REALM",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/access/openid.rs",
+      "line": 281,
+      "name": "LIST_OPENID_REALMS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/access/tfa.rs",
+      "line": 23,
+      "name": "GET_WEBAUTHN_CONFIG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/acme.rs",
+      "line": 39,
+      "name": "LIST_ACCOUNTS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/acme.rs",
+      "line": 45,
+      "name": "GET_CHALLENGE_SCHEMA",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/acme.rs",
+      "line": 49,
+      "name": "GET_DIRECTORIES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/acme.rs",
+      "line": 54,
+      "name": "LIST_PLUGINS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/acme.rs",
+      "line": 58,
+      "name": "GET_TOS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/acme.rs",
+      "line": 62,
+      "name": "GET_ACCOUNT",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/acme.rs",
+      "line": 67,
+      "name": "GET_PLUGIN",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/changer.rs",
+      "line": 298,
+      "name": "GET_CONFIG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/changer.rs",
+      "line": 303,
+      "name": "LIST_CHANGERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/datastore.rs",
+      "line": 552,
+      "name": "READ_DATASTORE",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/datastore.rs",
+      "line": 557,
+      "name": "LIST_DATASTORES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/drive.rs",
+      "line": 280,
+      "name": "GET_CONFIG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/drive.rs",
+      "line": 285,
+      "name": "LIST_DRIVES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/media_pool.rs",
+      "line": 241,
+      "name": "GET_CONFIG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/media_pool.rs",
+      "line": 246,
+      "name": "LIST_POOLS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/metrics/influxdbhttp.rs",
+      "line": 308,
+      "name": "READ_INFLUXDB_HTTP_SERVER",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/metrics/influxdbhttp.rs",
+      "line": 313,
+      "name": "LIST_INFLUXDB_HTTP_SERVERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/metrics/influxdbudp.rs",
+      "line": 263,
+      "name": "READ_INFLUXDB_UDP_SERVER",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/metrics/influxdbudp.rs",
+      "line": 268,
+      "name": "LIST_INFLUXDB_UDP_SERVERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/gotify.rs",
+      "line": 183,
+      "name": "GET_ENDPOINT",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/gotify.rs",
+      "line": 188,
+      "name": "LIST_ENDPOINTS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/matchers.rs",
+      "line": 163,
+      "name": "GET_MATCHER",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/matchers.rs",
+      "line": 168,
+      "name": "LIST_MATCHERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/mod.rs",
+      "line": 50,
+      "name": "GET_FIELDS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/mod.rs",
+      "line": 51,
+      "name": "GET_VALUES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/sendmail.rs",
+      "line": 171,
+      "name": "GET_ENDPOINT",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/sendmail.rs",
+      "line": 176,
+      "name": "LIST_ENDPOINTS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/smtp.rs",
+      "line": 184,
+      "name": "GET_ENDPOINT",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/smtp.rs",
+      "line": 189,
+      "name": "LIST_ENDPOINTS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/targets.rs",
+      "line": 62,
+      "name": "LIST_TARGETS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/prune.rs",
+      "line": 384,
+      "name": "READ_PRUNE_JOB",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/prune.rs",
+      "line": 389,
+      "name": "LIST_PRUNE_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/remote.rs",
+      "line": 513,
+      "name": "SCAN_REMOTE_GROUPS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/remote.rs",
+      "line": 516,
+      "name": "SCAN_REMOTE_NAMESPACES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/remote.rs",
+      "line": 525,
+      "name": "SCAN_REMOTE_DATASTORES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/remote.rs",
+      "line": 529,
+      "name": "READ_REMOTE",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/remote.rs",
+      "line": 535,
+      "name": "LIST_REMOTES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/sync.rs",
+      "line": 479,
+      "name": "READ_SYNC_JOB",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/sync.rs",
+      "line": 484,
+      "name": "LIST_SYNC_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/tape_backup_job.rs",
+      "line": 338,
+      "name": "READ_TAPE_BACKUP_JOB",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/tape_backup_job.rs",
+      "line": 343,
+      "name": "LIST_TAPE_BACKUP_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/tape_encryption_keys.rs",
+      "line": 340,
+      "name": "READ_KEY",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/tape_encryption_keys.rs",
+      "line": 345,
+      "name": "LIST_KEYS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/traffic_control.rs",
+      "line": 274,
+      "name": "READ_TRAFFIC_CONTROL",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/traffic_control.rs",
+      "line": 279,
+      "name": "LIST_TRAFFIC_CONTROLS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/verify.rs",
+      "line": 338,
+      "name": "READ_VERIFICATION_JOB",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/verify.rs",
+      "line": 343,
+      "name": "LIST_VERIFICATION_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/apt.rs",
+      "line": 587,
+      "name": "APT_GET_CHANGELOG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/apt.rs",
+      "line": 592,
+      "name": "GET_REPOSITORIES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/apt.rs",
+      "line": 599,
+      "name": "APT_UPDATE_AVAILABLE",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/apt.rs",
+      "line": 602,
+      "name": "GET_VERSIONS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/certificates.rs",
+      "line": 37,
+      "name": "GET_INFO",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/config.rs",
+      "line": 14,
+      "name": "GET_NODE_CONFIG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/disks/directory.rs",
+      "line": 291,
+      "name": "LIST_DATASTORE_MOUNTS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/disks/mod.rs",
+      "line": 233,
+      "name": "LIST_DISKS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/disks/mod.rs",
+      "line": 234,
+      "name": "SMART_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/disks/zfs.rs",
+      "line": 337,
+      "name": "ZPOOL_DETAILS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/disks/zfs.rs",
+      "line": 340,
+      "name": "LIST_ZPOOLS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/dns.rs",
+      "line": 244,
+      "name": "GET_DNS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/journal.rs",
+      "line": 130,
+      "name": "GET_JOURNAL",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/mod.rs",
+      "line": 352,
+      "name": "LIST_NODES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/network.rs",
+      "line": 899,
+      "name": "READ_INTERFACE",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/network.rs",
+      "line": 904,
+      "name": "LIST_NETWORK_DEVICES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/report.rs",
+      "line": 36,
+      "name": "GET_REPORT",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/rrd.rs",
+      "line": 105,
+      "name": "GET_NODE_STATS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/services.rs",
+      "line": 361,
+      "name": "GET_SERVICE_STATE",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/services.rs",
+      "line": 370,
+      "name": "LIST_SERVICES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/status.rs",
+      "line": 176,
+      "name": "GET_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/subscription.rs",
+      "line": 241,
+      "name": "GET_SUBSCRIPTION",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/syslog.rs",
+      "line": 165,
+      "name": "GET_SYSLOG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/tasks.rs",
+      "line": 634,
+      "name": "READ_TASK_LOG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/tasks.rs",
+      "line": 635,
+      "name": "GET_TASK_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/tasks.rs",
+      "line": 644,
+      "name": "LIST_TASKS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/time.rs",
+      "line": 113,
+      "name": "GET_TIME",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/ping.rs",
+      "line": 31,
+      "name": "PING",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/status.rs",
+      "line": 142,
+      "name": "DATASTORE_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/backup.rs",
+      "line": 38,
+      "name": "LIST_TAPE_BACKUP_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/changer.rs",
+      "line": 203,
+      "name": "GET_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/changer.rs",
+      "line": 212,
+      "name": "LIST_CHANGERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "line": 1501,
+      "name": "INVENTORY",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "line": 1509,
+      "name": "CARTRIDGE_MEMORY",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "line": 1513,
+      "name": "VOLUME_STATISTICS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "line": 1515,
+      "name": "READ_LABEL",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "line": 1518,
+      "name": "STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "line": 1527,
+      "name": "LIST_DRIVES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/media.rs",
+      "line": 578,
+      "name": "GET_MEDIA_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/media.rs",
+      "line": 587,
+      "name": "LIST_MEDIA",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/media.rs",
+      "line": 591,
+      "name": "LIST_CONTENT",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/media.rs",
+      "line": 592,
+      "name": "DESTROY_MEDIA",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "/tape/media/destroy",
+      "read_only_semantics": "destructive-GET-NOT-READONLY",
+      "unsafe_reason": "GET invokes destroy_media -> inventory.remove_media; exclude from all audit collections"
+    },
+    {
+      "file": "src/api2/tape/media.rs",
+      "line": 596,
+      "name": "LIST_MEDIA_SETS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/mod.rs",
+      "line": 64,
+      "name": "SCAN_CHANGERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/tape/mod.rs",
+      "line": 66,
+      "name": "SCAN_DRIVES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/version.rs",
+      "line": 21,
+      "name": "VERSION",
+      "method": "GET",
+      "source": "rust-custom-method",
+      "path_status": "/version",
+      "read_only_semantics": "read-only-confirmed"
+    }
+  ],
+  "parse_stats": [
+    {
+      "file": "src/api2/access/acl.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/access/domain.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/access/mod.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/access/openid.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/access/role.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/access/tfa.rs",
+      "get_calls": 3,
+      "named": 3,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/access/user.rs",
+      "get_calls": 10,
+      "named": 4,
+      "index_only": 0,
+      "unresolved": 6
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "get_calls": 13,
+      "named": 12,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/admin/gc.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/admin/metrics.rs",
+      "get_calls": 3,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/admin/mod.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/admin/namespace.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/admin/prune.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/admin/sync.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/admin/traffic_control.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/admin/verify.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/backup/environment.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/backup/mod.rs",
+      "get_calls": 4,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/backup/upload_chunk.rs",
+      "get_calls": 0,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/access/ad.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/access/ldap.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/access/mod.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/access/openid.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/access/tfa.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/acme.rs",
+      "get_calls": 9,
+      "named": 7,
+      "index_only": 1,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/config/changer.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/config/datastore.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/config/drive.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/config/media_pool.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/config/metrics/influxdbhttp.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/config/metrics/influxdbudp.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/config/metrics/mod.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/mod.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/notifications/gotify.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/notifications/matchers.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/notifications/mod.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 2,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/notifications/sendmail.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/notifications/smtp.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/notifications/targets.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/prune.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/config/remote.rs",
+      "get_calls": 14,
+      "named": 5,
+      "index_only": 1,
+      "unresolved": 8
+    },
+    {
+      "file": "src/api2/config/sync.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/config/tape_backup_job.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/config/tape_encryption_keys.rs",
+      "get_calls": 6,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 4
+    },
+    {
+      "file": "src/api2/config/traffic_control.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/config/verify.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/helpers.rs",
+      "get_calls": 0,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/mod.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/apt.rs",
+      "get_calls": 5,
+      "named": 4,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/certificates.rs",
+      "get_calls": 3,
+      "named": 1,
+      "index_only": 2,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/config.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/disks/directory.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/node/disks/mod.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/disks/zfs.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/node/dns.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/journal.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/mod.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/network.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/node/report.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/rrd.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/services.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/status.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/subscription.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/syslog.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/tasks.rs",
+      "get_calls": 11,
+      "named": 3,
+      "index_only": 1,
+      "unresolved": 7
+    },
+    {
+      "file": "src/api2/node/time.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/ping.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/pull.rs",
+      "get_calls": 0,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/reader/environment.rs",
+      "get_calls": 0,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/reader/mod.rs",
+      "get_calls": 2,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/status.rs",
+      "get_calls": 4,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/tape/backup.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/tape/changer.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 1,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/tape/drive.rs",
+      "get_calls": 9,
+      "named": 6,
+      "index_only": 1,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/tape/media.rs",
+      "get_calls": 8,
+      "named": 5,
+      "index_only": 2,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/tape/mod.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/tape/restore.rs",
+      "get_calls": 3,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 3
+    },
+    {
+      "file": "src/api2/version.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/types/acme.rs",
+      "get_calls": 0,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/types/mod.rs",
+      "get_calls": 0,
+      "named": 0,
+      "index_only": 0,
+      "unresolved": 0
+    }
+  ]
+}

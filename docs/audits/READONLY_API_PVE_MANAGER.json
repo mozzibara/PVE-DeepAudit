@@ -1,0 +1,1169 @@
+{
+  "schema": "deepaudit-upstream-readonly-api-v1",
+  "upstream": "proxmox/pve-manager",
+  "commit": "c82473d1f0becd7ea8cd42685472ad7b7182f0b7",
+  "method": "GET",
+  "extraction": "Perl register_method static scan; cannot resolve all dynamic/subclass routes",
+  "files_processed": [
+    "PVE/API2.pm",
+    "PVE/API2/ACME.pm",
+    "PVE/API2/ACMEAccount.pm",
+    "PVE/API2/ACMEPlugin.pm",
+    "PVE/API2/APT.pm",
+    "PVE/API2/Backup.pm",
+    "PVE/API2/Capabilities.pm",
+    "PVE/API2/Ceph.pm",
+    "PVE/API2/Ceph/Cfg.pm",
+    "PVE/API2/Ceph/FS.pm",
+    "PVE/API2/Ceph/MDS.pm",
+    "PVE/API2/Ceph/MGR.pm",
+    "PVE/API2/Ceph/MON.pm",
+    "PVE/API2/Ceph/OSD.pm",
+    "PVE/API2/Ceph/Pool.pm",
+    "PVE/API2/Certificates.pm",
+    "PVE/API2/Cluster.pm",
+    "PVE/API2/Cluster/BackupInfo.pm",
+    "PVE/API2/Cluster/BulkAction.pm",
+    "PVE/API2/Cluster/BulkAction/Guest.pm",
+    "PVE/API2/Cluster/Ceph.pm",
+    "PVE/API2/Cluster/Jobs.pm",
+    "PVE/API2/Cluster/Mapping.pm",
+    "PVE/API2/Cluster/Mapping/Dir.pm",
+    "PVE/API2/Cluster/Mapping/PCI.pm",
+    "PVE/API2/Cluster/Mapping/USB.pm",
+    "PVE/API2/Cluster/MetricServer.pm",
+    "PVE/API2/Cluster/Notifications.pm",
+    "PVE/API2/Cluster/Qemu.pm",
+    "PVE/API2/Cluster/Qemu/CPUFlags.pm",
+    "PVE/API2/Cluster/Qemu/CustomCPUModels.pm",
+    "PVE/API2/HAConfig.pm",
+    "PVE/API2/Hardware.pm",
+    "PVE/API2/Hardware/PCI.pm",
+    "PVE/API2/Hardware/USB.pm",
+    "PVE/API2/Network.pm",
+    "PVE/API2/NodeConfig.pm",
+    "PVE/API2/Nodes.pm",
+    "PVE/API2/Pool.pm",
+    "PVE/API2/Replication.pm",
+    "PVE/API2/ReplicationConfig.pm",
+    "PVE/API2/Services.pm",
+    "PVE/API2/Subscription.pm",
+    "PVE/API2/Tasks.pm",
+    "PVE/API2/VZDump.pm",
+    "PVE/API2Tools.pm"
+  ],
+  "entries": [
+    {
+      "file": "PVE/API2.pm",
+      "line": 46,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2.pm",
+      "line": 85,
+      "name": "version",
+      "fragment": "version",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACME.pm",
+      "line": 20,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 40,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 72,
+      "name": "account_index",
+      "fragment": "account",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 277,
+      "name": "get_account",
+      "fragment": "account/{name}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 357,
+      "name": "get_tos",
+      "fragment": "tos",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 393,
+      "name": "get_meta",
+      "fragment": "meta",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 454,
+      "name": "get_directories",
+      "fragment": "directories",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 484,
+      "name": "challengeschema",
+      "fragment": "challenge-schema",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEPlugin.pm",
+      "line": 65,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEPlugin.pm",
+      "line": 106,
+      "name": "get_plugin_config",
+      "fragment": "{id}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/APT.pm",
+      "line": 45,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/APT.pm",
+      "line": 250,
+      "name": "list_updates",
+      "fragment": "update",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/APT.pm",
+      "line": 424,
+      "name": "changelog",
+      "fragment": "changelog",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/APT.pm",
+      "line": 482,
+      "name": "repositories",
+      "fragment": "repositories",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/APT.pm",
+      "line": 777,
+      "name": "versions",
+      "fragment": "versions",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Backup.pm",
+      "line": 182,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Backup.pm",
+      "line": 359,
+      "name": "read_job",
+      "fragment": "{id}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Backup.pm",
+      "line": 657,
+      "name": "get_volume_backup_included",
+      "fragment": "{id}/included_volumes",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Capabilities.pm",
+      "line": 36,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Capabilities.pm",
+      "line": 68,
+      "name": "qemu_caps_index",
+      "fragment": "qemu",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 71,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 121,
+      "name": "releases",
+      "fragment": "releases",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 837,
+      "name": "status",
+      "fragment": "status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 868,
+      "name": "crush",
+      "fragment": "crush",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 918,
+      "name": "log",
+      "fragment": "log",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 982,
+      "name": "rules",
+      "fragment": "rules",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 1030,
+      "name": "cmd_safety",
+      "fragment": "cmd-safety",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Cfg.pm",
+      "line": 14,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Cfg.pm",
+      "line": 45,
+      "name": "raw",
+      "fragment": "raw",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Cfg.pm",
+      "line": 72,
+      "name": "db",
+      "fragment": "db",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Cfg.pm",
+      "line": 150,
+      "name": "value",
+      "fragment": "value",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/FS.pm",
+      "line": 18,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/MDS.pm",
+      "line": 17,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/MGR.pm",
+      "line": 18,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/MON.pm",
+      "line": 199,
+      "name": "listmon",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/OSD.pm",
+      "line": 93,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/OSD.pm",
+      "line": 634,
+      "name": "osdindex",
+      "fragment": "{osdid}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/OSD.pm",
+      "line": 669,
+      "name": "osddetails",
+      "fragment": "{osdid}/metadata",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/OSD.pm",
+      "line": 839,
+      "name": "osdvolume",
+      "fragment": "{osdid}/lv-info",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Pool.pm",
+      "line": 34,
+      "name": "lspools",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Pool.pm",
+      "line": 696,
+      "name": "poolindex",
+      "fragment": "{name}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Pool.pm",
+      "line": 733,
+      "name": "getpool",
+      "fragment": "{name}/status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Certificates.pm",
+      "line": 20,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Certificates.pm",
+      "line": 49,
+      "name": "info",
+      "fragment": "info",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 138,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 190,
+      "name": "log",
+      "fragment": "log",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 262,
+      "name": "resources",
+      "fragment": "resources",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 730,
+      "name": "tasks",
+      "fragment": "tasks",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 773,
+      "name": "get_options",
+      "fragment": "options",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 866,
+      "name": "get_status",
+      "fragment": "status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 1012,
+      "name": "nextid",
+      "fragment": "nextid",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/BackupInfo.pm",
+      "line": 35,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/BackupInfo.pm",
+      "line": 65,
+      "name": "get_guests_not_in_backup",
+      "fragment": "not-backed-up",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/BulkAction.pm",
+      "line": 15,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/BulkAction/Guest.pm",
+      "line": 20,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Ceph.pm",
+      "line": 25,
+      "name": "cephindex",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Ceph.pm",
+      "line": 85,
+      "name": "metadata",
+      "fragment": "metadata",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Ceph.pm",
+      "line": 322,
+      "name": "status",
+      "fragment": "status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Ceph.pm",
+      "line": 873,
+      "name": "get_all_flags",
+      "fragment": "flags",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Ceph.pm",
+      "line": 993,
+      "name": "get_flag",
+      "fragment": "flags/{flag}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Ceph.pm",
+      "line": 1074,
+      "name": "health_mute_index",
+      "fragment": "health-mute",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Jobs.pm",
+      "line": 18,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Jobs.pm",
+      "line": 49,
+      "name": "schedule-analyze",
+      "fragment": "schedule-analyze",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Mapping.pm",
+      "line": 27,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Mapping/Dir.pm",
+      "line": 17,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Mapping/Dir.pm",
+      "line": 147,
+      "name": "get",
+      "fragment": "{id}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Mapping/PCI.pm",
+      "line": 14,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Mapping/PCI.pm",
+      "line": 144,
+      "name": "get",
+      "fragment": "{id}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Mapping/USB.pm",
+      "line": 14,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Mapping/USB.pm",
+      "line": 137,
+      "name": "get",
+      "fragment": "{id}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/MetricServer.pm",
+      "line": 19,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/MetricServer.pm",
+      "line": 48,
+      "name": "server_index",
+      "fragment": "server",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/MetricServer.pm",
+      "line": 111,
+      "name": "read",
+      "fragment": "server/{id}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/MetricServer.pm",
+      "line": 309,
+      "name": "export",
+      "fragment": "export",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 97,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 128,
+      "name": "get_matcher_fields",
+      "fragment": "matcher-fields",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 169,
+      "name": "get_matcher_field_values",
+      "fragment": "matcher-field-values",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 268,
+      "name": "endpoints_index",
+      "fragment": "endpoints",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 298,
+      "name": "get_all_targets",
+      "fragment": "targets",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 449,
+      "name": "get_sendmail_endpoints",
+      "fragment": "endpoints/sendmail",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 491,
+      "name": "get_sendmail_endpoint",
+      "fragment": "endpoints/sendmail/{name}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 696,
+      "name": "get_gotify_endpoints",
+      "fragment": "endpoints/gotify",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 736,
+      "name": "get_gotify_endpoint",
+      "fragment": "endpoints/gotify/{name}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 1005,
+      "name": "get_smtp_endpoints",
+      "fragment": "endpoints/smtp",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 1047,
+      "name": "get_smtp_endpoint",
+      "fragment": "endpoints/smtp/{name}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 1294,
+      "name": "get_webhook_endpoints",
+      "fragment": "endpoints/webhook",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 1334,
+      "name": "get_webhook_endpoint",
+      "fragment": "endpoints/webhook/{name}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 1588,
+      "name": "get_matchers",
+      "fragment": "matchers",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Notifications.pm",
+      "line": 1631,
+      "name": "get_matcher",
+      "fragment": "matchers/{name}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Qemu.pm",
+      "line": 20,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Qemu/CPUFlags.pm",
+      "line": 14,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Qemu/CustomCPUModels.pm",
+      "line": 28,
+      "name": "config",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/Qemu/CustomCPUModels.pm",
+      "line": 204,
+      "name": "info",
+      "fragment": "{cputype}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/HAConfig.pm",
+      "line": 40,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Hardware.pm",
+      "line": 24,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Hardware/PCI.pm",
+      "line": 16,
+      "name": "pci_scan",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Hardware/PCI.pm",
+      "line": 138,
+      "name": "pci_index",
+      "fragment": "{pci-id-or-mapping}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Hardware/PCI.pm",
+      "line": 176,
+      "name": "mdevscan",
+      "fragment": "{pci-id-or-mapping}/mdev",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Hardware/USB.pm",
+      "line": 12,
+      "name": "usbscan",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Network.pm",
+      "line": 266,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Network.pm",
+      "line": 820,
+      "name": "network_config",
+      "fragment": "{iface}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/NodeConfig.pm",
+      "line": 35,
+      "name": "get_config",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 208,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 279,
+      "name": "version",
+      "fragment": "version",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 353,
+      "name": "status",
+      "fragment": "status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 565,
+      "name": "netstat",
+      "fragment": "netstat",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 807,
+      "name": "rrd",
+      "fragment": "rrd",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 854,
+      "name": "rrddata",
+      "fragment": "rrddata",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 896,
+      "name": "syslog",
+      "fragment": "syslog",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 987,
+      "name": "journal",
+      "fragment": "journal",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 1485,
+      "name": "vncwebsocket",
+      "fragment": "vncwebsocket",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 1580,
+      "name": "dns",
+      "fragment": "dns",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 1682,
+      "name": "time",
+      "fragment": "time",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 1765,
+      "name": "aplinfo",
+      "fragment": "aplinfo",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 1877,
+      "name": "query_oci_repo_tags",
+      "fragment": "query-oci-repo-tags",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 1923,
+      "name": "query_url_metadata",
+      "fragment": "query-url-metadata",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 2026,
+      "name": "report",
+      "fragment": "report",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 2826,
+      "name": "get_etc_hosts",
+      "fragment": "hosts",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Nodes.pm",
+      "line": 2938,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Pool.pm",
+      "line": 19,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Pool.pm",
+      "line": 385,
+      "name": "read_pool",
+      "fragment": "{poolid}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Replication.pm",
+      "line": 285,
+      "name": "status",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Replication.pm",
+      "line": 338,
+      "name": "index",
+      "fragment": "{id}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Replication.pm",
+      "line": 368,
+      "name": "job_status",
+      "fragment": "{id}/status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Replication.pm",
+      "line": 411,
+      "name": "read_job_log",
+      "fragment": "{id}/log",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ReplicationConfig.pm",
+      "line": 32,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ReplicationConfig.pm",
+      "line": 75,
+      "name": "read",
+      "fragment": "{id}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Services.pm",
+      "line": 216,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Services.pm",
+      "line": 261,
+      "name": "srvcmdidx",
+      "fragment": "{service}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Services.pm",
+      "line": 301,
+      "name": "service_state",
+      "fragment": "{service}/state",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Subscription.pm",
+      "line": 128,
+      "name": "get",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Tasks.pm",
+      "line": 39,
+      "name": "node_tasks",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Tasks.pm",
+      "line": 261,
+      "name": "upid_index",
+      "fragment": "{upid}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Tasks.pm",
+      "line": 334,
+      "name": "read_task_log",
+      "fragment": "{upid}/log",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Tasks.pm",
+      "line": 453,
+      "name": "read_task_status",
+      "fragment": "{upid}/status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/VZDump.pm",
+      "line": 182,
+      "name": "defaults",
+      "fragment": "defaults",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/VZDump.pm",
+      "line": 269,
+      "name": "extractconfig",
+      "fragment": "extractconfig",
+      "method": "GET",
+      "source": "static-register-method"
+    }
+  ]
+}

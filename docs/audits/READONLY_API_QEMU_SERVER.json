@@ -1,0 +1,330 @@
+{
+  "schema": "deepaudit-upstream-readonly-api-v1",
+  "upstream": "proxmox/qemu-server",
+  "commit": "7f1c6d7e32b670f38a07f1cdf14a2c23903ade64",
+  "method": "GET",
+  "extraction": "Perl static register_method and QGA dynamic command map; excludes stateful WebSockets and GET side effect assessment",
+  "files_processed": [
+    "src/PVE/API2/NodeCapabilities/Qemu/Migration.pm",
+    "src/PVE/API2/Qemu.pm",
+    "src/PVE/API2/Qemu/Agent.pm",
+    "src/PVE/API2/Qemu/CPU.pm",
+    "src/PVE/API2/Qemu/CPUFlags.pm",
+    "src/PVE/API2/Qemu/HMPPerms.pm",
+    "src/PVE/API2/Qemu/Machine.pm"
+  ],
+  "entries": [
+    {
+      "file": "src/PVE/API2/NodeCapabilities/Qemu/Migration.pm",
+      "line": 12,
+      "name": "capabilities",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 1106,
+      "name": "vmlist",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 1674,
+      "name": "vmdiridx",
+      "fragment": "{vmid}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 1740,
+      "name": "rrd",
+      "fragment": "{vmid}/rrd",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 1787,
+      "name": "rrddata",
+      "fragment": "{vmid}/rrddata",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 1830,
+      "name": "vm_config",
+      "fragment": "{vmid}/config",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 1901,
+      "name": "vm_pending",
+      "fragment": "{vmid}/pending",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 1965,
+      "name": "cloudinit_pending",
+      "fragment": "{vmid}/cloudinit",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 3327,
+      "name": "vncwebsocket",
+      "fragment": "{vmid}/vncwebsocket",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 3432,
+      "name": "vmcmdidx",
+      "fragment": "{vmid}/status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 3478,
+      "name": "vm_status",
+      "fragment": "{vmid}/status/current",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 4313,
+      "name": "vm_feature",
+      "fragment": "{vmid}/feature",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 5302,
+      "name": "migrate_vm_precondition",
+      "fragment": "{vmid}/migrate",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 6152,
+      "name": "snapshot_list",
+      "fragment": "{vmid}/snapshot",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 6309,
+      "name": "snapshot_cmd_idx",
+      "fragment": "{vmid}/snapshot/{snapname}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 6403,
+      "name": "get_snapshot_config",
+      "fragment": "{vmid}/snapshot/{snapname}/config",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 6680,
+      "name": "cloudinit_generated_config_dump",
+      "fragment": "{vmid}/cloudinit/dump",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu.pm",
+      "line": 7325,
+      "name": "mtunnelwebsocket",
+      "fragment": "{vmid}/mtunnelwebsocket",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 137,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 385,
+      "name": "exec-status",
+      "fragment": "exec-status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 461,
+      "name": "file-read",
+      "fragment": "file-read",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 54,
+      "name": "get-load",
+      "fragment": "get-load",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 58,
+      "name": "get-cpustats",
+      "fragment": "get-cpustats",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 60,
+      "name": "get-diskstats",
+      "fragment": "get-diskstats",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 64,
+      "name": "get-time",
+      "fragment": "get-time",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 68,
+      "name": "info",
+      "fragment": "info",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 100,
+      "name": "network-get-interfaces",
+      "fragment": "network-get-interfaces",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 104,
+      "name": "get-vcpus",
+      "fragment": "get-vcpus",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 108,
+      "name": "get-fsinfo",
+      "fragment": "get-fsinfo",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 112,
+      "name": "get-disks",
+      "fragment": "get-disks",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 117,
+      "name": "get-memory-blocks",
+      "fragment": "get-memory-blocks",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 121,
+      "name": "get-memory-block-info",
+      "fragment": "get-memory-block-info",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 143,
+      "name": "get-host-name",
+      "fragment": "get-host-name",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 148,
+      "name": "get-osinfo",
+      "fragment": "get-osinfo",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 150,
+      "name": "get-users",
+      "fragment": "get-users",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Agent.pm",
+      "line": 152,
+      "name": "get-timezone",
+      "fragment": "get-timezone",
+      "method": "GET",
+      "source": "dynamic-guest-agent-command"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/CPU.pm",
+      "line": 15,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/CPUFlags.pm",
+      "line": 14,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/Qemu/Machine.pm",
+      "line": 17,
+      "name": "types",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    }
+  ]
+}

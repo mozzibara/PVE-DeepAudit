@@ -1,0 +1,143 @@
+{
+  "schema": "deepaudit-upstream-readonly-api-v1",
+  "upstream": "proxmox/pve-container",
+  "commit": "db14e5e585d7a0adc3e34191f0e50645c2ea9718",
+  "method": "GET",
+  "extraction": "Perl register_method static scan; WebSockets and stateful GET are not safe audit calls",
+  "files_processed": [
+    "src/PVE/API2/LXC.pm",
+    "src/PVE/API2/LXC/Config.pm",
+    "src/PVE/API2/LXC/Snapshot.pm",
+    "src/PVE/API2/LXC/Status.pm"
+  ],
+  "entries": [
+    {
+      "file": "src/PVE/API2/LXC.pm",
+      "line": 94,
+      "name": "vmlist",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC.pm",
+      "line": 669,
+      "name": "vmdiridx",
+      "fragment": "{vmid}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC.pm",
+      "line": 724,
+      "name": "rrd",
+      "fragment": "{vmid}/rrd",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC.pm",
+      "line": 771,
+      "name": "rrddata",
+      "fragment": "{vmid}/rrddata",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC.pm",
+      "line": 1213,
+      "name": "vncwebsocket",
+      "fragment": "{vmid}/vncwebsocket",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC.pm",
+      "line": 1495,
+      "name": "migrate_vm_precondition",
+      "fragment": "{vmid}/migrate",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC.pm",
+      "line": 1773,
+      "name": "vm_feature",
+      "fragment": "{vmid}/feature",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC.pm",
+      "line": 2949,
+      "name": "vm_pending",
+      "fragment": "{vmid}/pending",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC.pm",
+      "line": 3013,
+      "name": "ip",
+      "fragment": "{vmid}/interfaces",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC.pm",
+      "line": 3522,
+      "name": "mtunnelwebsocket",
+      "fragment": "{vmid}/mtunnelwebsocket",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC/Config.pm",
+      "line": 24,
+      "name": "vm_config",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC/Snapshot.pm",
+      "line": 22,
+      "name": "list",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC/Snapshot.pm",
+      "line": 231,
+      "name": "snapshot_cmd_idx",
+      "fragment": "{snapname}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC/Snapshot.pm",
+      "line": 394,
+      "name": "get_snapshot_config",
+      "fragment": "{snapname}/config",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC/Status.pm",
+      "line": 31,
+      "name": "vmcmdidx",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "src/PVE/API2/LXC/Status.pm",
+      "line": 76,
+      "name": "vm_status",
+      "fragment": "current",
+      "method": "GET",
+      "source": "static-register-method"
+    }
+  ]
+}
