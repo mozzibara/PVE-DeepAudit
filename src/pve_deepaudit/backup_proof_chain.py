@@ -30,8 +30,17 @@ def build_backup_proof_chain(records: dict[str, dict[str, Any]],
     verified_job_count = (verify.get("last_run_state_counts", {}).get("ok")
                           if isinstance(verify, dict) else None)
     points = sum(len(rows) for rows in artifacts.values())
-    source_scope = ("partial" if not all_visible or tasks is None or
-                    q.get("incomplete") or q.get("bounded") else "observed-scoped")
+    any_artifact_source_ok = any(
+        key.startswith("backup-content-") and isinstance(rec, dict)
+        and rec.get("status") == "ok" and not rec.get("truncated")
+        for key, rec in records.items()
+    )
+    source_scope = (
+        "unavailable" if tasks is None and jobs is None and not any_artifact_source_ok
+        else "partial" if not all_visible or tasks is None or
+             q.get("incomplete") or q.get("bounded")
+        else "observed-scoped"
+    )
     mapped = []
     observed_verifications = {"ok": 0, "failed": 0, "unknown": 0, "absent": 0}
     for rows in artifacts.values():
