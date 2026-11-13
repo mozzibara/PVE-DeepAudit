@@ -70,6 +70,26 @@ class CommandPrivacyRedCases(unittest.TestCase):
                 persisted = (store.path / row["path"]).read_text(encoding="utf-8")
                 self.assertNotIn("PRIVATE-", persisted)
 
+    def test_journal_event_projection_preserves_actual_error_class(self):
+        argv = ("journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200")
+        cases = (
+            ("nvme0: timeout PRIVATE-BUS-ALIAS", "nvme timeout",
+             "Buffer I/O error"),
+            ("uas_eh_abort_handler PRIVATE-DEVICE-SERIAL", "uas_eh_abort_handler",
+             "reset SuperSpeed USB device"),
+            ("EXT4-fs error PRIVATE-VOLUME", "EXT4-fs error",
+             "Buffer I/O error"),
+        )
+        for raw, expected, forbidden in cases:
+            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as tmp:
+                store = EvidenceStore(Path(tmp))
+                row = run_stub(SafeRunner(store), "kernel-warnings", argv, raw)
+                self.assertEqual(row["status"], "ok")
+                saved = json.loads((store.path / row["path"]).read_text())
+                self.assertIn(expected, saved["stdout"])
+                self.assertNotIn(forbidden, saved["stdout"])
+                self.assertNotIn("PRIVATE-", saved["stdout"])
+
     def test_journal_label_alias_fails_before_capture(self):
         argv = ("journalctl", "--no-pager", "-p", "warning", "-n", "200")
         with tempfile.TemporaryDirectory() as tmp:
