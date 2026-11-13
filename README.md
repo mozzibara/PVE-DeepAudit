@@ -836,3 +836,33 @@ are a single sample, **not** a benchmark or disk integrity check.
 The official Proxmox `GET /nodes/{node}/apt/update` may update its package
 status cache and is therefore **not enabled** in this strict read-only
 allowlist, despite the GET verb. See `docs/P1-SOURCE-VERIFIED-V0521.md`.
+
+## v0.5.22: explicitly selected volume metadata and prune preview
+
+New safe-by-default CLI flags (both OFF unless supplied):
+
+```sh
+pve-deepaudit scan --output ./audit-results \
+  --volume-detail 'local-lvm:vm-101-disk-0'
+
+pve-deepaudit scan --output ./audit-results \
+  --prune-preview 'local:qemu:101'
+```
+
+Each flag supports up to eight unique, explicitly identified targets.
+A volume detail GET records only projected size, used bytes, recognized
+format, protection and per-run HMAC identity. A prune-preview GET uses the
+**configured** storage retention policy and the single specified guest;
+output stores preview counts for `keep/remove/protected/renamed` and HMAC
+identities. There is no archive deletion, automatic all-guest scan or
+free-form retention override. PVE permissions, backend availability and
+missing settings can yield UNKNOWN.
+
+**Important:** Official PVE `GET /prunebackups` calls
+`PVE::Storage::prune_backups(..., 1)` but still invokes
+`activate_storage()`; remote storage access or mounting may happen.
+Volume metadata GETs can likewise call storage-specific backends. These are
+*not passive or zero-I/O* commands; always obtain operator approval before
+enabling on production/storage hardware. See
+`docs/P1-STORAGE-VOLUME-PRUNE-V0522.md` for official source, permissions,
+exact whitelist, HMAC privacy boundaries and limitations.
