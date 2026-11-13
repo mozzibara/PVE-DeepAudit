@@ -90,6 +90,7 @@ PVE_PATHS = (
     r"/cluster/resources",
     r"/nodes",
     r"/cluster/backup",
+    r"/cluster/backup/[A-Za-z0-9_][A-Za-z0-9_-]{0,99}/included_volumes",
     r"/cluster/backup-info/not-backed-up",
     r"/cluster/status",
     r"/cluster/ha/status/current",
@@ -855,13 +856,21 @@ class SafeRunner:
     def run(self, category: str, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         if not allowed(args, guest_enabled=self.guest_enabled):
             raise ValueError("Command rejected by immutable read-only policy")
+        included_match = (re.fullmatch(
+            r"/cluster/backup/([A-Za-z0-9_][A-Za-z0-9_-]{0,99})/included_volumes",
+            args[2]) if len(args) >= 4 and args[:2] == ("pvesh", "get") else None)
+        if included_match:
+            from .official_backup_inclusion import job_token
+            expected = "backup-included-" + job_token(self._volume_join_key, included_match.group(1))
+            if name != expected or args[3:] != ("--output-format", "json"):
+                raise ValueError("Official backup disk GET requires HMAC-bound job and name")
         if len(args) >= 4 and args[:2] == ("pvesh", "get") and args[2] != "/pools":
             # Command path and evidence name form one immutable policy. In
             # particular, no raw PVE task log, certificate, QGA or account
             # JSON can be persisted under a label that skips its projector.
             path_is_storage_content = bool(re.fullmatch(
                 rf"/nodes/{NODE}/storage/{STORAGE}/content", args[2]))
-            if not path_is_storage_content:
+            if not path_is_storage_content and not included_match:
                 expected = _bound_pve_probe_name(args)
                 if expected is None or not (
                     name == expected or
@@ -1041,6 +1050,16 @@ class SafeRunner:
                         pass  # successful allowlisted projection remains authoritative
             else:
                 stdout, stderr = "", "Sensitive source unavailable or returned malformed data"
+        if included_match:
+            if status == "ok":
+                from .official_backup_inclusion import project_included_volumes
+                projected = project_included_volumes(stdout, self._volume_join_key)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Official backup disk projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "Official backup included-volumes GET unavailable"
         if pool_selector:
             if status == "ok":
                 from .pool_membership_assurance import project_pool_members
@@ -1246,6 +1265,8 @@ class SafeRunner:
         stored_args = list(args)
         if pool_selector:
             stored_args[4] = "<redacted-pool>"
+        if included_match:
+            stored_args[2] = "/cluster/backup/<redacted-job>/included_volumes"
         if (len(args) == 5 and args[:2] == ("pvesh", "get")
                 and re.fullmatch(
                     rf"/access/users/[A-Za-z0-9][A-Za-z0-9_.-]{{0,90}}@[A-Za-z0-9][A-Za-z0-9_.-]{{0,30}}/token",

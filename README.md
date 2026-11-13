@@ -4,6 +4,16 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Official Proxmox source P0 parity (v0.5.19)
+
+- **Backup job disks:** bounded read-only `GET /cluster/backup/{id}/included_volumes` for up to 16 jobs; report observed excluded disk slots without retaining raw job IDs, guest names, volume IDs or arbitrary inclusion reasons.
+- **Storage plugin semantics:** read-only caller-visible per-node status and guest references; pinned `pbs`, `lvmthin`, `zfspool`, and `dir` content capability rules. An inactive referenced store is a warning; missing or hidden stores, LVM-thin linked clone ancestry and volume deletion safety are **not proven**.
+- **PBS snapshot last verification:** optional `--pbs-snapshot-target DATASTORE[/NAMESPACE]` up to 8. Strict TLS, bounded GET, per-scan snapshot HMAC, no raw namespace identifiers. Stores last **reported** verification status; does **not** execute verify jobs, chunk checks or restores.
+- **PBS API version:** for optional snapshot targets, read-only GET /version with major.minor family recorded. PBS 4.2 current documentation is the primary reference; the `proxmox/proxmox-backup` GitHub mirror is historical PBS 3.2. **Live PBS 4.x API compatibility is still unverified without real host testing.**
+
+No mutating Proxmox operations or automatic USB disk wakeups were added.
+[Official source comparison, supported fields, open acceptance gates](docs/P0-OFFICIAL-SOURCE-PARITY-V0519.md).
+
 ## Pre-persistence source privacy and per-scan HMAC (v0.5.18)
 
 Based on an explicit four-domain data-provenance audit:
