@@ -167,6 +167,14 @@ class Collector:
         self.node_name = ""
         self.backup_task_since: int | None = None
         self.storage_probes: list[dict[str, Any]] = []
+        self.node_rrd_info: dict[str, Any] | None = None
+        self.node_rrd_evidence: str | None = None
+        self.snapshot_config_probes: list[dict[str, Any]] = []
+        self.p1_guest_probes: list[dict[str, Any]] = []
+        self.backup_job_details: list[dict[str, Any]] = []
+        self._snapshot_config_count = 0
+        self._qga_disk_count = 0
+        self._lxc_interface_count = 0
 
     def take(self, key: str, args: tuple[str, ...], category: str = "host") -> dict[str, Any]:
         rec = self.runner.run(category, key, args)
@@ -291,6 +299,24 @@ class Collector:
             if not isinstance(identifier, str) or not JOB_ID.fullmatch(identifier) or identifier in seen:
                 continue
             seen.add(identifier)
+            from .p1_api_assurance import project_backup_job_detail
+            detail_label = "backup-job-detail-" + job_token(secret, identifier)
+            detail = self.take(detail_label, (
+                "pvesh", "get", f"/cluster/backup/{identifier}",
+                "--output-format", "json"))
+            safe_detail = (project_backup_job_detail(detail["_stdout"], secret)
+                           if detail["status"] == "ok" else None)
+            raw_detail = as_json(detail) if safe_detail is not None else None
+            fields = ("schedule", "storage", "enabled", "mode",
+                      "compress", "exclude", "vmid", "pool")
+            differences = ([key for key in fields
+                            if key in job and isinstance(raw_detail, dict) and key in raw_detail
+                            and str(job[key]) != str(raw_detail[key])]
+                           if isinstance(raw_detail, dict) else [])
+            self.backup_job_details.append({
+                "evidence": detail["id"],
+                "status": detail["status"] if safe_detail is not None else "unknown",
+                "divergent_options": differences})
             label = "backup-included-" + job_token(secret, identifier)
             self.take(label, ("pvesh", "get", f"/cluster/backup/{identifier}/included_volumes",
                               "--output-format", "json"))
@@ -298,6 +324,13 @@ class Collector:
     def _node(self, node: str) -> None:
         self.take("node-status", ("pvesh", "get", f"/nodes/{node}/status",
                                   "--output-format", "json"))
+        from .p1_api_assurance import project_rrd
+        rrd = self.take("node-rrd-day", ("pvesh", "get",
+            f"/nodes/{node}/rrddata", "--timeframe", "day", "--cf", "AVERAGE",
+            "--output-format", "json"))
+        self.node_rrd_evidence = rrd["id"]
+        safe_rrd = project_rrd(rrd["_stdout"]) if rrd["status"] == "ok" else None
+        self.node_rrd_info = json.loads(safe_rrd) if safe_rrd is not None else None
         self.take("replication-status", ("pvesh", "get",
                   f"/nodes/{node}/replication", "--output-format", "json"))
         self.take("node-storage", ("pvesh", "get", f"/nodes/{node}/storage",
@@ -490,6 +523,37 @@ class Collector:
                  "--output-format", "json"), "guest")
             guest["snapshot_evidence"] = snapshot["id"]
             guest["snapshot_status"] = snapshot["status"]
+            if snapshot["status"] == "ok" and self._snapshot_config_count < 16:
+                from .privacy_projection import token
+                from .p1_api_assurance import SNAPSHOT_NAME, project_snapshot_summary
+                raw_snapshots = as_json(snapshot)
+                if isinstance(raw_snapshots, list) and len(raw_snapshots) <= 200:
+                    inspected = 0
+                    for item in raw_snapshots:
+                        if inspected >= 4 or self._snapshot_config_count >= 16:
+                            break
+                        if not isinstance(item, dict):
+                            continue
+                        snapname = item.get("name")
+                        if (not isinstance(snapname, str) or snapname == "current" or
+                                not SNAPSHOT_NAME.fullmatch(snapname)):
+                            continue
+                        inspected += 1
+                        self._snapshot_config_count += 1
+                        digest = token(self.runner._volume_join_key, "pve-snapshot-name",
+                                       snapname, length=24)
+                        label = f"{kind}-{vmid}-snapshot-config-" + digest
+                        cfg_rec = self.take(label, ("pvesh", "get",
+                            f"/nodes/{node}/{kind}/{vmid}/snapshot/{snapname}/config",
+                            "--output-format", "json"), "guest")
+                        safe_cfg = (project_snapshot_summary(cfg_rec["_stdout"],
+                                    self.runner._volume_join_key)
+                                    if cfg_rec["status"] == "ok" else None)
+                        self.snapshot_config_probes.append({
+                            "evidence": cfg_rec["id"],
+                            "guest_type": kind, "guest_vmid": vmid,
+                            "status": cfg_rec["status"] if safe_cfg is not None else "unknown",
+                            "summary": json.loads(safe_cfg) if safe_cfg is not None else None})
             guest["snapshots"] = []
             if snapshot["status"] == "ok" and not snapshot.get("truncated"):
                 guest["snapshots"], guest["snapshot_status"] = parse_snapshot_metadata(
@@ -528,6 +592,22 @@ class Collector:
                                                "evidence_id": None}
                                              for x in ("os", "filesystems", "interfaces")}
             elif kind == "qemu":
+                if self._qga_disk_count < 32:
+                    from .p1_api_assurance import project_qga_disk
+                    self._qga_disk_count += 1
+                    for suffix, area in (("get-disks", "disks"),
+                                         ("get-diskstats", "diskstats")):
+                        record = self.take(f"qemu-{vmid}-agent-{area}",
+                            ("pvesh", "get",
+                             f"/nodes/{node}/qemu/{vmid}/agent/{suffix}",
+                             "--output-format", "json"), "guest")
+                        safe_disk = project_qga_disk(record["_stdout"], area) if record["status"] == "ok" else None
+                        self.p1_guest_probes.append({
+                            "guest_type": "qemu", "area": area,
+                            "status": record["status"] if safe_disk is not None else "unknown",
+                            "evidence": record["id"],
+                            "summary": json.loads(safe_disk) if safe_disk is not None else None,
+                        })
                 osinfo = self.take(
                     f"qemu-{vmid}-agent-os",
                     ("pvesh", "get",
@@ -548,6 +628,37 @@ class Collector:
                     guest["agent_probes"][label] = {
                         "status": detail["status"], "evidence_id": detail["id"]}
                 guest["deep_probe"] = "skipped:no-safe-qga-shell-execution"
+            elif kind == "lxc" and self._lxc_interface_count < 32:
+                from .p1_api_assurance import project_lxc_interfaces
+                self._lxc_interface_count += 1
+                interface = self.take(f"lxc-{vmid}-runtime-interfaces",
+                    ("pvesh", "get", f"/nodes/{node}/lxc/{vmid}/interfaces",
+                     "--output-format", "json"), "guest")
+                safe_if = (project_lxc_interfaces(interface["_stdout"])
+                           if interface["status"] == "ok" else None)
+                self.p1_guest_probes.append({
+                    "guest_type": "lxc", "area": "interfaces",
+                    "status": interface["status"] if safe_if is not None else "unknown",
+                    "evidence": interface["id"],
+                    "summary": json.loads(safe_if) if safe_if is not None else None,
+                })
+                # Existing opt-in pct exec probes remain separately gated.
+                if self.runner.guest_enabled:
+                    ids = []
+                    for desc, cmd in (
+                        ("os", ("cat", "/etc/os-release")),
+                        ("uname", ("uname", "-a")),
+                        ("df", ("df", "-P")),
+                        ("services", ("systemctl", "--failed", "--no-pager", "--plain")),
+                        ("docker", ("docker", "ps", "-a", "--format", "{{json .}}")),
+                    ):
+                        rec = self.take(f"lxc-{vmid}-{desc}",
+                                        ("pct", "exec", vmid, "--", *cmd), "guest")
+                        ids.append(rec["id"])
+                    guest["internal_probe"] = "attempted:fixed-read-only"
+                    guest["internal_evidence"] = ids
+                else:
+                    guest["internal_probe"] = "skipped:guest-probes-disabled"
             elif self.runner.guest_enabled:
                 ids = []
                 for desc, cmd in (

@@ -822,3 +822,17 @@ restore, prune, identity discovery or other mutation is executed.
 
 For the exact privacy assumptions and unresolved endpoint-by-endpoint gaps,
 see `docs/P0-RUNTIME-PBS-V0520.md`.
+
+## v0.5.21: P1 optional-source read-only diagnostics
+
+Default read-only collection includes bounded, source-projected node RRD daily
+aggregates, up to 32 running guest QGA disk statistics and LXC interface
+counts, up to 16 snapshot-specific guest configuration summaries, and up to
+16 backup job detail comparisons. Every dynamic snapshot/job selector is
+redacted from persisted command paths and HMAC-bound to the approved evidence
+slot. All absent or denied API observations remain UNKNOWN. The QGA values
+are a single sample, **not** a benchmark or disk integrity check.
+
+The official Proxmox `GET /nodes/{node}/apt/update` may update its package
+status cache and is therefore **not enabled** in this strict read-only
+allowlist, despite the GET verb. See `docs/P1-SOURCE-VERIFIED-V0521.md`.

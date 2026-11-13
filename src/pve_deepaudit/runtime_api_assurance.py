@@ -77,7 +77,7 @@ def project_guest_pending(raw: str) -> str | None:
                 return None
             if any(k in row for k in ("pending", "delete")):
                 raw_delete = row.get("delete", 0)
-                deleted = raw_delete in (1, "1", True)
+                deleted = raw_delete in (1, 2, "1", "2", True)
                 changed = deleted or ("pending" in row and row["pending"] != row.get("value"))
             else:
                 # Some versions send only changed keys; count but do not
