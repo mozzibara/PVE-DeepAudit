@@ -127,6 +127,47 @@ class P1ReadOnlyAPITests(unittest.TestCase):
                 self.assertNotIn(secret, blob)
             self.assertIn("<redacted-snapshot>", blob)
 
+    def test_backup_job_detail_is_hmac_bound_and_projected(self):
+        from pve_deepaudit.official_backup_inclusion import job_token
+        from pve_deepaudit.p1_api_assurance import (
+            project_backup_job_detail, evaluate_backup_job_detail,
+        )
+        secret = b"x" * 32
+        raw = json.dumps({"id": "PRIVATE-JOB", "pool": "PRIVATE-POOL",
+                          "storage": "PRIVATE-STORAGE", "schedule": "daily",
+                          "vmid": "101,102", "comment": "PRIVATE-COMMENT"})
+        projected = project_backup_job_detail(raw, secret)
+        self.assertIsNotNone(projected)
+        for word in ("PRIVATE-JOB", "PRIVATE-POOL", "PRIVATE-STORAGE",
+                     "PRIVATE-COMMENT"):
+            self.assertNotIn(word, projected)
+        with tempfile.TemporaryDirectory() as temp:
+            store = EvidenceStore(Path(temp))
+            runner = SafeRunner(store)
+            runner._volume_join_key = secret
+            label = "backup-job-detail-" + job_token(secret, "PRIVATE-JOB")
+            argv = ("pvesh", "get", "/cluster/backup/PRIVATE-JOB", *PVE_FORMAT)
+            self.assertTrue(allowed(argv))
+            with patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/pvesh"):
+                with patch("pve_deepaudit.command.bounded_capture",
+                           return_value=(raw, "", 0, False, False)):
+                    with self.assertRaises(ValueError):
+                        runner.run("host", "backup-detail-unbound", argv)
+                    rec = runner.run("host", label, argv)
+                    self.assertEqual(rec["status"], "ok")
+            blob = "\n".join((store.path / x["path"]).read_text()
+                             for x in store.manifest())
+            for word in ("PRIVATE-JOB", "PRIVATE-POOL", "PRIVATE-STORAGE",
+                         "PRIVATE-COMMENT"):
+                self.assertNotIn(word, blob)
+            self.assertIn("<redacted-job>", blob)
+        coverage, findings = evaluate_backup_job_detail([{
+            "status": "ok", "evidence": "test",
+            "divergent_options": ["schedule"]}])
+        self.assertEqual(coverage["successful"], 1)
+        self.assertEqual(findings[0]["rule_id"],
+                         "PVE_BACKUP_JOB_LIST_DETAIL_MISMATCH")
+
     def test_high_cpu_rule_requires_sustained_samples(self):
         class Fixture:
             node_rrd_info = {"rows": 10, "gauges":
