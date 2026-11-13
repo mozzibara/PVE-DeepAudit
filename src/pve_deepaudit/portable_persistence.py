@@ -61,7 +61,7 @@ backup_count failed_count successful_count unknown_count
 last_success last_failure last_run
 namespaces datastores snapshots groups jobs
 reported_snapshots snapshot_count_complete groups_with_unknown_backup_count
-pbs-group-metadata pbs-datastore-status pbs-snapshot-files pbs-namespaces
+guest-inventory pbs-group-metadata pbs-datastore-status pbs-snapshot-files pbs-namespaces
 pbs-namespace-children pbs-snapshot-metadata
 observed missing_rows failed_rows
 limited parser_failed collected inaccessible
@@ -136,7 +136,7 @@ def _text(value: str, field: str, secret: bytes) -> str:
         raise ProjectionFailure("Report string too large")
     if HMAC_TOKEN.fullmatch(value):
         return value  # Already pseudonymized by the source projector.
-    if field in {"evidence_id", "evidence_ids"} and EVIDENCE_ID.fullmatch(value):
+    if field in {"id", "evidence_id", "evidence_ids"} and EVIDENCE_ID.fullmatch(value):
         return value
     if field == "path" and re.fullmatch(r"evidence/[0-9]{4,8}\.json", value):
         return value
