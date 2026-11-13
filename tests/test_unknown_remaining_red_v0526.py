@@ -116,6 +116,32 @@ class BackupJobEnablementCounterexamples(unittest.TestCase):
         # Unspecified flag defaults are still accepted PVE API defaults.
         self.assertIs(_enabled({"schedule": "daily"}), True)
 
+    def test_malformed_explicit_schedule_does_not_count_as_declared(self):
+        for invalid_schedule in (7, True, ["daily"], {"calendar": "daily"}):
+            with self.subTest(schedule=invalid_schedule):
+                job = {"id": "job1", "schedule": invalid_schedule,
+                       "vmid": "101", "enabled": 1}
+                self.assertEqual(_selection(job, "101"), "unknown")
+                records = {"backup-jobs": record([job], name="backup-jobs")}
+                plan, findings = schedule_execution_assurance(
+                    records, [{"type": "qemu", "vmid": "101"}],
+                    {"policies": []})
+                self.assertEqual(plan["scheduled_jobs_visible"], 0)
+                self.assertEqual(plan["schedule_metadata_unknown_jobs"], 1)
+                self.assertEqual(plan["guests"][0]["job_selection"], "uncertain")
+                self.assertIn("BACKUP_JOB_SCHEDULE_UNKNOWN",
+                              {x["rule_id"] for x in findings})
+                chain, _ = build_backup_proof_chain(records, [], {}, [], {})
+                self.assertIsNone(chain["enabled_scheduled_jobs_visible"])
+
+    def test_contradictory_explicit_enabled_flags_are_unknown(self):
+        for job in (
+            {"enabled": 1, "disable": 1},
+            {"enabled": 0, "disable": 0},
+        ):
+            with self.subTest(job=job):
+                self.assertIsNone(_enabled(job))
+
     def test_ambiguous_flags_do_not_claim_job_disabled_or_scheduled(self):
         job = {"id": "job1", "schedule": "daily", "vmid": "101",
                "enabled": "nonsense"}
