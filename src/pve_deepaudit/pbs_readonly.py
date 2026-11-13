@@ -69,8 +69,10 @@ def _token(path: Path) -> str:
 def _get_json(origin: str, path: str, authorization: str,
               context: ssl.SSLContext, timeout: int) -> tuple[Any, str]:
     from .pbs_inventory_assurance import is_safe_inventory_path
+    from .pbs_job_assurance import is_safe_job_config_path
     if (path not in PATHS and path != "version" and
-            not SNAPSHOT_PATH.fullmatch(path) and not is_safe_inventory_path(path)):
+            not SNAPSHOT_PATH.fullmatch(path) and not is_safe_inventory_path(path)
+            and not is_safe_job_config_path(path)):
         raise ValueError("PBS endpoint not in read-only allowlist")
     request = Request(f"{origin}/api2/json/{path}", method="GET",
                       headers={"Authorization": authorization,
@@ -99,10 +101,17 @@ def _projection(data: Any) -> dict[str, Any]:
     for row in data:
         if not isinstance(row, dict):
             raise ValueError("PBS job inventory contains non-object")
+        # PBS VerificationJobStatus/PruneJobStatus flatten JobScheduleStatus.
+        # Retain nested legacy fixture compatibility, but reject conflicting representations.
         status = row.get("status")
         if status is not None and not isinstance(status, dict):
             raise ValueError("PBS job status malformed")
-        state = status.get("last-run-state") if isinstance(status, dict) else None
+        if status is not None and "last-run-state" in row:
+            raise ValueError("PBS job status representations conflict")
+        state = (status.get("last-run-state") if isinstance(status, dict)
+                 else row.get("last-run-state"))
+        if state is not None and not isinstance(state, str):
+            raise ValueError("PBS job last-run-state malformed")
         if isinstance(state, str) and state.strip().upper() == "OK":
             outcomes["ok"] += 1
         elif isinstance(state, str) and state.upper().startswith(("ERROR", "FAIL")):
@@ -120,7 +129,8 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                          ca_file: Path | None = None,
                          timeout: int = 8,
                          snapshot_targets: tuple[str, ...] = (),
-                         datastore_inventory: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+                         datastore_inventory: bool = False,
+                         job_config: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Three baseline PBS GETs, plus explicit version-gated 4.2 metadata GETs."""
     if len(snapshot_targets) > 8 or any(
             not isinstance(t, str) or not TARGET.fullmatch(t)
@@ -141,7 +151,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
     result: dict[str, Any] = {
         "status": "partial", "trust": "authenticated-pbs-api-permission-scoped",
         "datastores": {}, "groups": {}, "files": {}, "namespaces": {},
-        "snapshots": {}, "server_version": "not-queried",
+        "snapshots": {}, "job_configs": {}, "server_version": "not-queried",
         "endpoint_hash": endpoint_sha256[:16], "jobs": {},
         "evidence_ids": [], "requested_gets": len(PATHS),
         "restore_proven": False, "snapshot_verification": "unknown",
@@ -435,6 +445,72 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                         result["files"][file_digest] = {
                             "status": "unknown", "evidence_id": rec["id"]}
                     result["evidence_ids"].append(rec["id"])
+    if job_config:
+        from .pbs_job_assurance import project_job_config
+        try:
+            version, _ = _get_json(origin, "version", authorization, context, timeout)
+            raw_version = version.get("version") if isinstance(version, dict) else None
+            match = (re.fullmatch(r"4\\.([0-9]{1,2})(?:\\.[0-9]{1,3})?.*", raw_version)
+                     if isinstance(raw_version, str) and len(raw_version) < 64 else None)
+            version_ok = bool(match and int(match.group(1)) >= 2)
+            result["server_version"] = "4." + match.group(1) if match else "unknown"
+        except (OSError, ValueError, TimeoutError):
+            version_ok = False
+            result["server_version"] = "unknown"
+        if not version_ok:
+            rec = store.record("pbs-readonly", "pbs-job-config-version",
+                ["pbs-get", "version"], "error", "",
+                "PBS 4.2+ job configuration API compatibility unconfirmed",
+                None, 0.0, 200)
+            result["evidence_ids"].append(rec["id"])
+            result["job_configs"] = {"status": "unknown", "evidence_id": rec["id"]}
+            findings.append({
+                "rule_id": "PBS_JOB_CONFIG_VERSION_UNKNOWN", "severity": "unknown",
+                "title": "PBS job configuration version cannot be confirmed",
+                "detail": "Job configuration GETs skipped because PBS 4.2+ was not established",
+                "target": "pbs/job-config", "evidence_ids": [rec["id"]],
+                "source": "native:pbs-job-config",
+            })
+        else:
+            result["requested_gets"] += 2
+            for kind in ("verify", "prune"):
+                try:
+                    data, _ = _get_json(
+                        origin, f"config/{kind}", authorization, context, timeout)
+                    projected = project_job_config(data, kind)
+                    if projected is None:
+                        raise ValueError("PBS job config schema rejected")
+                    rec = store.record(
+                        "pbs-readonly", f"pbs-config-{kind}",
+                        ["pbs-get", f"config-{kind}"], "ok",
+                        json.dumps(projected), "", 0, 0.0, 12000)
+                    result["job_configs"][kind] = {
+                        **projected, "evidence_id": rec["id"]}
+                    if kind == "prune" and projected["no_retention_limit_configured_jobs"]:
+                        findings.append({
+                            "rule_id": "PBS_VISIBLE_PRUNE_RETENTION_UNSET",
+                            "severity": "unknown",
+                            "title": "A visible PBS prune job has no explicit keep limit",
+                            "detail": "An ACL-visible prune job reports no explicit retention fields; effective policy requires operator review",
+                            "target": "pbs/config/prune", "evidence_ids": [rec["id"]],
+                            "source": "native:pbs-job-config",
+                        })
+                except (OSError, ValueError, TimeoutError):
+                    rec = store.record(
+                        "pbs-readonly", f"pbs-config-{kind}",
+                        ["pbs-get", f"config-{kind}"], "error",
+                        "", "PBS job configuration denied, unavailable or malformed",
+                        None, 0.0, 200)
+                    result["job_configs"][kind] = {
+                        "status": "unknown", "evidence_id": rec["id"]}
+                    findings.append({
+                        "rule_id": "PBS_JOB_CONFIG_UNKNOWN", "severity": "unknown",
+                        "title": "PBS job configuration cannot be confirmed",
+                        "detail": f"{kind} configuration metadata unavailable under the current token",
+                        "target": f"pbs/config/{kind}", "evidence_ids": [rec["id"]],
+                        "source": "native:pbs-job-config",
+                    })
+                result["evidence_ids"].append(rec["id"])
     return result, findings
 
 
