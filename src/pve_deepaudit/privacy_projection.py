@@ -450,6 +450,43 @@ def project_backup_jobs(raw: str, secret: bytes) -> str | None:
 
 
 
+def project_network_metadata(raw: str, source: str) -> str | None:
+    """Pre-persist projection for Linux ip JSON and PVE node-network GET.
+
+    Active network addresses and MACs are needed by in-process topology
+    analyses, but exposing them in a durable record is unnecessary. Only
+    bounded source counts and structural signals survive.
+    """
+    if source not in ("ip-address", "ip-route", "ip-links", "node-network"):
+        return None
+    try:
+        obj = _json(raw)
+        if isinstance(obj, dict) and set(obj) == {"data"}:
+            obj = obj["data"]
+        if not isinstance(obj, list) or len(obj) > 4096:
+            return None
+        if any(not isinstance(row, dict) for row in obj):
+            return None
+        result: dict[str, Any] = {
+            "items_observed": len(obj),
+            "scope": "bounded-network-structural-metadata-no-addresses-or-names",
+        }
+        if source == "ip-route":
+            result["default_routes_observed"] = sum(
+                row.get("dst") in ("default", "0.0.0.0/0", "::/0")
+                for row in obj)
+        if source == "node-network":
+            kinds = ("bridge", "bond", "vlan", "eth", "ovsbridge",
+                     "ovsbond", "ovsport", "ovsintport")
+            result["recognized_type_counts"] = {
+                kind: sum(row.get("type") == kind for row in obj)
+                for kind in kinds if any(row.get("type") == kind for row in obj)
+            }
+        return json.dumps(result, separators=(",", ":"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def project_cluster_resources(raw: str, secret: bytes) -> str | None:
     """Minimize ACL-visible VM/LXC inventory before writing any evidence.
 
