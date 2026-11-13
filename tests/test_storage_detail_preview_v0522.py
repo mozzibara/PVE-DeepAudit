@@ -138,6 +138,8 @@ class StorageSelectedGETTests(unittest.TestCase):
                 proc.assert_not_called()
             runner.enable_volume_detail = True
             runner.enable_prune_preview = True
+            runner.allowed_volume_targets = frozenset((VOL,))
+            runner.allowed_prune_targets = frozenset((PRUNE,))
             with patch("pve_deepaudit.command.subprocess.Popen") as proc:
                 for name, argv in (("wrong-name", VOLUME_ARGS),
                                    ("wrong-name", PRUNE_ARGS)):
@@ -152,6 +154,8 @@ class StorageSelectedGETTests(unittest.TestCase):
             runner._volume_join_key = KEY
             runner.enable_volume_detail = True
             runner.enable_prune_preview = True
+            runner.allowed_volume_targets = frozenset((VOL,))
+            runner.allowed_prune_targets = frozenset((PRUNE,))
             samples = [
                 (volume_evidence_name(KEY, VOL), VOLUME_ARGS,
                  {"size": 3000, "used": 200, "format": "raw",
@@ -185,6 +189,7 @@ class StorageSelectedGETTests(unittest.TestCase):
             runner = SafeRunner(store)
             runner._volume_join_key = KEY
             runner.enable_prune_preview = True
+            runner.allowed_prune_targets = frozenset((PRUNE,))
             name = preview_evidence_name(KEY, PRUNE)
             bad = [{"volid": VOL, "mark": "unexpected", "ctime": 1790000000}]
             with patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/pvesh"):
