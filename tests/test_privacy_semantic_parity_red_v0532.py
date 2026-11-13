@@ -196,6 +196,32 @@ class DirectEvidenceIdentityDifferentialTests(unittest.TestCase):
         self.assertNotEqual(one_run(), one_run())
 
 
+class VerificationDiagnosticConfidentialityTests(unittest.TestCase):
+    def test_tampered_report_and_unlisted_filename_never_echo_private_bytes(self):
+        from pathlib import Path
+        import tempfile
+        from pve_deepaudit.evidence import EvidenceStore
+        from pve_deepaudit.verify import verify_run
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            store.record("host", "synthetic", ["pveversion", "-v"], "ok",
+                         "{}", "", 0, 0.1, 2048)
+            poisoned = {
+                "evidence_manifest": store.manifest(),
+                "summary": {"guests": []},
+                "findings": [{"evidence_ids": [OPAQUE]}],
+                "coverage": {OPAQUE: {"status": "unknown",
+                                      "evidence_ids": [OPAQUE]}},
+                "metrics": {"disks": [], "nested": {
+                    OPAQUE: {"evidence_ids": [OPAQUE]}}},
+            }
+            (store.path / "report.json").write_text(json.dumps(poisoned))
+            (store.path / "evidence" / (OPAQUE + ".json")).write_text("{}")
+            result = verify_run(store.path)
+            self.assertFalse(result["ok"])
+            self.assertNotIn(OPAQUE, json.dumps(result, ensure_ascii=False))
+
+
 class IndirectPersistenceRedTests(unittest.TestCase):
     def _hits(self, source):
         checker = Detector("synthetic")
