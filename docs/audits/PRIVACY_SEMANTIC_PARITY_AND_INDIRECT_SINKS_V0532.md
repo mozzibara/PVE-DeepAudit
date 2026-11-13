@@ -19,7 +19,7 @@
 | 교차 증거 HMAC 불일치 | `command.SafeRunner.__init__` × `direct_evidence._key` × `portable_persistence` | 동일 VMID를 직접 증거와 portable 보고서에서 서로 다른 실행 키로 익명화할 위험 | 같은 `EvidenceStore`의 실행별 비밀키를 공유해 동일 필드·동일 값 → 동일 HMAC; 서로 다른 실행 → 다른 HMAC. 키 자체는 파일로 저장하지 않음 |
 | 유용한 진단 설명 손실 | `portable_persistence._text` | 실제 `BACKUP_PROOF_CHAIN_RESTORE_UNVERIFIED`의 고정 `title/detail/target/source`가 전부 HMAC화 | 생산 코드에서 등록된 `rule_id`와 함께 **정적 AST 문자열 리터럴**로 선언된 진단 설명만 원문 보존. 외부/사용자 자유 문자열은 여전히 HMAC |
 | 검증 출력 반사 | `verify.verify_run` | 변조된 보고서의 임의 `evidence_id`, `coverage` 동적 키 또는 `evidence/` 파일명이 오류 리스트에 복제 | 임의 값과 파일명 비공개. 정규형 `[0-9]{4,8}`인 실행 내부 증거 ID는 기존 링크 추적 정확성을 위해 보존 |
-| 간접 영속 I/O 사각지대 | `tools/audit_persistence_sinks.Detector` | `from builtins import open as f`, `shutil.copyfile as alias`, `getattr(path,'write_text')`, `functools.partial(open,...)`가 기존 분류기를 우회 | 정적 별칭·바인딩 함수·부분 적용 함수·동적 `getattr` 후보 탐지 및 등록되지 않은 후보 CI 실패. 일반 `getattr(obj,'status')`는 쓰기 후보로 취급하지 않음 |
+| 간접 영속 I/O 사각지대 | `tools/audit_persistence_sinks.Detector` | `from builtins import open as f`, `shutil.copyfile as alias`, `getattr(path,'write_text')`, `functools.partial(open,...)`가 기존 분류기를 우회 | 정적 별칭·바인딩 함수·부분 적용 함수·동적 `getattr` 후보 탐지 및 등록되지 않은 후보 CI 실패. 승인된 이름의 호출을 동일 함수에 더하더라도 전체 AST 위치 39개 기준선과 달라지면 실패. 일반 `getattr(obj,'status')`는 쓰기 후보로 취급하지 않음 |
 
 ### 소스별 허용 범위
 
@@ -31,12 +31,13 @@
 
 ## 3. RED/GREEN 근거와 CI
 
-- 신규 합성 테스트: `tests/test_privacy_semantic_parity_red_v0532.py` — **12개 테스트**. SMART/PBS/백업/VM·LXC/네트워크·스토리지 Differential 비교, 암묵적 키 허용 차단, UNKNOWN/0, 동일 실행/다른 실행 ID, 고정 진단 설명, AST alias/getattr/partial/subprocess/logger/tempfile, 검증 출력 반사.
+- 신규 합성 테스트: `tests/test_privacy_semantic_parity_red_v0532.py` — **14개 테스트**. SMART/PBS/백업/VM·LXC/네트워크·스토리지 Differential 비교, 암묵적 키 허용 차단, UNKNOWN/0, 동일 실행/다른 실행 ID, 고정 진단 설명, AST alias/getattr/partial/subprocess/logger/tempfile, 검증 출력 반사.
 - 최초 RED [Actions 43498345663](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43498345663): **752 tests**, 7 failures / 4 errors; 의미 손실 및 간접 I/O 탐지 사각지대 재현.
 - 후속 RED: [43499202179](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43499202179) (정적 진단 설명), [43499545882](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43499545882) (직접 증거 ID), [43499859804](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43499859804) (동적 getattr/partial), [43500151467](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43500151467) (오류 메시지 반사).
-- GREEN 소스 동작 검증: [Actions 43500661095](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43500661095), **Python 3.11: 757 PASS; Python 3.13: 757 PASS**; 정적 분류 **74 modules / 39 sites / 0 unclassified / 0 stale**, source/command/direct evidence inventories, mock scan/verify 및 CLI smoke 성공.
+- GREEN 소스 동작 검증: [Actions 43500661095](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43500661095), **Python 3.11: 759 PASS; Python 3.13: 759 PASS**; 정적 분류 **74 modules / 39 sites / 0 unclassified / 0 stale**, source/command/direct evidence inventories, mock scan/verify 및 CLI smoke 성공.
+- 추가 RED [Actions 43501339404](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43501339404): 등록된 함수에 동일한 쓰기 호출이 추가돼도 기존 AST 분류가 통과할 수 있는 문제와 소스 허용 키가 최상위 네임스페이스까지 새어 나오는 문제 재현. 정적 후보 총수 **39개**를 별도 승인값으로 고정하여 새 호출 추가 시 CI 검토를 강제하고, 소스별 허용 키는 `metrics` 네임스페이스에 한정.
 - 기존 테스트 2개가 오류의 증거 ID 원문 표시를 기대하는 호환성 충돌을 드러냄. 보안상 임의 입력을 숨기되, 검증 가능한 **정규형 내부 증거 ID**는 출력하도록 수정. 기존 두 불변식을 삭제하거나 테스트를 완화하지 않음.
-- 수치 해석: 정적 AST 후보 **39**, 통합 unittest **757**, v0.5.32 신규 보안·의미 테스트 **12**는 서로 다른 지표. 실제 줄/분기 커버리지는 **미측정**.
+- 수치 해석: 정적 AST 후보 **39**, 통합 unittest **759**, v0.5.32 신규 보안·의미 테스트 **14**는 서로 다른 지표. 실제 줄/분기 커버리지는 **미측정**.
 
 ## 4. 간접 쓰기·외부 실행기 분류
 
