@@ -450,6 +450,44 @@ def project_backup_jobs(raw: str, secret: bytes) -> str | None:
 
 
 
+def project_cluster_resources(raw: str, secret: bytes) -> str | None:
+    """Minimize ACL-visible VM/LXC inventory before writing any evidence.
+
+    VM IDs, kind and recognized runtime status remain structural evidence.
+    Human-assigned guest names, pool IDs, notes, tags and unexpected API
+    fields never persist. The original source is kept process-local for
+    inventory reconciliation and other existing analyzers.
+    """
+    try:
+        rows = _json(raw)
+        if isinstance(rows, dict) and set(rows) == {"data"}:
+            rows = rows["data"]
+        if not isinstance(rows, list) or len(rows) > 4096:
+            return None
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                return None
+            kind = row.get("type")
+            vmid = row.get("vmid")
+            if kind not in ("qemu", "lxc"):
+                return None
+            if type(vmid) is int:
+                vmid = str(vmid)
+            if not isinstance(vmid, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", vmid):
+                return None
+            item: dict[str, Any] = {"type": kind, "vmid": vmid}
+            state = row.get("status")
+            item["status"] = (state if state in ("running", "stopped",
+                  "paused", "suspended") else "unknown")
+            if "name" in row and isinstance(row["name"], str) and row["name"]:
+                item["name_hmac"] = token(secret, "guest-inventory-name", row["name"])
+            out.append(item)
+        return json.dumps(out, separators=(",", ":"))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 def project_backup_policy(raw: str, secret: bytes) -> str | None:
     """PVE not-backed-up list: keep type and HMAC VMID only."""
     try:
