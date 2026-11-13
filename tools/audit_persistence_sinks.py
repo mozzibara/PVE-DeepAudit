@@ -66,9 +66,9 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("failure-cleanup", "attestation.json", "0600", "failed-write-only"),
     ("safeio", "read_regular_bounded", "os.open"):
         ("read-only", "untrusted-input", "no-write", "none"),
-    ("config_archive", "_open", "os.open"):
+    ("config_archive", "_file_digest", "os.open"):
         ("read-only", "existing-host-config", "no-write", "none"),
-    ("pbs_readonly", "_request", "opener.open"):
+    ("pbs_readonly", "_get_json", "opener.open"):
         ("read-only-network", "PBS-GET", "no-write", "none"),
     ("command", "run", "self.store.record"):
         ("pre-projected", "EvidenceStore.record()", "0600", "run-lifetime"),
