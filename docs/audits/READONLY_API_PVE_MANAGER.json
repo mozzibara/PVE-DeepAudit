@@ -1,0 +1,293 @@
+{
+  "schema": "deepaudit-upstream-readonly-api-v1",
+  "upstream": "proxmox/pve-manager",
+  "commit": "c82473d1f0becd7ea8cd42685472ad7b7182f0b7",
+  "method": "GET",
+  "extraction": "Perl register_method static scan; cannot resolve all dynamic/subclass routes",
+  "files_processed": [
+    "PVE/API2.pm",
+    "PVE/API2/ACME.pm",
+    "PVE/API2/ACMEAccount.pm",
+    "PVE/API2/ACMEPlugin.pm",
+    "PVE/API2/APT.pm",
+    "PVE/API2/Backup.pm",
+    "PVE/API2/Capabilities.pm",
+    "PVE/API2/Ceph.pm",
+    "PVE/API2/Ceph/Cfg.pm",
+    "PVE/API2/Ceph/FS.pm"
+  ],
+  "entries": [
+    {
+      "file": "PVE/API2.pm",
+      "line": 46,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2.pm",
+      "line": 85,
+      "name": "version",
+      "fragment": "version",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACME.pm",
+      "line": 20,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 40,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 72,
+      "name": "account_index",
+      "fragment": "account",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 277,
+      "name": "get_account",
+      "fragment": "account/{name}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 357,
+      "name": "get_tos",
+      "fragment": "tos",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 393,
+      "name": "get_meta",
+      "fragment": "meta",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 454,
+      "name": "get_directories",
+      "fragment": "directories",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEAccount.pm",
+      "line": 484,
+      "name": "challengeschema",
+      "fragment": "challenge-schema",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEPlugin.pm",
+      "line": 65,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ACMEPlugin.pm",
+      "line": 106,
+      "name": "get_plugin_config",
+      "fragment": "{id}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/APT.pm",
+      "line": 45,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/APT.pm",
+      "line": 250,
+      "name": "list_updates",
+      "fragment": "update",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/APT.pm",
+      "line": 424,
+      "name": "changelog",
+      "fragment": "changelog",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/APT.pm",
+      "line": 482,
+      "name": "repositories",
+      "fragment": "repositories",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/APT.pm",
+      "line": 777,
+      "name": "versions",
+      "fragment": "versions",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Backup.pm",
+      "line": 182,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Backup.pm",
+      "line": 359,
+      "name": "read_job",
+      "fragment": "{id}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Backup.pm",
+      "line": 657,
+      "name": "get_volume_backup_included",
+      "fragment": "{id}/included_volumes",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Capabilities.pm",
+      "line": 36,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Capabilities.pm",
+      "line": 68,
+      "name": "qemu_caps_index",
+      "fragment": "qemu",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 71,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 121,
+      "name": "releases",
+      "fragment": "releases",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 837,
+      "name": "status",
+      "fragment": "status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 868,
+      "name": "crush",
+      "fragment": "crush",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 918,
+      "name": "log",
+      "fragment": "log",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 982,
+      "name": "rules",
+      "fragment": "rules",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph.pm",
+      "line": 1030,
+      "name": "cmd_safety",
+      "fragment": "cmd-safety",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Cfg.pm",
+      "line": 14,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Cfg.pm",
+      "line": 45,
+      "name": "raw",
+      "fragment": "raw",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Cfg.pm",
+      "line": 72,
+      "name": "db",
+      "fragment": "db",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Cfg.pm",
+      "line": 150,
+      "name": "value",
+      "fragment": "value",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/FS.pm",
+      "line": 18,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    }
+  ]
+}
