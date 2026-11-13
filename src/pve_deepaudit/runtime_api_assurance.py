@@ -59,8 +59,17 @@ def project_guest_pending(raw: str) -> str | None:
     try:
         data = _data(raw)
         if isinstance(data, dict):
-            rows = [{"key": k, **v} for k, v in data.items()
-                    if isinstance(v, dict) and k != "digest"]
+            # Do not silently discard malformed entries: that can turn an
+            # incomplete API response into an apparent zero-pending result.
+            rows = []
+            for key, value in data.items():
+                if key == "digest":
+                    continue
+                if not isinstance(value, dict):
+                    return None
+                if "key" in value and value["key"] != key:
+                    return None
+                rows.append({**value, "key": key})
         elif isinstance(data, list):
             rows = data
         else:
@@ -77,6 +86,9 @@ def project_guest_pending(raw: str) -> str | None:
                 return None
             if any(k in row for k in ("pending", "delete")):
                 raw_delete = row.get("delete", 0)
+                if (type(raw_delete) not in (int, str, bool) or
+                        raw_delete not in (0, 1, 2, "0", "1", "2", False, True)):
+                    return None
                 deleted = raw_delete in (1, 2, "1", "2", True)
                 changed = deleted or ("pending" in row and row["pending"] != row.get("value"))
             else:
@@ -113,6 +125,10 @@ def project_guest_current(raw: str) -> str | None:
         for key in ("template",):
             if key in data and data[key] in (0, 1, True, False):
                 out[key] = bool(data[key])
+        # Recognized gauges/states are required. Unknown-only JSON does
+        # not establish any real runtime observation.
+        if not out:
+            return None
         return json.dumps(out, separators=(",", ":"))
     except (ValueError, TypeError, OverflowError):
         return None
@@ -141,18 +157,42 @@ def project_storage_status(raw: str) -> str | None:
 
 
 def evaluate_guest_runtime(guests: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Distinguish eligible guests, dispatched GETs, failures and limit skips.
+
+    One guest requires two independent observations (pending and current).
+    A partial response can never imply complete coverage across all guests.
+    """
     findings: list[dict[str, Any]] = []
-    count = {"attempted": 0, "successful": 0, "pending": 0, "mismatched": 0}
+    count = {"eligible_guests": len(guests), "probed_guests": 0,
+             "skipped_due_to_limit": 0, "skipped_other": 0,
+             "attempted": 0, "successful": 0, "failed": 0,
+             "pending": 0, "mismatched": 0}
     evidences: list[str] = []
+    inventory_evidence: str | None = None
     for guest in guests:
-        if "runtime_status" not in guest:
+        if inventory_evidence is None and isinstance(guest.get("inventory_source"), str):
+            inventory_evidence = guest["inventory_source"]
+        if (guest.get("runtime_status") == "not-collected:limit" and
+                guest.get("pending_status") == "not-collected:limit"):
+            count["skipped_due_to_limit"] += 1
             continue
-        count["attempted"] += 2
+        if "runtime_status" not in guest and "pending_status" not in guest:
+            count["skipped_other"] += 1
+            continue
+        count["probed_guests"] += 1
         for suffix in ("runtime", "pending"):
-            if guest.get(suffix + "_status") == "ok":
+            status = guest.get(suffix + "_status")
+            if status in (None, "not-collected:limit"):
+                count["skipped_other"] += 1
+                continue
+            count["attempted"] += 1
+            if status == "ok":
                 count["successful"] += 1
-            if guest.get(suffix + "_evidence"):
-                evidences.append(guest[suffix + "_evidence"])
+            else:
+                count["failed"] += 1
+            evidence_id = guest.get(suffix + "_evidence")
+            if isinstance(evidence_id, str):
+                evidences.append(evidence_id)
         target = f"{guest.get('type', 'guest')}/{guest.get('vmid', 'unknown')}"
         pending = guest.get("pending_info")
         if guest.get("pending_status") == "ok" and isinstance(pending, dict):
@@ -177,6 +217,16 @@ def evaluate_guest_runtime(guests: list[dict[str, Any]]) -> tuple[dict[str, Any]
                     "detail": f"{target}: inventory={listed}, runtime={actual}; recheck before acting",
                     "target": target,
                     "evidence_ids": [guest["runtime_evidence"]], "source": "native:pve-runtime"})
+    if count["skipped_due_to_limit"]:
+        findings.append({
+            "rule_id": "GUEST_RUNTIME_COVERAGE_LIMIT", "severity": "unknown",
+            "title": "Guest runtime diagnostics exceeded bounded collection limit",
+            "detail": (f"{count['skipped_due_to_limit']} guest(s) had no pending/current GET "
+                       "because of the safe collection cap; no full-guest coverage claim"),
+            "target": "pve/guests",
+            "evidence_ids": [inventory_evidence] if inventory_evidence else [],
+            "source": "native:pve-runtime",
+        })
     return {"status": "partial" if count["successful"] else "unavailable",
             **count, "evidence_ids": evidences,
             "scope": "PVE caller-visible pending/current; no in-guest inspection"}, findings
