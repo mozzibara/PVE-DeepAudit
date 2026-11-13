@@ -14,7 +14,17 @@
     "PVE/API2/Capabilities.pm",
     "PVE/API2/Ceph.pm",
     "PVE/API2/Ceph/Cfg.pm",
-    "PVE/API2/Ceph/FS.pm"
+    "PVE/API2/Ceph/FS.pm",
+    "PVE/API2/Ceph/MDS.pm",
+    "PVE/API2/Ceph/MGR.pm",
+    "PVE/API2/Ceph/MON.pm",
+    "PVE/API2/Ceph/OSD.pm",
+    "PVE/API2/Ceph/Pool.pm",
+    "PVE/API2/Certificates.pm",
+    "PVE/API2/Cluster.pm",
+    "PVE/API2/Cluster/BackupInfo.pm",
+    "PVE/API2/Cluster/BulkAction.pm",
+    "PVE/API2/Cluster/BulkAction/Guest.pm"
   ],
   "entries": [
     {
@@ -284,6 +294,190 @@
     {
       "file": "PVE/API2/Ceph/FS.pm",
       "line": 18,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/MDS.pm",
+      "line": 17,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/MGR.pm",
+      "line": 18,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/MON.pm",
+      "line": 199,
+      "name": "listmon",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/OSD.pm",
+      "line": 93,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/OSD.pm",
+      "line": 634,
+      "name": "osdindex",
+      "fragment": "{osdid}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/OSD.pm",
+      "line": 669,
+      "name": "osddetails",
+      "fragment": "{osdid}/metadata",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/OSD.pm",
+      "line": 839,
+      "name": "osdvolume",
+      "fragment": "{osdid}/lv-info",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Pool.pm",
+      "line": 34,
+      "name": "lspools",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Pool.pm",
+      "line": 696,
+      "name": "poolindex",
+      "fragment": "{name}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Ceph/Pool.pm",
+      "line": 733,
+      "name": "getpool",
+      "fragment": "{name}/status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Certificates.pm",
+      "line": 20,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Certificates.pm",
+      "line": 49,
+      "name": "info",
+      "fragment": "info",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 138,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 190,
+      "name": "log",
+      "fragment": "log",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 262,
+      "name": "resources",
+      "fragment": "resources",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 730,
+      "name": "tasks",
+      "fragment": "tasks",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 773,
+      "name": "get_options",
+      "fragment": "options",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 866,
+      "name": "get_status",
+      "fragment": "status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster.pm",
+      "line": 1012,
+      "name": "nextid",
+      "fragment": "nextid",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/BackupInfo.pm",
+      "line": 35,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/BackupInfo.pm",
+      "line": 65,
+      "name": "get_guests_not_in_backup",
+      "fragment": "not-backed-up",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/BulkAction.pm",
+      "line": 15,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Cluster/BulkAction/Guest.pm",
+      "line": 20,
       "name": "index",
       "fragment": "",
       "method": "GET",
