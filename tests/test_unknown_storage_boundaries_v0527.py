@@ -134,6 +134,10 @@ class StorageCollectorProbeSafetyTests(unittest.TestCase):
                 content = [p for p in paths
                            if p.endswith("/storage/backup1/content")]
                 self.assertEqual(bool(content), active == 1)
+                status = [p for p in paths
+                          if p == "/nodes/pve/storage/backup1/status"]
+                self.assertEqual(bool(status), active == 1,
+                                 "Unsafe to GET status of unknown/inactive backend")
 
 
 if __name__ == "__main__":
