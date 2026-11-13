@@ -42,7 +42,7 @@ def is_safe_inventory_path(value: str) -> bool:
     if query is None:
         return False
     try:
-        pairs = parse_qsl(query, keep_blank_values=False, strict_parsing=True)
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True)
     except ValueError:
         return False
     if len({key for key, _ in pairs}) != len(pairs):
