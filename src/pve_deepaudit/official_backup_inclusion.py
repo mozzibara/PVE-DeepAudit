@@ -123,7 +123,10 @@ def inclusion_findings(records: dict[str, dict[str, Any]]) -> tuple[dict[str, An
                 "severity": "warning", "title": "Official backup job omits disk volumes",
                 "detail": f"{count} caller-visible volume(s) are excluded by PVE's official job evaluation; this does not establish a completed backup",
                 "target": name, "evidence_ids": [rec["id"]], "source": "native:official-backup-included-volumes"})
-    return ({"status": "partial" if unknown or not successes else "observed-scoped",
+    return ({"status": ("partial" if successes and unknown
+                        else "observed-scoped" if successes
+                        else "unavailable" if unknown
+                        else "not-collected"),
              "jobs_observed": successes, "jobs_unknown": unknown,
              "disks_excluded": exclusions, "job_inventory_complete": False,
              "evidence_ids": evidence_ids[:128]}, findings)
