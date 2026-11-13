@@ -366,7 +366,7 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
                 # Only a known source subtree can retain its reviewed
                 # semantic keys. Unknown source names and dynamic keys
                 # continue to get per-run HMAC labels.
-                source_root = field in {"", "metrics"} and key in SOURCE_METRIC_FIELDS
+                source_root = field == "metrics" and key in SOURCE_METRIC_FIELDS
                 child_source = key if source_root else source
                 source_field = key in SOURCE_METRIC_FIELDS.get(source, ())
                 stored_key = key if (key in REPORT_FIELDS or source_root or
