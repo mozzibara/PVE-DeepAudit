@@ -17,6 +17,10 @@ SAFE_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 TIMEOUT = 20
 OUTPUT_LIMIT = 120_000
 
+class _PrivacyBudgetExceeded(ValueError):
+    """No portable report can be trusted after an identifier budget overflow."""
+
+
 STATIC = {
     ("pveversion", "-v"),
     ("timedatectl", "show", "--property=NTP", "--property=NTPSynchronized"),
@@ -169,6 +173,65 @@ def _bounded_task_page_options(options: tuple[str, ...]) -> bool:
             bool(re.fullmatch(r"[12][0-9]{9}", until)) and
             int(since) <= int(until) <= min(4102444800, int(since) + 93 * 86400))
 
+
+
+def _safe_openssl_certificate_text(raw: str) -> str | None:
+    """Persist bounded certificate cryptographic metadata, not Subject/SAN."""
+    if not isinstance(raw, str) or len(raw) > OUTPUT_LIMIT:
+        return None
+    key = re.search(r"(?mi)^\s*Public-Key:\s*\(([0-9]{2,5})\s+bit\)\s*$", raw)
+    if not key:
+        return None
+    bits = int(key.group(1))
+    if not 128 <= bits <= 32768:
+        return None
+    algorithm = re.search(
+        r"(?mi)^\s*Signature Algorithm:\s*([A-Za-z0-9_.-]{1,70})\s*$", raw)
+    return json.dumps({
+        "key_bits": bits,
+        "signature_algorithm": algorithm.group(1) if algorithm else "unknown",
+        "scope": "cryptographic-metadata-only-subject-and-SAN-not-persisted",
+    }, separators=(",", ":"))
+
+
+def _safe_journal_events(raw: str) -> str | None:
+    """Keep exact, finite diagnostic event classes, not raw journal text.
+
+    Canonical messages are constrained to phrases the downstream health
+    predicates already recognize. Never describe an NVMe timeout as a buffer
+    I/O error or a UAS abort as a USB port reset.
+    """
+    if not isinstance(raw, str) or len(raw) > OUTPUT_LIMIT:
+        return None
+    lines = raw.splitlines()
+    if len(lines) > 4096:
+        return None
+    safe: list[str] = []
+    io_cases = (
+        (r"\bBuffer I/O error\b", "Buffer I/O error"),
+        (r"\bblk_update_request: I/O error\b", "blk_update_request: I/O error"),
+        (r"\bEXT4-fs error\b", "EXT4-fs error"),
+        (r"\bZFS:.*I/O error\b", "ZFS: I/O error"),
+        (r"\bnvme.*I/O error\b", "nvme I/O error"),
+        (r"\bnvme.*timeout\b", "nvme timeout"),
+    )
+    usb_cases = (
+        (r"\breset\s+SuperSpeed\s+USB device\b", "reset SuperSpeed USB device"),
+        (r"\breset\s+high-speed\s+USB device\b", "reset high-speed USB device"),
+        (r"\breset\s+full-speed\s+USB device\b", "reset full-speed USB device"),
+        (r"\buas_eh_abort_handler\b", "uas_eh_abort_handler"),
+        (r"\buas_eh_device_reset_handler\b", "uas_eh_device_reset_handler"),
+    )
+    for line in lines:
+        for expression, label in io_cases:
+            if re.search(expression, line, re.IGNORECASE):
+                safe.append(label)
+                break
+        for expression, label in usb_cases:
+            if re.search(expression, line, re.IGNORECASE):
+                safe.append(label)
+                break
+    return "\n".join(safe)
 
 
 def _safe_proxy_excerpt(raw: str) -> str:
@@ -471,12 +534,15 @@ def _safe_task_detail(name: str, stdout: str) -> str | None:
     return json.dumps(safe, separators=(",", ":"))
 
 
-def _safe_docker_response(stdout: str) -> str | None:
-    """Pin docker ps JSON-lines to exact operational fields before persistence.
+def _safe_docker_response(stdout: str, private_key: bytes | None = None) -> str | None:
+    """Whitelist Docker ps fields and HMAC operator-controlled identities.
 
-    Docker's Labels may contain arbitrary secret-bearing operator data.
-    Project only safe key names and one-way hashed Compose identifiers.
+    Production calls supply the run-local key. The keyless direct-parser
+    compatibility path remains for legacy synthetic unit fixtures only.
     """
+    if private_key is not None and (
+            not isinstance(private_key, bytes) or len(private_key) < 32):
+        return None
     projected = []
     rows = stdout.splitlines()
     if len(rows) > 1000:
@@ -505,18 +571,41 @@ def _safe_docker_response(stdout: str) -> str | None:
             return None
         if not isinstance(status, str) or len(status) > 256:
             return None
+        if private_key is not None:
+            from .privacy_projection import token
+            identifier = token(private_key, "docker-container-id", identifier)
+            name = "container-hmac-" + token(private_key, "docker-name", name, length=24)
+            image = "image-hmac:" + token(private_key, "docker-image", image)
+        state = (state.lower() if state and state.lower() in
+                 {"running", "restarting", "exited", "created",
+                  "paused", "dead", "removing"} else "unknown")
+        lower = status.lower()
+        status = (
+            "Up (unhealthy)" if lower.startswith("up") and "unhealthy" in lower else
+            "Up (healthy)" if lower.startswith("up") and "healthy" in lower else
+            "Up" if lower.startswith("up") else
+            "Restarting" if lower.startswith("restarting") else
+            "Exited" if lower.startswith("exited") else
+            "Paused" if lower.startswith("paused") else
+            "Created" if lower.startswith("created") else
+            "Dead" if lower.startswith("dead") else "unknown"
+        )
         doc = {"ID": identifier, "Names": name, "Image": image,
-               "State": state or "unknown", "Status": status}
+               "State": state, "Status": status}
         labels = obj.get("Labels", "")
         if isinstance(labels, str) and len(labels) <= 10000:
-            import hashlib
             for field, target in (("project", "ComposeProjectHash"),
                                   ("service", "ComposeServiceHash")):
                 match = re.search(
                     rf"(?:^|,)com\.docker\.compose\.{field}=([^,]*)", labels)
                 if match and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", match.group(1)):
-                    doc[target] = hashlib.sha256(
-                        match.group(1).encode()).hexdigest()[:16]
+                    value = match.group(1)
+                    if private_key is not None:
+                        doc[target] = token(private_key, "docker-compose-" + field,
+                                            value, length=16)
+                    else:
+                        # Backward-compatible direct fixture parsing only.
+                        doc[target] = hashlib.sha256(value.encode()).hexdigest()[:16]
         projected.append(json.dumps(doc, separators=(",", ":"), ensure_ascii=True))
     return "\n".join(projected)
 
@@ -907,6 +996,45 @@ class SafeRunner:
                        volume_detail_enabled=self.enable_volume_detail,
                        prune_preview_enabled=self.enable_prune_preview):
             raise ValueError("Command rejected by immutable read-only policy")
+        # The collector normally supplies a standby guard; the immutable
+        # command execution boundary must independently enforce it.
+        if (args and args[0] == "smartctl" and "-n" not in args
+                and not getattr(self, "wake_disks", False)):
+            raise ValueError("SMART disk-wakeup probe requires explicit opt-in")
+        journal_commands = {
+            ("journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200"):
+                "kernel-warnings",
+            ("journalctl", "--no-pager", "-p", "warning", "-n", "200"):
+                "journal",
+        }
+        if args in journal_commands and name != journal_commands[args]:
+            raise ValueError("Journal probe requires a projection-bound name")
+        guest_probe_labels = {
+            ("cat", "/etc/os-release"): "os",
+            ("uname", "-a"): "uname",
+            ("df", "-P"): "df",
+            ("systemctl", "--failed", "--no-pager", "--plain"): "services",
+            ("docker", "ps", "-a", "--format", "{{json .}}"): "docker",
+        }
+        if args[:2] == ("pct", "exec") and len(args) >= 5:
+            suffix = guest_probe_labels.get(args[4:])
+            if name != f"lxc-{args[2]}-{suffix}":
+                raise ValueError("Guest command requires its immutable evidence name")
+        cert_commands = {
+            ("openssl", "x509", "-in", "/etc/pve/local/pveproxy-ssl.pem",
+             "-noout", "-text"): "pve-custom-cert",
+            ("openssl", "x509", "-in", "/etc/pve/local/pve-ssl.pem",
+             "-noout", "-text"): "pve-default-cert",
+        }
+        if args in cert_commands and name != cert_commands[args]:
+            raise ValueError("Certificate text requires a projection-bound name")
+        network_commands = {
+            ("ip", "-j", "addr"): "ip-address",
+            ("ip", "-j", "route"): "ip-route",
+            ("ip", "-j", "-d", "link", "show"): "ip-links",
+        }
+        if args in network_commands and name != network_commands[args]:
+            raise ValueError("Host network metadata requires a projection-bound name")
         from .storage_detail_preview import (
             volume_target, preview_target, volume_evidence_name,
             preview_evidence_name,
@@ -1069,7 +1197,13 @@ class SafeRunner:
         # reach EvidenceStore. Persist a bounded schema allowlist instead.
         private_raw_stdout: str | None = None
         source_sensitive = (
-            name in ("lsblk", "backup-jobs", "backup-policy-not-backed-up", "node-disks")
+            name in ("lsblk", "backup-jobs", "backup-policy-not-backed-up", "node-disks",
+                     "resources", "node-network", "ip-address", "ip-route", "ip-links",
+                     "node-storage", "cluster-storage-config")
+            or bool(re.fullmatch(
+                r"(?:qemu|lxc)-[1-9][0-9]{1,9}-snapshots", name))
+            or name == "host-docker"
+            or bool(re.fullmatch(r"lxc-[0-9]+-docker", name))
             or bool(re.fullmatch(
                 r"smart-(?:sat-)?(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
             or bool(re.fullmatch(
@@ -1087,7 +1221,9 @@ class SafeRunner:
                 from .privacy_projection import (
                     project_lsblk, project_smartctl, project_guest_config,
                     project_backup_jobs, project_udev, project_node_disks,
-                    project_nvme_cli, project_backup_policy, token,
+                    project_nvme_cli, project_backup_policy, project_cluster_resources,
+                    project_network_metadata, project_storage_inventory,
+                    project_guest_snapshot_list, token,
                     _wwn as privacy_wwn, _id as privacy_serial,
                 )
                 if name == "lsblk":
@@ -1098,6 +1234,16 @@ class SafeRunner:
                     projected = project_backup_jobs(stdout, self._volume_join_key)
                 elif name == "backup-policy-not-backed-up":
                     projected = project_backup_policy(stdout, self._volume_join_key)
+                elif name == "resources":
+                    projected = project_cluster_resources(stdout, self._volume_join_key)
+                elif name == "host-docker" or re.fullmatch(r"lxc-[0-9]+-docker", name):
+                    projected = _safe_docker_response(stdout, self._volume_join_key)
+                elif name in ("ip-address", "ip-route", "ip-links", "node-network"):
+                    projected = project_network_metadata(stdout, name)
+                elif name in ("node-storage", "cluster-storage-config"):
+                    projected = project_storage_inventory(stdout, name, self._volume_join_key)
+                elif re.fullmatch(r"(?:qemu|lxc)-[1-9][0-9]{1,9}-snapshots", name):
+                    projected = project_guest_snapshot_list(stdout, self._volume_join_key)
                 elif name.startswith("udev-"):
                     projected = project_udev(stdout, self._volume_join_key)
                 elif name.startswith("nvme-"):
@@ -1143,6 +1289,23 @@ class SafeRunner:
                 else:
                     private_raw_stdout = stdout
                     stdout, stderr = projected, ""
+                    # Docker names/images are operator-controlled. Persist only
+                    # HMACs while allowing read-only analysis of the raw source
+                    # in process memory.
+                    if name == "host-docker" or re.fullmatch(r"lxc-[0-9]+-docker", name):
+                        for source_line in private_raw_stdout.splitlines()[:1000]:
+                            try:
+                                docker_row = json.loads(source_line)
+                            except (ValueError, TypeError):
+                                continue
+                            if not isinstance(docker_row, dict):
+                                continue
+                            for field in ("ID", "Names", "Name", "Image"):
+                                val = docker_row.get(field)
+                                if isinstance(val, str) and 4 <= len(val) <= 512:
+                                    self._privacy_values[val] = (
+                                        "docker-" + field + "-hmac:" +
+                                        token(self._volume_join_key, "docker-" + field, val))
                     # Register optional report-only substitutions. Never
                     # persist this dictionary or any raw selector.
                     try:
@@ -1187,16 +1350,63 @@ class SafeRunner:
                                     for key in ("id", "pool", "storage"):
                                         if isinstance(job.get(key), str):
                                             sensitive_strings.append(("backup-" + key, job[key]))
+                        elif name in ("node-storage", "cluster-storage-config") and isinstance(obj, list):
+                            for row in obj[:1024]:
+                                if isinstance(row, dict) and isinstance(row.get("storage"), str):
+                                    sensitive_strings.append(("storage-id", row["storage"]))
+                        elif re.fullmatch(r"(?:qemu|lxc)-[1-9][0-9]{1,9}-snapshots", name) and isinstance(obj, list):
+                            for row in obj[:512]:
+                                if isinstance(row, dict):
+                                    for field in ("name", "parent", "description"):
+                                        value = row.get(field)
+                                        if isinstance(value, str) and value and value != "current":
+                                            sensitive_strings.append(("snapshot-" + field, value))
+                        elif name == "resources" and isinstance(obj, list):
+                            for row in obj[:4096]:
+                                if isinstance(row, dict):
+                                    for field in ("name", "pool", "description", "tags"):
+                                        value = row.get(field)
+                                        if isinstance(value, str) and value:
+                                            sensitive_strings.append(("guest-" + field, value))
+                        elif name in ("ip-address", "ip-route", "ip-links", "node-network") and isinstance(obj, list):
+                            private_fields = ("address", "gateway", "local", "peer",
+                                "broadcast", "ifalias", "comments", "cidr",
+                                "netmask", "address6", "gateway6", "hwaddr",
+                                "macaddr", "src", "prefsrc", "dst", "via")
+                            for row in obj[:4096]:
+                                if not isinstance(row, dict):
+                                    continue
+                                sources = [row]
+                                addr_info = row.get("addr_info")
+                                if isinstance(addr_info, list):
+                                    sources.extend(v for v in addr_info[:128] if isinstance(v, dict))
+                                for source in sources:
+                                    for field in private_fields:
+                                        value = source.get(field)
+                                        if isinstance(value, str) and value and value != "default":
+                                            sensitive_strings.append(("network-" + field, value))
                         elif isinstance(obj, dict):
                             for key, value in obj.items():
                                 if re.fullmatch(
                                         r"(?:scsi|sata|virtio|ide|mp|unused)[0-9]{1,3}|rootfs|efidisk0|tpmstate0",
                                         str(key)) and isinstance(value, str):
                                     sensitive_strings.append(("volume-selector", value.split(",", 1)[0]))
-                        for field, value in sensitive_strings[:4096]:
-                            if len(value) >= 4 and len(value) <= 512 and len(self._privacy_values) < 4096:
-                                self._privacy_values[value] = (
-                                    field + "-hmac:" + token(self._volume_join_key, field, value))
+                        # If we cannot register every eligible private
+                        # selector, we cannot truthfully guarantee that the
+                        # later derived portable report will be anonymized.
+                        if len(sensitive_strings) > 4096:
+                            raise _PrivacyBudgetExceeded("Private selector projection budget exceeded")
+                        for field, value in sensitive_strings:
+                            if not 4 <= len(value) <= 512:
+                                continue
+                            if value not in self._privacy_values and len(self._privacy_values) >= 4096:
+                                raise _PrivacyBudgetExceeded("Private selector projection budget exceeded")
+                            self._privacy_values[value] = (
+                                field + "-hmac:" + token(self._volume_join_key, field, value))
+                    except _PrivacyBudgetExceeded:
+                        # Do not silently discard a private selector. The
+                        # source must fail before any new evidence is saved.
+                        raise
                     except (ValueError, TypeError, RecursionError):
                         pass  # successful allowlisted projection remains authoritative
             else:
@@ -1253,15 +1463,6 @@ class SafeRunner:
                     stdout, stderr = minimized, ""
             else:
                 stdout, stderr = "", "Bridge VLAN runtime unavailable"
-        if name == "host-docker" or re.fullmatch(r"lxc-[0-9]+-docker", name):
-            if status == "ok":
-                projected = _safe_docker_response(stdout)
-                if projected is None:
-                    status, stdout, stderr = "error", "", "Docker metadata projection failed"
-                else:
-                    stdout, stderr = projected, ""
-            else:
-                stdout, stderr = "", "Docker metadata unavailable; source not inspected"
         if name.startswith("volume-content-"):
             matched = re.fullmatch(
                 rf"/nodes/{NODE}/storage/({STORAGE})/content", args[2])
@@ -1363,6 +1564,26 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Firewall metadata unavailable"
+        if args in cert_commands:
+            if status == "ok":
+                projected = _safe_openssl_certificate_text(stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Certificate text projection rejected"
+                else:
+                    private_raw_stdout = stdout
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "Certificate text unavailable"
+        if args in journal_commands:
+            if status == "ok":
+                projected = _safe_journal_events(stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Journal projection rejected"
+                else:
+                    stdout, stderr = projected, ""
+            else:
+                # Diagnostic stderr can include unstructured source content.
+                stdout, stderr = "", "Journal unavailable or incomplete"
         private_tasks: list[dict[str, Any]] | None = None
         private_task_total: int | None = None
         if _TASK_INDEX.fullmatch(name):
