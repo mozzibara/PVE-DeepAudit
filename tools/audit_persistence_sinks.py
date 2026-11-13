@@ -82,6 +82,15 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
     ("ai", "_bounded_codex", "subprocess.Popen"):
         ("external-runtime-unverified", "Codex child and inherited HOME",
          "outside-Python-write-proof", "external-process-policy-dependent"),
+    ("command", "bounded_capture", "getattr:dynamic"):
+        ("reviewed-pipe-selector", "child.stdout/child.stderr only",
+         "no-file-write", "process-lifetime"),
+    ("ai", "_bounded_codex", "getattr:dynamic"):
+        ("reviewed-pipe-selector", "proc.stdout/proc.stderr only",
+         "no-file-write", "process-lifetime"),
+    ("cli", "scan", "getattr:dynamic"):
+        ("reviewed-argument-selector", "fixed CLI adapter argument names",
+         "no-file-write", "process-lifetime"),
 }
 
 WRITE_CALLS = {
@@ -179,6 +188,13 @@ class Detector(ast.NodeVisitor):
                     node.value.args[1].value in WRITABLE_METHODS or
                     node.value.args[1].value in {"open", "dump"}):
                 candidate = "bound-getattr:" + node.value.args[1].value
+        elif isinstance(node.value, ast.Call) and self._resolved(
+                symbol(node.value.func)) == "functools.partial":
+            if node.value.args:
+                wrapped = self._resolved(symbol(node.value.args[0]))
+                if wrapped in WRITE_CALLS or (
+                        wrapped.rsplit(".", 1)[-1] in WRITABLE_METHODS):
+                    candidate = "bound-partial:" + wrapped
         elif isinstance(node.value, ast.Name):
             if node.value.id in self.bound_writers:
                 candidate = self.bound_writers[node.value.id]
@@ -199,10 +215,19 @@ class Detector(ast.NodeVisitor):
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                 if arg.value in WRITABLE_METHODS or arg.value in {"open", "dump"}:
                     callee = "getattr:" + arg.value
+            else:
+                # Unknown selector could resolve to a writer. The module must
+                # explicitly register/review it, rather than inherit safety.
+                callee = "getattr:dynamic"
+        if callee == "functools.partial" and node.args:
+            wrapped = self._resolved(symbol(node.args[0]))
+            if wrapped in WRITE_CALLS or (
+                    wrapped.rsplit(".", 1)[-1] in WRITABLE_METHODS):
+                callee = "partial:" + wrapped
         leaf = callee.rsplit(".", 1)[-1]
         if (callee in WRITE_CALLS or
-                callee.startswith(("getattr:", "bound-writer:",
-                                   "bound-getattr:")) or
+                callee.startswith(("getattr:", "partial:", "bound-partial:",
+                                   "bound-writer:", "bound-getattr:")) or
                 leaf in WRITABLE_METHODS or
                 (leaf == "open" and callee.endswith(".open"))):
             func = self.stack[-1] if self.stack else "<module>"
