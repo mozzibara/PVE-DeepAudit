@@ -450,6 +450,94 @@ def project_backup_jobs(raw: str, secret: bytes) -> str | None:
 
 
 
+def project_storage_inventory(raw: str, source: str, secret: bytes) -> str | None:
+    """Minimize PVE storage configuration and runtime storage list evidence.
+
+    Raw storage names, hostnames, paths, SMB usernames, credentials and
+    freeform settings remain transient. Observed metrics and explicit zero
+    remain numeric; absent activation/disable flags stay omitted.
+    """
+    if source not in ("node-storage", "cluster-storage-config"):
+        return None
+    try:
+        rows = _json(raw)
+        if isinstance(rows, dict) and set(rows) == {"data"}:
+            rows = rows["data"]
+        if not isinstance(rows, list) or len(rows) > 1024:
+            return None
+        out = []
+        safe_types = {"dir", "lvm", "lvmthin", "zfspool", "btrfs",
+                      "nfs", "cifs", "pbs", "rbd", "cephfs", "iscsi",
+                      "iscsidirect", "zfs", "glusterfs"}
+        kinds = {"images", "rootdir", "vztmpl", "iso", "backup",
+                 "snippets", "import"}
+        for row in rows:
+            if not isinstance(row, dict):
+                return None
+            name = row.get("storage")
+            if not isinstance(name, str) or not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", name):
+                return None
+            projected = {"storage_hmac": token(secret, "pve-storage-id", name)}
+            kind = row.get("type")
+            projected["type"] = kind if kind in safe_types else "unknown"
+            for key in ("active", "disable", "shared", "enabled"):
+                if key not in row:
+                    continue
+                value = row[key]
+                if type(value) is bool:
+                    projected[key] = int(value)
+                elif type(value) is int and value in (0, 1):
+                    projected[key] = value
+                elif isinstance(value, str) and value in ("0", "1"):
+                    projected[key] = int(value)
+            for key in ("used", "total", "avail", "maxdisk", "disk"):
+                if key in row and (number := _number(row[key])) is not None:
+                    projected[key] = number
+            content = row.get("content")
+            if isinstance(content, str) and len(content) <= 512:
+                projected["content"] = ",".join(sorted(
+                    set(x.strip() for x in content.split(",")) & kinds))
+            out.append(projected)
+        return json.dumps(out, separators=(",", ":"))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def project_guest_snapshot_list(raw: str, secret: bytes) -> str | None:
+    """Preserve snapshot structure and timestamps, never user labels/notes."""
+    try:
+        rows = _json(raw)
+        if isinstance(rows, dict) and set(rows) == {"data"}:
+            rows = rows["data"]
+        if not isinstance(rows, list) or len(rows) > 512:
+            return None
+        projected: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                return None
+            name = row.get("name")
+            if not isinstance(name, str) or not 1 <= len(name) <= 200:
+                return None
+            item: dict[str, Any] = {
+                "is_current": name == "current",
+            }
+            if name != "current":
+                item["name_hmac"] = token(secret, "pve-snapshot-name", name)
+            parent = row.get("parent")
+            if isinstance(parent, str) and parent:
+                item["parent_hmac"] = token(secret, "pve-snapshot-name", parent)
+            number = _number(row.get("snaptime"))
+            if number is not None:
+                item["snaptime"] = number
+            if type(row.get("vmstate")) in (bool, int) and row["vmstate"] in (0, 1):
+                item["vmstate"] = int(row["vmstate"])
+            projected.append(item)
+        return json.dumps(projected, separators=(",", ":"))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 def project_network_metadata(raw: str, source: str) -> str | None:
     """Pre-persist projection for Linux ip JSON and PVE node-network GET.
 
