@@ -5,6 +5,7 @@ or an equivalent read-only OS package query. This adapter neither verifies
 the SQL run nor treats absent packages as an absence of vulnerabilities.
 """
 from __future__ import annotations
+from .direct_evidence import record_direct
 import hashlib
 import json
 from pathlib import Path
@@ -50,7 +51,7 @@ def import_osquery_packages(spec: str, store: Any) -> tuple[list[dict[str, Any]]
         "scope": "package name/version rows only; no SQL/process/network arguments saved",
     }
     source_digest = hashlib.sha256(raw).hexdigest()
-    rec = store.record("external-security", "osquery-" + label,
+    rec = record_direct(store, "external-security", "osquery-" + label,
         ["import-osquery-package-rows", label], "ok",
         json.dumps({"source_sha256": source_digest,
                     "rows": len(payload), "distinct_rows": len(identifiers),
