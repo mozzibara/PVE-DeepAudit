@@ -208,6 +208,69 @@ class ClosedRegistryMatrix(unittest.TestCase):
                 self.assertEqual(projection_route(pargv, preview_evidence_name(
                     runner._volume_join_key, preview)), "prune-preview")
 
+    def test_all_static_routes_persist_only_bounded_evidence(self):
+        from pathlib import Path
+        import json
+        import tempfile
+        from unittest.mock import patch
+        from pve_deepaudit.evidence import EvidenceStore
+        secret = "PRIVATE-ALL-STATIC-SECRET-99"
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            runner = SafeRunner(store)
+            for argv, (name, route) in STATIC_ROUTES.items():
+                with self.subTest(argv=argv):
+                    if argv[0] == "tls-local":
+                        with patch("pve_deepaudit.tls_probe.local_tls_fingerprint",
+                                   return_value={"state": "observed",
+                                                 "sha256": "a" * 64,
+                                                 "unexpected": secret}):
+                            record = runner.run("host", name, argv)
+                    else:
+                        with patch("pve_deepaudit.command.shutil.which",
+                                   return_value="/usr/bin/mock"):
+                            with patch("pve_deepaudit.command.bounded_capture",
+                                       return_value=(secret, secret, 0,
+                                                     False, False)):
+                                record = runner.run("host", name, argv)
+                    persisted = (store.path / record["path"]).read_text()
+                    self.assertNotIn(secret, persisted)
+                    if route == "opaque":
+                        if record["status"] == "ok":
+                            envelope = json.loads(json.loads(persisted)["stdout"])
+                            self.assertFalse(envelope["interpreted"])
+                            self.assertFalse(envelope["raw_evidence_persisted"])
+
+    def test_all_pve_get_witnesses_preserve_no_raw_source_or_stderr(self):
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+        from pve_deepaudit.evidence import EvidenceStore
+        secret = "PRIVATE-ALL-PVE-SECRET-79"
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            runner = SafeRunner(store)
+            for path in PVE_WITNESSES:
+                with self.subTest(path=path):
+                    argv = witness_args(path)
+                    name = witness_name(runner, argv)
+                    with patch("pve_deepaudit.command.shutil.which",
+                               return_value="/usr/bin/mock"):
+                        with patch("pve_deepaudit.command.bounded_capture",
+                                   return_value=(secret, secret, 0,
+                                                 False, False)):
+                            row = runner.run("guest", name, argv)
+                    saved = (store.path / row["path"]).read_text()
+                    self.assertNotIn(secret, saved)
+                    self.assertNotIn("private_user@pam", saved)
+                    self.assertNotIn(UPID, saved)
+                    # No report claims can be justified from invalid API
+                    # source syntax: projection must fail or remain opaque.
+                    if projection_route(argv, name) == "opaque":
+                        self.assertEqual(row["status"], "ok")
+                    else:
+                        self.assertNotEqual(row["status"], "ok")
+
     def test_device_probe_variants_cannot_alias_a_different_device(self):
         all_smart = (
             ("-j", "-a"),
