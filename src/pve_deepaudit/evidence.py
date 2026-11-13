@@ -199,21 +199,27 @@ class EvidenceStore:
         are different capabilities. The latter cannot impersonate an evidence
         path or write arbitrary plaintext.
         """
-        pattern = (r"evidence/[0-9]{4,8}\.json" if kind == "evidence"
-                   else r"metadata/[a-z][a-z0-9_-]{0,63}\.json")
+        pattern = {
+            "evidence": r"evidence/[0-9]{4,8}\.json",
+            "metadata": r"metadata/[a-z][a-z0-9_-]{0,63}\.json",
+            "report": r"report\.json",
+        }.get(kind, r"(?!)")
         if (not isinstance(relative, str) or
                 re.fullmatch(pattern, relative) is None):
             raise ValueError("Unregistered persistence path")
         if not isinstance(text, str) or len(text.encode("utf-8")) > 2_000_000:
             raise ValueError("Persistence payload exceeds safety bound")
-        directory, filename = relative.split("/", 1)
+        directory, filename = (
+            relative.split("/", 1) if kind != "report" else (None, relative)
+        )
         flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
         root_fd = os.open(self.path, flags)
         try:
             if kind == "metadata":
                 os.mkdir(directory, mode=0o700, dir_fd=root_fd) if not (
                     self.path / directory).exists() else None
-            group_fd = os.open(directory, flags, dir_fd=root_fd)
+            group_fd = (os.open(directory, flags, dir_fd=root_fd)
+                        if directory is not None else os.dup(root_fd))
             try:
                 fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
                              getattr(os, "O_NOFOLLOW", 0), 0o600,
@@ -226,15 +232,16 @@ class EvidenceStore:
             os.close(root_fd)
 
     def write(self, relative: str, text: str) -> None:
-        """Write only schema-projected JSON in the isolated metadata namespace.
+        """Write only metadata/* JSON or report.json after semantic projection.
 
-        record() owns the evidence namespace. Raw callers cannot write there.
+        record() owns evidence/*; arbitrary paths and raw text are prohibited.
         """
         from .direct_evidence import _key, _project, _no_duplicate_keys, ProjectionFailure
         if not isinstance(text, str) or len(text) > 1_000_000:
             raise ProjectionFailure("Metadata text exceeds safety bounds")
-        if not isinstance(relative, str) or not re.fullmatch(
-                r"metadata/[a-z][a-z0-9_-]{0,63}\.json", relative):
+        if not isinstance(relative, str) or not (
+                relative == "report.json" or re.fullmatch(
+                    r"metadata/[a-z][a-z0-9_-]{0,63}\.json", relative)):
             raise ProjectionFailure("Unsupported direct persistence path")
         try:
             value = json.loads(
@@ -243,10 +250,16 @@ class EvidenceStore:
                     ProjectionFailure("Nonfinite JSON metadata")))
         except (ValueError, RecursionError):
             raise ProjectionFailure("Unparseable metadata JSON") from None
-        projected = _project(value, _key(self), [0])
+        if relative == "report.json":
+            from .portable_persistence import project_report
+            projected = project_report(value, _key(self))
+            kind = "report"
+        else:
+            projected = _project(value, _key(self), [0])
+            kind = "metadata"
         serialized = json.dumps(projected, ensure_ascii=False,
                                 allow_nan=False, separators=(",", ":"))
-        self._private_write(relative, serialized, kind="metadata")
+        self._private_write(relative, serialized, kind=kind)
 
     def json(self, relative: str, value: Any) -> None:
         """Validate and project before serializing any metadata JSON."""
