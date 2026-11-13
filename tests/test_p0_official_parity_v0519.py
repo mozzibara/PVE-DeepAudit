@@ -121,6 +121,24 @@ class StoragePluginScopeTests(unittest.TestCase):
         self.assertNotIn("local-lvm", json.dumps(result))
         self.assertNotIn("local-lvm", json.dumps(findings))
 
+    def test_plugin_capabilities_pinned_to_official_plugindata(self):
+        stores = [
+            {"storage": "pbs-backup", "type": "pbs", "content": "backup", "active": 1},
+            {"storage": "thin", "type": "lvmthin", "content": "images,rootdir", "active": 1},
+            {"storage": "zpool", "type": "zfspool", "content": "images,rootdir", "active": 1},
+            {"storage": "dir", "type": "dir", "content": "images,backup,iso", "active": 1},
+            {"storage": "broken", "type": "pbs", "content": "backup,images", "active": 1}]
+        guests = [{"config_status": "ok",
+                   "config": {"scsi0": "pbs-backup:vm-101-disk-0,size=4G"}}]
+        model, findings = plugin_scope_assurance({"node-storage": rec("N", stores)}, guests)
+        codes = {x["rule_id"] for x in findings}
+        self.assertEqual(model["incompatible_declared_content_stores"], 1)
+        self.assertEqual(model["backup_only_disk_reference_stores"], 1)
+        self.assertFalse(model["lvmthin_clone_lineage_proven"])
+        self.assertIn("PVE_STORAGE_PLUGIN_CONTENT_UNEXPECTED", codes)
+        self.assertIn("PVE_GUEST_DISK_BACKUP_ONLY_STORAGE_REFERENCE", codes)
+        self.assertNotIn("pbs-backup", json.dumps(model))
+
     def test_hidden_and_incomplete_storage_never_become_empty_inventory(self):
         no_data, f = plugin_scope_assurance({}, [])
         self.assertEqual(no_data["status"], "unknown")
