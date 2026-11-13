@@ -19,7 +19,10 @@ def _selection_on_node(job: dict[str, Any], vmid: str, node: Any) -> str:
     execution. Unknown node identity must stay UNKNOWN, not scheduled=yes.
     Pool selection remains unknown until membership is independently observed.
     """
-    if not _enabled(job):
+    state = _enabled(job)
+    if state is None:
+        return "unknown"
+    if state is False:
         return "no"
     only = job.get("node")
     if only is not None and only != "":
@@ -63,11 +66,13 @@ def schedule_execution_assurance(
         and isinstance(row.get("id"), str)]
     result["evidence_ids"] = list(dict.fromkeys(
         result["evidence_ids"] + pool_refs))[:128]
+    result["enablement_unknown_jobs"] = sum(_enabled(job) is None for job in jobs)
     result["scheduled_jobs_visible"] = sum(
-        _enabled(job) and bool(str(job.get("schedule") or "").strip()) for job in jobs)
+        _enabled(job) is True and bool(str(job.get("schedule") or "").strip())
+        for job in jobs)
     # These are PVE calendar *declarations*, not observed fires. Constrain
     # next-run to an integer epoch to avoid trusting free-form job metadata.
-    active_jobs = [j for j in jobs if _enabled(j) and
+    active_jobs = [j for j in jobs if _enabled(j) is True and
                    bool(str(j.get("schedule") or "").strip())]
     next_runs = [j["next-run"] for j in active_jobs
                  if type(j.get("next-run")) is int and
@@ -139,6 +144,19 @@ def schedule_execution_assurance(
             "restore_proven": False,
         })
     findings = []
+    if result["enablement_unknown_jobs"]:
+        findings.append({
+            "rule_id": "BACKUP_JOB_ENABLEMENT_UNKNOWN",
+            "severity": "unknown",
+            "title": "Visible PVE backup job activation cannot be verified",
+            "detail": (
+                f"{result['enablement_unknown_jobs']} job(s) have malformed or contradictory "
+                "enabled/disable fields; omitted from confirmed scheduled counts"
+            ),
+            "target": "backup/schedule-evidence",
+            "evidence_ids": result["evidence_ids"][:128],
+            "source": "native:p0-schedule-assurance",
+        })
     if any(row["job_selection"] == "declared" and
            row["sampled_backup_log"] == "not-observed" and
            row["recovery_point_freshness"] in (
