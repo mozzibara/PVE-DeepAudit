@@ -210,6 +210,39 @@ def _source_rule_ids() -> frozenset[str]:
     return frozenset(codes)
 
 
+@lru_cache(maxsize=1)
+def _source_finding_literals() -> dict[str, frozenset[str]]:
+    """Reviewed static finding prose from source-backed rule dictionaries.
+
+    A human-readable message is public only when the exact literal appears
+    with a source-defined rule_id in a production finding. Runtime formatting
+    (paths, users, interfaces, model output) is never implicitly approved.
+    """
+    labels = {"title": set(), "detail": set(), "target": set(), "source": set()}
+    known_rules = _source_rule_ids()
+    root = Path(__file__).resolve().parent
+    for path in sorted(root.glob("*.py")):
+        if path.is_symlink():
+            raise ProjectionFailure("Untrusted source symlink in finding catalog")
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Dict):
+                continue
+            literal: dict[str, str] = {}
+            for key, val in zip(node.keys, node.values):
+                if (isinstance(key, ast.Constant) and isinstance(key.value, str)
+                        and isinstance(val, ast.Constant)
+                        and isinstance(val.value, str)):
+                    literal[key.value] = val.value
+            if literal.get("rule_id") not in known_rules:
+                continue
+            for name in labels:
+                value = literal.get(name)
+                if isinstance(value, str) and 0 < len(value) <= 1200:
+                    labels[name].add(value)
+    return {name: frozenset(values) for name, values in labels.items()}
+
+
 def _tag(secret: bytes, domain: str, value: str) -> str:
     return hmac.new(secret, (domain + "\0" + value).encode("utf-8"),
                     hashlib.sha256).hexdigest()[:32]
@@ -233,6 +266,9 @@ def _text(value: str, field: str, secret: bytes) -> str:
         raise ProjectionFailure("Report string too large")
     if HMAC_TOKEN.fullmatch(value):
         return value  # Already pseudonymized by the source projector.
+    if field in {"title", "detail", "target", "source"} and (
+            value in _source_finding_literals()[field]):
+        return value  # Source-declared constant only; never caller text.
     if field in {"id", "evidence_id", "evidence_ids"} and EVIDENCE_ID.fullmatch(value):
         return value
     if field == "path" and re.fullmatch(r"evidence/[0-9]{4,8}\.json", value):
