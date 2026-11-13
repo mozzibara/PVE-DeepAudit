@@ -1670,7 +1670,7 @@ class SafeRunner:
             "prune-preview": ("<redacted-storage>", "<redacted-vmid>"),
             "storage-status": ("<redacted-storage>",),
             "snapshot-config": ("<redacted-snapshot>",),
-            "task-detail": ("[REDACTED: task identifier]",),
+            "task-detail": ("UPID:REDACTED-BOUND-PROBE",),
             "backup-content": ("<redacted-storage>",),
             "volume-content": ("<redacted-storage>",),
         }
