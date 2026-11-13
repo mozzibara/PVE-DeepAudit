@@ -35,6 +35,8 @@ from .mdraid_state import mdraid_metrics
 from .topology import build_topology
 from .system_counters import counter_snapshot
 from .pbs_readonly import collect_pbs_readonly
+from .official_backup_inclusion import inclusion_findings
+from .storage_plugin_assurance import plugin_scope_assurance
 from .config_archive import inspect_host_archives
 from .management_remote_tls import probe_management_tls
 from .network_topology import build_network_topology, network_topology_checks
@@ -84,6 +86,11 @@ def scan(args: argparse.Namespace) -> int:
     collector.snapshot_critical_count = args.snapshot_critical_count
     summary = collector.scan()
     result = findings_for(collector)
+    included, included_findings = inclusion_findings(collector.collected)
+    plugins, plugins_findings = plugin_scope_assurance(collector.collected, collector.guests)
+    result["findings"].extend(included_findings + plugins_findings)
+    result["coverage"]["official-backup-disk-inclusion"] = included
+    result["coverage"]["official-storage-plugin-scope"] = plugins
     resilience = resilience_metrics(collector.collected)
     result["findings"].extend(resilience_checks(resilience))
     result["coverage"]["resilience"] = {
@@ -247,14 +254,15 @@ def scan(args: argparse.Namespace) -> int:
             recovery_rejected += 1
     pbs_live = {"status": "not-collected", "evidence_ids": [],
                 "scope": "explicit opt-in only"}
-    if args.pbs_url or args.pbs_token_file or args.pbs_ca_file:
+    if args.pbs_url or args.pbs_token_file or args.pbs_ca_file or getattr(args, "pbs_snapshot_target", []):
         if not args.pbs_url or not args.pbs_token_file:
             raise ValueError("--pbs-url and --pbs-token-file are required together")
         try:
             pbs_live, pbs_findings = collect_pbs_readonly(
                 args.pbs_url, Path(args.pbs_token_file), store,
                 ca_file=Path(args.pbs_ca_file) if args.pbs_ca_file else None,
-                timeout=args.timeout)
+                timeout=args.timeout,
+                snapshot_targets=tuple(getattr(args, "pbs_snapshot_target", [])))
             result["findings"].extend(pbs_findings)
         except (OSError, ValueError):
             # Do not expose private certificate/token filenames or credentials.
@@ -278,6 +286,14 @@ def scan(args: argparse.Namespace) -> int:
                      else int(bool(pbs_live["evidence_ids"])),
         "evidence_ids": pbs_live["evidence_ids"],
         "scope": "permission-scoped-authenticated-GET-not-restore-proof",
+    }
+    result["coverage"]["pbs-snapshot-metadata"] = {
+        "status": "not-collected" if not getattr(args, "pbs_snapshot_target", []) else "partial",
+        "successful": sum(isinstance(x, dict) and "visible_snapshots" in x
+                          for x in pbs_live.get("snapshots", {}).values()),
+        "attempted": len(getattr(args, "pbs_snapshot_target", [])),
+        "evidence_ids": pbs_live["evidence_ids"],
+        "scope": "explicit-namespace-caller-visible-last-verify-metadata-not-full-restore",
     }
     host_archive = {"status": "not-collected", "evidence_ids": [],
                     "scope": "explicit opt-in private local files"}
@@ -647,6 +663,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="Absolute 0600 file containing PBSAPIToken=ID:SECRET; never logged")
     p_scan.add_argument("--pbs-ca-file", default="",
                         help="Optional trusted PEM CA for strict PBS HTTPS certificate validation")
+    p_scan.add_argument("--pbs-snapshot-target", action="append", default=[],
+                        metavar="DATASTORE[/NAMESPACE]",
+                        help="Opt-in up to 8 caller-authorized PBS namespace-scoped snapshot metadata GETs; never executes verify or restore")
     p_scan.add_argument("--management-probe-host", default="",
                         help="Opt-in remote TLS hostname/IP[:port] probe (trusted CA enforced; from scan host only)")
     p_scan.add_argument("--management-probe-ca-file", default="",
