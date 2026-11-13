@@ -843,7 +843,12 @@ The PBS 4.2+ optional `--pbs-job-config` flag adds only two ACL-filtered,
 bounded HTTPS GETs: `/config/verify` and `/config/prune`. It reports
 aggregate verification policy and explicit retention settings without
 persisting datastore names, job IDs, namespace paths, schedules or comments.
-It never executes jobs. The baseline `/admin/verify` and
+It never executes jobs. The separate `--pbs-namespace-children` option
+requires `--pbs-inventory` and non-root explicit `--pbs-snapshot-target`
+selectors; it enumerates only one depth beneath each selected parent (max
+8 targets). This GET can perform datastore read I/O and stays disabled by
+default. Snapshot HMAC identities are now scoped by datastore/namespace.
+The baseline `/admin/verify` and
 `/admin/prune` parsers now recognize the official flattened
 `last-run-state` field; unsuccessful/unknown executions remain distinct.
 Visibility is token-permission-scoped, never proof of global backup health
