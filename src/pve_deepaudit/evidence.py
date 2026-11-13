@@ -90,6 +90,10 @@ def _scrub_value(value: Any, budget: list[int], depth: int = 0) -> Any:
     if len(value) > 120000:
         return "[REDACTED: oversized text]"
     stripped = value.strip()
+    # Generated redaction markers are not user-supplied JSON documents.
+    # Preserve this exact safe marker rather than relabeling it as malformed.
+    if stripped == "[REDACTED: task identifier]":
+        return stripped
     # Some PVE fields and logs contain a second JSON-serialized object as a
     # string. Recursively inspect it rather than only checking its outer key.
     if stripped.startswith(("{", "[")):

@@ -696,6 +696,16 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
     """
     result = copy.deepcopy(report)
     identity_substitutions: dict[str, str] = {}
+    # Hostnames appear both in the command collection view and in derived
+    # topology/findings. They must not re-enter the portable report merely
+    # because the command stdout was sealed at the evidence boundary.
+    summary = result.get("summary")
+    if isinstance(summary, dict):
+        node = summary.get("node")
+        if isinstance(node, str) and node:
+            safe_node = "node-hmac:" + token(secret, "pve-node-name", node)
+            identity_substitutions[node] = safe_node
+            summary["node"] = safe_node
     for guest in result.get("summary", {}).get("guests", []):
         if not isinstance(guest, dict):
             continue

@@ -25,6 +25,8 @@ jobs:
           python -m pip check
       - name: Static source function and branch inventory
         run: python tools/audit_source_inventory.py --format summary
+      - name: Exhaustive allowed-command evidence route inventory
+        run: python tools/audit_command_evidence_routes.py --format summary
       - name: Run tests
         run: python -m unittest discover -s tests -v
       - name: CLI smoke test
