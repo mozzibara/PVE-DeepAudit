@@ -135,6 +135,8 @@ def _text(value: str, field: str, secret: bytes) -> str:
         return value  # Already pseudonymized by the source projector.
     if field in {"evidence_id", "evidence_ids"} and EVIDENCE_ID.fullmatch(value):
         return value
+    if field == "path" and re.fullmatch(r"evidence/[0-9]{4,8}\.json", value):
+        return value
     if field in {"sha256", "source_sha256", "response_sha256",
                  "fingerprint_sha256", "policy_sha256"} and SHA256.fullmatch(value):
         return value.lower()  # Explicit evidence/provenance integrity.
@@ -142,7 +144,7 @@ def _text(value: str, field: str, secret: bytes) -> str:
                  "version_family"} and VERSION.fullmatch(value):
         return value
     if field == "created_at" and re.fullmatch(
-        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+Z-]{8,35}", value
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9:.+Z-]{8,35})?", value
     ):
         return value
     if field == "rule_id":
@@ -208,6 +210,8 @@ def project_report(report: dict[str, Any], secret: bytes | None = None) -> dict[
             return value
         if isinstance(value, str):
             if field in ID_FIELDS:
+                if HMAC_TOKEN.fullmatch(value):
+                    return value
                 return "id-hmac:" + _tag(secret, field, value)
             return _text(value, field, secret)
         if isinstance(value, list):
@@ -221,7 +225,9 @@ def project_report(report: dict[str, Any], secret: bytes | None = None) -> dict[
             for key, item in value.items():
                 if not isinstance(key, str) or len(key) > 512:
                     raise ProjectionFailure("Invalid or oversized report key")
-                stored_key = key if key in REPORT_FIELDS else (
+                stored_key = key if (key in REPORT_FIELDS or (
+                    field == "ata_attributes" and key.isascii() and
+                    key.isdecimal() and 1 <= int(key) <= 255)) else (
                     "field-hmac:" + _tag(secret, "report-key", key))
                 if stored_key in out:
                     raise ProjectionFailure("Projected report keys collide")
