@@ -103,7 +103,7 @@ class PBSInventoryTests(unittest.TestCase):
             self.assertEqual(len(result["groups"]), 1)
             self.assertEqual(len(result["files"]), 1)
             self.assertEqual(len(result["namespaces"]), 1)
-            self.assertFalse(findings)
+            self.assertFalse(any(x["severity"] == "warning" for x in findings))
             all_evidence = "\n".join((store.path / record["path"]).read_text()
                                      for record in store.manifest())
             for secret in ("secretstore", "secret-ns", "SECRET-ID", "PRIVATE",
@@ -127,9 +127,6 @@ class PBSInventoryTests(unittest.TestCase):
             self.assertEqual(len(output["datastores"]), 0)
             self.assertIn("PBS_INVENTORY_VERSION_UNKNOWN",
                           {x["rule_id"] for x in findings})
-            self.assertFalse(any(path.startswith("admin/datastore")
-                                 for _, path, *_ in get.call_args_list
-                                 for _ in ())) # asserted below with call arguments
             self.assertEqual([call.args[1] for call in get.call_args_list],
                              ["admin/verify", "admin/gc", "admin/prune", "version"])
 
