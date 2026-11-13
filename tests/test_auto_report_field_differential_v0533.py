@@ -102,6 +102,70 @@ for _domain, _info in sorted(source_registry().items()):
 
 
 class ReportSchemaGenerationSafetyTests(unittest.TestCase):
+    def test_actual_mocked_analyzer_output_before_and_after_durable_projection(self):
+        # Exercise the *real* CLI report assembly and production analyzer
+        # functions with an inert runner. No host command or network call is
+        # permitted, even if this unittest runs on a Proxmox machine.
+        import contextlib
+        import io
+        import socket
+        import subprocess
+        from unittest.mock import patch
+        from pve_deepaudit import cli
+        from pve_deepaudit.command import SafeRunner
+        from pve_deepaudit.verify import verify_run
+
+        captured = []
+        original_write = cli.write_reports
+        def observe(folder, report, **kwargs):
+            captured.append((report, kwargs["secret"]))
+            return original_write(folder, report, **kwargs)
+
+        def inert_run(self, category, name, args):
+            return self.store.record(
+                category, name, ["synthetic-inert-collector"], "unavailable",
+                "", "", None, 0.0, 8192)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = io.StringIO()
+            with (patch.object(SafeRunner, "run", inert_run),
+                  patch.object(cli, "write_reports", observe),
+                  patch.object(subprocess, "Popen",
+                               side_effect=AssertionError("Host subprocess prohibited")),
+                  patch.object(socket, "create_connection",
+                               side_effect=AssertionError("Network prohibited")),
+                  contextlib.redirect_stdout(output)):
+                exit_code = cli.main(["scan", "--output", tmp])
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(len(captured), 1)
+            raw, run_secret = captured[0]
+            projected = project_report(raw, run_secret,
+                                       trusted_manifest=raw["evidence_manifest"])
+            run = next(p for p in Path(tmp).iterdir() if p.is_dir())
+            durable = json.loads((run / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(durable, projected)
+            self.assertEqual(set(raw["metrics"]),
+                             {p.removeprefix("metrics.") for p in source_fields()
+                              if p.startswith("metrics.")})
+            self.assertTrue(verify_run(run)["ok"])
+            for section, obj in raw["metrics"].items():
+                approved = source_fields().get("metrics." + section, ())
+                def walk(before, after, depth=0):
+                    if depth > 22:
+                        return
+                    if isinstance(before, dict) and isinstance(after, dict):
+                        for key, val in before.items():
+                            if key in approved and key not in {"name", "source", "target"}:
+                                self.assertIn(key, after, (section, key))
+                                if type(val) in (bool, int, float) and key not in ID_FIELDS:
+                                    self.assertEqual(after[key], val, (section, key))
+                            if key in after:
+                                walk(val, after[key], depth + 1)
+                    elif isinstance(before, list) and isinstance(after, list):
+                        for item, saved in zip(before, after):
+                            walk(item, saved, depth + 1)
+                walk(obj, durable["metrics"][section])
+
     def test_schema_matches_every_cli_metric_producer_and_ast(self):
         result = inventory()
         self.assertTrue(result["ok"], {
