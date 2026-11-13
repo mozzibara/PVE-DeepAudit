@@ -405,6 +405,18 @@ class Collector:
                         r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", ident) or ident in visited:
                     continue
                 visited.add(ident)
+                # Storage status GET can probe a backend. Avoid touching an
+                # inactive or unverified backend solely to cross-check its
+                # activation bit; the node-list evidence remains available.
+                list_active = _storage_active(storage.get("active"))
+                if list_active is not True:
+                    self.storage_probes.append({
+                        "status": "not-collected",
+                        "evidence": self.collected["node-storage"]["id"],
+                        "list_active": list_active,
+                        "detail_active": None,
+                    })
+                    continue
                 digest = token(self.runner._volume_join_key,
                                "pve-storage-selector", ident, length=24)
                 label = "storage-status-" + digest
