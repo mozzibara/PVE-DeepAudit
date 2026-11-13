@@ -1,0 +1,328 @@
+{
+  "schema": "deepaudit-upstream-readonly-api-v1",
+  "upstream": "proxmox/proxmox-backup",
+  "commit": "4940514b0f05d6cd6a5f711edfdd47c1fa41b537",
+  "method": "GET",
+  "source_age": "historical PBS 3.2.4 mirror (2024), NOT current PBS 4.2",
+  "extraction": "Rust .get(&API_METHOD_...) route references; custom GET and index-only routes tracked separately",
+  "files_processed": [
+    "src/api2/access/acl.rs",
+    "src/api2/access/domain.rs",
+    "src/api2/access/mod.rs",
+    "src/api2/access/openid.rs",
+    "src/api2/access/role.rs",
+    "src/api2/access/tfa.rs",
+    "src/api2/access/user.rs",
+    "src/api2/admin/datastore.rs",
+    "src/api2/admin/gc.rs",
+    "src/api2/admin/metrics.rs"
+  ],
+  "entries": [
+    {
+      "file": "src/api2/access/acl.rs",
+      "line": 276,
+      "name": "READ_ACL",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/domain.rs",
+      "line": 143,
+      "name": "LIST_DOMAINS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/mod.rs",
+      "line": 267,
+      "name": "LIST_PERMISSIONS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/role.rs",
+      "line": 59,
+      "name": "LIST_ROLES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/tfa.rs",
+      "line": 262,
+      "name": "LIST_TFA",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/tfa.rs",
+      "line": 266,
+      "name": "LIST_USER_TFA",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/tfa.rs",
+      "line": 271,
+      "name": "GET_TFA_ENTRY",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/user.rs",
+      "line": 772,
+      "name": "READ_TOKEN",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/user.rs",
+      "line": 778,
+      "name": "LIST_TOKENS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/user.rs",
+      "line": 786,
+      "name": "READ_USER",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/access/user.rs",
+      "line": 792,
+      "name": "LIST_USERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2347,
+      "name": "GET_ACTIVE_OPERATIONS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2349,
+      "name": "CATALOG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2362,
+      "name": "LIST_SNAPSHOT_FILES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2366,
+      "name": "GARBAGE_COLLECTION_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2372,
+      "name": "GET_GROUP_NOTES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2378,
+      "name": "LIST_GROUPS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2389,
+      "name": "GET_NOTES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2395,
+      "name": "GET_PROTECTION",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2407,
+      "name": "GET_RRD_STATS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2411,
+      "name": "LIST_SNAPSHOTS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2414,
+      "name": "STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "line": 2427,
+      "name": "GET_DATASTORE_LIST",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/gc.rs",
+      "line": 51,
+      "name": "LIST_ALL_GC_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/gc.rs",
+      "line": 54,
+      "name": "LIST_ALL_GC_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/admin/metrics.rs",
+      "line": 48,
+      "name": "LIST_METRIC_SERVERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    }
+  ],
+  "parse_stats": [
+    {
+      "file": "src/api2/access/acl.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/access/domain.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/access/mod.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/access/openid.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/access/role.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/access/tfa.rs",
+      "get_calls": 3,
+      "named": 3,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/access/user.rs",
+      "get_calls": 10,
+      "named": 4,
+      "index_only": 0,
+      "unresolved": 6
+    },
+    {
+      "file": "src/api2/admin/datastore.rs",
+      "get_calls": 13,
+      "named": 12,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/admin/gc.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/admin/metrics.rs",
+      "get_calls": 3,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 2
+    }
+  ]
+}
