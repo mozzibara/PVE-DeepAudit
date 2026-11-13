@@ -1185,6 +1185,8 @@ class SafeRunner:
                      "node-storage", "cluster-storage-config")
             or bool(re.fullmatch(
                 r"(?:qemu|lxc)-[1-9][0-9]{1,9}-snapshots", name))
+            or name == "host-docker"
+            or bool(re.fullmatch(r"lxc-[0-9]+-docker", name))
             or bool(re.fullmatch(
                 r"smart-(?:sat-)?(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
             or bool(re.fullmatch(
@@ -1217,6 +1219,8 @@ class SafeRunner:
                     projected = project_backup_policy(stdout, self._volume_join_key)
                 elif name == "resources":
                     projected = project_cluster_resources(stdout, self._volume_join_key)
+                elif name == "host-docker" or re.fullmatch(r"lxc-[0-9]+-docker", name):
+                    projected = _safe_docker_response(stdout, self._volume_join_key)
                 elif name in ("ip-address", "ip-route", "ip-links", "node-network"):
                     projected = project_network_metadata(stdout, name)
                 elif name in ("node-storage", "cluster-storage-config"):
@@ -1268,6 +1272,23 @@ class SafeRunner:
                 else:
                     private_raw_stdout = stdout
                     stdout, stderr = projected, ""
+                    # Docker names/images are operator-controlled. Persist only
+                    # HMACs while allowing read-only analysis of the raw source
+                    # in process memory.
+                    if name == "host-docker" or re.fullmatch(r"lxc-[0-9]+-docker", name):
+                        for source_line in private_raw_stdout.splitlines()[:1000]:
+                            try:
+                                docker_row = json.loads(source_line)
+                            except (ValueError, TypeError):
+                                continue
+                            if not isinstance(docker_row, dict):
+                                continue
+                            for field in ("ID", "Names", "Name", "Image"):
+                                val = docker_row.get(field)
+                                if isinstance(val, str) and 4 <= len(val) <= 512:
+                                    self._privacy_values[val] = (
+                                        "docker-" + field + "-hmac:" +
+                                        token(self._volume_join_key, "docker-" + field, val))
                     # Register optional report-only substitutions. Never
                     # persist this dictionary or any raw selector.
                     try:
@@ -1413,15 +1434,6 @@ class SafeRunner:
                     stdout, stderr = minimized, ""
             else:
                 stdout, stderr = "", "Bridge VLAN runtime unavailable"
-        if name == "host-docker" or re.fullmatch(r"lxc-[0-9]+-docker", name):
-            if status == "ok":
-                projected = _safe_docker_response(stdout)
-                if projected is None:
-                    status, stdout, stderr = "error", "", "Docker metadata projection failed"
-                else:
-                    stdout, stderr = projected, ""
-            else:
-                stdout, stderr = "", "Docker metadata unavailable; source not inspected"
         if name.startswith("volume-content-"):
             matched = re.fullmatch(
                 rf"/nodes/{NODE}/storage/({STORAGE})/content", args[2])
