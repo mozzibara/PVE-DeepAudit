@@ -204,9 +204,55 @@ def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _project_adapter_key_value_metadata(stdout: str, key: bytes) -> str | None:
+    """Strictly parse existing Lynis/Trivy/generic adapter provenance.
+
+    These imports historically wrote short source_sha256=...; size=... text
+    instead of JSON. Retain numeric and checksum evidence without echoing
+    arbitrary legacy text.
+    """
+    if not stdout.startswith("source_sha256=") or len(stdout) > 2048:
+        return None
+    permitted = frozenset({
+        "source_sha256", "size", "bytes", "version",
+        "hardening_index", "complete", "malformed_rows",
+    })
+    values: dict[str, Any] = {}
+    for part in stdout.split(";"):
+        if "=" not in part:
+            return None
+        label, value = (x.strip() for x in part.split("=", 1))
+        if label not in permitted or label in values:
+            return None
+        if label == "source_sha256":
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+                return None
+            values[label] = value.lower()
+        elif label in {"size", "bytes", "hardening_index", "malformed_rows"}:
+            if label == "hardening_index" and value == "None":
+                values[label] = None
+            elif re.fullmatch(r"[0-9]{1,12}", value):
+                values[label] = int(value)
+            else:
+                return None
+        elif label == "complete":
+            if value not in {"True", "False"}:
+                return None
+            values[label] = value == "True"
+        elif label == "version":
+            values[label] = value
+    if "source_sha256" not in values:
+        return None
+    return json.dumps(_project(values, key, [0]),
+                      separators=(",", ":"), sort_keys=True)
+
+
 def _project_text(stdout: str, key: bytes, cap: int) -> str:
     if not isinstance(stdout, str) or len(stdout) > 150_000:
         raise ProjectionFailure("Direct evidence text exceeds safety bound")
+    provenance = _project_adapter_key_value_metadata(stdout, key)
+    if provenance is not None:
+        return provenance
     try:
         document = json.loads(stdout, object_pairs_hook=_no_duplicate_keys,
                               parse_constant=lambda _: (_ for _ in ()).throw(
@@ -258,6 +304,15 @@ def record_direct(store: Any, category: str, name: str, argv: list[str],
             raise
     else:
         safe_stdout = ""
+    # EvidenceStore truncates text byte ranges; never persist a half-JSON
+    # object and allow a consumer to mistake it for a valid projection.
+    if len(safe_stdout) > cap:
+        safe_stdout = json.dumps({
+            "projection": "direct-bounded-envelope",
+            "interpreted": False,
+            "raw_evidence_persisted": False,
+            "projected_payload_exceeded_cap": True,
+        }, separators=(",", ":"))
     safe_stderr = "Untrusted direct-source diagnostics withheld" if stderr else ""
     record = store.record(category, safe_name, safe_argv, status,
                           safe_stdout, safe_stderr, rc, elapsed, cap)
