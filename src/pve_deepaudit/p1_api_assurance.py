@@ -141,3 +141,55 @@ def project_snapshot_summary(raw: str, secret: bytes) -> str | None:
                           separators=(",", ":"))
     except (TypeError, ValueError):
         return None
+
+
+def evaluate_p1_sources(collector: Any) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Aggregate P1 evidence without asserting host/guest health from absence."""
+    findings: list[dict[str, Any]] = []
+    coverage: dict[str, dict[str, Any]] = {}
+    rrd = getattr(collector, "node_rrd_info", None)
+    rrd_evidence = getattr(collector, "node_rrd_evidence", None)
+    coverage["pve-node-rrd-day"] = {
+        "status": "partial" if rrd is not None else "unavailable",
+        "attempted": int(rrd_evidence is not None),
+        "successful": int(rrd is not None),
+        "evidence_ids": [rrd_evidence] if rrd_evidence else [],
+        "scope": "one-day RRD averages and peaks; not an instantaneous health proof",
+    }
+    if isinstance(rrd, dict) and rrd.get("rows", 0) >= 5:
+        cpu = rrd.get("gauges", {}).get("cpu", {})
+        if cpu.get("samples", 0) >= 5 and cpu.get("mean", 0) >= 0.9:
+            findings.append({
+                "rule_id": "NODE_RRD_SUSTAINED_CPU_USAGE",
+                "severity": "warning",
+                "title": "High observed daily average CPU utilization",
+                "detail": "Day RRD sampled mean CPU is at least 90%; trend warrants checking workload saturation",
+                "target": "pve/node",
+                "evidence_ids": [rrd_evidence] if rrd_evidence else [],
+                "source": "native:pve-rrd",
+            })
+    for label, probes in (
+        ("pve-snapshot-config", getattr(collector, "snapshot_config_probes", [])),
+        ("pve-guest-qga-lxc-runtime", getattr(collector, "p1_guest_probes", [])),
+    ):
+        successes = sum(p.get("status") == "ok" for p in probes)
+        coverage[label] = {
+            "status": "partial" if successes else "unavailable",
+            "attempted": len(probes), "successful": successes,
+            "evidence_ids": [p["evidence"] for p in probes if p.get("evidence")],
+            "scope": "bounded selected read-only guest metadata; not disk integrity or network connectivity proof",
+        }
+    for item in getattr(collector, "p1_guest_probes", []):
+        if item.get("area") != "diskstats" or item.get("status") != "ok":
+            continue
+        totals = (item.get("summary") or {}).get("counter_totals", {})
+        if any(number(totals.get(key)) is not None and totals[key] > 0
+               for key in ("read-errors", "write-errors")):
+            findings.append({
+                "rule_id": "QGA_DISK_IO_ERRORS_REPORTED",
+                "severity": "warning", "title": "Guest Agent reports disk I/O errors",
+                "detail": "A QGA diskstat counter reports nonzero errors; counter semantics depend on guest agent version",
+                "target": "pve/guest", "evidence_ids": [item["evidence"]],
+                "source": "native:qga-get-diskstats",
+            })
+    return coverage, findings
