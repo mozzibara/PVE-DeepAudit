@@ -996,6 +996,10 @@ class SafeRunner:
                        volume_detail_enabled=self.enable_volume_detail,
                        prune_preview_enabled=self.enable_prune_preview):
             raise ValueError("Command rejected by immutable read-only policy")
+        from .evidence_routes import projection_route
+        # A command may be syntactically allowlisted yet still lack a safe
+        # evidence route. Reject it *before* executable lookup or PVE access.
+        evidence_route = projection_route(args, name)
         # The collector normally supplies a standby guard; the immutable
         # command execution boundary must independently enforce it.
         if (args and args[0] == "smartctl" and "-n" not in args
@@ -1170,11 +1174,13 @@ class SafeRunner:
                 raise ValueError("Pool membership GET must use HMAC-bound selector")
         if args == ("tls-local", "127.0.0.1:8006"):
             from .tls_probe import local_tls_fingerprint
-            data = local_tls_fingerprint()
+            from .evidence_routes import project_local_tls_metadata
+            data = project_local_tls_metadata(local_tls_fingerprint())
             state = "ok" if data.get("sha256") else "error"
             return self.store.record(
-                category, name, list(args), state,
-                json.dumps(data), "", 0 if state == "ok" else 1, 0.0, OUTPUT_LIMIT)
+                category, name, ["tls-local", "projection=" + evidence_route],
+                state, json.dumps(data, separators=(",", ":")), "",
+                0 if state == "ok" else 1, 0.0, OUTPUT_LIMIT)
         binary = shutil.which(args[0], path=SAFE_PATH)
         status, stdout, stderr, rc = "unavailable", "", "", None
         started = time.monotonic()
@@ -1631,34 +1637,32 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "PVE resilience GET unavailable"
-        # Never allow a later generic exception logger to reintroduce raw
-        # certificate PEM, auth data, or nft rule comments.
-        # Raw pool names and comments must not appear in persisted argv.
-        stored_args = list(args)
-        if pool_selector:
-            stored_args[4] = "<redacted-pool>"
-        if included_match:
-            stored_args[2] = "/cluster/backup/<redacted-job>/included_volumes"
-        if volume_detail_target:
-            stored_args[2] = "/nodes/<redacted-node>/storage/<redacted-storage>/content/<redacted-volume>"
-        if prune_preview_target:
-            stored_args[2] = "/nodes/<redacted-node>/storage/<redacted-storage>/prunebackups"
-            stored_args[6] = "<redacted-vmid>"
-        if job_detail_match:
-            stored_args[2] = "/cluster/backup/<redacted-job>"
-        if snapshot_config_match:
-            stored_args[2] = re.sub(r"/snapshot/[^/]+/config$",
-                                    "/snapshot/<redacted-snapshot>/config", stored_args[2])
-        if storage_status_match:
-            stored_args[2] = re.sub(r"/storage/[^/]+/status$",
-                                    "/storage/<redacted-storage>/status", stored_args[2])
-        if (len(args) == 5 and args[:2] == ("pvesh", "get")
-                and re.fullmatch(
-                    rf"/access/users/[A-Za-z0-9][A-Za-z0-9_.-]{{0,90}}@[A-Za-z0-9][A-Za-z0-9_.-]{{0,30}}/token",
-                    args[2])):
-            stored_args[2] = "/access/users/<redacted-principal>/token"
+        # One source route, one durable projection. Every command path
+        # arriving here is in the closed evidence registry. Specialist
+        # projectors above remain authoritative; still-unprojected sources
+        # are deliberately recorded as an *uninterpreted* sealed envelope.
+        from .evidence_routes import opaque_evidence, safe_evidence_name
+        if evidence_route == "opaque":
+            if private_raw_stdout is None:
+                private_raw_stdout = stdout
+            stdout = opaque_evidence(evidence_route) if status == "ok" else ""
+        elif status != "ok":
+            # Failed/partial reads can contain arbitrary private text.
+            # Keep any previously accepted transient original in memory only.
+            stdout = ""
+        # stderr is an untrusted output channel on *every* probe, including
+        # otherwise safely projected successful commands. Never persist it.
+        stderr = (
+            "Untrusted subprocess diagnostics withheld"
+            if stderr else ""
+        )
+        # Avoid node names, VMIDs, storage selectors, user realms and UPIDs
+        # in argv metadata. Command identity is carried by its audited route,
+        # not by reconstructing source selectors in saved evidence.
+        stored_args = [args[0], "projection=" + evidence_route]
+        stored_name = safe_evidence_name(name, evidence_route, self._volume_join_key)
         record = self.store.record(
-            category, name, stored_args, status, stdout, stderr, rc,
+            category, stored_name, stored_args, status, stdout, stderr, rc,
             round(time.monotonic() - started, 3), OUTPUT_LIMIT
         )
         if private_auth_users is not None and status == "ok":
