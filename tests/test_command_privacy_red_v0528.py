@@ -79,6 +79,33 @@ class CommandPrivacyRedCases(unittest.TestCase):
                     runner.run("host", "unbound-log-name", argv)
                 capture.assert_not_called()
 
+    def test_docker_name_image_and_compose_are_per_run_hmac_in_evidence(self):
+        argv = ("docker", "ps", "-a", "--format", "{{json .}}")
+        source = json.dumps({
+            "ID": "d" * 12, "Names": "PRIVATE-CUSTOMER-CONTAINER",
+            "Image": "private-registry/PRIVATE-CUSTOMER-IMAGE:latest",
+            "Status": "Up 2 hours (healthy)", "State": "running",
+            "Labels": ("com.docker.compose.project=PRIVATE-COMPOSE-PROJECT,"
+                       "com.docker.compose.service=PRIVATE-COMPOSE-SERVICE")
+        })
+        saved_rows = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as tmp:
+                store = EvidenceStore(Path(tmp))
+                row = run_stub(SafeRunner(store), "host-docker", argv, source)
+                self.assertEqual(row["status"], "ok")
+                self.assertIn("PRIVATE-CUSTOMER-CONTAINER", row["_stdout"])
+                serialized = (store.path / row["path"]).read_text()
+                for marker in ("PRIVATE-CUSTOMER", "PRIVATE-COMPOSE", "private-registry"):
+                    self.assertNotIn(marker, serialized)
+                projected = json.loads(json.loads(serialized)["stdout"])
+                for key in ("Names", "Image", "ComposeProjectHash", "ComposeServiceHash"):
+                    self.assertIn(key, projected)
+                saved_rows.append(projected)
+        self.assertNotEqual(saved_rows[0]["ComposeProjectHash"],
+                            saved_rows[1]["ComposeProjectHash"])
+        self.assertNotEqual(saved_rows[0]["Names"], saved_rows[1]["Names"])
+
     def test_storage_config_and_node_storage_private_fields_not_persisted(self):
         scenarios = (
             ("cluster-storage-config",
