@@ -242,6 +242,25 @@ def run():
         self.assertTrue(any("mkstemp" in name for name in names), names)
         self.assertTrue(any("Popen" in name for name in names), names)
 
+    def test_nonliteral_getattr_is_visible_as_unresolved_indirection(self):
+        hits = self._hits("""
+def run(obj, attribute):
+    writer = getattr(obj, attribute)
+    writer('untrusted')
+""")
+        self.assertTrue(any("getattr:dynamic" in x["callee"] for x in hits), hits)
+
+    def test_partial_bound_file_writer_cannot_bypass_inventory(self):
+        hits = self._hits("""
+from functools import partial as p
+from builtins import open as output_file
+def run():
+    write_later = p(output_file, '/tmp/generated', 'w')
+    write_later()
+""")
+        self.assertTrue(any("partial:" in x["callee"] or
+                            "bound-partial:" in x["callee"] for x in hits), hits)
+
     def test_getattr_reader_does_not_create_false_write(self):
         hits = self._hits("""
 def run(obj):
