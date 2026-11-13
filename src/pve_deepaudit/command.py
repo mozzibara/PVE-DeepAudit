@@ -191,11 +191,11 @@ def _safe_openssl_certificate_text(raw: str) -> str | None:
 
 
 def _safe_journal_events(raw: str) -> str | None:
-    """Store only fixed diagnostic event tokens, never raw journal messages.
+    """Keep exact, finite diagnostic event classes, not raw journal text.
 
-    Diagnostic regexes mirror the bounded kernel/USB checks in health.py.
-    Any other text (hostnames, usernames, paths, service log contents) is
-    excluded. A successfully observed empty window stays empty.
+    Canonical messages are constrained to phrases the downstream health
+    predicates already recognize. Never describe an NVMe timeout as a buffer
+    I/O error or a UAS abort as a USB port reset.
     """
     if not isinstance(raw, str) or len(raw) > OUTPUT_LIMIT:
         return None
@@ -203,17 +203,30 @@ def _safe_journal_events(raw: str) -> str | None:
     if len(lines) > 4096:
         return None
     safe: list[str] = []
-    io = re.compile(
-        r"(?i)\b(?:Buffer I/O error|blk_update_request: I/O error|"
-        r"EXT4-fs error|ZFS:.*I/O error|nvme.*(?:timeout|I/O error))\b")
-    usb = re.compile(
-        r"(?i)(?:reset\s+(?:SuperSpeed|high-speed|full-speed)\s+USB device|"
-        r"uas_eh_abort_handler|uas_eh_device_reset_handler)")
+    io_cases = (
+        (r"\bBuffer I/O error\b", "Buffer I/O error"),
+        (r"\bblk_update_request: I/O error\b", "blk_update_request: I/O error"),
+        (r"\bEXT4-fs error\b", "EXT4-fs error"),
+        (r"\bZFS:.*I/O error\b", "ZFS: I/O error"),
+        (r"\bnvme.*I/O error\b", "nvme I/O error"),
+        (r"\bnvme.*timeout\b", "nvme timeout"),
+    )
+    usb_cases = (
+        (r"\breset\s+SuperSpeed\s+USB device\b", "reset SuperSpeed USB device"),
+        (r"\breset\s+high-speed\s+USB device\b", "reset high-speed USB device"),
+        (r"\breset\s+full-speed\s+USB device\b", "reset full-speed USB device"),
+        (r"\buas_eh_abort_handler\b", "uas_eh_abort_handler"),
+        (r"\buas_eh_device_reset_handler\b", "uas_eh_device_reset_handler"),
+    )
     for line in lines:
-        if io.search(line):
-            safe.append("Buffer I/O error")
-        if usb.search(line):
-            safe.append("reset SuperSpeed USB device")
+        for expression, label in io_cases:
+            if re.search(expression, line, re.IGNORECASE):
+                safe.append(label)
+                break
+        for expression, label in usb_cases:
+            if re.search(expression, line, re.IGNORECASE):
+                safe.append(label)
+                break
     return "\n".join(safe)
 
 
