@@ -24,10 +24,10 @@ class CoverageCounterPresentationTests(unittest.TestCase):
 
     def test_markdown_missing_or_boolean_counts_do_not_render_zero(self):
         text = render_markdown(self.report())
-        self.assertIn("| missing-counter | unknown | ? / ? |", text)
-        self.assertIn("| explicit-zero | not-collected | 0 / 0 |", text)
-        self.assertIn("| invalid-bool | unknown | ? / 1 |", text)
-        self.assertIn("| partial-observation | partial | 1 / 2 |", text)
+        self.assertIn("| missing\\-counter | unknown | ? / ? |", text)
+        self.assertIn("| explicit\\-zero | not\\-collected | 0 / 0 |", text)
+        self.assertIn("| invalid\\-bool | unknown | ? / 1 |", text)
+        self.assertIn("| partial\\-observation | partial | 1 / 2 |", text)
 
     def test_html_missing_or_boolean_counts_do_not_render_zero(self):
         text = render_html(self.report())
