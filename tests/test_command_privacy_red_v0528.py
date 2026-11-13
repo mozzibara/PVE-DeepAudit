@@ -79,6 +79,52 @@ class CommandPrivacyRedCases(unittest.TestCase):
                     runner.run("host", "unbound-log-name", argv)
                 capture.assert_not_called()
 
+    def test_storage_config_and_node_storage_private_fields_not_persisted(self):
+        scenarios = (
+            ("cluster-storage-config",
+             ("pvesh", "get", "/storage", "--output-format", "json"),
+             [{"storage": "private-store", "type": "nfs",
+               "server": "PRIVATE-SERVER-PROFILE", "path": "/mnt/PRIVATE-DATA",
+               "content": "backup,images", "disable": 0}]),
+            ("node-storage",
+             ("pvesh", "get", "/nodes/pve/storage", "--output-format", "json"),
+             [{"storage": "private-store", "type": "nfs",
+               "active": 1, "used": 1, "total": 10,
+               "content": "backup", "path": "/mnt/PRIVATE-DATA"}]),
+        )
+        for name, argv, source in scenarios:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                store = EvidenceStore(Path(tmp))
+                row = run_stub(SafeRunner(store), name, argv, json.dumps(source))
+                self.assertEqual(row["status"], "ok")
+                self.assertIn("private-store", row["_stdout"])
+                data = json.loads((store.path / row["path"]).read_text())
+                self.assertNotIn("private-store", json.dumps(data))
+                self.assertNotIn("PRIVATE-", json.dumps(data))
+                items = json.loads(data["stdout"])
+                self.assertEqual(len(items), 1)
+                self.assertIn("storage_hmac", items[0])
+
+    def test_snapshot_name_description_and_parent_not_persisted(self):
+        argv = ("pvesh", "get", "/nodes/pve/qemu/101/snapshot",
+                "--output-format", "json")
+        raw = json.dumps([
+            {"name": "PRIVATE-SNAPSHOT-ALIAS", "description": "PRIVATE-NOTE",
+             "parent": "PRIVATE-PARENT", "snaptime": 1790000000}
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            row = run_stub(SafeRunner(store), "qemu-101-snapshots", argv, raw)
+            self.assertEqual(row["status"], "ok")
+            self.assertIn("PRIVATE-SNAPSHOT-ALIAS", row["_stdout"])
+            data = json.loads((store.path / row["path"]).read_text())
+            for secret in ("PRIVATE-SNAPSHOT-ALIAS", "PRIVATE-NOTE",
+                           "PRIVATE-PARENT"):
+                self.assertNotIn(secret, json.dumps(data))
+            entry = json.loads(data["stdout"])[0]
+            self.assertIn("name_hmac", entry)
+            self.assertEqual(entry["snaptime"], 1790000000)
+
     def test_api_network_config_private_addresses_not_persisted(self):
         path = "/nodes/pve/network"
         argv = ("pvesh", "get", path, "--output-format", "json")
