@@ -61,3 +61,39 @@ def counter_snapshot(records: dict[str, dict[str, Any]],
             and result["interfaces"]):
         result["status"] = "observed"
     return result
+
+
+def counter_coverage(snapshot: dict[str, Any],
+                     records: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Count semantically parsed counter channels, not command exit statuses.
+
+    'complete' means two bounded families have at least one validated
+    measured key; it is not proof every disk/NIC is visible or rate-safe.
+    """
+    def present(group: str, keys: tuple[str, ...]) -> bool:
+        rows = snapshot.get(group)
+        return (isinstance(rows, dict) and any(
+            isinstance(row, dict) and all(
+                type(row.get(key)) is int and 0 <= row[key] <= 2**64
+                for key in keys)
+            for row in rows.values()))
+    state = snapshot.get("status")
+    observed_net = (state in ("observed", "partial")
+                    and present("interfaces", ("rx_bytes", "rx_errors",
+                                               "tx_bytes", "tx_errors")))
+    observed_disk = (state in ("observed", "partial")
+                     and present("disks", ("read_ios", "read_sectors_512",
+                                            "write_ios", "write_sectors_512")))
+    successes = int(observed_net) + int(observed_disk)
+    return {
+        "status": ("complete" if successes == 2
+                   else "partial" if successes else "unavailable"),
+        "successful": successes, "attempted": 2,
+        "evidence_ids": [
+            records[key]["id"] for key in ("host-netdev", "host-diskstats")
+            if isinstance(records.get(key), dict)
+            and isinstance(records[key].get("id"), str)
+        ],
+        "scope": ("observed-keys-only-cumulative-counters-no-global-NIC-disk-"
+                  "visibility-or-rate-proof"),
+    }
