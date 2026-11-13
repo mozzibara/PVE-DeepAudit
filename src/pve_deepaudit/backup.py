@@ -136,16 +136,47 @@ def _job_retention(job: dict[str, Any], configs: Any) -> bool | None:
     return _parse_retention(match.get("prune-backups"), match.get("maxfiles"))
 
 
-def _enabled(job: dict[str, Any]) -> bool:
-    # Some PVE versions use "enabled", others "disable".
-    return (str(job.get("enabled", "1")).lower() not in ("0", "false")
-            and str(job.get("disable", "0")).lower() not in ("1", "true"))
+def _enabled(job: dict[str, Any]) -> bool | None:
+    """Tri-state PVE backup activation (True / False / UNKNOWN).
+
+    Missing flags retain PVE's default enabled/disable semantics. Explicit
+    malformed flag values never silently become an enabled schedule.
+    """
+    def flag(key: str, default: bool) -> bool | None:
+        if key not in job:
+            return default
+        value = job[key]
+        if type(value) is bool:
+            return value
+        if type(value) is int and value in (0, 1):
+            return bool(value)
+        if isinstance(value, str):
+            text = value.lower().strip()
+            if text in ("0", "false"):
+                return False
+            if text in ("1", "true"):
+                return True
+        return None
+    enabled, disabled = flag("enabled", True), flag("disable", False)
+    if enabled is None or disabled is None:
+        return None
+    # Inconsistent explicit fields cannot prove either active or inactive.
+    if "enabled" in job and "disable" in job and enabled == disabled:
+        return None
+    return enabled and not disabled
 
 
 def _selection(job: dict[str, Any], vmid: str) -> str:
     """yes, no or unknown: avoid interpreting pool/selection modes as exclusion."""
-    if not _enabled(job) or not str(job.get("schedule") or "").strip():
+    state = _enabled(job)
+    if state is None:
+        return "unknown"
+    if state is False or not str(job.get("schedule") or "").strip():
         return "no"
+    if "schedule" in job and (
+            not isinstance(job["schedule"], str) or
+            len(job["schedule"]) > 256):
+        return "unknown"
     includes = re.split(r"[\s,;]+", str(job.get("vmid") or "").strip())
     excludes = re.split(r"[\s,;]+", str(job.get("exclude") or "").strip())
     if vmid in excludes:
@@ -408,7 +439,14 @@ def backup_checks(
         for index, job in enumerate(active_jobs):
             target = f"backup/job/{str(job.get('id') or index)[:80]}"
             evidence = [jobs_rec["id"]]
-            if not _enabled(job):
+            state = _enabled(job)
+            if state is None:
+                findings.append(_emit("BACKUP_JOB_ENABLEMENT_UNKNOWN", "unknown",
+                    "Backup job activation cannot be verified",
+                    "Malformed or contradictory enabled/disable flag; no reliable enabled or disabled conclusion",
+                    evidence, target))
+                continue
+            if state is False:
                 findings.append(_emit("BACKUP_JOB_DISABLED", "info",
                     "Configured backup job is disabled",
                     "An inactive scheduled job may be intentional; verify backup coverage",
@@ -437,7 +475,7 @@ def backup_checks(
                     target))
         collisions: dict[tuple[str, str], list[str]] = {}
         for index, job in enumerate(active_jobs):
-            if not _enabled(job) or not str(job.get("schedule") or "").strip():
+            if _enabled(job) is not True or not str(job.get("schedule") or "").strip():
                 continue
             storage = str(job.get("storage") or "local").lower()
             key = (storage, str(job["schedule"]).strip().lower())
