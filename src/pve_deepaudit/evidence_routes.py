@@ -180,6 +180,14 @@ def safe_evidence_category(category: str, secret: bytes) -> str:
 
 def safe_evidence_name(name: str, route: str, secret: bytes) -> str:
     """Remove dynamic backend/guest selector content from persisted name."""
+    # Guest opt-in commands may use an opaque stdout projector, but their
+    # evidence labels still contain a raw VMID. Treat name privacy and
+    # stdout projection as independent constraints.
+    if re.fullmatch(
+            r"lxc-[1-9][0-9]{1,9}-(?:os|uname|df|services|docker)", name):
+        from .privacy_projection import token
+        return "probe-hmac:" + token(
+            secret, "stored-evidence-name", name, length=24)
     if (
         route in {"backup-content", "volume-content", "task-page",
                   "task-detail", "auth", "pool-members", "backup-included",
