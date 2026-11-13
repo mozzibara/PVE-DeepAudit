@@ -14,7 +14,7 @@ verification, pruning, GC, restore, or any mutating API.
 | `src/api2/config/verify.rs::list_verification_jobs` | GET `/config/verify` | `Datastore.Audit` or `Datastore.Verify`; config read only, permission-filtered list | New optional aggregate projection |
 | `src/api2/config/prune.rs::list_prune_jobs` | GET `/config/prune` | `Datastore.Audit` or `Datastore.Modify`; config read only, permission-filtered list | New optional aggregate projection |
 | `pbs-api-types/src/jobs.rs::VerificationJobStatus` / `PruneJobStatus` | N/A | Both `config` and `status` use Serde `flatten`. `last-run-state` is a top-level property | Parser fix and regression |
-| `src/api2/admin/namespace.rs::list_namespaces` | GET `/admin/datastore/{store}/namespace` | `DataStore::lookup_datastore(..., Operation::Read)`; may touch datastore, ACL filters hierarchy | Existing one-level metadata only; deeper scans deferred |
+| `src/api2/admin/namespace.rs::list_namespaces` | GET `/admin/datastore/{store}/namespace?parent={ns}&max-depth=1` | ACL-filtered `DataStore::lookup_datastore(..., Operation::Read)` may touch datastore or perform I/O | Existing root one-level metadata; new explicit parent-scoped one-level opt-in, no auto-recursion |
 
 Official sources:
 - https://github.com/proxmox/proxmox-backup/blob/master/src/api2/admin/verify.rs
@@ -50,6 +50,23 @@ Only the following aggregate information is emitted:
 - Prune config: disabled count, counts of explicitly configured `keep-*`
   fields, count of jobs without explicit retention fields.
 
+The separate `--pbs-namespace-children` flag requires `--pbs-inventory`
+and at least one explicit, non-root `--pbs-snapshot-target`. At most eight
+caller-selected parent namespaces can be inspected. Each query is constrained
+to exact `GET /admin/datastore/{store}/namespace?parent={ns}&max-depth=1`.
+No recursion, discovery-driven next-stage dispatch, or unapproved query
+options are allowed. Returned children must either be the chosen parent or
+one direct child, otherwise UNKNOWN is recorded. Datastore lookup with
+`Operation::Read` can incur disk or remote I/O even though no mutation
+is requested; the option is disabled by default. Returned names are
+discarded before evidence persistence; any sensitive scope label is
+execution-scoped HMAC. Root-only namespace inventory remains unchanged.
+
+The optional per-snapshot HMAC now includes the selected datastore and
+namespace scope in its preimage, preventing the same backup group and
+timestamp in different namespaces from sharing a report identity.
+This does not provide cross-server or cross-run identity continuity.
+
 Task identifiers, job IDs, datastore names, namespace names, schedules,
 free-text comments, auth header and TLS host names are never persisted.
 The configuration projection stores neither a raw response digest nor a
@@ -71,7 +88,7 @@ attempted without explicit, proven identity relationships.
 
 ## Validation
 
-New tests: `tests/test_pbs_jobs_v0523.py`.
+New tests: `tests/test_pbs_jobs_v0523.py` and `tests/test_pbs_namespace_children_v0523.py`.
 They exercise the exact read-only allowlist, hidden identifiers, official
 Serde-flattened statuses, strict validation, opt-in default, version gating,
 ACL/transport failures, malformed data and persisted evidence leak scanning.
@@ -92,11 +109,8 @@ minimal `Datastore.Audit` grants. Never use a production credential in CI.
 
 ## Deferred and excluded
 
-- **P1 / deferred:** explicit parent-scoped multi-depth namespace traversal,
-  namespace-specific group/snapshot coverage, scoped correlation to PVE
-  backup records, bounded historical tasks with verified paging. These
-  require additional datastore I/O, correct ACL scope and stable pagination
-  or a conservative incomplete-range model.
+- **P1 / implemented, explicit-only:** one-level children beneath a caller-selected parent namespace, bounded at eight selectors and requiring inventory opt-in; no automatic walking.
+- **P1 / deferred:** automatic multi-depth namespace traversal, verified complete namespace-specific group/snapshot coverage, scoped correlation to PVE backup records, and bounded historical tasks with pagination. These require additional datastore I/O, correct ACL scope and conservative incomplete-range handling.
 - **Deferred:** declarative orphan/coverage comparison between PVE job
   policies and PBS namespaces. PVE storage IDs are not PBS datastore IDs,
   and PVE guest IDs alone cannot establish backup group identity.
