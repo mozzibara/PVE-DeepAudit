@@ -147,6 +147,67 @@ class StorageSelectedGETTests(unittest.TestCase):
                         runner.run("host", name, argv)
                 proc.assert_not_called()
 
+    def test_runner_rejects_unrequested_target_after_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = SafeRunner(EvidenceStore(Path(tmp)))
+            runner._volume_join_key = KEY
+            runner.enable_volume_detail = True
+            runner.enable_prune_preview = True
+            runner.allowed_volume_targets = frozenset(("local:images/101/vm-101-disk-0.raw",))
+            runner.allowed_prune_targets = frozenset(("local:lxc:102",))
+            with patch("pve_deepaudit.command.subprocess.Popen") as proc:
+                with self.assertRaisesRegex(ValueError, "not explicitly requested"):
+                    runner.run("host", volume_evidence_name(KEY, VOL), VOLUME_ARGS)
+                with self.assertRaisesRegex(ValueError, "not explicitly requested"):
+                    runner.run("host", preview_evidence_name(KEY, PRUNE), PRUNE_ARGS)
+                proc.assert_not_called()
+
+    def test_collector_skips_disabled_or_nonbackup_storage(self):
+        from pve_deepaudit.collect import Collector
+
+        class Dummy:
+            _volume_join_key = KEY
+            guest_enabled = False
+
+            def __init__(self):
+                self.calls = []
+
+            def run(self, category, name, argv):
+                self.calls.append(argv)
+                if "/prunebackups" in argv[2]:
+                    data = project_prune_preview("[]", KEY, PRUNE)
+                else:
+                    data = project_volume_detail(
+                        json.dumps({"size": 512, "used": 0, "format": "raw"}),
+                        KEY, VOL)
+                return {"id": "synthetic-evidence", "status": "ok",
+                        "_stdout": data, "_stderr": "", "truncated": False}
+
+        dummy = Dummy()
+        collector = Collector(dummy)
+        collector.requested_volume_targets = (VOL,)
+        collector.requested_prune_targets = (PRUNE,)
+        collector._storage_selected_details("pve", [])
+        self.assertFalse(dummy.calls)
+        self.assertEqual(collector.volume_detail_probes[0]["status"], "unknown")
+        self.assertEqual(collector.prune_preview_probes[0]["status"], "unknown")
+
+        collector.volume_detail_probes.clear()
+        collector.prune_preview_probes.clear()
+        collector._storage_selected_details("pve", [
+            {"storage": "local", "active": 1, "content": "images"}])
+        self.assertEqual(len(dummy.calls), 1)
+        self.assertEqual(collector.volume_detail_probes[0]["status"], "ok")
+        self.assertEqual(collector.prune_preview_probes[0]["status"], "unknown")
+
+        collector.volume_detail_probes.clear()
+        collector.prune_preview_probes.clear()
+        collector._storage_selected_details("pve", [
+            {"storage": "local", "active": 1, "content": "images,backup"}])
+        self.assertEqual(len(dummy.calls), 3)
+        self.assertEqual(collector.prune_preview_probes[0]["status"], "ok")
+        self.assertEqual(collector.prune_preview_probes[0]["summary"]["archives_removed"], 0)
+
     def test_evidence_manifest_and_report_never_store_volume_or_vmid(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = EvidenceStore(Path(tmp))
