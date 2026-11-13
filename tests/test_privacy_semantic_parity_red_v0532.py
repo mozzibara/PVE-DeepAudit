@@ -66,7 +66,7 @@ def synthetic_report():
                 "zfs_reported_data_errors": 3,
                 "zfs_error_summary_complete": True,
             },
-            "dynamic": {
+            "metadata": {
                 OPAQUE: {"status": "unknown", "count": 0},
                 "message": OPAQUE,
             },
@@ -132,7 +132,7 @@ class PrivacySemanticDifferentialTests(unittest.TestCase):
         dumped = json.dumps(one, ensure_ascii=False)
         self.assertNotIn(OPAQUE, dumped)
         self.assertTrue(any(key.startswith("field-hmac:")
-            for key in one["metrics"]["dynamic"]))
+            for key in one["metrics"]["metadata"]))
         self.assertEqual(one["findings"][0]["severity"], "critical")
 
     def test_invalid_severity_fails_to_unknown(self):
