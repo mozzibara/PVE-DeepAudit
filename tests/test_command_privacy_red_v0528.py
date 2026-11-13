@@ -23,6 +23,26 @@ def run_stub(runner: SafeRunner, name: str, argv: tuple[str, ...], stdout: str):
 
 
 class CommandPrivacyRedCases(unittest.TestCase):
+    def test_private_report_selector_budget_never_silently_drops_identifier(self):
+        source = json.dumps([{"type": "qemu", "vmid": 101,
+                              "name": "PRIVATE-OVERFLOW-IDENTIFIER"}])
+        argv = ("pvesh", "get", "/cluster/resources",
+                "--type", "vm", "--output-format", "json")
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            runner = SafeRunner(store)
+            runner._privacy_values = {
+                f"seed-{number:04d}": "seed-hmac"
+                for number in range(4096)
+            }
+            with patch("pve_deepaudit.command.shutil.which",
+                       return_value="/usr/bin/mock"):
+                with patch("pve_deepaudit.command.bounded_capture",
+                           return_value=(source, "", 0, False, False)):
+                    with self.assertRaises(ValueError):
+                        runner.run("host", "resources", argv)
+            self.assertEqual(store.manifest(), [])
+
     def test_resource_guest_identifiers_are_transient_not_evidence(self):
         source = json.dumps([
             {"type": "qemu", "vmid": 101, "name": "PRIVATE-GUEST-ALIAS-42",
