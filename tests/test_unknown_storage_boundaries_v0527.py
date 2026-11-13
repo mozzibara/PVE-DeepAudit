@@ -94,5 +94,47 @@ class BackupStorageActivationScopeTests(unittest.TestCase):
         self.assertEqual(inactive[0], {})
 
 
+
+class StorageCollectorProbeSafetyTests(unittest.TestCase):
+    def test_missing_active_does_not_trigger_storage_content_enumeration(self):
+        from pve_deepaudit.collect import Collector
+
+        class SyntheticRunner:
+            guest_enabled = False
+            _volume_join_key = b"X" * 32
+
+            def __init__(self, active):
+                self.active = active
+                self.commands = []
+
+            def run(self, category, name, argv):
+                self.commands.append(tuple(argv))
+                result = {"id": str(len(self.commands)), "name": name,
+                          "status": "unavailable", "truncated": False,
+                          "_stdout": "", "_stderr": ""}
+                if name == "node-storage":
+                    result["status"] = "ok"
+                    row = {"storage": "backup1", "content": "backup,images"}
+                    if self.active is not None:
+                        row["active"] = self.active
+                    result["_stdout"] = json.dumps([row])
+                elif name == "resources":
+                    result["status"] = "ok"
+                    result["_stdout"] = "[]"
+                return result
+
+        for active in (None, "broken", 7, 0, 1):
+            with self.subTest(active=active):
+                runner = SyntheticRunner(active)
+                collector = Collector(runner)
+                collector._node("pve")
+                paths = [command[2] for command in runner.commands
+                         if command[:2] == ("pvesh", "get") and
+                         len(command) > 2]
+                content = [p for p in paths
+                           if p.endswith("/storage/backup1/content")]
+                self.assertEqual(bool(content), active == 1)
+
+
 if __name__ == "__main__":
     unittest.main()
