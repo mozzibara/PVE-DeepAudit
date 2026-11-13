@@ -139,7 +139,7 @@ class F03ProofChainTests(unittest.TestCase):
     def test_pbs_verify_job_success_is_not_restore_or_snapshot_proof(self):
         records = {
             "node-storage": rec("S", [{"storage": "local", "content": "backup",
-                                       "type": "dir"}]),
+                                       "type": "dir", "active": 1}]),
             "backup-content-local": rec("A", [{"vmid": 101, "type": "qemu",
                                                 "ctime": 1790000000}]),
             "backup-jobs": rec("J", [{"schedule": "daily", "enabled": 1,
