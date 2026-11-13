@@ -237,7 +237,7 @@ def record_direct(store: Any, category: str, name: str, argv: list[str],
         raise ProjectionFailure("Invalid direct evidence command provenance")
     if not isinstance(argv[0], str) or argv[0] not in OPERATIONS:
         raise ProjectionFailure("Unregistered direct evidence operation")
-    if status not in {"ok", "error", "unavailable", "timeout"}:
+    if status not in {"ok", "error", "unavailable", "timeout", "unknown", "observed", "partial"}:
         raise ProjectionFailure("Invalid direct evidence status")
     if not isinstance(stdout, str) or not isinstance(stderr, str):
         raise ProjectionFailure("Direct evidence bytes must be decoded first")
