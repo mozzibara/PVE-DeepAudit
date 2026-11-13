@@ -290,7 +290,7 @@ def scan(args: argparse.Namespace) -> int:
             recovery_rejected += 1
     pbs_live = {"status": "not-collected", "evidence_ids": [],
                 "scope": "explicit opt-in only"}
-    if args.pbs_url or args.pbs_token_file or args.pbs_ca_file or getattr(args, "pbs_snapshot_target", []) or getattr(args, "pbs_inventory", False) or getattr(args, "pbs_job_config", False):
+    if args.pbs_url or args.pbs_token_file or args.pbs_ca_file or getattr(args, "pbs_snapshot_target", []) or getattr(args, "pbs_inventory", False) or getattr(args, "pbs_job_config", False) or getattr(args, "pbs_namespace_children", False):
         if not args.pbs_url or not args.pbs_token_file:
             raise ValueError("--pbs-url and --pbs-token-file are required together")
         try:
@@ -300,7 +300,8 @@ def scan(args: argparse.Namespace) -> int:
                 timeout=args.timeout,
                 snapshot_targets=tuple(getattr(args, "pbs_snapshot_target", [])),
                 datastore_inventory=bool(getattr(args, "pbs_inventory", False)),
-                job_config=bool(getattr(args, "pbs_job_config", False)))
+                job_config=bool(getattr(args, "pbs_job_config", False)),
+                namespace_children=bool(getattr(args, "pbs_namespace_children", False)))
             result["findings"].extend(pbs_findings)
         except (OSError, ValueError):
             # Do not expose private certificate/token filenames or credentials.
@@ -354,6 +355,18 @@ def scan(args: argparse.Namespace) -> int:
                           if isinstance(v, dict) and "evidence_id" in v]
                          if isinstance(config_entries, dict) else []),
         "scope": "PBS-4.2+-ACL-filtered-verify/prune-config-only-not-execution-or-restore-proof",
+    }
+    child_entries = pbs_live.get("namespace_children", {})
+    result["coverage"]["pbs-namespace-children"] = {
+        "status": ("not-collected" if not getattr(args, "pbs_namespace_children", False)
+                   else "partial" if child_entries else "unavailable"),
+        "attempted": len(child_entries),
+        "successful": sum(
+            isinstance(v, dict) and v.get("status") != "unknown"
+            for v in child_entries.values()),
+        "evidence_ids": [v["evidence_id"] for v in child_entries.values()
+                         if isinstance(v, dict) and "evidence_id" in v],
+        "scope": "explicit-parent-one-level-ACL-visible-not-full-namespace-discovery",
     }
     result["coverage"]["pbs-snapshot-metadata"] = {
         "status": "not-collected" if not getattr(args, "pbs_snapshot_target", []) else "partial",
@@ -741,6 +754,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Opt-in PBS 4.2+ datastore status and bounded group/file/namespace metadata; requires --pbs-url/token and explicit snapshot targets for group/file GETs")
     p_scan.add_argument("--pbs-job-config", action="store_true",
                          help="Opt-in PBS 4.2+ GET /config/verify and /config/prune; ACL-filtered and aggregate-only, never runs jobs")
+    p_scan.add_argument("--pbs-namespace-children", action="store_true",
+                         help="Opt-in one-level GET of children under at most 8 explicit --pbs-snapshot-target namespaces; requires --pbs-inventory; datastore read I/O possible")
     p_scan.add_argument("--pbs-snapshot-target", action="append", default=[],
                         metavar="DATASTORE[/NAMESPACE]",
                         help="Opt-in up to 8 caller-authorized PBS namespace-scoped snapshot metadata GETs; never executes verify or restore")
