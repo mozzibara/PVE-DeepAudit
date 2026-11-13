@@ -69,8 +69,10 @@ def _token(path: Path) -> str:
 def _get_json(origin: str, path: str, authorization: str,
               context: ssl.SSLContext, timeout: int) -> tuple[Any, str]:
     from .pbs_inventory_assurance import is_safe_inventory_path
+    from .pbs_job_assurance import is_safe_job_config_path
     if (path not in PATHS and path != "version" and
-            not SNAPSHOT_PATH.fullmatch(path) and not is_safe_inventory_path(path)):
+            not SNAPSHOT_PATH.fullmatch(path) and not is_safe_inventory_path(path)
+            and not is_safe_job_config_path(path)):
         raise ValueError("PBS endpoint not in read-only allowlist")
     request = Request(f"{origin}/api2/json/{path}", method="GET",
                       headers={"Authorization": authorization,
@@ -99,10 +101,17 @@ def _projection(data: Any) -> dict[str, Any]:
     for row in data:
         if not isinstance(row, dict):
             raise ValueError("PBS job inventory contains non-object")
+        # PBS VerificationJobStatus/PruneJobStatus flatten JobScheduleStatus.
+        # Retain nested legacy fixture compatibility, but reject conflicting representations.
         status = row.get("status")
         if status is not None and not isinstance(status, dict):
             raise ValueError("PBS job status malformed")
-        state = status.get("last-run-state") if isinstance(status, dict) else None
+        if status is not None and "last-run-state" in row:
+            raise ValueError("PBS job status representations conflict")
+        state = (status.get("last-run-state") if isinstance(status, dict)
+                 else row.get("last-run-state"))
+        if state is not None and not isinstance(state, str):
+            raise ValueError("PBS job last-run-state malformed")
         if isinstance(state, str) and state.strip().upper() == "OK":
             outcomes["ok"] += 1
         elif isinstance(state, str) and state.upper().startswith(("ERROR", "FAIL")):
@@ -120,13 +129,17 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                          ca_file: Path | None = None,
                          timeout: int = 8,
                          snapshot_targets: tuple[str, ...] = (),
-                         datastore_inventory: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+                         datastore_inventory: bool = False,
+                         job_config: bool = False,
+                         namespace_children: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Three baseline PBS GETs, plus explicit version-gated 4.2 metadata GETs."""
     if len(snapshot_targets) > 8 or any(
             not isinstance(t, str) or not TARGET.fullmatch(t)
             or any(p in (".", "..") for p in t.split("/"))
             for t in snapshot_targets):
         raise ValueError("PBS snapshots require up to 8 explicit datastore/namespace selectors")
+    if namespace_children and (not datastore_inventory or not any("/" in t for t in snapshot_targets)):
+        raise ValueError("Parent namespace metadata requires inventory and explicit namespace targets")
     origin = _origin(url)
     authorization = _token(token_file)
     context = ssl.create_default_context()
@@ -137,11 +150,13 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
         except (UnicodeDecodeError, ssl.SSLError) as exc:
             raise ValueError("PBS CA file invalid") from exc
     timeout = max(1, min(timeout, 20))
-    endpoint_sha256 = hashlib.sha256(origin.encode()).hexdigest()
+    # A stable SHA-256 of a hostname is reversible by candidate enumeration.
+    # Use an independent execution-local secret for the endpoint pseudonym.
+    endpoint_sha256 = hmac.new(os.urandom(32), origin.encode(), hashlib.sha256).hexdigest()
     result: dict[str, Any] = {
         "status": "partial", "trust": "authenticated-pbs-api-permission-scoped",
         "datastores": {}, "groups": {}, "files": {}, "namespaces": {},
-        "snapshots": {}, "server_version": "not-queried",
+        "snapshots": {}, "job_configs": {}, "namespace_children": {}, "server_version": "not-queried",
         "endpoint_hash": endpoint_sha256[:16], "jobs": {},
         "evidence_ids": [], "requested_gets": len(PATHS),
         "restore_proven": False, "snapshot_verification": "unknown",
@@ -222,7 +237,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
             label = "pbs-snapshots-" + digest
             try:
                 snapshots, response_digest = _get_json(origin, path, authorization, context, timeout)
-                projected = project_snapshot_metadata(snapshots, private_key)
+                projected = project_snapshot_metadata(snapshots, private_key, scope=target)
                 if projected is None:
                     raise ValueError("PBS snapshot list schema rejected")
                 rec = store.record("pbs-readonly", label, ["pbs-get", "snapshots"],
@@ -347,6 +362,69 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                     result["namespaces"][digest] = {
                         "status": "unknown", "evidence_id": rec["id"]}
                 result["evidence_ids"].append(rec["id"])
+            if namespace_children:
+                # One parent-scoped, single-level metadata GET per explicit
+                # namespace target; no discovery-led recursive traversal.
+                from .pbs_inventory_assurance import NAMESPACE
+                for target in snapshot_targets:
+                    store_name, _, namespace = target.partition("/")
+                    if not namespace:
+                        continue
+                    target_digest = hmac.new(private_key,
+                        ("namespace-parent\\0" + target).encode(),
+                        hashlib.sha256).hexdigest()[:24]
+                    label = "pbs-namespace-children-" + target_digest
+                    if store_name not in selected or not NAMESPACE.fullmatch(namespace):
+                        rec = store.record("pbs-readonly", label,
+                            ["pbs-get", "namespace-children"], "error", "",
+                            "Selected namespace is outside visible datastore scope",
+                            None, 0.0, 200)
+                        result["namespace_children"][target_digest] = {
+                            "status": "unknown", "evidence_id": rec["id"]}
+                        result["evidence_ids"].append(rec["id"])
+                        continue
+                    path = (f"admin/datastore/{store_name}/namespace?parent="
+                            + quote(namespace, safe="/") + "&max-depth=1")
+                    if not is_safe_inventory_path(path):
+                        raise ValueError("Parent namespace GET not allowlisted")
+                    result["requested_gets"] += 1
+                    try:
+                        response, source_digest = _get_json(
+                            origin, path, authorization, context, timeout)
+                        projected = project_namespaces(response)
+                        if projected is None:
+                            raise ValueError("PBS child namespace schema rejected")
+                        # The root namespace and unrelated branches are not
+                        # evidence for this caller-selected parent.
+                        for row in response:
+                            candidate = row["ns"]
+                            if (candidate != namespace and not (
+                                    candidate.startswith(namespace + "/")
+                                    and candidate.count("/") == namespace.count("/") + 1)):
+                                raise ValueError("PBS child namespace outside selected parent")
+                        projected["explicit_parent_scoped"] = True
+                        rec = store.record("pbs-readonly", label,
+                            ["pbs-get", "namespace-children"], "ok",
+                            json.dumps({"response_sha256": source_digest, **projected}),
+                            "", 0, 0.0, 5000)
+                        result["namespace_children"][target_digest] = {
+                            **projected, "evidence_id": rec["id"]}
+                    except (OSError, ValueError, TimeoutError):
+                        rec = store.record("pbs-readonly", label,
+                            ["pbs-get", "namespace-children"], "error", "",
+                            "PBS child namespace list denied, unavailable or malformed",
+                            None, 0.0, 200)
+                        result["namespace_children"][target_digest] = {
+                            "status": "unknown", "evidence_id": rec["id"]}
+                        findings.append({
+                            "rule_id": "PBS_NAMESPACE_CHILDREN_UNKNOWN",
+                            "severity": "unknown",
+                            "title": "PBS selected child namespace visibility unknown",
+                            "detail": "A caller-selected namespace could not be enumerated safely",
+                            "target": label, "evidence_ids": [rec["id"]],
+                            "source": "native:pbs-inventory",
+                        })
+                    result["evidence_ids"].append(rec["id"])
             # Group/file inventory only for explicitly selected namespaces;
             # never recursively traverse all datasets or read backup contents.
             remaining_files = 8
@@ -435,16 +513,84 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                         result["files"][file_digest] = {
                             "status": "unknown", "evidence_id": rec["id"]}
                     result["evidence_ids"].append(rec["id"])
+    if job_config:
+        from .pbs_job_assurance import project_job_config
+        try:
+            version, _ = _get_json(origin, "version", authorization, context, timeout)
+            raw_version = version.get("version") if isinstance(version, dict) else None
+            match = (re.fullmatch(r"4\.([0-9]{1,2})(?:\.[0-9]{1,3})?.*", raw_version)
+                     if isinstance(raw_version, str) and len(raw_version) < 64 else None)
+            version_ok = bool(match and int(match.group(1)) >= 2)
+            result["server_version"] = "4." + match.group(1) if match else "unknown"
+        except (OSError, ValueError, TimeoutError):
+            version_ok = False
+            result["server_version"] = "unknown"
+        if not version_ok:
+            rec = store.record("pbs-readonly", "pbs-job-config-version",
+                ["pbs-get", "version"], "error", "",
+                "PBS 4.2+ job configuration API compatibility unconfirmed",
+                None, 0.0, 200)
+            result["evidence_ids"].append(rec["id"])
+            result["job_configs"] = {"status": "unknown", "evidence_id": rec["id"]}
+            findings.append({
+                "rule_id": "PBS_JOB_CONFIG_VERSION_UNKNOWN", "severity": "unknown",
+                "title": "PBS job configuration version cannot be confirmed",
+                "detail": "Job configuration GETs skipped because PBS 4.2+ was not established",
+                "target": "pbs/job-config", "evidence_ids": [rec["id"]],
+                "source": "native:pbs-job-config",
+            })
+        else:
+            result["requested_gets"] += 2
+            for kind in ("verify", "prune"):
+                try:
+                    data, _ = _get_json(
+                        origin, f"config/{kind}", authorization, context, timeout)
+                    projected = project_job_config(data, kind)
+                    if projected is None:
+                        raise ValueError("PBS job config schema rejected")
+                    rec = store.record(
+                        "pbs-readonly", f"pbs-config-{kind}",
+                        ["pbs-get", f"config-{kind}"], "ok",
+                        json.dumps(projected), "", 0, 0.0, 12000)
+                    result["job_configs"][kind] = {
+                        **projected, "evidence_id": rec["id"]}
+                    if kind == "prune" and projected["no_retention_limit_configured_jobs"]:
+                        findings.append({
+                            "rule_id": "PBS_VISIBLE_PRUNE_RETENTION_UNSET",
+                            "severity": "unknown",
+                            "title": "A visible PBS prune job has no explicit keep limit",
+                            "detail": "An ACL-visible prune job reports no explicit retention fields; effective policy requires operator review",
+                            "target": "pbs/config/prune", "evidence_ids": [rec["id"]],
+                            "source": "native:pbs-job-config",
+                        })
+                except (OSError, ValueError, TimeoutError):
+                    rec = store.record(
+                        "pbs-readonly", f"pbs-config-{kind}",
+                        ["pbs-get", f"config-{kind}"], "error",
+                        "", "PBS job configuration denied, unavailable or malformed",
+                        None, 0.0, 200)
+                    result["job_configs"][kind] = {
+                        "status": "unknown", "evidence_id": rec["id"]}
+                    findings.append({
+                        "rule_id": "PBS_JOB_CONFIG_UNKNOWN", "severity": "unknown",
+                        "title": "PBS job configuration cannot be confirmed",
+                        "detail": f"{kind} configuration metadata unavailable under the current token",
+                        "target": f"pbs/config/{kind}", "evidence_ids": [rec["id"]],
+                        "source": "native:pbs-job-config",
+                    })
+                result["evidence_ids"].append(rec["id"])
     return result, findings
 
 
-def project_snapshot_metadata(data: Any, secret: bytes) -> dict[str, Any] | None:
+def project_snapshot_metadata(data: Any, secret: bytes, *, scope: str | None = None) -> dict[str, Any] | None:
     """Official /admin/datastore/{store}/snapshots last verification metadata.
 
     Drop backup IDs, namespace names, owners, comments, fingerprints and files.
     Only the caller-provided namespace is checked; no recursive enumeration.
     """
     if not isinstance(data, list) or len(data) > 1000 or not isinstance(secret, bytes) or len(secret) < 32:
+        return None
+    if scope is not None and (not isinstance(scope, str) or not TARGET.fullmatch(scope)):
         return None
     counts = {"ok": 0, "failed": 0, "unknown": 0, "absent": 0}
     snapshots = []
@@ -458,7 +604,7 @@ def project_snapshot_metadata(data: Any, secret: bytes) -> dict[str, Any] | None
         if type(timestamp) is not int or timestamp < 0 or timestamp > 4102444800:
             return None
         selector = f"{typ}/{name}/{timestamp}"
-        digest = hmac.new(secret, selector.encode(), hashlib.sha256).hexdigest()[:24]
+        digest = hmac.new(secret, ((scope or "") + "\0" + selector).encode(), hashlib.sha256).hexdigest()[:24]
         if digest in seen:
             return None
         seen.add(digest)
@@ -477,5 +623,6 @@ def project_snapshot_metadata(data: Any, secret: bytes) -> dict[str, Any] | None
     return {"status": "observed-namespace-only", "visible_snapshots": len(snapshots),
             "snapshots": snapshots, "verification": counts,
             "all_namespaces_visible_proven": False, "chunk_verification_performed": False,
+            "snapshot_ids_scope_bound": bool(scope),
             "restore_proven": False,
             "scope": "caller-visible-nonrecursive-namespace-last-reported-verify-state"}

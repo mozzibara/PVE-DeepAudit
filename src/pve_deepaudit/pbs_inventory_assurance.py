@@ -42,7 +42,7 @@ def is_safe_inventory_path(value: str) -> bool:
     if query is None:
         return False
     try:
-        pairs = parse_qsl(query, keep_blank_values=False, strict_parsing=True)
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True)
     except ValueError:
         return False
     if len({key for key, _ in pairs}) != len(pairs):
@@ -51,7 +51,9 @@ def is_safe_inventory_path(value: str) -> bool:
     if action == "groups":
         return set(opts) == {"ns"} and bool(NAMESPACE.fullmatch(opts["ns"]))
     if action == "namespace":
-        return set(opts) == {"max-depth"} and opts["max-depth"] == "1"
+        return (set(opts) in ({"max-depth"}, {"parent", "max-depth"})
+                and opts["max-depth"] == "1"
+                and ("parent" not in opts or bool(NAMESPACE.fullmatch(opts["parent"]))))
     if action == "files":
         if set(opts) not in ({"backup-type", "backup-id", "backup-time"},
                              {"backup-type", "backup-id", "backup-time", "ns"}):

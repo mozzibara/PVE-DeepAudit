@@ -837,6 +837,23 @@ The official Proxmox `GET /nodes/{node}/apt/update` may update its package
 status cache and is therefore **not enabled** in this strict read-only
 allowlist, despite the GET verb. See `docs/P1-SOURCE-VERIFIED-V0521.md`.
 
+## v0.5.23: PBS verification/prune configuration and flattened job status
+
+The PBS 4.2+ optional `--pbs-job-config` flag adds only two ACL-filtered,
+bounded HTTPS GETs: `/config/verify` and `/config/prune`. It reports
+aggregate verification policy and explicit retention settings without
+persisting datastore names, job IDs, namespace paths, schedules or comments.
+It never executes jobs. The separate `--pbs-namespace-children` option
+requires `--pbs-inventory` and non-root explicit `--pbs-snapshot-target`
+selectors; it enumerates only one depth beneath each selected parent (max
+8 targets). This GET can perform datastore read I/O and stays disabled by
+default. Snapshot HMAC identities are now scoped by datastore/namespace.
+The baseline `/admin/verify` and
+`/admin/prune` parsers now recognize the official flattened
+`last-run-state` field; unsuccessful/unknown executions remain distinct.
+Visibility is token-permission-scoped, never proof of global backup health
+or restore ability. See [PBS v0.5.23 source and safety review](docs/P1-PBS-JOBS-V0523.md).
+
 ## v0.5.22: explicitly selected volume metadata and prune preview
 
 New safe-by-default CLI flags (both OFF unless supplied):
