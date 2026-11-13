@@ -1,0 +1,276 @@
+"""Schema-aware, fail-closed boundary for portable reports (v0.5.31).
+
+Only well-defined structural fields and enumerated diagnostic states retain
+literal strings. Arbitrary external text and dynamic keys are *never*
+classified by pattern-based credential detection. Anonymous labels use a
+per-run HMAC, preserving joins without persisting source identifiers.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import math
+import os
+import re
+from typing import Any
+
+from .direct_evidence import SAFE_FIELDS, SAFE_STRINGS, ProjectionFailure
+
+MAX_NODES = 50000
+MAX_DEPTH = 28
+MAX_TEXT = 120000
+MAX_BYTES = 8_000_000
+
+# Registered schema keys, not a regex that accepts plausible-looking secrets.
+REPORT_FIELDS = frozenset("""
+schema_version tool_version created_at read_only_policy guest_probes_enabled
+wake_disks_enabled volume_inventory_enabled backup_max_age_hours
+snapshot_max_age_days snapshot_warn_count snapshot_critical_count
+summary findings metrics topology network_topology coverage adapters
+evidence_manifest privacy_projection
+node guests guest_count type vmid name status state internal_probe
+internal_evidence snapshot_evidence inventory_source config snapshots
+description source target title detail message recommendation finding
+findings_count evidence_id evidence_ids id category argv returncode
+elapsed_seconds path sha256 truncated stdout stderr
+severity rule_id confidence risk coverage_status count total successful
+attempted unverified reasons scope note errors error missing
+disks storages pressure vcpu_allocation cluster resilience mdraid
+storage_correlations volume_references network_policy_assurance
+backup_proof_chain guest_backup_log_samples backup_schedule_assurance
+smart_model_assurance lxc_mounts root_token_policy docker recovery_assurance
+pbs_readonly host_config_integrity backup_history_quality
+tfa_principal_coverage backup_expectations osquery_packages
+compliance_profiles management_tls_remote system_counters
+evidence records nodes edges arrays interfaces guest_links
+device model firmware rotation_rpm power_on_hours power_cycle_count
+transport smart_status ata_attributes scsi grown_defect_list
+storage used_bytes total_bytes usage_pct used total available
+physical_path_hash mountpoint identity identity_secondary
+cross_run_identity_comparable device_hash
+source_sha256 response_sha256 size input_bytes imported trust kind
+format evaluation metadata raw_data_saved policy_sha256
+mode source_evidence_minimized cross_run_serial_wwn_join_proven
+arbitrary_external_evidence_anonymity_proven
+last_backup_time timestamp starttime endtime age_hours
+guest_type guest_status health exit_code image containers
+capacity_bytes reserved_bytes free_bytes
+size bytes uptime ctime mtime time timestamp
+backup_count failed_count successful_count unknown_count
+last_success last_failure last_run
+namespaces datastores snapshots groups jobs
+observed missing_rows failed_rows
+limited parser_failed collected inaccessible
+source_version version version_family
+read_only unknown_reason unknown_status
+""" .split()) | SAFE_FIELDS
+
+# Enumerations are domain values and not a blanket allowance for arbitrary
+# alphanumeric strings. Numeric and boolean evidence is retained in full.
+STATES = SAFE_STRINGS | frozenset("""
+timeout cancelled aborted not-applicable not-available
+not-configured not-supported incomplete untrusted unverified
+available degraded error warning critical unknown passed failed
+present absent configured misconfigured read-only permission-denied
+protected not-protected partial complete observed invalid valid
+ok no-data unreachable healthy offline online disabled enabled
+running pending paused skipped suspended disconnected connected
+true false expected unexpected no no-match yes
+kernel-observed not-established no-evidence no-snapshot
+genuine uncertainty-suspected unavailable unverified-coverage
+auto manual sata usb nvme scsi virtio raid ssd hdd
+vm qemu lxc ct host node pbs
+""".split())
+RISK_FIELDS = frozenset({
+    "title", "detail", "message", "recommendation", "description",
+    "name", "source", "target", "scope", "note", "error", "errors",
+    "mountpoint", "device", "image", "model", "firmware", "path",
+    "physical_path_hash", "identity", "identity_secondary",
+})
+ID_FIELDS = frozenset({"vmid", "ctid", "guest_id", "nodeid", "owner", "username"})
+CANONICAL_TARGETS = frozenset({
+    "host", "node", "guest", "qemu", "lxc", "storage", "backup",
+    "pbs", "network", "disk", "cluster", "firewall", "unknown",
+})
+CANONICAL_SOURCE = frozenset({
+    "native", "adapter", "external", "operator", "scanner", "unknown",
+})
+HMAC_TOKEN = re.compile(
+    r"(?:[a-z][a-z0-9_-]{0,48}-hmac|field-hmac|value-hmac|"
+    r"path-hmac|direct-hmac|mount-hmac|udev-path-hmac):[a-f0-9]{16,64}\Z"
+)
+SHA256 = re.compile(r"[0-9a-fA-F]{64}\Z")
+VERSION = re.compile(r"(?:[0-9]{1,3}\.){1,3}[0-9]{1,4}\Z")
+EVIDENCE_ID = re.compile(r"[0-9]{4,8}\Z")
+RULE_CODE = re.compile(r"[A-Z][A-Z0-9_]{2,95}\Z")
+_SAFE_STATIC = frozenset({
+    "1", "sha256", "unknown", "not-collected", "unverified",
+    "pre-persistence-allowlist-and-per-run-hmac",
+})
+
+
+def _tag(secret: bytes, domain: str, value: str) -> str:
+    return hmac.new(secret, (domain + "\0" + value).encode("utf-8"),
+                    hashlib.sha256).hexdigest()[:32]
+
+
+def _strict_json(text: str) -> Any:
+    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in items:
+            if key in result:
+                raise ProjectionFailure("Duplicate report JSON key")
+            result[key] = value
+        return result
+    return json.loads(text, object_pairs_hook=pairs,
+                      parse_constant=lambda _: (_ for _ in ()).throw(
+                          ProjectionFailure("Nonfinite JSON constant")))
+
+
+def _text(value: str, field: str, secret: bytes) -> str:
+    if len(value) > MAX_TEXT:
+        raise ProjectionFailure("Report string too large")
+    if HMAC_TOKEN.fullmatch(value):
+        return value  # Already pseudonymized by the source projector.
+    if field in {"evidence_id", "evidence_ids"} and EVIDENCE_ID.fullmatch(value):
+        return value
+    if field in {"sha256", "source_sha256", "response_sha256",
+                 "fingerprint_sha256", "policy_sha256"} and SHA256.fullmatch(value):
+        return value.lower()  # Explicit evidence/provenance integrity.
+    if field in {"schema_version", "tool_version", "version",
+                 "version_family"} and VERSION.fullmatch(value):
+        return value
+    if field == "created_at" and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+Z-]{8,35}", value
+    ):
+        return value
+    if field == "rule_id":
+        # An unregistered free-text rule identifier is not a safe diagnostic
+        # label. Keep code-shaped IDs; HMAC any outside this grammar.
+        return value if RULE_CODE.fullmatch(value) else (
+            "rule-hmac:" + _tag(secret, "rule-id", value))
+    if field == "severity":
+        return value if value in {"critical", "warning", "unknown", "info",
+                                   "informational"} else "unknown"
+    if field in {"status", "state", "health", "smart_status", "result"}:
+        return value if value in STATES else "unknown"
+    if field == "type":
+        return value if value in STATES else "unknown"
+    if field == "target" and value in CANONICAL_TARGETS:
+        return value
+    if field == "source" and value in CANONICAL_SOURCE:
+        return value
+    if field == "source" and value.startswith("external:"):
+        # Imported source names are not safe even if the scanner kind is.
+        pieces = value.split(":")
+        if len(pieces) >= 2 and pieces[1] in {
+            "osv", "grype", "scap", "trivy", "lynis"
+        }:
+            return "external:" + pieces[1] + ":unverified"
+        return "external:unverified"
+    if field in {"schema", "mode", "format"} and value in _SAFE_STATIC:
+        return value
+    if field in {"transport", "bus"} and value.lower() in STATES:
+        return value.lower()
+    if field not in RISK_FIELDS and value in STATES:
+        return value
+    # Exact source data, arbitrary prose and opaque strings are not known
+    # safe merely because they lack a credential-shaped substring.
+    return "value-hmac:" + _tag(secret, "report-field:" + field, value)
+
+
+def project_report(report: dict[str, Any], secret: bytes | None = None) -> dict[str, Any]:
+    """Return a separate portable object; never mutate the analysis view.
+
+    A separate key is generated for direct write_reports callers. CLI callers
+    pass SafeRunner's current run key so joins remain stable within the run.
+    """
+    if not isinstance(report, dict):
+        raise ProjectionFailure("Report root must be an object")
+    if secret is None:
+        secret = os.urandom(32)
+    if not isinstance(secret, bytes) or len(secret) < 32:
+        raise ProjectionFailure("Invalid run HMAC secret")
+    budget = [0]
+
+    def visit(value: Any, field: str = "", depth: int = 0) -> Any:
+        budget[0] += 1
+        if budget[0] > MAX_NODES or depth > MAX_DEPTH:
+            raise ProjectionFailure("Report structure exceeds bounds")
+        if value is None or type(value) in (bool, int):
+            if field in ID_FIELDS and value is not None:
+                return "id-hmac:" + _tag(secret, field, str(value))
+            return value
+        if type(value) is float:
+            if not math.isfinite(value):
+                raise ProjectionFailure("Invalid numeric report value")
+            return value
+        if isinstance(value, str):
+            if field in ID_FIELDS:
+                return "id-hmac:" + _tag(secret, field, value)
+            return _text(value, field, secret)
+        if isinstance(value, list):
+            if len(value) > 4000:
+                raise ProjectionFailure("Oversized report list")
+            return [visit(item, field, depth + 1) for item in value]
+        if isinstance(value, dict):
+            if len(value) > 2500:
+                raise ProjectionFailure("Oversized report object")
+            out: dict[str, Any] = {}
+            for key, item in value.items():
+                if not isinstance(key, str) or len(key) > 512:
+                    raise ProjectionFailure("Invalid or oversized report key")
+                stored_key = key if key in REPORT_FIELDS else (
+                    "field-hmac:" + _tag(secret, "report-key", key))
+                if stored_key in out:
+                    raise ProjectionFailure("Projected report keys collide")
+                out[stored_key] = visit(item, key, depth + 1)
+            return out
+        raise ProjectionFailure("Unsupported report data type")
+
+    projected = visit(report)
+    # Bound the actual serialized artifact, including generated HMAC labels.
+    body = json.dumps(projected, ensure_ascii=False, allow_nan=False)
+    if len(body.encode("utf-8")) > MAX_BYTES:
+        raise ProjectionFailure("Portable report exceeds output budget")
+    return projected
+
+
+def project_ai_result(text: str, valid_ids: set[str]) -> str:
+    """Accept only structured AI observations; never persist model free text.
+
+    Model-generated explanations may repeat credentials, hallucinate names or
+    emit prompt-injection content. Unstructured output is an UNKNOWN, not a
+    successful interpreted diagnosis.
+    """
+    if not isinstance(text, str) or len(text) > 200000:
+        raise ProjectionFailure("Invalid AI response size")
+    try:
+        data = _strict_json(text)
+    except (TypeError, ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict) or set(data) != {"observations"}:
+        return "# Codex AI audit\n\nStatus: UNKNOWN (unstructured output withheld)\n"
+    rows = data["observations"]
+    if not isinstance(rows, list) or len(rows) > 100:
+        return "# Codex AI audit\n\nStatus: UNKNOWN (invalid observation envelope)\n"
+    allowed = {"critical", "warning", "unknown", "info"}
+    lines = ["# Codex AI audit (unverified interpretation)", "",
+             "Status: unverified-model-interpretation", ""]
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"evidence_id", "severity", "action"}:
+            return "# Codex AI audit\n\nStatus: UNKNOWN (invalid observation schema)\n"
+        eid, severity, action = (row["evidence_id"], row["severity"], row["action"])
+        if not isinstance(eid, str) or eid not in valid_ids:
+            return "# Codex AI audit\n\nStatus: UNKNOWN (unknown evidence reference)\n"
+        if severity not in allowed:
+            return "# Codex AI audit\n\nStatus: UNKNOWN (invalid severity)\n"
+        if action not in {"check-backup", "check-storage", "check-smart",
+                          "check-guest-config", "check-network",
+                          "check-security", "verify-evidence", "investigate-unknown"}:
+            return "# Codex AI audit\n\nStatus: UNKNOWN (invalid action code)\n"
+        lines.append("- Evidence " + eid + ": " + severity + "; " + action)
+    if not rows:
+        lines.append("No model observations; this does not establish system health.")
+    return "\n".join(lines) + "\n"
