@@ -90,6 +90,10 @@ def scan(args: argparse.Namespace) -> int:
     p1_coverage, p1_findings = evaluate_p1_sources(collector)
     result["coverage"].update(p1_coverage)
     result["findings"].extend(p1_findings)
+    from .p1_api_assurance import evaluate_backup_job_detail
+    detail_coverage, detail_findings = evaluate_backup_job_detail(collector.backup_job_details)
+    result["coverage"]["pve-backup-job-detail"] = detail_coverage
+    result["findings"].extend(detail_findings)
     from .runtime_api_assurance import evaluate_guest_runtime, evaluate_storage_status
     runtime_coverage, runtime_findings = evaluate_guest_runtime(collector.guests)
     storage_coverage, storage_findings = evaluate_storage_status(collector.storage_probes)
