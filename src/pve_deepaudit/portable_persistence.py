@@ -7,11 +7,14 @@ per-run HMAC, preserving joins without persisting source identifiers.
 """
 from __future__ import annotations
 
+import ast
+from functools import lru_cache
 import hashlib
 import hmac
 import json
 import math
 import os
+from pathlib import Path
 import re
 from typing import Any
 
@@ -113,6 +116,34 @@ _SAFE_STATIC = frozenset({
 })
 
 
+@lru_cache(maxsize=1)
+def _source_rule_ids() -> frozenset[str]:
+    """Only literal rule codes declared by production source are public labels.
+
+    A regex-shaped identifier supplied by a scanner is *not* evidence that
+    it is safe; it must match a constant from this audited source tree.
+    Generated/dynamic IDs remain HMAC tokens unless separately registered.
+    """
+    codes: set[str] = set()
+    root = Path(__file__).resolve().parent
+    for path in sorted(root.glob("*.py")):
+        if path.is_symlink():
+            raise ProjectionFailure("Untrusted source symlink in rule catalog")
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Dict):
+                continue
+            for key, value in zip(node.keys, node.values):
+                if (isinstance(key, ast.Constant) and key.value == "rule_id" and
+                        isinstance(value, ast.Constant) and
+                        isinstance(value.value, str) and
+                        RULE_CODE.fullmatch(value.value)):
+                    codes.add(value.value)
+    if not codes:
+        raise ProjectionFailure("No source-verified rule identifiers available")
+    return frozenset(codes)
+
+
 def _tag(secret: bytes, domain: str, value: str) -> str:
     return hmac.new(secret, (domain + "\0" + value).encode("utf-8"),
                     hashlib.sha256).hexdigest()[:32]
@@ -153,7 +184,7 @@ def _text(value: str, field: str, secret: bytes) -> str:
     if field == "rule_id":
         # An unregistered free-text rule identifier is not a safe diagnostic
         # label. Keep code-shaped IDs; HMAC any outside this grammar.
-        return value if RULE_CODE.fullmatch(value) else (
+        return value if value in _source_rule_ids() else (
             "rule-hmac:" + _tag(secret, "rule-id", value))
     if field == "severity":
         return value if value in {"critical", "warning", "unknown", "info",
