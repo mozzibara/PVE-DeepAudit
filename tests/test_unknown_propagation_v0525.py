@@ -193,7 +193,7 @@ class ReportSemanticsTests(unittest.TestCase):
             }},
             "metrics": {"pbs_readonly": {
                 "status": "partial",
-                "groups": {"private-token": {"reported_snapshots": None,
+                "groups": {"a" * 24: {"reported_snapshots": None,
                     "snapshot_count_complete": False,
                     "groups_with_unknown_backup_count": 1}},
             }},
@@ -204,8 +204,8 @@ class ReportSemanticsTests(unittest.TestCase):
             js = json.loads((Path(temp) / "report.json").read_text())
             md = (Path(temp) / "report.md").read_text()
             html = (Path(temp) / "report.html").read_text()
-        self.assertIsNone(js["metrics"]["pbs_readonly"]["groups"]["private-token"]["reported_snapshots"])
-        self.assertFalse(js["metrics"]["pbs_readonly"]["groups"]["private-token"]["snapshot_count_complete"])
+        self.assertIsNone(js["metrics"]["pbs_readonly"]["groups"]["a" * 24]["reported_snapshots"])
+        self.assertFalse(js["metrics"]["pbs_readonly"]["groups"]["a" * 24]["snapshot_count_complete"])
         self.assertEqual(js["coverage"]["pbs-group-metadata"]["successful"], 0)
         self.assertIn("PBS_GROUP_SNAPSHOT_COUNT_UNKNOWN", md)
         self.assertIn("PBS_GROUP_SNAPSHOT_COUNT_UNKNOWN", html)
