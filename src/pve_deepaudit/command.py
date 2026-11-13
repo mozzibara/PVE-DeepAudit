@@ -984,6 +984,18 @@ class SafeRunner:
         self.timeout = max(1, min(timeout, 120))
         self._auth_join_key = os.urandom(32)
         self._volume_join_key = os.urandom(32)
+        # SafeRunner and direct evidence can describe the same guest/disk.
+        # One private per-run key is required for deterministic field joins;
+        # do not replace a key already used by direct evidence in this store.
+        from .evidence import EvidenceStore
+        if isinstance(store, EvidenceStore):
+            existing = getattr(store, "_direct_evidence_key", None)
+            if existing is None:
+                store._direct_evidence_key = self._volume_join_key
+            elif type(existing) is bytes and len(existing) == 32:
+                self._volume_join_key = existing
+            else:
+                raise ValueError("Invalid evidence-store HMAC key")
         self.enable_volume_detail = False
         self.enable_prune_preview = False
         self.allowed_volume_targets: frozenset[str] = frozenset()
