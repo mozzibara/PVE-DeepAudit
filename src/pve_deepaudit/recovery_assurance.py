@@ -7,6 +7,7 @@ credentials from reaching evidence, reports or Codex summaries.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from .direct_evidence import record_direct
 import hashlib
 import json
 from pathlib import Path
@@ -136,7 +137,7 @@ def import_recovery_evidence(spec: str, store: Any, *,
         "source_sha256": checksum, "trust": "external-unverified",
         "host_config": host_safe, "pbs": datastores, "restore_tests": drills,
     }
-    evidence = store.record("adapter", "recovery-evidence-" + name,
+    evidence = record_direct(store, "adapter", "recovery-evidence-" + name,
                             ["import-recovery-evidence", name],
                             "ok", json.dumps(projected), "", 0, 0.0, MAX_BYTES)
     eid = evidence["id"]

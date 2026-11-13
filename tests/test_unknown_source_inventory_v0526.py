@@ -37,7 +37,7 @@ osquery_adapter recovery_assurance realhost
 """.split())
 
 CROSS_LAYER = frozenset("""
-history privacy_projection checks cli coverage_assurance reports
+history privacy_projection direct_evidence checks cli coverage_assurance reports
 """.split())
 
 INFRASTRUCTURE = frozenset("""
@@ -51,7 +51,7 @@ class UnknownScopeInventory(unittest.TestCase):
         src = Path(__file__).resolve().parents[1] / "src" / "pve_deepaudit"
         actual = {p.stem for p in src.glob("*.py")}
         groups = (DIRECT, UNTRUSTED_IMPORTS, CROSS_LAYER, INFRASTRUCTURE)
-        self.assertEqual(len(actual), 72)
+        self.assertEqual(len(actual), 73)
         self.assertEqual(actual, set().union(*groups))
         for i, group in enumerate(groups):
             for other in groups[i + 1:]:

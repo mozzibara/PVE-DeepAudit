@@ -7,6 +7,7 @@ independent storage location, correct content, or encryption.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from .direct_evidence import record_direct
 import hashlib
 import os
 from pathlib import Path
@@ -93,7 +94,7 @@ def inspect_host_archives(primary_specs: list[str], copy_specs: list[str],
                 "separate_file_inode": independent_inode,
                 "scope": "local inode distinction is not independent physical media",
             }
-            rec = store.record("host-config-integrity", label,
+            rec = record_direct(store, "host-config-integrity", label,
                 ["hash-host-config-archive", label], "ok",
                 __import__("json").dumps(projected), "", 0, 0.0, 1500)
             result["archives"].append({**projected, "evidence_id": rec["id"]})
@@ -121,7 +122,7 @@ def inspect_host_archives(primary_specs: list[str], copy_specs: list[str],
                 "evidence_ids": [rec["id"]], "source": "native:read-only-local-archive",
             })
         except (OSError, ValueError, OverflowError):
-            rec = store.record("host-config-integrity", label,
+            rec = record_direct(store, "host-config-integrity", label,
                 ["hash-host-config-archive", label], "error", "",
                 "Unreadable/private/size-constrained archive or file changed",
                 None, 0.0, 500)

@@ -1,5 +1,6 @@
 """CLI: scan, doctor, and separate non-root Codex analysis."""
 from __future__ import annotations
+from .direct_evidence import record_direct
 import argparse
 from datetime import datetime, timezone
 import json
@@ -159,43 +160,43 @@ def scan(args: argparse.Namespace) -> int:
             extra, meta = import_findings(spec, store)
             result["findings"].extend(extra)
             adapters.append(meta)
-        except (ValueError, OSError, json.JSONDecodeError) as exc:
-            adapter_error = store.record("adapter", "import-failed",
+        except (ValueError, OSError, json.JSONDecodeError):
+            adapter_error = record_direct(store, "adapter", "import-failed",
                                          ["import-json", spec.split("=", 1)[0]],
-                                         "error", "", str(exc)[:200], None, 0.0, 1000)
+                                         "error", "", "External input rejected; private path and parse details withheld", None, 0.0, 1000)
             result["findings"].append({
                 "severity": "unknown", "title": "External adapter import failed",
-                "detail": str(exc)[:200], "evidence_ids": [adapter_error["id"]], "source": "adapter"
+                "detail": "External input rejected; private path and parse details withheld", "evidence_ids": [adapter_error["id"]], "source": "adapter"
             })
             adapters.append({"source": spec.split("=", 1)[0],
-                             "status": "failed", "error": str(exc)[:200]})
+                             "status": "failed", "error": "External input rejected; private path and parse details withheld"})
     for spec in args.lynis_report:
         try:
             extra, meta = import_lynis_report(spec, store)
             result["findings"].extend(extra)
             adapters.append(meta)
-        except (ValueError, OSError, json.JSONDecodeError) as exc:
-            failure = store.record("adapter", "lynis-import-failed",
+        except (ValueError, OSError, json.JSONDecodeError):
+            failure = record_direct(store, "adapter", "lynis-import-failed",
                                    ["import-lynis-report", spec.split("=", 1)[0]],
-                                   "error", "", str(exc)[:200], None, 0.0, 1000)
+                                   "error", "", "External input rejected; private path and parse details withheld", None, 0.0, 1000)
             result["findings"].append({
                 "rule_id": "LYNIS_IMPORT_FAILURE",
                 "severity": "unknown", "title": "Lynis report unavailable",
-                "detail": str(exc)[:200], "evidence_ids": [failure["id"]],
+                "detail": "External input rejected; private path and parse details withheld", "evidence_ids": [failure["id"]],
                 "source": "adapter:lynis"})
     for spec in args.trivy_report:
         try:
             extra, meta = import_trivy_report(spec, store)
             result["findings"].extend(extra)
             adapters.append(meta)
-        except (ValueError, OSError, json.JSONDecodeError) as exc:
-            failure = store.record("adapter", "trivy-import-failed",
+        except (ValueError, OSError, json.JSONDecodeError):
+            failure = record_direct(store, "adapter", "trivy-import-failed",
                                    ["import-trivy", spec.split("=", 1)[0]],
-                                   "error", "", str(exc)[:200], None, 0.0, 1000)
+                                   "error", "", "External input rejected; private path and parse details withheld", None, 0.0, 1000)
             result["findings"].append({
                 "rule_id": "TRIVY_IMPORT_FAILURE",
                 "severity": "unknown", "title": "Trivy report unavailable",
-                "detail": str(exc)[:200], "evidence_ids": [failure["id"]],
+                "detail": "External input rejected; private path and parse details withheld", "evidence_ids": [failure["id"]],
                 "source": "adapter:trivy"})
     for kind, attr in (("osv", "osv_report"), ("grype", "grype_report"),
                        ("scap", "scap_report")):
@@ -207,7 +208,7 @@ def scan(args: argparse.Namespace) -> int:
             except (ValueError, OSError):
                 # Input paths, arbitrary XML/JSON, exception repr and scanner
                 # error messages are untrusted and never copied to reports.
-                failure = store.record("external-security", "scanner-import-rejected",
+                failure = record_direct(store, "external-security", "scanner-import-rejected",
                     ["import-security-report", kind], "error", "",
                     "Malformed/unavailable/bounded external scan report",
                     None, 0.0, 300)
@@ -225,7 +226,7 @@ def scan(args: argparse.Namespace) -> int:
             adapters.append(meta)
             osquery_results.append(packages)
         except (ValueError, OSError):
-            failure = store.record("external-security", "osquery-import-rejected",
+            failure = record_direct(store, "external-security", "osquery-import-rejected",
                 ["import-osquery-package-rows"], "error", "",
                 "Invalid osquery data-only input", None, 0.0, 256)
             result["findings"].append({
@@ -248,7 +249,7 @@ def scan(args: argparse.Namespace) -> int:
             adapters.append(meta)
             compliance_profiles.append(projected)
         except (ValueError, OSError):
-            rec = store.record("external-compliance", "compliance-profile-rejected",
+            rec = record_direct(store, "external-compliance", "compliance-profile-rejected",
                  ["import-xccdf-policy"], "error", "",
                  "Unsupported, unavailable or untrusted XCCDF benchmark input",
                  None, 0.0, 250)
@@ -277,7 +278,7 @@ def scan(args: argparse.Namespace) -> int:
             recovery_imported += 1
         except (ValueError, OSError, json.JSONDecodeError):
             # Do not persist raw source content, input paths or exception repr.
-            failure = store.record("adapter", "recovery-evidence-rejected",
+            failure = record_direct(store, "adapter", "recovery-evidence-rejected",
                                    ["import-recovery-evidence"], "error", "",
                                    "Invalid or unavailable recovery evidence input",
                                    None, 0.0, 1000)
@@ -305,7 +306,7 @@ def scan(args: argparse.Namespace) -> int:
             result["findings"].extend(pbs_findings)
         except (OSError, ValueError):
             # Do not expose private certificate/token filenames or credentials.
-            failure = store.record("pbs-readonly", "pbs-configuration-rejected",
+            failure = record_direct(store, "pbs-readonly", "pbs-configuration-rejected",
                                    ["pbs-config-check"], "error", "",
                                    "PBS opt-in endpoint/token/CA configuration is invalid",
                                    None, 0.0, 512)
@@ -334,7 +335,7 @@ def scan(args: argparse.Namespace) -> int:
                 args.host_config_archive, args.host_config_copy, store)
             result["findings"].extend(host_findings)
         except (OSError, ValueError):
-            rec = store.record("host-config-integrity", "archive-config-rejected",
+            rec = record_direct(store, "host-config-integrity", "archive-config-rejected",
                 ["hash-host-config-archive"], "error", "",
                 "Invalid host config archive input", None, 0.0, 300)
             host_archive = {"status": "unavailable", "evidence_ids": [rec["id"]],
@@ -368,13 +369,13 @@ def scan(args: argparse.Namespace) -> int:
                     localhost_sha256=local_fingerprint)
                 result["findings"].extend(remote_findings)
             except (ValueError, OSError, json.JSONDecodeError):
-                rec = store.record("management-external-tls", "remote-tls-config-error",
+                rec = record_direct(store, "management-external-tls", "remote-tls-config-error",
                     ["tls-ca-verified", "configured-endpoint"], "error", "",
                     "Untrusted management TLS configuration", None, 0.0, 512)
                 remote_management = {"status": "unknown", "evidence_ids": [rec["id"]],
                                      "scope": "CA/endpoint configuration invalid"}
         else:
-            rec = store.record("management-external-tls", "remote-tls-target-missing",
+            rec = record_direct(store, "management-external-tls", "remote-tls-target-missing",
                                ["tls-ca-verified"], "error", "",
                                "Missing opt-in management target", None, 0.0, 300)
             remote_management = {"status": "unknown", "evidence_ids": [rec["id"]],
@@ -424,7 +425,7 @@ def scan(args: argparse.Namespace) -> int:
         try:
             expected_rows, policy_digest = load_backup_expectations(
                 Path(expectation_path))
-            policy_rec = store.record(
+            policy_rec = record_direct(store, 
                 "operator-policy", "backup-expectations",
                 ["private-bounded-expectation-json"], "ok",
                 json.dumps({"policy_sha256": policy_digest,
@@ -435,7 +436,7 @@ def scan(args: argparse.Namespace) -> int:
                 policy_evidence_id=policy_rec["id"])
             result["findings"].extend(expected_findings)
         except (OSError, ValueError, TypeError):
-            rec = store.record(
+            rec = record_direct(store, 
                 "operator-policy", "backup-expectations",
                 ["private-bounded-expectation-json"], "error", "",
                 "Backup expectation policy unavailable or malformed",
