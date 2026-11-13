@@ -252,7 +252,7 @@ class EvidenceStore:
             raise ProjectionFailure("Unparseable metadata JSON") from None
         if relative == "report.json":
             from .portable_persistence import project_report
-            projected = project_report(value, _key(self))
+            projected = project_report(value, _key(self),\n                                       trusted_manifest=self.manifest())
             kind = "report"
         else:
             projected = _project(value, _key(self), [0])
