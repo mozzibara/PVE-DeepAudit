@@ -89,6 +89,35 @@ class UnknownCrossDomainTests(unittest.TestCase):
 
 
 class PBSUnknownPropagationTests(unittest.TestCase):
+    def test_malformed_and_unknown_p0_sources_never_count_as_success(self):
+        from pve_deepaudit.coverage_assurance import source_coverage
+        for state in (None, "", "unknown", "unavailable", "error", "failed",
+                      "safe", "healthy", "complete", {"status": "observed"}):
+            with self.subTest(state=state):
+                entry = source_coverage(state, ["1234"], scope="bounded-only")
+                self.assertEqual(entry["successful"], 0)
+                self.assertEqual(entry["status"], "unavailable")
+        self.assertEqual(source_coverage(
+            "observed-local-only", ["1234"], scope="bounded-only"
+        )["successful"], 1)
+        self.assertEqual(source_coverage(
+            "not-collected", [], scope="bounded-only"
+        )["attempted"], 0)
+
+    @patch("pve_deepaudit.pbs_readonly._get_json")
+    def test_all_pbs_get_failures_cannot_become_partial_source_status(self, get):
+        get.side_effect = OSError("simulated unavailable HTTPS")
+        with TemporaryDirectory() as temp:
+            tok = Path(temp) / "token"
+            tok.write_text("PBSAPIToken=readonly@pbs!scan:safe-token-value")
+            tok.chmod(0o600)
+            pbs, findings = collect_pbs_readonly(
+                "https://pbs.invalid", tok,
+                EvidenceStore(Path(temp) / "evidence"))
+        self.assertEqual(pbs["status"], "unavailable")
+        self.assertFalse(any("visible_jobs" in v for v in pbs["jobs"].values()))
+        self.assertIn("PBS_LIVE_GET_UNKNOWN", {x["rule_id"] for x in findings})
+
     def test_config_failure_is_unavailable_not_partial(self):
         from pve_deepaudit.coverage_assurance import build_pbs_coverage
         all_domains = build_pbs_coverage(
