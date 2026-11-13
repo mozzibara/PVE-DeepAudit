@@ -26,7 +26,7 @@ def fixture() -> dict:
             {"type": "qemu", "vmid": 101, "status": "running",
              "internal_probe": "observed"}]},
         "findings": [{
-            "rule_id": "SMART_RISK", "severity": "critical",
+            "rule_id": "SMART_DEVICE_THRESHOLD_STATUS_CONFLICT", "severity": "critical",
             "title": PRIVATE, "detail": "A user wrote: " + PRIVATE,
             "target": PRIVATE, "source": "external:osv:" + PRIVATE,
             "evidence_ids": ["0001"],
@@ -64,7 +64,7 @@ class PersistenceBoundaryTests(unittest.TestCase):
                     self.assertEqual(stat.S_IMODE(artifact.stat().st_mode), 0o600)
             data = json.loads((Path(tmp) / "report.json").read_text())
             self.assertEqual(data["findings"][0]["severity"], "critical")
-            self.assertEqual(data["findings"][0]["rule_id"], "SMART_RISK")
+            self.assertEqual(data["findings"][0]["rule_id"], "SMART_DEVICE_THRESHOLD_STATUS_CONFLICT")
             self.assertEqual(data["findings"][0]["evidence_ids"], ["0001"])
             self.assertEqual(data["evidence_manifest"][0]["path"],
                              "evidence/0001.json")
@@ -156,7 +156,26 @@ class PersistenceBoundaryTests(unittest.TestCase):
         prompt = _prompt(fixture())
         self.assertNotIn(PRIVATE, prompt)
         self.assertIn("UNTRUSTED AUDIT JSON", prompt)
-        self.assertIn("SMART_RISK", prompt)
+        self.assertIn("SMART_DEVICE_THRESHOLD_STATUS_CONFLICT", prompt)
+
+    def test_legacy_regex_scrubber_misses_opaque_source_data(self):
+        """Reproduce the old pattern-only boundary without writing real data."""
+        from pve_deepaudit.evidence import redact
+        old = redact(json.dumps({"title": PRIVATE, "detail": PRIVATE}))
+        self.assertIn(PRIVATE, old)
+        with tempfile.TemporaryDirectory() as tmp:
+            write_reports(Path(tmp), fixture(), secret=KEY)
+            self.assertNotIn(
+                PRIVATE, (Path(tmp) / "report.json").read_text(encoding="utf-8")
+            )
+
+    def test_unregistered_uppercase_rule_code_is_pseudonymized(self):
+        payload = fixture()
+        payload["findings"][0]["rule_id"] = "OPAQUE_INTERNAL_IDENTIFIER_SECRET"
+        cleaned = project_report(payload, KEY)
+        self.assertNotIn("OPAQUE_INTERNAL_IDENTIFIER_SECRET",
+                         json.dumps(cleaned))
+        self.assertTrue(cleaned["findings"][0]["rule_id"].startswith("rule-hmac:"))
 
     def test_ai_result_accepts_only_enumerated_observations(self):
         data = json.dumps({"observations": [{
