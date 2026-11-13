@@ -166,6 +166,18 @@ def projection_route(args: tuple[str, ...], name: str) -> str:
     raise ValueError("Allowed command lacks an evidence projection route")
 
 
+def safe_evidence_category(category: str, secret: bytes) -> str:
+    """Only repository-defined category labels may persist as literals."""
+    recognized = {"host", "guest", "security", "storage", "backup", "network"}
+    if category in recognized:
+        return category
+    if isinstance(category, str) and 0 < len(category) <= 1024:
+        from .privacy_projection import token
+        return "caller-category-hmac:" + token(
+            secret, "caller-supplied-evidence-category", category, length=24)
+    return "caller-category-unknown"
+
+
 def safe_evidence_name(name: str, route: str, secret: bytes) -> str:
     """Remove dynamic backend/guest selector content from persisted name."""
     if (
