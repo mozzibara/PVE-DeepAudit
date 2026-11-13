@@ -517,12 +517,15 @@ def _safe_task_detail(name: str, stdout: str) -> str | None:
     return json.dumps(safe, separators=(",", ":"))
 
 
-def _safe_docker_response(stdout: str) -> str | None:
-    """Pin docker ps JSON-lines to exact operational fields before persistence.
+def _safe_docker_response(stdout: str, private_key: bytes | None = None) -> str | None:
+    """Whitelist Docker ps fields and HMAC operator-controlled identities.
 
-    Docker's Labels may contain arbitrary secret-bearing operator data.
-    Project only safe key names and one-way hashed Compose identifiers.
+    Production calls supply the run-local key. The keyless direct-parser
+    compatibility path remains for legacy synthetic unit fixtures only.
     """
+    if private_key is not None and (
+            not isinstance(private_key, bytes) or len(private_key) < 32):
+        return None
     projected = []
     rows = stdout.splitlines()
     if len(rows) > 1000:
@@ -551,18 +554,41 @@ def _safe_docker_response(stdout: str) -> str | None:
             return None
         if not isinstance(status, str) or len(status) > 256:
             return None
+        if private_key is not None:
+            from .privacy_projection import token
+            identifier = token(private_key, "docker-container-id", identifier)
+            name = "container-hmac-" + token(private_key, "docker-name", name, length=24)
+            image = "image-hmac:" + token(private_key, "docker-image", image)
+        state = (state.lower() if state and state.lower() in
+                 {"running", "restarting", "exited", "created",
+                  "paused", "dead", "removing"} else "unknown")
+        lower = status.lower()
+        status = (
+            "Up (unhealthy)" if lower.startswith("up") and "unhealthy" in lower else
+            "Up (healthy)" if lower.startswith("up") and "healthy" in lower else
+            "Up" if lower.startswith("up") else
+            "Restarting" if lower.startswith("restarting") else
+            "Exited" if lower.startswith("exited") else
+            "Paused" if lower.startswith("paused") else
+            "Created" if lower.startswith("created") else
+            "Dead" if lower.startswith("dead") else "unknown"
+        )
         doc = {"ID": identifier, "Names": name, "Image": image,
-               "State": state or "unknown", "Status": status}
+               "State": state, "Status": status}
         labels = obj.get("Labels", "")
         if isinstance(labels, str) and len(labels) <= 10000:
-            import hashlib
             for field, target in (("project", "ComposeProjectHash"),
                                   ("service", "ComposeServiceHash")):
                 match = re.search(
                     rf"(?:^|,)com\.docker\.compose\.{field}=([^,]*)", labels)
                 if match and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", match.group(1)):
-                    doc[target] = hashlib.sha256(
-                        match.group(1).encode()).hexdigest()[:16]
+                    value = match.group(1)
+                    if private_key is not None:
+                        doc[target] = token(private_key, "docker-compose-" + field,
+                                            value, length=16)
+                    else:
+                        # Backward-compatible direct fixture parsing only.
+                        doc[target] = hashlib.sha256(value.encode()).hexdigest()[:16]
         projected.append(json.dumps(doc, separators=(",", ":"), ensure_ascii=True))
     return "\n".join(projected)
 
