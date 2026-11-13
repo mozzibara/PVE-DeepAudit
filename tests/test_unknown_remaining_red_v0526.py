@@ -101,6 +101,41 @@ class SourceFailureRollups(unittest.TestCase):
         self.assertIn("input exceeds bounded inventory", result["missing"])
 
 
+class CounterReportCoverageTests(unittest.TestCase):
+    def test_both_commands_ok_but_empty_data_cannot_be_complete(self):
+        from pve_deepaudit.system_counters import counter_coverage
+        records = {
+            "host-netdev": record("", name="host-netdev"),
+            "host-diskstats": record("", name="host-diskstats"),
+        }
+        snapshot = counter_snapshot(records, [])
+        self.assertEqual(snapshot["status"], "unavailable")
+        coverage = counter_coverage(snapshot, records)
+        self.assertEqual(coverage["status"], "unavailable")
+        self.assertEqual(coverage["successful"], 0)
+        self.assertEqual(coverage["attempted"], 2)
+
+    def test_only_one_parsed_counter_channel_is_partial(self):
+        from pve_deepaudit.system_counters import counter_coverage
+        snapshot = {"status": "partial", "interfaces": {
+            "enp1s0": {"rx_bytes": 1, "tx_bytes": 2}},
+            "disks": {}, "evidence_ids": ["1234"]}
+        coverage = counter_coverage(snapshot, {})
+        self.assertEqual(coverage["status"], "partial")
+        self.assertEqual(coverage["successful"], 1)
+
+    def test_both_valid_counter_channels_are_observed_scoped_only(self):
+        from pve_deepaudit.system_counters import counter_coverage
+        snapshot = {"status": "observed", "interfaces": {
+            "enp1s0": {"rx_bytes": 1, "tx_bytes": 2}},
+            "disks": {"disk-hmac": {"read_ios": 1, "write_ios": 2}},
+            "evidence_ids": ["1234"]}
+        coverage = counter_coverage(snapshot, {})
+        self.assertEqual(coverage["status"], "complete")
+        self.assertEqual(coverage["successful"], 2)
+        self.assertIn("observed-keys-only", coverage["scope"])
+
+
 class BackupJobEnablementCounterexamples(unittest.TestCase):
     def test_malformed_explicit_enabled_flags_are_unknown(self):
         for extra in ({"enabled": "wat"}, {"disable": "unexpected"},
