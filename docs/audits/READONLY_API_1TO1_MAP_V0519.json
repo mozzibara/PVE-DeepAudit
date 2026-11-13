@@ -6,10 +6,11 @@
   "counts": {
     "pve-manager": {
       "total": 139,
-      "missing": 117,
+      "missing": 116,
       "partial-alternate": 5,
       "collected": 14,
-      "excluded-context": 3
+      "excluded-context": 3,
+      "conditional-collected": 1
     },
     "pve-storage": {
       "total": 30,
@@ -20,13 +21,15 @@
     },
     "qemu-server": {
       "total": 39,
-      "missing": 28,
+      "missing": 27,
+      "partial-alternate": 1,
       "collected": 5,
       "excluded-context": 6
     },
     "pve-container": {
       "total": 16,
-      "missing": 12,
+      "partial-alternate": 1,
+      "missing": 11,
       "excluded-context": 2,
       "collected": 2
     },
@@ -39,7 +42,7 @@
       "excluded-destructive": 1
     }
   },
-  "disclaimer": "mapped means source API path allowed; it does not prove full field coverage or live backend compatibility. PBS nonfixed routes are source symbol only; archived PBS 2024 source cannot certify PBS 4.2. GET may mutate state.",
+  "disclaimer": "mapped means source API path allowed; it does not prove full field coverage or live backend compatibility. PBS nonfixed routes are source symbol only; archived PBS 2024 source cannot certify PBS 4.2. GET may mutate state. Pool.index GET is via bound --poolid; VM/LXC vmlist uses qm/pct and /cluster/resources as incomplete alternative, not direct endpoint parity.",
   "rows": [
     {
       "upstream": "proxmox/pve-manager",
@@ -1987,10 +1990,10 @@
       "declared_fragment": "",
       "route_hint": "/pools",
       "route_confidence": "subclass-inferred",
-      "mapping_status": "missing",
-      "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "mapping_status": "conditional-collected",
+      "deepaudit_collector": "pvesh get /pools --poolid <runtime pool selector> (max 16, HMAC per-run)",
+      "priority": "existing",
+      "safety_or_caveat": "Pool.Audit permission-scoped; pool names HMAC; only referenced active backup-job pools",
       "source_url": "https://github.com/proxmox/pve-manager/blob/c82473d1f0becd7ea8cd42685472ad7b7182f0b7/PVE/API2/Pool.pm#L19"
     },
     {
@@ -2771,10 +2774,10 @@
       "declared_fragment": "",
       "route_hint": "/nodes/{node}/qemu",
       "route_confidence": "subclass-inferred",
-      "mapping_status": "missing",
-      "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "mapping_status": "partial-alternate",
+      "deepaudit_collector": "qm list + GET /cluster/resources",
+      "priority": "P1",
+      "safety_or_caveat": "Equivalent guest inventory concept, not exact per-node vmstatus schema",
       "source_url": "https://github.com/proxmox/qemu-server/blob/7f1c6d7e32b670f38a07f1cdf14a2c23903ade64/src/PVE/API2/Qemu.pm#L1106"
     },
     {
@@ -3379,10 +3382,10 @@
       "declared_fragment": "",
       "route_hint": "/nodes/{node}/lxc",
       "route_confidence": "subclass-inferred",
-      "mapping_status": "missing",
-      "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "mapping_status": "partial-alternate",
+      "deepaudit_collector": "pct list + GET /cluster/resources",
+      "priority": "P1",
+      "safety_or_caveat": "Equivalent guest inventory concept, not exact per-node vmstatus schema",
       "source_url": "https://github.com/proxmox/pve-container/blob/db14e5e585d7a0adc3e34191f0e50645c2ea9718/src/PVE/API2/LXC.pm#L94"
     },
     {
