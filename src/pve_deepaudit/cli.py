@@ -66,6 +66,21 @@ def scan(args: argparse.Namespace) -> int:
     runner.expected_management_host = host
     collector = Collector(runner)
     collector.enable_volume_inventory = bool(getattr(args, "volume_inventory", False))
+    from .storage_detail_preview import (
+        volume_target, preview_target, MAX_TARGETS,
+    )
+    volume_targets = tuple(getattr(args, "volume_detail", ()))
+    prune_targets = tuple(getattr(args, "prune_preview", ()))
+    if (len(volume_targets) > MAX_TARGETS or len(set(volume_targets)) != len(volume_targets)
+            or any(volume_target(target) is None for target in volume_targets)):
+        raise ValueError("Expected up to eight unique safe STORAGE:volume selectors")
+    if (len(prune_targets) > MAX_TARGETS or len(set(prune_targets)) != len(prune_targets)
+            or any(preview_target(target) is None for target in prune_targets)):
+        raise ValueError("Expected up to eight unique STORAGE:qemu|lxc:vmid prune targets")
+    runner.enable_volume_detail = bool(volume_targets)
+    runner.enable_prune_preview = bool(prune_targets)
+    collector.requested_volume_targets = volume_targets
+    collector.requested_prune_targets = prune_targets
     if not 0 <= args.vcpu_warn_ratio <= 64 or not 0 <= args.vcpu_critical_ratio <= 64:
         raise ValueError("vCPU ratio thresholds must be between 0 and 64 (0 disables)")
     if args.vcpu_warn_ratio and args.vcpu_critical_ratio and args.vcpu_warn_ratio > args.vcpu_critical_ratio:
@@ -100,6 +115,11 @@ def scan(args: argparse.Namespace) -> int:
     result["coverage"]["pve-guest-pending-runtime"] = runtime_coverage
     result["coverage"]["pve-storage-detail-status"] = storage_coverage
     result["findings"].extend(runtime_findings + storage_findings)
+    from .storage_detail_preview import evaluate_storage_detail
+    selected_coverage, selected_findings = evaluate_storage_detail(
+        collector.volume_detail_probes, collector.prune_preview_probes)
+    result["coverage"].update(selected_coverage)
+    result["findings"].extend(selected_findings)
     included, included_findings = inclusion_findings(collector.collected)
     plugins, plugins_findings = plugin_scope_assurance(collector.collected, collector.guests)
     result["findings"].extend(included_findings + plugins_findings)
@@ -687,6 +707,12 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--host-config-copy", action="append", default=[],
                         metavar="LABEL=/absolute/copy-file",
                         help="Optional second file for matching named host config archive SHA-256")
+    p_scan.add_argument("--volume-detail", action="append", default=[],
+                        metavar="STORAGE:VOLUME",
+                        help="Opt-in exact volume GET, maximum eight; can access remote storage and read metadata (never file contents)")
+    p_scan.add_argument("--prune-preview", action="append", default=[],
+                        metavar="STORAGE:qemu|lxc:VMID",
+                        help="Opt-in PVE prune GET dry run for one guest, max eight; may activate/mount storage, never deletes archives")
     p_scan.add_argument("--pbs-url", default="",
                         help="Opt-in PBS HTTPS origin; GET verify/GC/prune job metadata only")
     p_scan.add_argument("--pbs-token-file", default="",
