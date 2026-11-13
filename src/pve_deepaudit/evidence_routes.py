@@ -154,6 +154,9 @@ def projection_route(args: tuple[str, ...], name: str) -> str:
         if guest is None or len(args) < 5 or args[2] != guest.group(1):
             raise ValueError("Guest command/evidence route binding rejected")
         return "docker" if guest.group(2) == "docker" else "opaque"
+    if args and args[0] == "mdadm" and args[:2] == ("mdadm", "--detail"):
+        if name != "mdadm-" + args[2].removeprefix("/dev/"):
+            raise ValueError("RAID device/evidence identity mismatch")
     if args and args[0] in ("smartctl", "udevadm", "nvme", "mdadm"):
         matches = [projector for pattern, projector in DEVICE_ROUTES
                    if re.fullmatch(pattern, name)]
@@ -178,6 +181,26 @@ def safe_evidence_name(name: str, route: str, secret: bytes) -> str:
         from .privacy_projection import token
         return "probe-hmac:" + token(secret, "stored-evidence-name", name, length=24)
     return name
+
+
+def project_local_tls_metadata(value: object) -> dict[str, object]:
+    """One-line TLS status evidence without arbitrary plugin/socket fields."""
+    if not isinstance(value, dict):
+        return {"state": "unverified"}
+    state = value.get("state")
+    clean: dict[str, object] = {
+        "state": state if state in (
+            "observed", "missing-certificate", "handshake-unavailable"
+        ) else "unverified"
+    }
+    digest = value.get("sha256")
+    if isinstance(digest, str) and re.fullmatch(r"[a-fA-F0-9]{64}", digest):
+        clean["sha256"] = digest.lower()
+    protocol = value.get("tls_version")
+    if isinstance(protocol, str) and protocol in (
+            "TLSv1.2", "TLSv1.3", "TLSv1.1", "TLSv1", "unknown"):
+        clean["tls_version"] = protocol
+    return clean
 
 
 def opaque_evidence(route: str) -> str:
