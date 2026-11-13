@@ -131,6 +131,21 @@ class EvidenceRoutingRedCases(unittest.TestCase):
                 self.assertNotIn(STDERR, saved)
                 self.assertNotIn("PRIVATE-CONTAINER", saved)
 
+    def test_collected_node_name_is_hmac_in_portable_report(self):
+        from pve_deepaudit.privacy_projection import project_portable_report
+        report = {
+            "summary": {"node": "PRIVATE-NODE-IDENTIFIER-987", "guests": []},
+            "metrics": {"disks": [], "cluster": {
+                "node_name": "PRIVATE-NODE-IDENTIFIER-987"}},
+            "findings": [{"detail": "At PRIVATE-NODE-IDENTIFIER-987",
+                          "target": "PRIVATE-NODE-IDENTIFIER-987"}],
+        }
+        safe = project_portable_report(report, b"K" * 32)
+        encoded = json.dumps(safe)
+        self.assertNotIn("PRIVATE-NODE-IDENTIFIER-987", encoded)
+        self.assertTrue(safe["summary"]["node"].startswith("node-hmac:"))
+        self.assertEqual(report["summary"]["node"], "PRIVATE-NODE-IDENTIFIER-987")
+
     def test_storage_probe_name_does_not_persist_raw_storage_id(self):
         argv = ("pvesh", "get",
                 "/nodes/pve/storage/private-tenant-store/content",
