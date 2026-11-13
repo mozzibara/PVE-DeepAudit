@@ -4,6 +4,13 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Pre-persistence privacy boundary for every local file sink (v0.5.31)
+
+- Full production AST inventory: **74 modules, 32 file-I/O/persistence callsites, zero unclassified**; new callsites fail CI unless explicitly registered (`tools/audit_persistence_sinks.py`). Static inventory does not prove 100% runtime branch coverage.
+- Project JSON, Markdown, HTML, directly-written EvidenceStore metadata, and AI analysis through schema-aware pre-persistence projections. Unknown free text and dynamic JSON keys are HMAC-pseudonymized; bounded numeric/bool statuses, SMART attributes, evidence links, and source-owned rule identifiers remain interpretable.
+- AI model free-text output is not persisted. Only constrained observation codes with valid evidence IDs are accepted; otherwise the saved state is UNKNOWN.
+- No actual PVE/PBS/HDD side effects were exercised. For the per-module write map, trust limits, tests, and schema compatibility, see [v0.5.31 persistence audit](docs/audits/ALL_PERSISTENCE_PATHS_V0531.md).
+
 ## Source-wide UNKNOWN anti-promotion regression matrix (v0.5.26)
 
 - Classifies **all 71 Python source modules**: 44 deterministic analyzers, seven untrusted import/acceptance boundaries, six cross-layer analyzers/report functions and 14 supporting infrastructure files. The source-inventory test fails CI on any unclassified new source file.

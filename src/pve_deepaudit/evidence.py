@@ -183,7 +183,7 @@ class EvidenceStore:
                 "elapsed_seconds": elapsed, "stdout": out, "stderr": err,
                 "truncated": truncated}
         serialized = json.dumps(body, ensure_ascii=False, indent=2)
-        self.write(rel, serialized)
+        self._private_write(rel, serialized, kind="evidence")
         record = {"id": eid, "category": safe_category, "name": safe_name,
                   "status": status, "returncode": rc,
                   "elapsed_seconds": elapsed, "path": rel,
@@ -192,16 +192,80 @@ class EvidenceStore:
         self.records.append(record)
         return record
 
+    def _private_write(self, relative: str, text: str, *, kind: str) -> None:
+        """Exclusive descriptor-relative write, no traversal or symlink parent.
+
+        A validated evidence record and a semantically projected metadata file
+        are different capabilities. The latter cannot impersonate an evidence
+        path or write arbitrary plaintext.
+        """
+        pattern = {
+            "evidence": r"evidence/[0-9]{4,8}\.json",
+            "metadata": r"metadata/[a-z][a-z0-9_-]{0,63}\.json",
+            "report": r"report\.json",
+        }.get(kind, r"(?!)")
+        if (not isinstance(relative, str) or
+                re.fullmatch(pattern, relative) is None):
+            raise ValueError("Unregistered persistence path")
+        if not isinstance(text, str) or len(text.encode("utf-8")) > 2_000_000:
+            raise ValueError("Persistence payload exceeds safety bound")
+        directory, filename = (
+            relative.split("/", 1) if kind != "report" else (None, relative)
+        )
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        root_fd = os.open(self.path, flags)
+        try:
+            if kind == "metadata":
+                os.mkdir(directory, mode=0o700, dir_fd=root_fd) if not (
+                    self.path / directory).exists() else None
+            group_fd = (os.open(directory, flags, dir_fd=root_fd)
+                        if directory is not None else os.dup(root_fd))
+            try:
+                fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                             getattr(os, "O_NOFOLLOW", 0), 0o600,
+                             dir_fd=group_fd)
+                with os.fdopen(fd, "w", encoding="utf-8") as output:
+                    output.write(text)
+            finally:
+                os.close(group_fd)
+        finally:
+            os.close(root_fd)
+
     def write(self, relative: str, text: str) -> None:
-        target = self.path / relative
-        if target.is_symlink():
-            raise ValueError("Refusing to overwrite symlink")
-        with target.open("x", encoding="utf-8") as fp:
-            fp.write(text)
-        target.chmod(0o600)
+        """Write only metadata/* JSON or report.json after semantic projection.
+
+        record() owns evidence/*; arbitrary paths and raw text are prohibited.
+        """
+        from .direct_evidence import _key, _project, _no_duplicate_keys, ProjectionFailure
+        if not isinstance(text, str) or len(text) > 1_000_000:
+            raise ProjectionFailure("Metadata text exceeds safety bounds")
+        if not isinstance(relative, str) or not (
+                relative == "report.json" or re.fullmatch(
+                    r"metadata/[a-z][a-z0-9_-]{0,63}\.json", relative)):
+            raise ProjectionFailure("Unsupported direct persistence path")
+        try:
+            value = json.loads(
+                text, object_pairs_hook=_no_duplicate_keys,
+                parse_constant=lambda _: (_ for _ in ()).throw(
+                    ProjectionFailure("Nonfinite JSON metadata")))
+        except (ValueError, RecursionError):
+            raise ProjectionFailure("Unparseable metadata JSON") from None
+        if relative == "report.json":
+            from .portable_persistence import project_report
+            projected = project_report(value, _key(self),
+                                       trusted_manifest=self.manifest())
+            kind = "report"
+        else:
+            projected = _project(value, _key(self), [0])
+            kind = "metadata"
+        serialized = json.dumps(projected, ensure_ascii=False,
+                                allow_nan=False, separators=(",", ":"))
+        self._private_write(relative, serialized, kind=kind)
 
     def json(self, relative: str, value: Any) -> None:
-        self.write(relative, json.dumps(value, ensure_ascii=False, indent=2))
+        """Validate and project before serializing any metadata JSON."""
+        self.write(relative, json.dumps(value, ensure_ascii=False,
+                                        allow_nan=False))
 
     def manifest(self) -> list[dict[str, Any]]:
         return [{k: v for k, v in r.items() if not k.startswith("_")}

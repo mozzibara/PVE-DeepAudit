@@ -41,7 +41,7 @@ history privacy_projection direct_evidence checks cli coverage_assurance reports
 """.split())
 
 INFRASTRUCTURE = frozenset("""
-__init__ __main__ ai attest collect command evidence evidence_routes feature_gaps
+__init__ __main__ ai attest collect command evidence evidence_routes portable_persistence feature_gaps
 feature_priority heartbeat management_remote_tls safeio tls_probe verify
 """.split())
 
@@ -51,7 +51,7 @@ class UnknownScopeInventory(unittest.TestCase):
         src = Path(__file__).resolve().parents[1] / "src" / "pve_deepaudit"
         actual = {p.stem for p in src.glob("*.py")}
         groups = (DIRECT, UNTRUSTED_IMPORTS, CROSS_LAYER, INFRASTRUCTURE)
-        self.assertEqual(len(actual), 73)
+        self.assertEqual(len(actual), 74)
         self.assertEqual(actual, set().union(*groups))
         for i, group in enumerate(groups):
             for other in groups[i + 1:]:

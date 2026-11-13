@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""v0.5.31 source-wide AST persistence callsite inventory.
+
+The registry is deliberately keyed by module + enclosing function + called
+primitive, *not* line number. Future unclassified writes break CI. The report
+is an audit aid: static AST coverage does not prove runtime branch coverage.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src" / "pve_deepaudit"
+
+# The hard-coded registry is reviewed alongside the pre-write projections.
+# A new sink cannot quietly inherit a "safe" label from a generic pattern.
+REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
+    ("evidence", "__init__", "output.mkdir"):
+        ("static-directory", "random-run-parent", "0700", "run-lifetime"),
+    ("evidence", "__init__", "self.path.mkdir"):
+        ("static-directory", "random-run-id", "0700", "run-lifetime"),
+    ("evidence", "__init__", "mkdir"):
+        ("static-directory", "evidence-subfolder", "0700", "run-lifetime"),
+    ("evidence", "record", "self._private_write"):
+        ("pre-projected", "evidence/NNNN.json", "0600", "run-lifetime"),
+    ("evidence", "_private_write", "os.open"):
+        ("private-descriptor", "run/namespace/file", "0600/0700", "run-lifetime"),
+    ("evidence", "_private_write", "os.fdopen"):
+        ("private-descriptor", "run/namespace/file", "0600", "run-lifetime"),
+    ("evidence", "_private_write", "output.write"):
+        ("private-descriptor", "run/namespace/file", "0600", "run-lifetime"),
+    ("evidence", "_private_write", "os.mkdir"):
+        ("static-directory", "metadata/", "0700", "run-lifetime"),
+    ("evidence", "write", "self._private_write"):
+        ("strict-json-projected", "metadata/static-name.json", "0600", "run-lifetime"),
+    ("evidence", "json", "self.write"):
+        ("strict-json-projected", "metadata/static-name.json", "0600", "run-lifetime"),
+    ("reports", "write_reports", "os.open"):
+        ("report-semantic-projected", "report.json/md/html", "0600", "run-lifetime"),
+    ("reports", "write_reports", "os.fdopen"):
+        ("report-semantic-projected", "report.json/md/html", "0600", "run-lifetime"),
+    ("reports", "write_reports", "fp.write"):
+        ("report-semantic-projected", "report.json/md/html", "0600", "run-lifetime"),
+    ("ai", "_bounded_codex", "tempfile.TemporaryFile"):
+        ("AI-input-projected", "unlinked-temporary-stdin", "private", "process-lifetime"),
+    ("ai", "_bounded_codex", "prepared.write"):
+        ("AI-input-projected", "unlinked-temporary-stdin", "private", "process-lifetime"),
+    ("ai", "analyze", "tempfile.TemporaryDirectory"):
+        ("isolated-child-cwd", "pve-ai-*/", "private", "process-lifetime"),
+    ("ai", "analyze", "os.open"):
+        ("AI-structured-projected", "ai-analysis.md", "0600", "run-lifetime"),
+    ("ai", "analyze", "os.fdopen"):
+        ("AI-structured-projected", "ai-analysis.md", "0600", "run-lifetime"),
+    ("ai", "analyze", "handle.write"):
+        ("AI-structured-projected", "ai-analysis.md", "0600", "run-lifetime"),
+    ("attest", "seal_run", "os.open"):
+        ("static-integrity-only", "attestation.json", "0600", "run-lifetime"),
+    ("attest", "seal_run", "os.fdopen"):
+        ("static-integrity-only", "attestation.json", "0600", "run-lifetime"),
+    ("attest", "seal_run", "json.dump"):
+        ("static-integrity-only", "attestation.json", "0600", "run-lifetime"),
+    ("attest", "seal_run", "output.unlink"):
+        ("failure-cleanup", "attestation.json", "0600", "failed-write-only"),
+    ("safeio", "read_regular_bounded", "os.open"):
+        ("read-only", "untrusted-input", "no-write", "none"),
+    ("config_archive", "_file_digest", "os.open"):
+        ("read-only", "existing-host-config", "no-write", "none"),
+    ("pbs_readonly", "_get_json", "opener.open"):
+        ("read-only-network", "PBS-GET", "no-write", "none"),
+    ("command", "run", "self.store.record"):
+        ("pre-projected", "EvidenceStore.record()", "0600", "run-lifetime"),
+    ("direct_evidence", "record_direct", "store.record"):
+        ("pre-projected", "EvidenceStore.record()", "0600", "run-lifetime"),
+    ("cli", "scan", "write_reports"):
+        ("report-semantic-projected", "report.json/md/html", "0600", "run-lifetime"),
+}
+
+WRITE_CALLS = {
+    "open", "os.open", "os.fdopen", "os.mkdir", "json.dump", "json.dump",
+    "tempfile.TemporaryFile", "tempfile.NamedTemporaryFile",
+    "tempfile.TemporaryDirectory", "write_reports",
+    "self._private_write", "self.write", "self.store.record", "store.record",
+}
+WRITABLE_METHODS = {
+    "write", "write_text", "write_bytes", "mkdir", "unlink", "rename",
+    "touch", "chmod", "writelines", "to_csv", "to_json", "save", "json",
+}
+
+
+def symbol(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        prefix = symbol(node.value)
+        return prefix + "." + node.attr if prefix else node.attr
+    if isinstance(node, ast.Call):
+        return symbol(node.func)
+    return ""
+
+
+class Detector(ast.NodeVisitor):
+    def __init__(self, module: str):
+        self.module = module
+        self.stack: list[str] = []
+        self.hits: list[dict] = []
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.stack.append(node.name)
+        self.generic_visit(node)
+        self.stack.pop()
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Call(self, node: ast.Call) -> None:
+        callee = symbol(node.func)
+        leaf = callee.rsplit(".", 1)[-1]
+        if (callee in WRITE_CALLS or leaf in WRITABLE_METHODS or
+                (leaf == "open" and callee.endswith(".open"))):
+            func = self.stack[-1] if self.stack else "<module>"
+            key = (self.module, func, callee)
+            policy = REGISTERED.get(key)
+            self.hits.append({
+                "module": self.module, "function": func,
+                "line": node.lineno, "callee": callee,
+                "classification": policy[0] if policy else "UNCLASSIFIED",
+                "destination": policy[1] if policy else "UNKNOWN",
+                "permissions": policy[2] if policy else "UNKNOWN",
+                "retention": policy[3] if policy else "UNKNOWN",
+                "projector": (
+                    "project_report" if self.module == "reports" else
+                    "project_ai_result/project_report" if self.module == "ai" else
+                    "direct_evidence._project" if self.module == "evidence" and
+                    func in {"write", "json"} else
+                    "existing SafeRunner/direct_evidence" if
+                    self.module in {"command", "direct_evidence"} else
+                    "not applicable / see classification"
+                ),
+            })
+        self.generic_visit(node)
+
+
+def inventory() -> dict:
+    entries = []
+    for path in sorted(SRC.rglob("*.py")):
+        module = path.stem
+        visitor = Detector(module)
+        visitor.visit(ast.parse(path.read_text(encoding="utf-8"),
+                                filename=str(path)))
+        entries.extend(visitor.hits)
+    actual = {(e["module"], e["function"], e["callee"]) for e in entries}
+    missing = sorted(set(REGISTERED) - actual)
+    unknown = [e for e in entries if e["classification"] == "UNCLASSIFIED"]
+    return {
+        "base": "all production Python modules in src/pve_deepaudit",
+        "source_modules": len(list(SRC.rglob("*.py"))),
+        "callsite_count": len(entries),
+        "unclassified_count": len(unknown),
+        "stale_registered": [".".join(x) for x in missing],
+        "entries": entries,
+        "static_only": True,
+        "runtime_branches_proven": False,
+        "ok": not unknown and not missing,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--format", choices=("summary", "json", "markdown"),
+                        default="summary")
+    args = parser.parse_args()
+    data = inventory()
+    if args.format == "json":
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    elif args.format == "markdown":
+        print("| Module | Function | Line | Sink | Category | Path | Policy |\n"
+              "|---|---|---:|---|---|---|---|")
+        for row in data["entries"]:
+            print("| {module} | {function} | {line} | {callee} | "
+                  "{classification} | {destination} | {projector} |".format(**row))
+    else:
+        print("persistence AST audit: modules={source_modules} sites={callsite_count} "
+              "unclassified={unclassified_count} stale={stale_registered} "
+              "ok={ok}".format(**{**data, "stale_registered": len(data["stale_registered"])}))
+        for row in data["entries"]:
+            if row["classification"] == "UNCLASSIFIED":
+                print("UNCLASSIFIED: {module}:{line} {function} {callee}".format(**row))
+        for item in data["stale_registered"]:
+            print("STALE: " + item)
+    return 0 if data["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
