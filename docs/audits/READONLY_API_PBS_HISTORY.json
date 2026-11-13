@@ -35,7 +35,17 @@
     "src/api2/config/datastore.rs",
     "src/api2/config/drive.rs",
     "src/api2/config/media_pool.rs",
-    "src/api2/config/metrics/influxdbhttp.rs"
+    "src/api2/config/metrics/influxdbhttp.rs",
+    "src/api2/config/metrics/influxdbudp.rs",
+    "src/api2/config/metrics/mod.rs",
+    "src/api2/config/mod.rs",
+    "src/api2/config/notifications/gotify.rs",
+    "src/api2/config/notifications/matchers.rs",
+    "src/api2/config/notifications/mod.rs",
+    "src/api2/config/notifications/sendmail.rs",
+    "src/api2/config/notifications/smtp.rs",
+    "src/api2/config/notifications/targets.rs",
+    "src/api2/config/prune.rs"
   ],
   "entries": [
     {
@@ -541,6 +551,141 @@
       "source": "rust-router-method",
       "path_status": "source-relative-route-unresolved",
       "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/metrics/influxdbudp.rs",
+      "line": 263,
+      "name": "READ_INFLUXDB_UDP_SERVER",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/metrics/influxdbudp.rs",
+      "line": 268,
+      "name": "LIST_INFLUXDB_UDP_SERVERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/gotify.rs",
+      "line": 183,
+      "name": "GET_ENDPOINT",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/gotify.rs",
+      "line": 188,
+      "name": "LIST_ENDPOINTS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/matchers.rs",
+      "line": 163,
+      "name": "GET_MATCHER",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/matchers.rs",
+      "line": 168,
+      "name": "LIST_MATCHERS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/mod.rs",
+      "line": 50,
+      "name": "GET_FIELDS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/mod.rs",
+      "line": 51,
+      "name": "GET_VALUES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/sendmail.rs",
+      "line": 171,
+      "name": "GET_ENDPOINT",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/sendmail.rs",
+      "line": 176,
+      "name": "LIST_ENDPOINTS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/smtp.rs",
+      "line": 184,
+      "name": "GET_ENDPOINT",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/smtp.rs",
+      "line": 189,
+      "name": "LIST_ENDPOINTS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/notifications/targets.rs",
+      "line": 62,
+      "name": "LIST_TARGETS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/prune.rs",
+      "line": 384,
+      "name": "READ_PRUNE_JOB",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/config/prune.rs",
+      "line": 389,
+      "name": "LIST_PRUNE_JOBS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
     }
   ],
   "parse_stats": [
@@ -749,6 +894,76 @@
     },
     {
       "file": "src/api2/config/metrics/influxdbhttp.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/config/metrics/influxdbudp.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/config/metrics/mod.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/mod.rs",
+      "get_calls": 1,
+      "named": 0,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/notifications/gotify.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/notifications/matchers.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/notifications/mod.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 2,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/notifications/sendmail.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/notifications/smtp.rs",
+      "get_calls": 2,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/notifications/targets.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/config/prune.rs",
       "get_calls": 3,
       "named": 2,
       "index_only": 0,
