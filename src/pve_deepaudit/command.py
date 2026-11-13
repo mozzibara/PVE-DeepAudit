@@ -17,6 +17,10 @@ SAFE_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 TIMEOUT = 20
 OUTPUT_LIMIT = 120_000
 
+class _PrivacyBudgetExceeded(ValueError):
+    """No portable report can be trusted after an identifier budget overflow."""
+
+
 STATIC = {
     ("pveversion", "-v"),
     ("timedatectl", "show", "--property=NTP", "--property=NTPSynchronized"),
@@ -1391,14 +1395,18 @@ class SafeRunner:
                         # selector, we cannot truthfully guarantee that the
                         # later derived portable report will be anonymized.
                         if len(sensitive_strings) > 4096:
-                            raise ValueError("Private selector projection budget exceeded")
+                            raise _PrivacyBudgetExceeded("Private selector projection budget exceeded")
                         for field, value in sensitive_strings:
                             if not 4 <= len(value) <= 512:
                                 continue
                             if value not in self._privacy_values and len(self._privacy_values) >= 4096:
-                                raise ValueError("Private selector projection budget exceeded")
+                                raise _PrivacyBudgetExceeded("Private selector projection budget exceeded")
                             self._privacy_values[value] = (
                                 field + "-hmac:" + token(self._volume_join_key, field, value))
+                    except _PrivacyBudgetExceeded:
+                        # Do not silently discard a private selector. The
+                        # source must fail before any new evidence is saved.
+                        raise
                     except (ValueError, TypeError, RecursionError):
                         pass  # successful allowlisted projection remains authoritative
             else:
