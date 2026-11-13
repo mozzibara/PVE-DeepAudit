@@ -45,6 +45,7 @@ FIXED_NAMES = frozenset({
 # object keys are HMAC-labeled, including keys that look like normal words.
 SAFE_FIELDS = frozenset("""
 schema source source_sha256 response_sha256 policy_sha256 sha256
+vmid ctid guest_id userid owner username nodeid
 format trust scope note status state result kind type severity
 version version_family tls_version tls_cipher
 local_fingerprint_matched fingerprint fingerprint_sha256
@@ -116,6 +117,10 @@ FIXED_SCOPE_STRINGS = frozenset({
 })
 
 
+DIRECT_ID_FIELDS = frozenset({
+    "vmid", "ctid", "guest_id", "userid", "owner", "username", "nodeid",
+})
+
 class ProjectionFailure(ValueError):
     """Projection must never be retried with raw output."""
 
@@ -166,6 +171,15 @@ def _project(value: Any, key: bytes, limit: list[int], depth: int = 0,
     limit[0] += 1
     if limit[0] > 10000 or depth > 28:
         raise ProjectionFailure("Direct evidence structure exceeds safety bounds")
+    if field in DIRECT_ID_FIELDS and value is not None:
+        # Numeric guest/principal selectors are identifiers, not counters.
+        # Reuse the portable report's field-domain HMAC for in-run joins.
+        if type(value) not in (int, str) or len(str(value)) > 512:
+            raise ProjectionFailure("Invalid direct evidence identifier")
+        if (isinstance(value, str) and
+                re.fullmatch(r"id-hmac:[a-f0-9]{32}", value)):
+            return value
+        return "id-hmac:" + _digest(key, field, str(value))
     if value is None or type(value) is bool or type(value) is int:
         return value
     if type(value) is float:
