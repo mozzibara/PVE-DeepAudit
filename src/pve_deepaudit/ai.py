@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 from typing import Any
-from .evidence import redact
+from .portable_persistence import project_report, project_ai_result
 from .safeio import read_regular_bounded
 
 MAX_SUMMARY = 70_000
@@ -63,15 +63,16 @@ def _prompt(report: dict[str, Any]) -> str:
     guests = compact["summary"]["guests"]
     compact["summary"]["guests"] = guests[:400]
     compact["omitted_guests"] = max(0, len(guests) - len(compact["summary"]["guests"]))
-    clean = redact(json.dumps(compact, ensure_ascii=False))
+    key = os.urandom(32)
+    clean = json.dumps(project_report(compact, key), ensure_ascii=False)
     while len(clean) > MAX_SUMMARY and compact["findings"]:
         compact["findings"].pop()
         compact["omitted_findings"] += 1
-        clean = redact(json.dumps(compact, ensure_ascii=False))
+        clean = json.dumps(project_report(compact, key), ensure_ascii=False)
     while len(clean) > MAX_SUMMARY and compact["summary"]["guests"]:
         compact["summary"]["guests"].pop()
         compact["omitted_guests"] += 1
-        clean = redact(json.dumps(compact, ensure_ascii=False))
+        clean = json.dumps(project_report(compact, key), ensure_ascii=False)
     if len(clean) > MAX_SUMMARY:
         raise ValueError("Audit summary too large for safe Codex prompt")
     return (
@@ -82,7 +83,12 @@ def _prompt(report: dict[str, Any]) -> str:
         "collection failures and unknowns, flag unsupported claims, and propose "
         "non-mutating verification steps. Never claim a guest or backup is healthy "
         "without evidence. Cite evidence IDs for every concrete technical claim. "
-        "Do not invent measurements. Respond in Korean.\n\n"
+        "Do not invent measurements. Return ONLY a JSON object with key "
+        "observations, a list of objects with exactly evidence_id, severity "
+        "(critical/warning/unknown/info), and action (check-backup, "
+        "check-storage, check-smart, check-guest-config, check-network, "
+        "check-security, verify-evidence, investigate-unknown). "
+        "Never include an explanation, identifier or arbitrary prose.\n\n"
         "UNTRUSTED AUDIT JSON BEGINS\n" + clean + "\nUNTRUSTED AUDIT JSON ENDS"
     )
 
@@ -184,16 +190,19 @@ def analyze(report_file: Path, *, timeout: int = 240) -> Path:
             prompt, cwd=temp_dir, env=env,
             timeout=min(max(10, timeout), 600))
     if returncode:
-        raise RuntimeError("Codex CLI failed: " + redact(stderr[-1500:]))
-    result = redact(stdout)
-    if not result.strip():
+        raise RuntimeError("Codex CLI failed; untrusted subprocess diagnostics withheld")
+    if not stdout.strip():
         raise RuntimeError("Codex returned an empty response")
+    references = {
+        entry.get("id") for entry in report.get("evidence_manifest", [])
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+    } if isinstance(report.get("evidence_manifest", []), list) else set()
+    result = project_ai_result(stdout, references)
     output = report_file.parent / "ai-analysis.md"
     # Exclusive creation eliminates the symlink swap between exists() and
     # write_text() in the previous implementation. Mode is private from start.
     fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
                  getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write("# Codex AI audit (unverified interpretation)\n\n"
-                     + result + "\n")
+        handle.write(result)
     return output
