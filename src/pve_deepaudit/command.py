@@ -1293,9 +1293,11 @@ class SafeRunner:
                             for row in obj[:4096]:
                                 if not isinstance(row, dict):
                                     continue
-                                for source in (row, *(v for v in row.get("addr_info", [])[:128]
-                                        if isinstance(v, dict))
-                                        if isinstance(row.get("addr_info"), list) else (row,)):
+                                sources = [row]
+                                addr_info = row.get("addr_info")
+                                if isinstance(addr_info, list):
+                                    sources.extend(v for v in addr_info[:128] if isinstance(v, dict))
+                                for source in sources:
                                     for field in private_fields:
                                         value = source.get(field)
                                         if isinstance(value, str) and value and value != "default":
