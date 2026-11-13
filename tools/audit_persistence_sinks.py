@@ -14,6 +14,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "pve_deepaudit"
+# Pin the reviewed aggregate AST-site count as well as function/primitive
+# categories. A new call inside an already registered function would otherwise
+# quietly inherit a previously reviewed classification.
+EXPECTED_CALLSITES = 39
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -267,6 +271,7 @@ def inventory() -> dict:
     actual = {(e["module"], e["function"], e["callee"]) for e in entries}
     missing = sorted(set(REGISTERED) - actual)
     unknown = [e for e in entries if e["classification"] == "UNCLASSIFIED"]
+    site_count_matches_baseline = len(entries) == EXPECTED_CALLSITES
     return {
         "base": "all production Python modules in src/pve_deepaudit",
         "source_modules": len(list(SRC.rglob("*.py"))),
@@ -276,7 +281,9 @@ def inventory() -> dict:
         "entries": entries,
         "static_only": True,
         "runtime_branches_proven": False,
-        "ok": not unknown and not missing,
+        "expected_callsites": EXPECTED_CALLSITES,
+        "site_count_matches_baseline": site_count_matches_baseline,
+        "ok": not unknown and not missing and site_count_matches_baseline,
     }
 
 
@@ -296,6 +303,7 @@ def main() -> int:
                   "{classification} | {destination} | {projector} |".format(**row))
     else:
         print("persistence AST audit: modules={source_modules} sites={callsite_count} "
+              "expected={expected_callsites} reviewed_count={site_count_matches_baseline} "
               "unclassified={unclassified_count} stale={stale_registered} "
               "ok={ok}".format(**{**data, "stale_registered": len(data["stale_registered"])}))
         for row in data["entries"]:
