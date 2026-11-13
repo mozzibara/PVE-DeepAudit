@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from pve_deepaudit.evidence import EvidenceStore
 from pve_deepaudit.pbs_job_assurance import is_safe_job_config_path, project_job_config
-from pve_deepaudit.pbs_readonly import _get_json, _projection, collect_pbs_readonly
+from pve_deepaudit.pbs_readonly import (_get_json, _projection,
+                                       collect_pbs_readonly, project_snapshot_metadata)
 
 
 class PBSJobMetadataV0523Tests(unittest.TestCase):
@@ -33,6 +34,24 @@ class PBSJobMetadataV0523Tests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     _projection(invalid)
         self.assertNotIn("private", json.dumps(_projection(data)))
+
+    def test_snapshot_hmac_is_unique_across_datastore_and_namespace(self):
+        secret = b"x" * 32
+        rows = [{"backup-type": "vm", "backup-id": "same-id",
+                 "backup-time": 1790000000,
+                 "verification": {"state": "ok"}}]
+        a = project_snapshot_metadata(rows, secret, scope="store-a/ns-a")
+        b = project_snapshot_metadata(rows, secret, scope="store-b/ns-a")
+        c = project_snapshot_metadata(rows, secret, scope="store-a/ns-b")
+        self.assertEqual(a["verification"]["ok"], 1)
+        self.assertTrue(a["snapshot_ids_scope_bound"])
+        self.assertNotEqual(a["snapshots"][0]["snapshot_hmac"],
+                            b["snapshots"][0]["snapshot_hmac"])
+        self.assertNotEqual(a["snapshots"][0]["snapshot_hmac"],
+                            c["snapshots"][0]["snapshot_hmac"])
+        self.assertIsNone(project_snapshot_metadata(rows, secret, scope="../bad"))
+        self.assertFalse(project_snapshot_metadata(rows, secret)
+                         ["snapshot_ids_scope_bound"])
 
     def test_config_exact_allowlist_and_no_run_or_mutations(self):
         for permitted in ("config/verify", "config/prune"):
