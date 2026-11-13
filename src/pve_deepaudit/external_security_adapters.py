@@ -7,6 +7,7 @@ package name, scanner logs and free text never leave this module.
 """
 from __future__ import annotations
 
+from .direct_evidence import record_direct
 import hashlib
 import json
 from pathlib import Path
@@ -165,7 +166,7 @@ def import_security_scan(kind: str, spec: str, store: Any) -> tuple[list[dict[st
             raise ValueError("External security report must be UTF-8 JSON") from exc
         findings = _osv(data, name) if kind == "osv" else _grype(data, name)
     digest = hashlib.sha256(raw).hexdigest()
-    evidence = store.record(
+    evidence = record_direct(store, 
         "external-security", f"{kind}-{name}", ["import-security-report", kind, name],
         "ok", json.dumps({"format": kind, "source_sha256": digest,
                            "input_bytes": len(raw), "findings": len(findings),
