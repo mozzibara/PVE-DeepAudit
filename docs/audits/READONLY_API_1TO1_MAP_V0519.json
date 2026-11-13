@@ -14,10 +14,10 @@
     },
     "pve-storage": {
       "total": 30,
-      "missing": 22,
+      "missing": 14,
       "collected": 4,
       "partial-alternate": 3,
-      "excluded-context": 1
+      "excluded-context": 9
     },
     "qemu-server": {
       "total": 39,
@@ -35,10 +35,10 @@
     },
     "proxmox-backup": {
       "total": 132,
-      "missing": 110,
+      "missing": 107,
       "conditional-collected": 2,
       "collected": 3,
-      "excluded-context": 16,
+      "excluded-context": 19,
       "excluded-destructive": 1
     }
   },
@@ -1817,7 +1817,7 @@
       "mapping_status": "missing",
       "deepaudit_collector": null,
       "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "safety_or_caveat": "May return raw hostname, usernames, commands, paths or log free text; requires new pre-persistence projector",
       "source_url": "https://github.com/proxmox/pve-manager/blob/c82473d1f0becd7ea8cd42685472ad7b7182f0b7/PVE/API2/Nodes.pm#L896"
     },
     {
@@ -1833,7 +1833,7 @@
       "mapping_status": "missing",
       "deepaudit_collector": null,
       "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "safety_or_caveat": "May return raw hostname, usernames, commands, paths or log free text; requires new pre-persistence projector",
       "source_url": "https://github.com/proxmox/pve-manager/blob/c82473d1f0becd7ea8cd42685472ad7b7182f0b7/PVE/API2/Nodes.pm#L987"
     },
     {
@@ -1945,7 +1945,7 @@
       "mapping_status": "missing",
       "deepaudit_collector": null,
       "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "safety_or_caveat": "May return raw hostname, usernames, commands, paths or log free text; requires new pre-persistence projector",
       "source_url": "https://github.com/proxmox/pve-manager/blob/c82473d1f0becd7ea8cd42685472ad7b7182f0b7/PVE/API2/Nodes.pm#L2026"
     },
     {
@@ -2518,10 +2518,10 @@
       "declared_fragment": "",
       "route_hint": "/nodes/{node}/scan",
       "route_confidence": "subclass-inferred",
-      "mapping_status": "missing",
+      "mapping_status": "excluded-context",
       "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "priority": "exclude",
+      "safety_or_caveat": "GET discovery/scan may touch networks, storage or remote services; not an inert host audit read",
       "source_url": "https://github.com/proxmox/pve-storage/blob/50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e/src/PVE/API2/Storage/Scan.pm#L19"
     },
     {
@@ -2534,10 +2534,10 @@
       "declared_fragment": "nfs",
       "route_hint": "/nodes/{node}/scan/nfs",
       "route_confidence": "subclass-inferred",
-      "mapping_status": "missing",
+      "mapping_status": "excluded-context",
       "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "priority": "exclude",
+      "safety_or_caveat": "GET discovery/scan may touch networks, storage or remote services; not an inert host audit read",
       "source_url": "https://github.com/proxmox/pve-storage/blob/50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e/src/PVE/API2/Storage/Scan.pm#L59"
     },
     {
@@ -2550,10 +2550,10 @@
       "declared_fragment": "cifs",
       "route_hint": "/nodes/{node}/scan/cifs",
       "route_confidence": "subclass-inferred",
-      "mapping_status": "missing",
+      "mapping_status": "excluded-context",
       "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "priority": "exclude",
+      "safety_or_caveat": "GET discovery/scan may touch networks, storage or remote services; not an inert host audit read",
       "source_url": "https://github.com/proxmox/pve-storage/blob/50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e/src/PVE/API2/Storage/Scan.pm#L110"
     },
     {
@@ -2566,10 +2566,10 @@
       "declared_fragment": "pbs",
       "route_hint": "/nodes/{node}/scan/pbs",
       "route_confidence": "subclass-inferred",
-      "mapping_status": "missing",
+      "mapping_status": "excluded-context",
       "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "priority": "exclude",
+      "safety_or_caveat": "GET discovery/scan may touch networks, storage or remote services; not an inert host audit read",
       "source_url": "https://github.com/proxmox/pve-storage/blob/50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e/src/PVE/API2/Storage/Scan.pm#L183"
     },
     {
@@ -2582,10 +2582,10 @@
       "declared_fragment": "iscsi",
       "route_hint": "/nodes/{node}/scan/iscsi",
       "route_confidence": "subclass-inferred",
-      "mapping_status": "missing",
+      "mapping_status": "excluded-context",
       "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "priority": "exclude",
+      "safety_or_caveat": "GET discovery/scan may touch networks, storage or remote services; not an inert host audit read",
       "source_url": "https://github.com/proxmox/pve-storage/blob/50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e/src/PVE/API2/Storage/Scan.pm#L249"
     },
     {
@@ -2598,10 +2598,10 @@
       "declared_fragment": "lvm",
       "route_hint": "/nodes/{node}/scan/lvm",
       "route_confidence": "subclass-inferred",
-      "mapping_status": "missing",
+      "mapping_status": "excluded-context",
       "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "priority": "exclude",
+      "safety_or_caveat": "GET discovery/scan may touch networks, storage or remote services; not an inert host audit read",
       "source_url": "https://github.com/proxmox/pve-storage/blob/50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e/src/PVE/API2/Storage/Scan.pm#L300"
     },
     {
@@ -2614,10 +2614,10 @@
       "declared_fragment": "lvmthin",
       "route_hint": "/nodes/{node}/scan/lvmthin",
       "route_confidence": "subclass-inferred",
-      "mapping_status": "missing",
+      "mapping_status": "excluded-context",
       "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "priority": "exclude",
+      "safety_or_caveat": "GET discovery/scan may touch networks, storage or remote services; not an inert host audit read",
       "source_url": "https://github.com/proxmox/pve-storage/blob/50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e/src/PVE/API2/Storage/Scan.pm#L336"
     },
     {
@@ -2630,10 +2630,10 @@
       "declared_fragment": "zfs",
       "route_hint": "/nodes/{node}/scan/zfs",
       "route_confidence": "subclass-inferred",
-      "mapping_status": "missing",
+      "mapping_status": "excluded-context",
       "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "priority": "exclude",
+      "safety_or_caveat": "GET discovery/scan may touch networks, storage or remote services; not an inert host audit read",
       "source_url": "https://github.com/proxmox/pve-storage/blob/50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e/src/PVE/API2/Storage/Scan.pm#L376"
     },
     {
@@ -3225,7 +3225,7 @@
       "mapping_status": "missing",
       "deepaudit_collector": null,
       "priority": "P0/P1",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "safety_or_caveat": "QGA guest disk model, identifiers and paths can reveal PII; require pre-persistence HMAC and opted-in read",
       "source_url": "https://github.com/proxmox/qemu-server/blob/7f1c6d7e32b670f38a07f1cdf14a2c23903ade64/src/PVE/API2/Qemu/Agent.pm#L112"
     },
     {
@@ -4774,10 +4774,10 @@
       "declared_fragment": null,
       "route_hint": "/config/remote:SCAN_REMOTE_GROUPS",
       "route_confidence": "symbol-only",
-      "mapping_status": "missing",
+      "mapping_status": "excluded-context",
       "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "sensitive configuration/ACL projection required",
+      "priority": "exclude",
+      "safety_or_caveat": "GET may initiate remote discovery/network access; never included in default passive audit",
       "source_url": "https://github.com/proxmox/proxmox-backup/blob/4940514b0f05d6cd6a5f711edfdd47c1fa41b537/src/api2/config/remote.rs#L513"
     },
     {
@@ -4790,10 +4790,10 @@
       "declared_fragment": null,
       "route_hint": "/config/remote:SCAN_REMOTE_NAMESPACES",
       "route_confidence": "symbol-only",
-      "mapping_status": "missing",
+      "mapping_status": "excluded-context",
       "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "sensitive configuration/ACL projection required",
+      "priority": "exclude",
+      "safety_or_caveat": "GET may initiate remote discovery/network access; never included in default passive audit",
       "source_url": "https://github.com/proxmox/proxmox-backup/blob/4940514b0f05d6cd6a5f711edfdd47c1fa41b537/src/api2/config/remote.rs#L516"
     },
     {
@@ -4806,10 +4806,10 @@
       "declared_fragment": null,
       "route_hint": "/config/remote:SCAN_REMOTE_DATASTORES",
       "route_confidence": "symbol-only",
-      "mapping_status": "missing",
+      "mapping_status": "excluded-context",
       "deepaudit_collector": null,
-      "priority": "P2",
-      "safety_or_caveat": "sensitive configuration/ACL projection required",
+      "priority": "exclude",
+      "safety_or_caveat": "GET may initiate remote discovery/network access; never included in default passive audit",
       "source_url": "https://github.com/proxmox/proxmox-backup/blob/4940514b0f05d6cd6a5f711edfdd47c1fa41b537/src/api2/config/remote.rs#L525"
     },
     {
