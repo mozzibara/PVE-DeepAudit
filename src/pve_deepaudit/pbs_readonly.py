@@ -130,13 +130,16 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                          timeout: int = 8,
                          snapshot_targets: tuple[str, ...] = (),
                          datastore_inventory: bool = False,
-                         job_config: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+                         job_config: bool = False,
+                         namespace_children: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Three baseline PBS GETs, plus explicit version-gated 4.2 metadata GETs."""
     if len(snapshot_targets) > 8 or any(
             not isinstance(t, str) or not TARGET.fullmatch(t)
             or any(p in (".", "..") for p in t.split("/"))
             for t in snapshot_targets):
         raise ValueError("PBS snapshots require up to 8 explicit datastore/namespace selectors")
+    if namespace_children and (not datastore_inventory or not any("/" in t for t in snapshot_targets)):
+        raise ValueError("Parent namespace metadata requires inventory and explicit namespace targets")
     origin = _origin(url)
     authorization = _token(token_file)
     context = ssl.create_default_context()
@@ -151,7 +154,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
     result: dict[str, Any] = {
         "status": "partial", "trust": "authenticated-pbs-api-permission-scoped",
         "datastores": {}, "groups": {}, "files": {}, "namespaces": {},
-        "snapshots": {}, "job_configs": {}, "server_version": "not-queried",
+        "snapshots": {}, "job_configs": {}, "namespace_children": {}, "server_version": "not-queried",
         "endpoint_hash": endpoint_sha256[:16], "jobs": {},
         "evidence_ids": [], "requested_gets": len(PATHS),
         "restore_proven": False, "snapshot_verification": "unknown",
@@ -357,6 +360,69 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                     result["namespaces"][digest] = {
                         "status": "unknown", "evidence_id": rec["id"]}
                 result["evidence_ids"].append(rec["id"])
+            if namespace_children:
+                # One parent-scoped, single-level metadata GET per explicit
+                # namespace target; no discovery-led recursive traversal.
+                from .pbs_inventory_assurance import NAMESPACE
+                for target in snapshot_targets:
+                    store_name, _, namespace = target.partition("/")
+                    if not namespace:
+                        continue
+                    target_digest = hmac.new(private_key,
+                        ("namespace-parent\\0" + target).encode(),
+                        hashlib.sha256).hexdigest()[:24]
+                    label = "pbs-namespace-children-" + target_digest
+                    if store_name not in selected or not NAMESPACE.fullmatch(namespace):
+                        rec = store.record("pbs-readonly", label,
+                            ["pbs-get", "namespace-children"], "error", "",
+                            "Selected namespace is outside visible datastore scope",
+                            None, 0.0, 200)
+                        result["namespace_children"][target_digest] = {
+                            "status": "unknown", "evidence_id": rec["id"]}
+                        result["evidence_ids"].append(rec["id"])
+                        continue
+                    path = (f"admin/datastore/{store_name}/namespace?parent="
+                            + quote(namespace, safe="/") + "&max-depth=1")
+                    if not is_safe_inventory_path(path):
+                        raise ValueError("Parent namespace GET not allowlisted")
+                    result["requested_gets"] += 1
+                    try:
+                        response, source_digest = _get_json(
+                            origin, path, authorization, context, timeout)
+                        projected = project_namespaces(response)
+                        if projected is None:
+                            raise ValueError("PBS child namespace schema rejected")
+                        # The root namespace and unrelated branches are not
+                        # evidence for this caller-selected parent.
+                        for row in response:
+                            candidate = row["ns"]
+                            if (candidate != namespace and not (
+                                    candidate.startswith(namespace + "/")
+                                    and candidate.count("/") == namespace.count("/") + 1)):
+                                raise ValueError("PBS child namespace outside selected parent")
+                        projected["explicit_parent_scoped"] = True
+                        rec = store.record("pbs-readonly", label,
+                            ["pbs-get", "namespace-children"], "ok",
+                            json.dumps({"response_sha256": source_digest, **projected}),
+                            "", 0, 0.0, 5000)
+                        result["namespace_children"][target_digest] = {
+                            **projected, "evidence_id": rec["id"]}
+                    except (OSError, ValueError, TimeoutError):
+                        rec = store.record("pbs-readonly", label,
+                            ["pbs-get", "namespace-children"], "error", "",
+                            "PBS child namespace list denied, unavailable or malformed",
+                            None, 0.0, 200)
+                        result["namespace_children"][target_digest] = {
+                            "status": "unknown", "evidence_id": rec["id"]}
+                        findings.append({
+                            "rule_id": "PBS_NAMESPACE_CHILDREN_UNKNOWN",
+                            "severity": "unknown",
+                            "title": "PBS selected child namespace visibility unknown",
+                            "detail": "A caller-selected namespace could not be enumerated safely",
+                            "target": label, "evidence_ids": [rec["id"]],
+                            "source": "native:pbs-inventory",
+                        })
+                    result["evidence_ids"].append(rec["id"])
             # Group/file inventory only for explicitly selected namespaces;
             # never recursively traverse all datasets or read backup contents.
             remaining_files = 8
