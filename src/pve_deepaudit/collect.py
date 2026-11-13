@@ -167,6 +167,10 @@ class Collector:
         self.node_name = ""
         self.backup_task_since: int | None = None
         self.storage_probes: list[dict[str, Any]] = []
+        self.requested_volume_targets: tuple[str, ...] = ()
+        self.requested_prune_targets: tuple[str, ...] = ()
+        self.volume_detail_probes: list[dict[str, Any]] = []
+        self.prune_preview_probes: list[dict[str, Any]] = []
         self.node_rrd_info: dict[str, Any] | None = None
         self.node_rrd_evidence: str | None = None
         self.snapshot_config_probes: list[dict[str, Any]] = []
@@ -458,6 +462,7 @@ class Collector:
                     self.take(f"volume-content-{kind}-{ident}",
                               ("pvesh", "get", f"/nodes/{node}/storage/{ident}/content",
                                "--content", kind, "--output-format", "json"))
+        self._storage_selected_details(node, storage_list)
         resources = self.take("resources", ("pvesh", "get", "/cluster/resources",
                                             "--type", "vm", "--output-format", "json"))
         qm = self.take("qm-list", ("qm", "list"))
@@ -675,6 +680,77 @@ class Collector:
                 guest["internal_evidence"] = ids
             else:
                 guest["internal_probe"] = "skipped:guest-probes-disabled"
+
+    def _storage_selected_details(self, node: str, storage_list: Any) -> None:
+        """Explicitly selected storage probes; no automatic sweeping or writes.
+
+        Inventory rows only establish that a target is locally visible/active.
+        Inaccessible, disabled or filtered storages are UNKNOWN, not healthy.
+        Raw selectors remain stack-local and are never included in report lists.
+        """
+        from .storage_detail_preview import (
+            volume_target, preview_target, volume_evidence_name,
+            preview_evidence_name,
+        )
+        from .privacy_projection import token
+        secret = getattr(self.runner, "_volume_join_key", None)
+        if not isinstance(secret, bytes) or len(secret) < 32:
+            if self.requested_volume_targets or self.requested_prune_targets:
+                raise ValueError("Storage details require a private per-run HMAC key")
+            return
+        available: dict[str, dict[str, Any]] = {}
+        if isinstance(storage_list, list):
+            for item in storage_list[:128]:
+                if not isinstance(item, dict):
+                    continue
+                sid = item.get("storage")
+                if isinstance(sid, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", sid):
+                    available[sid] = item
+
+        for selector in self.requested_volume_targets[:8]:
+            parsed = volume_target(selector)
+            if parsed is None:
+                raise ValueError("Volume detail selector invalid")
+            storage, volume = parsed
+            meta = available.get(storage)
+            if (not isinstance(meta, dict) or
+                    str(meta.get("active", "0")).lower() not in ("1", "true")):
+                self.volume_detail_probes.append({"status": "unknown", "evidence": None})
+                continue
+            name = volume_evidence_name(secret, selector)
+            rec = self.take(name, ("pvesh", "get",
+                f"/nodes/{node}/storage/{storage}/content/{volume}",
+                "--output-format", "json"))
+            parsed_info = as_json(rec)
+            self.volume_detail_probes.append({
+                "status": rec["status"] if isinstance(parsed_info, dict) else "unknown",
+                "evidence": rec["id"],
+                "summary": parsed_info if isinstance(parsed_info, dict) else None,
+            })
+
+        for selector in self.requested_prune_targets[:8]:
+            parsed = preview_target(selector)
+            if parsed is None:
+                raise ValueError("Prune preview selector invalid")
+            storage, kind, vmid = parsed
+            meta = available.get(storage)
+            contents = (set(str(meta.get("content") or "").split(","))
+                        if isinstance(meta, dict) else set())
+            if (not isinstance(meta, dict) or
+                    str(meta.get("active", "0")).lower() not in ("1", "true")
+                    or "backup" not in contents):
+                self.prune_preview_probes.append({"status": "unknown", "evidence": None})
+                continue
+            name = preview_evidence_name(secret, selector)
+            rec = self.take(name, ("pvesh", "get",
+                f"/nodes/{node}/storage/{storage}/prunebackups",
+                "--type", kind, "--vmid", vmid, "--output-format", "json"))
+            parsed_info = as_json(rec)
+            self.prune_preview_probes.append({
+                "status": rec["status"] if isinstance(parsed_info, dict) else "unknown",
+                "evidence": rec["id"],
+                "summary": parsed_info if isinstance(parsed_info, dict) else None,
+            })
 
     def _auth_metadata(self) -> None:
         self.take("pve-tfa-metadata",
