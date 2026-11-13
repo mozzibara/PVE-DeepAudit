@@ -6,7 +6,7 @@ restore assertion proves only its own step. Never promote one into another.
 from __future__ import annotations
 
 from typing import Any
-from .backup import _latest_artifacts, _task_results, _get, _enabled
+from .backup import _latest_artifacts, _task_results, _get, _enabled, _schedule
 
 
 def build_backup_proof_chain(records: dict[str, dict[str, Any]],
@@ -20,10 +20,11 @@ def build_backup_proof_chain(records: dict[str, dict[str, Any]],
     # A count is complete for the visible job list only when every
     # activation flag is interpretable. Unknown must not be ignored as zero.
     scheduled = (
-        sum(_enabled(j) is True and bool(str(j.get("schedule") or "").strip())
+        sum(_enabled(j) is True and _schedule(j) is True
             for j in jobs)
         if isinstance(jobs, list) and all(
-            isinstance(j, dict) and _enabled(j) is not None for j in jobs)
+            isinstance(j, dict) and _enabled(j) is not None
+            and _schedule(j) is not None for j in jobs)
         else None
     )
     verify = pbs.get("jobs", {}).get("verify") if isinstance(pbs, dict) else None
