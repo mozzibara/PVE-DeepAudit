@@ -36,6 +36,17 @@ class StorageStatusSemanticTests(unittest.TestCase):
                 self.assertEqual(result["status"], "unavailable")
                 self.assertEqual(findings, [])
 
+    def test_intentional_skips_are_not_failed_or_attempted_gets(self):
+        skipped, findings = evaluate_storage_status([
+            {"status": "not-collected", "evidence": "N",
+             "list_active": None, "detail_active": None}
+        ])
+        self.assertEqual(skipped["attempted"], 0)
+        self.assertEqual(skipped["skipped"], 1)
+        self.assertEqual(skipped["successful"], 0)
+        self.assertEqual(skipped["status"], "not-collected")
+        self.assertEqual(findings, [])
+
     def test_explicit_activation_and_mismatch_stay_verifiable(self):
         okay, findings = evaluate_storage_status([
             {"evidence": "S", "status": "ok",
