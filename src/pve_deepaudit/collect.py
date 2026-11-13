@@ -171,6 +171,7 @@ class Collector:
         self.node_rrd_evidence: str | None = None
         self.snapshot_config_probes: list[dict[str, Any]] = []
         self.p1_guest_probes: list[dict[str, Any]] = []
+        self.backup_job_details: list[dict[str, Any]] = []
         self._snapshot_config_count = 0
         self._qga_disk_count = 0
         self._lxc_interface_count = 0
@@ -298,6 +299,24 @@ class Collector:
             if not isinstance(identifier, str) or not JOB_ID.fullmatch(identifier) or identifier in seen:
                 continue
             seen.add(identifier)
+            from .p1_api_assurance import project_backup_job_detail
+            detail_label = "backup-job-detail-" + job_token(secret, identifier)
+            detail = self.take(detail_label, (
+                "pvesh", "get", f"/cluster/backup/{identifier}",
+                "--output-format", "json"))
+            safe_detail = (project_backup_job_detail(detail["_stdout"], secret)
+                           if detail["status"] == "ok" else None)
+            raw_detail = as_json(detail) if safe_detail is not None else None
+            fields = ("schedule", "storage", "enabled", "mode",
+                      "compress", "exclude", "vmid", "pool")
+            differences = ([key for key in fields
+                            if key in job and isinstance(raw_detail, dict) and key in raw_detail
+                            and str(job[key]) != str(raw_detail[key])]
+                           if isinstance(raw_detail, dict) else [])
+            self.backup_job_details.append({
+                "evidence": detail["id"],
+                "status": detail["status"] if safe_detail is not None else "unknown",
+                "divergent_options": differences})
             label = "backup-included-" + job_token(secret, identifier)
             self.take(label, ("pvesh", "get", f"/cluster/backup/{identifier}/included_volumes",
                               "--output-format", "json"))
