@@ -67,7 +67,13 @@ def _field_case(domain: str, field: str):
         saved = _select(project_report(injected, KEY_A), domain)
         self.assertIn(field, saved, (domain, field))
         self.assertIsInstance(saved[field], str)
-        self.assertTrue(HMAC_TOKEN.fullmatch(saved[field]), (domain, field, saved[field]))
+        if field in STATE_FIELDS | {"severity", "type"}:
+            # Invalid states are UNKNOWN rather than a legitimate observation;
+            # they should never be mistaken for a passing status.
+            self.assertEqual(saved[field], "unknown", (domain, field))
+        else:
+            self.assertTrue(HMAC_TOKEN.fullmatch(saved[field]),
+                            (domain, field, saved[field]))
         self.assertNotIn(PRIVATE, json.dumps(saved, ensure_ascii=False))
         # Preserve literal UNKNOWN where it is an approved diagnostic state.
         if field in STATE_FIELDS:
