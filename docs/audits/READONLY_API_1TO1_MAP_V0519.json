@@ -2744,8 +2744,8 @@
       "route_confidence": "subclass-inferred",
       "mapping_status": "missing",
       "deepaudit_collector": null,
-      "priority": "P0/P1",
-      "safety_or_caveat": "handler not independently checked for runtime side effects",
+      "priority": "P1-gated",
+      "safety_or_caveat": "PBSPlugin::get_identity creates PBSClient and calls remote get_server_identity; base Plugin implementation throws if unsupported; not passive, cannot promise no network or disk I/O",
       "source_url": "https://github.com/proxmox/pve-storage/blob/50bbabb4d6cec50d5b049f0b7a49f1a87dbdc30e/src/PVE/API2/Storage/Status.pm#L1121"
     },
     {
