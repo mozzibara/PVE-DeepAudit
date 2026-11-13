@@ -145,7 +145,9 @@ def build_network_topology(records: dict[str, dict[str, Any]],
                 "missing": ["node-network not observed"],
                 "scope": "PVE local network GET and guest config only"}
     if len(raw) > 512 or len(guests) > 1000:
-        return {"status": "partial", "interfaces": [], "guest_links": [],
+        # The bounded input was rejected before any trustworthy topology
+        # relationship could be built; there is no partial observation.
+        return {"status": "unavailable", "interfaces": [], "guest_links": [],
                 "edges": [], "evidence_ids": evidence,
                 "missing": ["input exceeds bounded inventory"],
                 "scope": "PVE local network GET and guest config only"}
