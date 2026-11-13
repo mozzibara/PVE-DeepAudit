@@ -160,43 +160,43 @@ def scan(args: argparse.Namespace) -> int:
             extra, meta = import_findings(spec, store)
             result["findings"].extend(extra)
             adapters.append(meta)
-        except (ValueError, OSError, json.JSONDecodeError) as exc:
+        except (ValueError, OSError, json.JSONDecodeError):
             adapter_error = record_direct(store, "adapter", "import-failed",
                                          ["import-json", spec.split("=", 1)[0]],
-                                         "error", "", str(exc)[:200], None, 0.0, 1000)
+                                         "error", "", "External input rejected; private path and parse details withheld", None, 0.0, 1000)
             result["findings"].append({
                 "severity": "unknown", "title": "External adapter import failed",
-                "detail": str(exc)[:200], "evidence_ids": [adapter_error["id"]], "source": "adapter"
+                "detail": "External input rejected; private path and parse details withheld", "evidence_ids": [adapter_error["id"]], "source": "adapter"
             })
             adapters.append({"source": spec.split("=", 1)[0],
-                             "status": "failed", "error": str(exc)[:200]})
+                             "status": "failed", "error": "External input rejected; private path and parse details withheld"})
     for spec in args.lynis_report:
         try:
             extra, meta = import_lynis_report(spec, store)
             result["findings"].extend(extra)
             adapters.append(meta)
-        except (ValueError, OSError, json.JSONDecodeError) as exc:
+        except (ValueError, OSError, json.JSONDecodeError):
             failure = record_direct(store, "adapter", "lynis-import-failed",
                                    ["import-lynis-report", spec.split("=", 1)[0]],
-                                   "error", "", str(exc)[:200], None, 0.0, 1000)
+                                   "error", "", "External input rejected; private path and parse details withheld", None, 0.0, 1000)
             result["findings"].append({
                 "rule_id": "LYNIS_IMPORT_FAILURE",
                 "severity": "unknown", "title": "Lynis report unavailable",
-                "detail": str(exc)[:200], "evidence_ids": [failure["id"]],
+                "detail": "External input rejected; private path and parse details withheld", "evidence_ids": [failure["id"]],
                 "source": "adapter:lynis"})
     for spec in args.trivy_report:
         try:
             extra, meta = import_trivy_report(spec, store)
             result["findings"].extend(extra)
             adapters.append(meta)
-        except (ValueError, OSError, json.JSONDecodeError) as exc:
+        except (ValueError, OSError, json.JSONDecodeError):
             failure = record_direct(store, "adapter", "trivy-import-failed",
                                    ["import-trivy", spec.split("=", 1)[0]],
-                                   "error", "", str(exc)[:200], None, 0.0, 1000)
+                                   "error", "", "External input rejected; private path and parse details withheld", None, 0.0, 1000)
             result["findings"].append({
                 "rule_id": "TRIVY_IMPORT_FAILURE",
                 "severity": "unknown", "title": "Trivy report unavailable",
-                "detail": str(exc)[:200], "evidence_ids": [failure["id"]],
+                "detail": "External input rejected; private path and parse details withheld", "evidence_ids": [failure["id"]],
                 "source": "adapter:trivy"})
     for kind, attr in (("osv", "osv_report"), ("grype", "grype_report"),
                        ("scap", "scap_report")):
