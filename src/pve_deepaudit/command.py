@@ -91,6 +91,7 @@ PVE_PATHS = (
     r"/cluster/resources",
     r"/nodes",
     r"/cluster/backup",
+    r"/cluster/backup/[A-Za-z0-9_][A-Za-z0-9_-]{0,99}",
     r"/cluster/backup/[A-Za-z0-9_][A-Za-z0-9_-]{0,99}/included_volumes",
     r"/cluster/backup-info/not-backed-up",
     r"/cluster/status",
@@ -883,6 +884,15 @@ class SafeRunner:
         included_match = (re.fullmatch(
             r"/cluster/backup/([A-Za-z0-9_][A-Za-z0-9_-]{0,99})/included_volumes",
             args[2]) if len(args) >= 4 and args[:2] == ("pvesh", "get") else None)
+        job_detail_match = (re.fullmatch(
+            r"/cluster/backup/([A-Za-z0-9_][A-Za-z0-9_-]{0,99})", args[2])
+            if len(args) >= 4 and args[:2] == ("pvesh", "get") else None)
+        if job_detail_match:
+            from .official_backup_inclusion import job_token
+            expected = "backup-job-detail-" + job_token(
+                self._volume_join_key, job_detail_match.group(1))
+            if name != expected or args[3:] != ("--output-format", "json"):
+                raise ValueError("Backup job detail requires HMAC-bound name and path")
         snapshot_config_match = (re.fullmatch(
             rf"/nodes/{NODE}/(qemu|lxc)/({VMID})/snapshot/({SNAPNAME})/config", args[2])
             if len(args) >= 4 and args[:2] == ("pvesh", "get") else None)
@@ -914,7 +924,7 @@ class SafeRunner:
             # JSON can be persisted under a label that skips its projector.
             path_is_storage_content = bool(re.fullmatch(
                 rf"/nodes/{NODE}/storage/{STORAGE}/content", args[2]))
-            if not path_is_storage_content and not included_match and not storage_status_match and not snapshot_config_match:
+            if not path_is_storage_content and not included_match and not storage_status_match and not snapshot_config_match and not job_detail_match:
                 expected = _bound_pve_probe_name(args)
                 if expected is None or not (
                     name == expected or
@@ -1007,6 +1017,7 @@ class SafeRunner:
                 r"(?:udev|nvme)-(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
             or bool(re.fullmatch(r"(?:qemu|lxc)-[1-9][0-9]{1,9}-(?:config|pending|current)", name))
             or bool(storage_status_match) or bool(snapshot_config_match)
+            or bool(job_detail_match)
             or name in ("node-rrd-day",)
             or bool(re.fullmatch(r"lxc-[1-9][0-9]{1,9}-runtime-interfaces", name))
             or bool(re.fullmatch(r"qemu-[1-9][0-9]{1,9}-agent-(?:disks|diskstats)", name))
@@ -1033,6 +1044,9 @@ class SafeRunner:
                     projected = project_nvme_cli(stdout, self._volume_join_key)
                 elif name == "node-disks":
                     projected = project_node_disks(stdout, self._volume_join_key)
+                elif job_detail_match:
+                    from .p1_api_assurance import project_backup_job_detail
+                    projected = project_backup_job_detail(stdout, self._volume_join_key)
                 elif snapshot_config_match:
                     from .p1_api_assurance import project_snapshot_summary
                     projected = project_snapshot_summary(stdout, self._volume_join_key)
@@ -1336,6 +1350,8 @@ class SafeRunner:
             stored_args[4] = "<redacted-pool>"
         if included_match:
             stored_args[2] = "/cluster/backup/<redacted-job>/included_volumes"
+        if job_detail_match:
+            stored_args[2] = "/cluster/backup/<redacted-job>"
         if snapshot_config_match:
             stored_args[2] = re.sub(r"/snapshot/[^/]+/config$",
                                     "/snapshot/<redacted-snapshot>/config", stored_args[2])
