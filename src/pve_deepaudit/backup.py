@@ -166,17 +166,26 @@ def _enabled(job: dict[str, Any]) -> bool | None:
     return enabled and not disabled
 
 
+def _schedule(job: dict[str, Any]) -> bool | None:
+    """Valid non-empty PVE calendar declaration, absent, or malformed."""
+    if "schedule" not in job or job["schedule"] is None:
+        return False
+    value = job["schedule"]
+    if not isinstance(value, str) or len(value) > 256:
+        return None
+    return bool(value.strip())
+
+
 def _selection(job: dict[str, Any], vmid: str) -> str:
     """yes, no or unknown: avoid interpreting pool/selection modes as exclusion."""
     state = _enabled(job)
     if state is None:
         return "unknown"
-    if state is False or not str(job.get("schedule") or "").strip():
-        return "no"
-    if "schedule" in job and (
-            not isinstance(job["schedule"], str) or
-            len(job["schedule"]) > 256):
+    calendar = _schedule(job)
+    if calendar is None:
         return "unknown"
+    if state is False or calendar is False:
+        return "no"
     includes = re.split(r"[\s,;]+", str(job.get("vmid") or "").strip())
     excludes = re.split(r"[\s,;]+", str(job.get("exclude") or "").strip())
     if vmid in excludes:
@@ -452,7 +461,13 @@ def backup_checks(
                     "An inactive scheduled job may be intentional; verify backup coverage",
                     evidence, target))
                 continue
-            if not str(job.get("schedule") or "").strip():
+            calendar = _schedule(job)
+            if calendar is None:
+                findings.append(_emit("BACKUP_JOB_SCHEDULE_UNKNOWN", "unknown",
+                    "Backup job schedule metadata cannot be verified",
+                    "Malformed calendar value cannot prove an enabled recurring job",
+                    evidence, target))
+            elif calendar is False:
                 findings.append(_emit("BACKUP_JOB_NO_SCHEDULE", "warning",
                     "Enabled backup job has no schedule",
                     "The job cannot run automatically without a calendar schedule",
@@ -475,7 +490,7 @@ def backup_checks(
                     target))
         collisions: dict[tuple[str, str], list[str]] = {}
         for index, job in enumerate(active_jobs):
-            if _enabled(job) is not True or not str(job.get("schedule") or "").strip():
+            if _enabled(job) is not True or _schedule(job) is not True:
                 continue
             storage = str(job.get("storage") or "local").lower()
             key = (storage, str(job["schedule"]).strip().lower())
