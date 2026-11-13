@@ -35,9 +35,9 @@
     },
     "proxmox-backup": {
       "total": 132,
-      "missing": 109,
+      "missing": 110,
       "conditional-collected": 2,
-      "collected": 4,
+      "collected": 3,
       "excluded-context": 16,
       "excluded-destructive": 1
     }
@@ -4004,12 +4004,12 @@
       "source_symbol": "LIST_ALL_GC_JOBS",
       "http_method": "GET",
       "declared_fragment": null,
-      "route_hint": "/admin/gc",
+      "route_hint": "/admin/gc/{store}",
       "route_confidence": "manually-verified",
-      "mapping_status": "collected",
-      "deepaudit_collector": "PBS HTTPS GET /admin/gc",
-      "priority": "existing",
-      "safety_or_caveat": "caller-visible scheduled jobs, not snapshot proof",
+      "mapping_status": "missing",
+      "deepaudit_collector": null,
+      "priority": "P1",
+      "safety_or_caveat": "Per-datastore historical GC status alias; only aggregate /admin/gc GET currently collected",
       "source_url": "https://github.com/proxmox/proxmox-backup/blob/4940514b0f05d6cd6a5f711edfdd47c1fa41b537/src/api2/admin/gc.rs#L51"
     },
     {
