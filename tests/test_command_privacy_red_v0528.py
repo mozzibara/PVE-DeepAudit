@@ -79,6 +79,54 @@ class CommandPrivacyRedCases(unittest.TestCase):
                     runner.run("host", "unbound-log-name", argv)
                 capture.assert_not_called()
 
+    def test_api_network_config_private_addresses_not_persisted(self):
+        path = "/nodes/pve/network"
+        argv = ("pvesh", "get", path, "--output-format", "json")
+        raw = json.dumps([{
+            "iface": "vmbr0", "type": "bridge", "active": 1,
+            "address": "192.0.2.123", "gateway": "192.0.2.1",
+            "comments": "PRIVATE-OWNER-NETWORK"
+        }])
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            runner = SafeRunner(store)
+            row = run_stub(runner, "node-network", argv, raw)
+            self.assertEqual(row["status"], "ok")
+            self.assertIn("192.0.2.123", row["_stdout"])
+            saved = (store.path / row["path"]).read_text(encoding="utf-8")
+            self.assertNotIn("192.0.2.123", saved)
+            self.assertNotIn("PRIVATE-OWNER-NETWORK", saved)
+            self.assertEqual(json.loads(json.loads(saved)["stdout"])["items_observed"], 1)
+
+    def test_host_ip_json_private_addresses_and_macs_not_persisted(self):
+        scenarios = (
+            ("ip-address", ("ip", "-j", "addr"), [{
+                "ifname": "eth0", "address": "192.0.2.22",
+                "address_info": [{"local": "192.0.2.22",
+                                  "label": "PRIVATE-USER-NIC"}],
+                "address": "aa:bb:cc:dd:ee:ff"}]),
+            ("ip-route", ("ip", "-j", "route"), [{
+                "dst": "default", "gateway": "198.51.100.1",
+                "dev": "eth0", "prefsrc": "192.0.2.22",
+                "owner": "PRIVATE-PROFILE-ROUTE"}]),
+            ("ip-links", ("ip", "-j", "-d", "link", "show"), [{
+                "ifname": "eth0", "address": "aa:bb:cc:dd:ee:ff",
+                "ifalias": "PRIVATE-LINK-NOTE"}]),
+        )
+        for name, argv, obj in scenarios:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                store = EvidenceStore(Path(tmp))
+                runner = SafeRunner(store)
+                raw = json.dumps(obj)
+                row = run_stub(runner, name, argv, raw)
+                self.assertEqual(row["status"], "ok")
+                self.assertEqual(row["_stdout"], raw)
+                saved = (store.path / row["path"]).read_text(encoding="utf-8")
+                for private in ("PRIVATE-", "192.0.2.", "198.51.100.",
+                                "aa:bb:cc:dd:ee:ff"):
+                    self.assertNotIn(private, saved)
+                self.assertEqual(json.loads(json.loads(saved)["stdout"])["items_observed"], 1)
+
     def test_smartctl_without_standby_guard_requires_explicit_wakeup_opt_in(self):
         argv = ("smartctl", "-j", "-a", "/dev/sda")
         with tempfile.TemporaryDirectory() as tmp:
