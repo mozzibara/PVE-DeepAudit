@@ -96,7 +96,12 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
         problems.append(f"Missing evidence file: {name}")
     def check_ref(raw: Any, origin: str) -> None:
         if not isinstance(raw, str) or raw not in identifiers:
-            problems.append(f"{origin}: invalid or missing evidence ID (value withheld)")
+            # Canonical evidence references are intentionally public run-local
+            # IDs; do not suppress them in offline integrity diagnostics.
+            # Arbitrary caller supplied labels remain withheld.
+            safe_ref = (raw if isinstance(raw, str) and
+                        re.fullmatch(r"[0-9]{4,8}", raw) else "[withheld]")
+            problems.append(f"{origin}: invalid or missing evidence ID {safe_ref}")
     for index, finding in enumerate(report.get("findings", [])):
         if not isinstance(finding, dict) or not isinstance(finding.get("evidence_ids"), list):
             problems.append(f"finding[{index}]: malformed finding references")
