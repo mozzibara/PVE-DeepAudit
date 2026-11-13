@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from .backup import _get, _selection, _enabled, _task_results, _latest_artifacts
+from .backup import _get, _selection, _enabled, _schedule, _task_results, _latest_artifacts
 from .pool_membership_assurance import pool_guest_membership
 
 
@@ -67,13 +67,14 @@ def schedule_execution_assurance(
     result["evidence_ids"] = list(dict.fromkeys(
         result["evidence_ids"] + pool_refs))[:128]
     result["enablement_unknown_jobs"] = sum(_enabled(job) is None for job in jobs)
+    result["schedule_metadata_unknown_jobs"] = sum(
+        _enabled(job) is True and _schedule(job) is None for job in jobs)
     result["scheduled_jobs_visible"] = sum(
-        _enabled(job) is True and bool(str(job.get("schedule") or "").strip())
-        for job in jobs)
+        _enabled(job) is True and _schedule(job) is True for job in jobs)
     # These are PVE calendar *declarations*, not observed fires. Constrain
     # next-run to an integer epoch to avoid trusting free-form job metadata.
     active_jobs = [j for j in jobs if _enabled(j) is True and
-                   bool(str(j.get("schedule") or "").strip())]
+                   _schedule(j) is True]
     next_runs = [j["next-run"] for j in active_jobs
                  if type(j.get("next-run")) is int and
                  946684800 <= j["next-run"] <= 4102444800]
@@ -144,6 +145,19 @@ def schedule_execution_assurance(
             "restore_proven": False,
         })
     findings = []
+    if result["schedule_metadata_unknown_jobs"]:
+        findings.append({
+            "rule_id": "BACKUP_JOB_SCHEDULE_UNKNOWN",
+            "severity": "unknown",
+            "title": "Visible PVE backup calendar declaration cannot be verified",
+            "detail": (
+                f"{result['schedule_metadata_unknown_jobs']} enabled visible job(s) "
+                "have malformed calendar values; none counted as confirmed recurring schedules"
+            ),
+            "target": "backup/schedule-evidence",
+            "evidence_ids": result["evidence_ids"][:128],
+            "source": "native:p0-schedule-assurance",
+        })
     if result["enablement_unknown_jobs"]:
         findings.append({
             "rule_id": "BACKUP_JOB_ENABLEMENT_UNKNOWN",
