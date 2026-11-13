@@ -135,6 +135,25 @@ class PrivacySemanticDifferentialTests(unittest.TestCase):
             for key in one["metrics"]["metadata"]))
         self.assertEqual(one["findings"][0]["severity"], "critical")
 
+    def test_source_verified_finding_explanation_retains_useful_information(self):
+        # All four labels are literal findings declared by backup_proof_chain.py.
+        # An invented user value with a similar shape must still be anonymized.
+        report = {"findings": [{
+            "rule_id": "BACKUP_PROOF_CHAIN_RESTORE_UNVERIFIED",
+            "severity": "unknown",
+            "title": "Backup evidence cannot establish independent recoverability",
+            "detail": "Tasks, storage artifacts and PBS verification jobs are distinct evidence levels; snapshot manifest/chunk verification and a witnessed restore remain unproven",
+            "target": "backup/recoverability",
+            "source": "native:p0-proof-chain",
+            "evidence_ids": ["0001"],
+        }]}
+        projected = project_report(report, KEY_A)["findings"][0]
+        for field in ("title", "detail", "target", "source"):
+            self.assertEqual(projected[field], report["findings"][0][field], field)
+        report["findings"][0]["title"] = OPAQUE
+        self.assertTrue(project_report(report, KEY_A)["findings"][0]
+                        ["title"].startswith("value-hmac:"))
+
     def test_invalid_severity_fails_to_unknown(self):
         raw = synthetic_report()
         raw["findings"][0]["severity"] = OPAQUE
