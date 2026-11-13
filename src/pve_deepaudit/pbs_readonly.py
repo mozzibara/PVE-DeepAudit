@@ -7,6 +7,7 @@ job IDs, namespace names, or backup snapshots.
 """
 from __future__ import annotations
 
+from .direct_evidence import record_direct
 import hashlib
 import json
 from pathlib import Path
@@ -169,7 +170,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
         try:
             data, digest = _get_json(origin, name, authorization, context, timeout)
             projected = _projection(data)
-            rec = store.record(
+            rec = record_direct(store, 
                 "pbs-readonly", f"pbs-{label}", ["pbs-get", label], "ok",
                 json.dumps({"response_sha256": digest, **projected}),
                 "", 0, 0.0, 5000)
@@ -195,7 +196,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
         except (OSError, ValueError, TimeoutError) as exc:
             # No raw exception string: it can contain the request URL, query,
             # bearer, authorization header, or TLS server details.
-            rec = store.record(
+            rec = record_direct(store, 
                 "pbs-readonly", f"pbs-{label}", ["pbs-get", label], "error",
                 "", "PBS TLS/ACL/schema/availability verification failed",
                 None, 0.0, 200)
@@ -218,13 +219,13 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
             match = re.fullmatch(r"([0-9]{1,2})\.([0-9]{1,2})(?:\.[0-9]{1,3})?.*", ver) if isinstance(ver, str) and len(ver) <= 64 else None
             safe_version = match.group(1) + "." + match.group(2) if match else "unknown"
             result["server_version"] = safe_version
-            rec = store.record("pbs-readonly", "pbs-version", ["pbs-get", "version"],
+            rec = record_direct(store, "pbs-readonly", "pbs-version", ["pbs-get", "version"],
                 "ok" if match else "error",
                 json.dumps({"version_family": safe_version, "response_sha256": version_digest}),
                 "", 0 if match else 1, 0.0, 5000)
         except (OSError, ValueError, TimeoutError):
             result["server_version"] = "unknown"
-            rec = store.record("pbs-readonly", "pbs-version", ["pbs-get", "version"],
+            rec = record_direct(store, "pbs-readonly", "pbs-version", ["pbs-get", "version"],
                 "error", "", "PBS API version unavailable or not recognized",
                 None, 0.0, 200)
         result["evidence_ids"].append(rec["id"])
@@ -240,7 +241,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                 projected = project_snapshot_metadata(snapshots, private_key, scope=target)
                 if projected is None:
                     raise ValueError("PBS snapshot list schema rejected")
-                rec = store.record("pbs-readonly", label, ["pbs-get", "snapshots"],
+                rec = record_direct(store, "pbs-readonly", label, ["pbs-get", "snapshots"],
                     "ok", json.dumps({"response_sha256": response_digest, **projected}),
                     "", 0, 0.0, 80000)
                 result["snapshots"][digest] = {**projected, "evidence_id": rec["id"]}
@@ -251,7 +252,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                         "target": label, "evidence_ids": [rec["id"]],
                         "source": "native:pbs-snapshot-metadata"})
             except (OSError, ValueError, TimeoutError):
-                rec = store.record("pbs-readonly", label, ["pbs-get", "snapshots"],
+                rec = record_direct(store, "pbs-readonly", label, ["pbs-get", "snapshots"],
                     "error", "", "PBS snapshot GET denied, unavailable or schema rejected",
                     None, 0.0, 200)
                 result["snapshots"][digest] = {"status": "unknown", "evidence_id": rec["id"]}
@@ -274,7 +275,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
         except (OSError, ValueError, TimeoutError):
             result["server_version"] = "unknown"
         if not version_ok:
-            rec = store.record("pbs-readonly", "pbs-inventory-version",
+            rec = record_direct(store, "pbs-readonly", "pbs-inventory-version",
                 ["pbs-get", "version"], "error", "",
                 "PBS 4.2+ API family could not be established",
                 None, 0.0, 200)
@@ -294,7 +295,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                 selected = safe_datastores(stores)
                 if selected is None:
                     raise ValueError("PBS datastore selector list rejected")
-                rec = store.record("pbs-readonly", "pbs-visible-datastores",
+                rec = record_direct(store, "pbs-readonly", "pbs-visible-datastores",
                     ["pbs-get", "datastores"], "ok",
                     json.dumps({"visible_datastores": len(selected),
                         "all_datastores_visible_proven": False,
@@ -303,7 +304,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                 result["visible_datastores"] = len(selected)
             except (OSError, ValueError, TimeoutError):
                 selected = []
-                rec = store.record("pbs-readonly", "pbs-visible-datastores",
+                rec = record_direct(store, "pbs-readonly", "pbs-visible-datastores",
                     ["pbs-get", "datastores"], "error", "",
                     "PBS datastore list denied, unavailable or schema rejected",
                     None, 0.0, 200)
@@ -325,14 +326,14 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                     projected = project_status(response)
                     if projected is None:
                         raise ValueError("PBS datastore status schema rejected")
-                    rec = store.record("pbs-readonly", label,
+                    rec = record_direct(store, "pbs-readonly", label,
                         ["pbs-get", "datastore-status"], "ok",
                         json.dumps({"response_sha256": source_digest, **projected}),
                         "", 0, 0.0, 5000)
                     result["datastores"][digest] = {**projected,
                                                       "evidence_id": rec["id"]}
                 except (OSError, ValueError, TimeoutError):
-                    rec = store.record("pbs-readonly", label,
+                    rec = record_direct(store, "pbs-readonly", label,
                         ["pbs-get", "datastore-status"], "error", "",
                         "PBS datastore status denied, unavailable or malformed",
                         None, 0.0, 200)
@@ -348,14 +349,14 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                     projected = project_namespaces(response)
                     if projected is None:
                         raise ValueError("PBS namespace schema rejected")
-                    rec = store.record("pbs-readonly", ns_label,
+                    rec = record_direct(store, "pbs-readonly", ns_label,
                         ["pbs-get", "namespace"], "ok",
                         json.dumps({"response_sha256": source_digest, **projected}),
                         "", 0, 0.0, 5000)
                     result["namespaces"][digest] = {**projected,
                                                      "evidence_id": rec["id"]}
                 except (OSError, ValueError, TimeoutError):
-                    rec = store.record("pbs-readonly", ns_label,
+                    rec = record_direct(store, "pbs-readonly", ns_label,
                         ["pbs-get", "namespace"], "error", "",
                         "PBS namespace list denied, unavailable or malformed",
                         None, 0.0, 200)
@@ -375,7 +376,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                         hashlib.sha256).hexdigest()[:24]
                     label = "pbs-namespace-children-" + target_digest
                     if store_name not in selected or not NAMESPACE.fullmatch(namespace):
-                        rec = store.record("pbs-readonly", label,
+                        rec = record_direct(store, "pbs-readonly", label,
                             ["pbs-get", "namespace-children"], "error", "",
                             "Selected namespace is outside visible datastore scope",
                             None, 0.0, 200)
@@ -403,14 +404,14 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                                     and candidate.count("/") == namespace.count("/") + 1)):
                                 raise ValueError("PBS child namespace outside selected parent")
                         projected["explicit_parent_scoped"] = True
-                        rec = store.record("pbs-readonly", label,
+                        rec = record_direct(store, "pbs-readonly", label,
                             ["pbs-get", "namespace-children"], "ok",
                             json.dumps({"response_sha256": source_digest, **projected}),
                             "", 0, 0.0, 5000)
                         result["namespace_children"][target_digest] = {
                             **projected, "evidence_id": rec["id"]}
                     except (OSError, ValueError, TimeoutError):
-                        rec = store.record("pbs-readonly", label,
+                        rec = record_direct(store, "pbs-readonly", label,
                             ["pbs-get", "namespace-children"], "error", "",
                             "PBS child namespace list denied, unavailable or malformed",
                             None, 0.0, 200)
@@ -447,7 +448,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                     projected = project_groups(rows)
                     if projected is None:
                         raise ValueError("PBS group list schema rejected")
-                    rec = store.record("pbs-readonly", label,
+                    rec = record_direct(store, "pbs-readonly", label,
                         ["pbs-get", "groups"], "ok",
                         json.dumps({"response_sha256": source_digest, **projected}),
                         "", 0, 0.0, 5000)
@@ -467,7 +468,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                             "source": "native:pbs-inventory",
                         })
                 except (OSError, ValueError, TimeoutError):
-                    rec = store.record("pbs-readonly", label,
+                    rec = record_direct(store, "pbs-readonly", label,
                         ["pbs-get", "groups"], "error", "",
                         "PBS group list denied, unavailable or malformed",
                         None, 0.0, 200)
@@ -504,7 +505,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                         projected = project_files(rows)
                         if projected is None:
                             raise ValueError("PBS file inventory schema rejected")
-                        rec = store.record("pbs-readonly", label,
+                        rec = record_direct(store, "pbs-readonly", label,
                             ["pbs-get", "files"], "ok",
                             json.dumps({"response_sha256": source_digest, **projected}),
                             "", 0, 0.0, 5000)
@@ -519,7 +520,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                                 "target": label, "evidence_ids": [rec["id"]],
                                 "source": "native:pbs-inventory"})
                     except (OSError, ValueError, TimeoutError):
-                        rec = store.record("pbs-readonly", label,
+                        rec = record_direct(store, "pbs-readonly", label,
                             ["pbs-get", "files"], "error", "",
                             "PBS file list denied, unavailable or schema rejected",
                             None, 0.0, 200)
@@ -539,7 +540,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
             version_ok = False
             result["server_version"] = "unknown"
         if not version_ok:
-            rec = store.record("pbs-readonly", "pbs-job-config-version",
+            rec = record_direct(store, "pbs-readonly", "pbs-job-config-version",
                 ["pbs-get", "version"], "error", "",
                 "PBS 4.2+ job configuration API compatibility unconfirmed",
                 None, 0.0, 200)
@@ -561,7 +562,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                     projected = project_job_config(data, kind)
                     if projected is None:
                         raise ValueError("PBS job config schema rejected")
-                    rec = store.record(
+                    rec = record_direct(store, 
                         "pbs-readonly", f"pbs-config-{kind}",
                         ["pbs-get", f"config-{kind}"], "ok",
                         json.dumps(projected), "", 0, 0.0, 12000)
@@ -577,7 +578,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                             "source": "native:pbs-job-config",
                         })
                 except (OSError, ValueError, TimeoutError):
-                    rec = store.record(
+                    rec = record_direct(store, 
                         "pbs-readonly", f"pbs-config-{kind}",
                         ["pbs-get", f"config-{kind}"], "error",
                         "", "PBS job configuration denied, unavailable or malformed",
