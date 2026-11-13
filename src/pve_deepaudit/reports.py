@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from collections import Counter
 from html import escape
+import os
 import json
 from pathlib import Path
 import re
 from typing import Any
-from .evidence import redact
+from .portable_persistence import project_report
 
 
 def _markdown(value: Any) -> str:
@@ -267,19 +268,28 @@ small{color:#586474}a{color:#1859a9}"""
     )
 
 
-def write_reports(folder: Path, report: dict[str, Any]) -> None:
-    # Findings, guest labels, topology, and adapter summaries can contain
-    # untrusted strings that did not pass through evidence.record().
-    # Sanitize before generating *any* portable report format.
-    sanitized = json.loads(redact(json.dumps(report, ensure_ascii=False)))
-    if not isinstance(sanitized, dict):
-        raise ValueError("Report could not be safely redacted")
-    for name, content in (
-        ("report.json", json.dumps(sanitized, ensure_ascii=False, indent=2)),
+def write_reports(folder: Path, report: dict[str, Any],
+                  *, secret: bytes | None = None) -> None:
+    """Project before any of the three report formats reaches a file.
+
+    No pattern-only scrub or renderer is a confidentiality boundary.  Caller
+    data must pass semantic field allowlists and the run-private HMAC projector
+    even when this function is invoked independently of cli.scan().
+    """
+    sanitized = project_report(report, secret)
+    # Pre-render every representation first. Any projection/serialization or
+    # rendering failure happens before a single report artifact is created.
+    contents = (
+        ("report.json", json.dumps(sanitized, ensure_ascii=False,
+                                   indent=2, allow_nan=False)),
         ("report.md", render_markdown(sanitized)),
         ("report.html", render_html(sanitized)),
-    ):
+    )
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("Report destination must be an existing non-symlink directory")
+    for name, content in contents:
         target = folder / name
-        with target.open("x", encoding="utf-8") as fp:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                     getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
             fp.write(content)
-        target.chmod(0o600)
