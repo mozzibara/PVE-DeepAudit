@@ -22,8 +22,8 @@ from .safeio import read_regular_bounded
 
 MAX_RESPONSE = 256_000
 PATHS = ("admin/verify", "admin/gc", "admin/prune")
-SNAPSHOT_PATH = re.compile(r"admin/datastore/[A-Za-z0-9][A-Za-z0-9_.-]{0,100}/snapshots(?:\\?ns=[A-Za-z0-9_.%/-]{1,240})?\\Z")
-TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}(?:/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}){0,7}\\Z")
+SNAPSHOT_PATH = re.compile(r"admin/datastore/[A-Za-z0-9][A-Za-z0-9_.-]{0,100}/snapshots(?:\?ns=[A-Za-z0-9_.%/-]{1,240})?\Z")
+TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}(?:/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}){0,7}\Z")
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -196,7 +196,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
         try:
             version, version_digest = _get_json(origin, "version", authorization, context, timeout)
             ver = version.get("version") if isinstance(version, dict) else None
-            match = re.fullmatch(r"([0-9]{1,2})\\.([0-9]{1,2})(?:\\.[0-9]{1,3})?.*", ver) if isinstance(ver, str) and len(ver) <= 64 else None
+            match = re.fullmatch(r"([0-9]{1,2})\.([0-9]{1,2})(?:\.[0-9]{1,3})?.*", ver) if isinstance(ver, str) and len(ver) <= 64 else None
             safe_version = match.group(1) + "." + match.group(2) if match else "unknown"
             result["server_version"] = safe_version
             rec = store.record("pbs-readonly", "pbs-version", ["pbs-get", "version"],
