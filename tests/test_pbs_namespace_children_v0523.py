@@ -24,6 +24,8 @@ class PBSNamespaceChildrenV0523Tests(unittest.TestCase):
             "admin/datastore/main/namespace?parent=../private&max-depth=1",
             "admin/datastore/main/namespace?parent=team&max-depth=1&start=0",
             "admin/datastore/main/namespace?parent=team&parent=private&max-depth=1",
+            "admin/datastore/main/namespace?parent=team&max-depth=1&extra=",
+            "admin/datastore/main/groups?ns=team&extra=",
             "admin/datastore/main/namespace?parent=team",
         ):
             self.assertFalse(is_safe_inventory_path(path), path)
