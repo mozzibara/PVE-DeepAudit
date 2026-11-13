@@ -317,65 +317,15 @@ def scan(args: argparse.Namespace) -> int:
                 "title": "PBS read-only connection could not be established",
                 "detail": "HTTPS origin, private token or CA trust could not be verified",
                 "evidence_ids": [failure["id"]], "source": "native:pbs-authenticated-get"})
-    result["coverage"]["pbs-readonly"] = {
-        "status": "not-collected" if pbs_live["status"] == "not-collected" else "partial",
-        "successful": sum(isinstance(x, dict) and "visible_jobs" in x
-                          for x in pbs_live.get("jobs", {}).values()),
-        "attempted": len(pbs_live.get("jobs", {})) if pbs_live.get("jobs")
-                     else int(bool(pbs_live["evidence_ids"])),
-        "evidence_ids": pbs_live["evidence_ids"],
-        "scope": "permission-scoped-authenticated-GET-not-restore-proof",
-    }
-    for subject, key in (("pbs-datastore-status", "datastores"),
-                         ("pbs-group-metadata", "groups"),
-                         ("pbs-snapshot-files", "files"),
-                         ("pbs-namespaces", "namespaces")):
-        entries = pbs_live.get(key, {})
-        result["coverage"][subject] = {
-            "status": ("not-collected" if not getattr(args, "pbs_inventory", False)
-                       else "partial" if entries else "unavailable"),
-            "attempted": len(entries), "successful": sum(
-                isinstance(v, dict) and "evidence_id" in v and
-                v.get("status") != "unknown" for v in entries.values()),
-            "evidence_ids": [v["evidence_id"] for v in entries.values()
-                             if isinstance(v, dict) and "evidence_id" in v],
-            "scope": "PBS-4.2+-token-ACL-visible-metadata-only-no-restore-proof",
-        }
-    config_entries = pbs_live.get("job_configs", {})
-    result["coverage"]["pbs-job-configuration"] = {
-        "status": ("not-collected" if not getattr(args, "pbs_job_config", False)
-                   else "partial" if isinstance(config_entries, dict)
-                   and any(isinstance(v, dict) and "visible_jobs" in v
-                           for v in config_entries.values()) else "unavailable"),
-        "attempted": 2 if getattr(args, "pbs_job_config", False) else 0,
-        "successful": (sum(isinstance(v, dict) and "visible_jobs" in v
-                           for v in config_entries.values())
-                       if isinstance(config_entries, dict) else 0),
-        "evidence_ids": ([v["evidence_id"] for v in config_entries.values()
-                          if isinstance(v, dict) and "evidence_id" in v]
-                         if isinstance(config_entries, dict) else []),
-        "scope": "PBS-4.2+-ACL-filtered-verify/prune-config-only-not-execution-or-restore-proof",
-    }
-    child_entries = pbs_live.get("namespace_children", {})
-    result["coverage"]["pbs-namespace-children"] = {
-        "status": ("not-collected" if not getattr(args, "pbs_namespace_children", False)
-                   else "partial" if child_entries else "unavailable"),
-        "attempted": len(child_entries),
-        "successful": sum(
-            isinstance(v, dict) and v.get("status") != "unknown"
-            for v in child_entries.values()),
-        "evidence_ids": [v["evidence_id"] for v in child_entries.values()
-                         if isinstance(v, dict) and "evidence_id" in v],
-        "scope": "explicit-parent-one-level-ACL-visible-not-full-namespace-discovery",
-    }
-    result["coverage"]["pbs-snapshot-metadata"] = {
-        "status": "not-collected" if not getattr(args, "pbs_snapshot_target", []) else "partial",
-        "successful": sum(isinstance(x, dict) and "visible_snapshots" in x
-                          for x in pbs_live.get("snapshots", {}).values()),
-        "attempted": len(getattr(args, "pbs_snapshot_target", [])),
-        "evidence_ids": pbs_live["evidence_ids"],
-        "scope": "explicit-namespace-caller-visible-last-verify-metadata-not-full-restore",
-    }
+    from .coverage_assurance import build_pbs_coverage
+    result["coverage"].update(build_pbs_coverage(
+        pbs_live,
+        requested=pbs_live.get("status") != "not-collected",
+        inventory=bool(getattr(args, "pbs_inventory", False)),
+        job_config=bool(getattr(args, "pbs_job_config", False)),
+        namespace_children=bool(getattr(args, "pbs_namespace_children", False)),
+        snapshot_targets=tuple(getattr(args, "pbs_snapshot_target", ())),
+    ))
     host_archive = {"status": "not-collected", "evidence_ids": [],
                     "scope": "explicit opt-in private local files"}
     if args.host_config_archive or args.host_config_copy:
@@ -564,6 +514,7 @@ def scan(args: argparse.Namespace) -> int:
             "evidence_ids": task_quality.get("evidence_ids", []),
             "source": "native:p0-task-continuity",
         })
+    from .coverage_assurance import source_coverage
     for domain, output, ids in (
         ("p0-storage-correlation", storage_p0, storage_p0.get("evidence_ids", [])),
         ("p0-volume-references", volumes_p0, volumes_p0.get("evidence_ids", [])),
@@ -571,27 +522,18 @@ def scan(args: argparse.Namespace) -> int:
         ("p0-backup-proof", chain_p0, chain_p0.get("evidence_ids", [])),
         ("p0-backup-schedule", schedule_p0, schedule_p0.get("evidence_ids", [])),
         ("p0-smart-model", smart_p0, [])):
-        source_state = output.get("status")
-        result["coverage"][domain] = {
-            "status": ("not-collected" if source_state == "not-collected"
-                       else "unavailable" if source_state == "unknown" else "partial"),
-            "successful": int(source_state not in ("unknown", "not-collected")),
-            "attempted": 0 if source_state == "not-collected" else 1,
-            "evidence_ids": ids,
-            "scope": "selected read-only evidence; never global/restore/packet proof",
-        }
-    result["coverage"]["p1-vzdump-guest-log-samples"] = {
-        "status": "partial" if guest_logs_p1["status"] != "unknown" else "unavailable",
-        "successful": int(guest_logs_p1["status"] != "unknown"), "attempted": 1,
-        "evidence_ids": guest_logs_p1["evidence_ids"],
-        "scope": "sampled-only-per-guest-logs-not-complete-history-or-backup-restorability",
-    }
-    result["coverage"]["p0-task-continuity"] = {
-        "status": "partial" if continuity.get("status") != "unknown" else "unavailable",
-        "successful": int(continuity.get("status") != "unknown"), "attempted": 1,
-        "evidence_ids": task_quality.get("evidence_ids", []),
-        "scope": "observed-page-order-only-not-gap-free-proven",
-    }
+        result["coverage"][domain] = source_coverage(
+            output.get("status"), ids,
+            scope="selected read-only evidence; never global/restore/packet proof",
+        )
+    result["coverage"]["p1-vzdump-guest-log-samples"] = source_coverage(
+        guest_logs_p1.get("status"), guest_logs_p1.get("evidence_ids", []),
+        scope="sampled-only-per-guest-logs-not-complete-history-or-backup-restorability",
+    )
+    result["coverage"]["p0-task-continuity"] = source_coverage(
+        continuity.get("status"), task_quality.get("evidence_ids", []),
+        scope="observed-page-order-only-not-gap-free-proven",
+    )
     report = {
         "schema_version": "1", "tool_version": __version__,
         "created_at": datetime.now(timezone.utc).isoformat(),
