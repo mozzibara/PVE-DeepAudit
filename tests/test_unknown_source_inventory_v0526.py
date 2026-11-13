@@ -7,6 +7,7 @@ independent functional test cases.
 from __future__ import annotations
 
 from pathlib import Path
+from types import CodeType
 import unittest
 
 from test_unknown_analyzer_matrix_v0526 import ANALYZER_CASES
@@ -76,9 +77,16 @@ class UnknownScopeInventory(unittest.TestCase):
         self.assertGreaterEqual(len(INVALID_PROJECTOR_CASES), 25)
 
     def test_import_boundary_matrix_includes_every_external_family(self):
-        symbols = set(
+        # Lambda bodies are nested code constants, not direct co_names.
+        def names(code: CodeType) -> set[str]:
+            found = set(code.co_names)
+            for entry in code.co_consts:
+                if isinstance(entry, CodeType):
+                    found.update(names(entry))
+            return found
+        symbols = names(
             ImportBoundaryMatrix.test_invalid_external_spec_rejected_without_file_access_or_success
-            .__code__.co_names
+            .__code__
         )
         self.assertTrue(UNTRUSTED_IMPORTS - {"realhost"} <= symbols)
         self.assertIn("realhost", symbols)
