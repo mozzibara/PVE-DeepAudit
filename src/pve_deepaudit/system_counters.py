@@ -21,7 +21,7 @@ def counter_snapshot(records: dict[str, dict[str, Any]],
     evidence = [x["id"] for x in (network, diskstat)
                 if isinstance(x, dict) and x.get("id")]
     result: dict[str, Any] = {
-        "status": "partial", "interfaces": {}, "disks": {}, "evidence_ids": evidence,
+        "status": "unavailable", "interfaces": {}, "disks": {}, "evidence_ids": evidence,
         "scope": "local Linux cumulative counters; traffic direction and disk IO only",
     }
     if network and network.get("status") == "ok" and not network.get("truncated"):
@@ -54,6 +54,8 @@ def counter_snapshot(records: dict[str, dict[str, Any]],
             if all(x is not None for x in values) and len(result["disks"]) < 512:
                 result["disks"][name] = dict(zip(
                     ("read_ios", "read_sectors_512", "write_ios", "write_sectors_512"), values))
+    if result["interfaces"] or result["disks"]:
+        result["status"] = "partial"
     if (network and network.get("status") == "ok" and not network.get("truncated") and
             diskstat and diskstat.get("status") == "ok" and not diskstat.get("truncated")
             and result["interfaces"]):
