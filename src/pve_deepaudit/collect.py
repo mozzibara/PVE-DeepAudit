@@ -166,6 +166,7 @@ class Collector:
         self.guests: list[dict[str, Any]] = []
         self.node_name = ""
         self.backup_task_since: int | None = None
+        self.storage_probes: list[dict[str, Any]] = []
 
     def take(self, key: str, args: tuple[str, ...], category: str = "host") -> dict[str, Any]:
         rec = self.runner.run(category, key, args)
@@ -350,6 +351,36 @@ class Collector:
             sample_log[digest_key] = digest
         # Enumerate real backup volumes; a schedule alone cannot prove a backup exists.
         storage_list = as_json(self.collected["node-storage"])
+        # Per-storage GET is deliberately bounded; it may contact a remote
+        # backend but never calls /identity or triggers a scan/discovery API.
+        if isinstance(storage_list, list):
+            from .privacy_projection import token
+            from .runtime_api_assurance import project_storage_status
+            visited: set[str] = set()
+            for storage in storage_list[:128]:
+                if len(visited) >= 32:
+                    break
+                if not isinstance(storage, dict):
+                    continue
+                ident = storage.get("storage")
+                if not isinstance(ident, str) or not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", ident) or ident in visited:
+                    continue
+                visited.add(ident)
+                digest = token(self.runner._volume_join_key,
+                               "pve-storage-selector", ident, length=24)
+                label = "storage-status-" + digest
+                rec = self.take(label, ("pvesh", "get",
+                    f"/nodes/{node}/storage/{ident}/status",
+                    "--output-format", "json"))
+                safe = project_storage_status(rec["_stdout"]) if rec["status"] == "ok" else None
+                detail = json.loads(safe) if safe is not None else {}
+                self.storage_probes.append({
+                    "status": rec["status"] if safe is not None else "unknown",
+                    "evidence": rec["id"],
+                    "list_active": storage.get("active") if storage.get("active") in (0, 1) else None,
+                    "detail_active": detail.get("active"),
+                })
         if isinstance(storage_list, list):
             for storage in storage_list:
                 if not isinstance(storage, dict):
@@ -429,8 +460,25 @@ class Collector:
                         }
         self.guests = [guests[k] for k in sorted(
             guests, key=lambda x: (x[0], int(x[1])))]
-        for guest in self.guests:
+        for index, guest in enumerate(self.guests):
             kind, vmid = guest["type"], guest["vmid"]
+            # Bound expensive per-guest GETs on unusually large inventories.
+            if index < 256:
+                from .runtime_api_assurance import project_guest_pending, project_guest_current
+                for label, route, projector in (
+                    ("pending", "pending", project_guest_pending),
+                    ("runtime", "status/current", project_guest_current),
+                ):
+                    name = "current" if label == "runtime" else label
+                    observed = self.take(
+                        f"{kind}-{vmid}-{name}",
+                        ("pvesh", "get", f"/nodes/{node}/{kind}/{vmid}/{route}",
+                         "--output-format", "json"), "guest")
+                    safe = projector(observed["_stdout"]) if observed["status"] == "ok" else None
+                    guest[label + "_status"] = (
+                        observed["status"] if safe is not None else "unknown")
+                    guest[label + "_evidence"] = observed["id"]
+                    guest[label + "_info"] = json.loads(safe) if safe is not None else None
             config = self.take(
                 f"{kind}-{vmid}-config",
                 ("pvesh", "get", f"/nodes/{node}/{kind}/{vmid}/config",

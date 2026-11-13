@@ -114,14 +114,19 @@ PVE_PATHS = (
     rf"/nodes/{NODE}/disks/list",
     rf"/nodes/{NODE}/status",
     rf"/nodes/{NODE}/storage",
+    rf"/nodes/{NODE}/storage/{STORAGE}/status",
     rf"/nodes/{NODE}/tasks",
     rf"/nodes/{NODE}/tasks/{UPID}/status",
     rf"/nodes/{NODE}/tasks/{UPID}/log",
     rf"/nodes/{NODE}/storage/{STORAGE}/content",
     rf"/nodes/{NODE}/qemu/{VMID}/config",
+    rf"/nodes/{NODE}/qemu/{VMID}/pending",
+    rf"/nodes/{NODE}/qemu/{VMID}/status/current",
     rf"/nodes/{NODE}/qemu/{VMID}/snapshot",
     rf"/nodes/{NODE}/lxc/{VMID}/snapshot",
     rf"/nodes/{NODE}/lxc/{VMID}/config",
+    rf"/nodes/{NODE}/lxc/{VMID}/pending",
+    rf"/nodes/{NODE}/lxc/{VMID}/status/current",
     rf"/nodes/{NODE}/qemu/{VMID}/agent/get-osinfo",
     rf"/nodes/{NODE}/qemu/{VMID}/agent/get-fsinfo",
     rf"/nodes/{NODE}/qemu/{VMID}/agent/network-get-interfaces",
@@ -813,6 +818,10 @@ def _bound_pve_probe_name(argv: tuple[str, ...]) -> str | None:
     if match:
         return "token-metadata-" + hashlib.sha256(
             match.group(1).encode()).hexdigest()[:16]
+    match = re.fullmatch(rf"/nodes/{NODE}/(qemu|lxc)/({VMID})/(pending|status/current)", path)
+    if match:
+        kind, vmid, suffix = match.groups()
+        return f"{kind}-{vmid}-" + ("pending" if suffix == "pending" else "current")
     match = re.fullmatch(rf"/nodes/{NODE}/(qemu|lxc)/({VMID})/(config|snapshot)", path)
     if match:
         kind, vmid, suffix = match.groups()
@@ -859,6 +868,16 @@ class SafeRunner:
         included_match = (re.fullmatch(
             r"/cluster/backup/([A-Za-z0-9_][A-Za-z0-9_-]{0,99})/included_volumes",
             args[2]) if len(args) >= 4 and args[:2] == ("pvesh", "get") else None)
+        storage_status_match = (re.fullmatch(
+            rf"/nodes/{NODE}/storage/({STORAGE})/status", args[2])
+            if len(args) >= 4 and args[:2] == ("pvesh", "get") else None)
+        if storage_status_match:
+            from .privacy_projection import token
+            expected = "storage-status-" + token(
+                self._volume_join_key, "pve-storage-selector", storage_status_match.group(1),
+                length=24)
+            if name != expected or args[3:] != ("--output-format", "json"):
+                raise ValueError("Storage status GET requires HMAC-bound evidence name")
         if included_match:
             from .official_backup_inclusion import job_token
             expected = "backup-included-" + job_token(self._volume_join_key, included_match.group(1))
@@ -870,7 +889,7 @@ class SafeRunner:
             # JSON can be persisted under a label that skips its projector.
             path_is_storage_content = bool(re.fullmatch(
                 rf"/nodes/{NODE}/storage/{STORAGE}/content", args[2]))
-            if not path_is_storage_content and not included_match:
+            if not path_is_storage_content and not included_match and not storage_status_match:
                 expected = _bound_pve_probe_name(args)
                 if expected is None or not (
                     name == expected or
@@ -961,7 +980,8 @@ class SafeRunner:
                 r"smart-(?:sat-)?(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
             or bool(re.fullmatch(
                 r"(?:udev|nvme)-(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", name))
-            or bool(re.fullmatch(r"(?:qemu|lxc)-[1-9][0-9]{1,9}-config", name))
+            or bool(re.fullmatch(r"(?:qemu|lxc)-[1-9][0-9]{1,9}-(?:config|pending|current)", name))
+            or bool(storage_status_match)
         )
         if source_sensitive:
             if status in ("ok", "error") and stdout:
@@ -985,6 +1005,15 @@ class SafeRunner:
                     projected = project_nvme_cli(stdout, self._volume_join_key)
                 elif name == "node-disks":
                     projected = project_node_disks(stdout, self._volume_join_key)
+                elif storage_status_match:
+                    from .runtime_api_assurance import project_storage_status
+                    projected = project_storage_status(stdout)
+                elif name.endswith("-pending"):
+                    from .runtime_api_assurance import project_guest_pending
+                    projected = project_guest_pending(stdout)
+                elif name.endswith("-current"):
+                    from .runtime_api_assurance import project_guest_current
+                    projected = project_guest_current(stdout)
                 else:
                     projected = project_guest_config(stdout, self._volume_join_key)
                 if projected is None:
@@ -1267,6 +1296,9 @@ class SafeRunner:
             stored_args[4] = "<redacted-pool>"
         if included_match:
             stored_args[2] = "/cluster/backup/<redacted-job>/included_volumes"
+        if storage_status_match:
+            stored_args[2] = re.sub(r"/storage/[^/]+/status$",
+                                    "/storage/<redacted-storage>/status", stored_args[2])
         if (len(args) == 5 and args[:2] == ("pvesh", "get")
                 and re.fullmatch(
                     rf"/access/users/[A-Za-z0-9][A-Za-z0-9_.-]{{0,90}}@[A-Za-z0-9][A-Za-z0-9_.-]{{0,30}}/token",

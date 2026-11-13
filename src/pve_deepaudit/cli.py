@@ -86,6 +86,12 @@ def scan(args: argparse.Namespace) -> int:
     collector.snapshot_critical_count = args.snapshot_critical_count
     summary = collector.scan()
     result = findings_for(collector)
+    from .runtime_api_assurance import evaluate_guest_runtime, evaluate_storage_status
+    runtime_coverage, runtime_findings = evaluate_guest_runtime(collector.guests)
+    storage_coverage, storage_findings = evaluate_storage_status(collector.storage_probes)
+    result["coverage"]["pve-guest-pending-runtime"] = runtime_coverage
+    result["coverage"]["pve-storage-detail-status"] = storage_coverage
+    result["findings"].extend(runtime_findings + storage_findings)
     included, included_findings = inclusion_findings(collector.collected)
     plugins, plugins_findings = plugin_scope_assurance(collector.collected, collector.guests)
     result["findings"].extend(included_findings + plugins_findings)
@@ -254,7 +260,7 @@ def scan(args: argparse.Namespace) -> int:
             recovery_rejected += 1
     pbs_live = {"status": "not-collected", "evidence_ids": [],
                 "scope": "explicit opt-in only"}
-    if args.pbs_url or args.pbs_token_file or args.pbs_ca_file or getattr(args, "pbs_snapshot_target", []):
+    if args.pbs_url or args.pbs_token_file or args.pbs_ca_file or getattr(args, "pbs_snapshot_target", []) or getattr(args, "pbs_inventory", False):
         if not args.pbs_url or not args.pbs_token_file:
             raise ValueError("--pbs-url and --pbs-token-file are required together")
         try:
@@ -262,7 +268,8 @@ def scan(args: argparse.Namespace) -> int:
                 args.pbs_url, Path(args.pbs_token_file), store,
                 ca_file=Path(args.pbs_ca_file) if args.pbs_ca_file else None,
                 timeout=args.timeout,
-                snapshot_targets=tuple(getattr(args, "pbs_snapshot_target", [])))
+                snapshot_targets=tuple(getattr(args, "pbs_snapshot_target", [])),
+                datastore_inventory=bool(getattr(args, "pbs_inventory", False)))
             result["findings"].extend(pbs_findings)
         except (OSError, ValueError):
             # Do not expose private certificate/token filenames or credentials.
@@ -287,6 +294,21 @@ def scan(args: argparse.Namespace) -> int:
         "evidence_ids": pbs_live["evidence_ids"],
         "scope": "permission-scoped-authenticated-GET-not-restore-proof",
     }
+    for subject, key in (("pbs-datastore-status", "datastores"),
+                         ("pbs-group-metadata", "groups"),
+                         ("pbs-snapshot-files", "files"),
+                         ("pbs-namespaces", "namespaces")):
+        entries = pbs_live.get(key, {})
+        result["coverage"][subject] = {
+            "status": ("not-collected" if not getattr(args, "pbs_inventory", False)
+                       else "partial" if entries else "unavailable"),
+            "attempted": len(entries), "successful": sum(
+                isinstance(v, dict) and "evidence_id" in v and
+                v.get("status") != "unknown" for v in entries.values()),
+            "evidence_ids": [v["evidence_id"] for v in entries.values()
+                             if isinstance(v, dict) and "evidence_id" in v],
+            "scope": "PBS-4.2+-token-ACL-visible-metadata-only-no-restore-proof",
+        }
     result["coverage"]["pbs-snapshot-metadata"] = {
         "status": "not-collected" if not getattr(args, "pbs_snapshot_target", []) else "partial",
         "successful": sum(isinstance(x, dict) and "visible_snapshots" in x
@@ -663,6 +685,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Absolute 0600 file containing PBSAPIToken=ID:SECRET; never logged")
     p_scan.add_argument("--pbs-ca-file", default="",
                         help="Optional trusted PEM CA for strict PBS HTTPS certificate validation")
+    p_scan.add_argument("--pbs-inventory", action="store_true",
+                        help="Opt-in PBS 4.2+ datastore status and bounded group/file/namespace metadata; requires --pbs-url/token and explicit snapshot targets for group/file GETs")
     p_scan.add_argument("--pbs-snapshot-target", action="append", default=[],
                         metavar="DATASTORE[/NAMESPACE]",
                         help="Opt-in up to 8 caller-authorized PBS namespace-scoped snapshot metadata GETs; never executes verify or restore")

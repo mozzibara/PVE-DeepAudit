@@ -784,3 +784,41 @@ The 40 proposed cases are not yet implemented or executed. The upstream
 projects' tests and actual PVE 8/9/PBS/Codex/USB integration remain outside
 this documentation-only audit; mutating source behaviors are intentionally
 excluded from automatic DeepAudit execution.
+
+## v0.5.20: bounded official PVE runtime and PBS 4.2 inventory
+
+The single-node PVE scan now collects exact allowlisted QEMU/LXC `pending`
+and `status/current` GETs for up to 256 discovered guests. It records
+unapplied-setting categories and conflicts between inventory and runtime status.
+It also compares up to 32 node-storage entries with
+`/nodes/{node}/storage/{storage}/status`, without the `identity` GET.
+Per-storage status **may** access a remote backend; this is not a zero-I/O probe.
+
+Capture runs through per-endpoint field allowlists **before evidence
+persistence**. Storage selectors in stored command arguments and labels are
+redacted or run-local HMACs; guest disk selectors, addresses, names and pending
+values are never written. An unavailable API is UNKNOWN, not proof of health.
+Collection of optional QGA guest metadata remains separate.
+
+PBS inventory is **off by default**. To inspect a specifically authorized
+PBS 4.2-or-later server using its independently authenticated read-only
+token, run (token file must be a regular 0600 file):
+
+```sh
+pve-deepaudit scan --output ./audits \
+  --pbs-url https://pbs.example.invalid:8007 \
+  --pbs-token-file /secure/path/pbs-readonly-token \
+  --pbs-inventory \
+  --pbs-snapshot-target authorized-store/authorized-namespace
+```
+
+The `--pbs-inventory` flag adds the permission-scoped datastore list,
+per-datastore status and one-level namespace metadata. Group metadata and
+sampled snapshot-file manifests are inspected **only** under up to eight
+explicit `--pbs-snapshot-target` selectors (at most eight file inventories).
+A 4.2+ version match is required. The output cannot prove every namespace,
+every file, successful verification or restore readiness. No backup verify,
+restore, prune, identity discovery or other mutation is executed.
+
+For the exact privacy assumptions and unresolved endpoint-by-endpoint gaps,
+see `docs/P0-RUNTIME-PBS-V0520.md`.
