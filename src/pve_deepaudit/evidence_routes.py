@@ -120,7 +120,7 @@ PVE_DYNAMIC_ROUTES: tuple[tuple[str, str], ...] = (
     (r"backup-included-[0-9a-f]{24}", "backup-included"),
     (r"backup-job-detail-[0-9a-f]{24}", "backup-job-detail"),
     (r"volume-detail-[0-9a-f]{24}", "volume-detail"),
-    (r"prune-preview-[0-9a-f]{24}", "prune-preview"),
+    (r"storage-prune-preview-[0-9a-f]{24}", "prune-preview"),
 )
 DEVICE_ROUTES: tuple[tuple[str, str], ...] = (
     (r"smart-(?:sat-)?(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", "smartctl"),
