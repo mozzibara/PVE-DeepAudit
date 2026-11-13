@@ -160,6 +160,21 @@ class EvidenceRoutingRedCases(unittest.TestCase):
         self.assertTrue(safe["summary"]["node"].startswith("node-hmac:"))
         self.assertEqual(report["summary"]["node"], "PRIVATE-NODE-IDENTIFIER-987")
 
+    def test_guest_opaque_evidence_name_does_not_retain_vmid(self):
+        argv = ("pct", "exec", "101", "--", "uname", "-a")
+        with tempfile.TemporaryDirectory() as temp:
+            store = EvidenceStore(Path(temp))
+            runner = SafeRunner(store, guest_enabled=True)
+            with patch("pve_deepaudit.command.shutil.which",
+                       return_value="/usr/bin/mock"):
+                with patch("pve_deepaudit.command.bounded_capture",
+                           return_value=("PRIVATE-GUEST-HOSTNAME", "", 0,
+                                         False, False)):
+                    row = runner.run("guest", "lxc-101-uname", argv)
+            body = json.loads((store.path / row["path"]).read_text())
+            self.assertNotIn("lxc-101-uname", json.dumps(body))
+            self.assertTrue(body["name"].startswith("probe-hmac:"))
+
     def test_storage_probe_name_does_not_persist_raw_storage_id(self):
         argv = ("pvesh", "get",
                 "/nodes/pve/storage/private-tenant-store/content",
