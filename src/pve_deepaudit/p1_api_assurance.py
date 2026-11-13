@@ -193,3 +193,47 @@ def evaluate_p1_sources(collector: Any) -> tuple[dict[str, dict[str, Any]], list
                 "source": "native:qga-get-diskstats",
             })
     return coverage, findings
+
+
+def project_backup_job_detail(raw: str, secret: bytes) -> str | None:
+    """Reuse the existing PVE vzdump job schema and identifier projector."""
+    from .privacy_projection import project_backup_jobs
+    try:
+        data = decode(raw)
+        if not isinstance(data, dict) or len(data) > 256:
+            return None
+        result = project_backup_jobs(json.dumps([data]), secret)
+        if result is None:
+            return None
+        reduced = json.loads(result)
+        if not isinstance(reduced, list) or len(reduced) != 1:
+            return None
+        return json.dumps(reduced[0], separators=(",", ":"))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def evaluate_backup_job_detail(probes: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Distinguish config-list conflicts from missing/denied detailed GETs."""
+    findings: list[dict[str, Any]] = []
+    observed = sum(p.get("status") == "ok" for p in probes)
+    for probe in probes:
+        if probe.get("status") != "ok":
+            continue
+        diffs = probe.get("divergent_options", [])
+        if not diffs:
+            continue
+        findings.append({
+            "rule_id": "PVE_BACKUP_JOB_LIST_DETAIL_MISMATCH",
+            "severity": "warning",
+            "title": "Backup job detail differs from scheduled-job list",
+            "detail": f"{len(diffs)} setting(s) differ between backup list and job detail; concurrent edits or stale state possible",
+            "target": "pve/backup-job",
+            "evidence_ids": [probe["evidence"]],
+            "source": "native:pve-backup-job-get",
+        })
+    return {"status": "partial" if observed else "unavailable",
+            "attempted": len(probes), "successful": observed,
+            "evidence_ids": [p["evidence"] for p in probes if p.get("evidence")],
+            "scope": "caller-visible-16-selected-vzdump-jobs-list-vs-detail"},
+           findings
