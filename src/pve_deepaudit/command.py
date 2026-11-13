@@ -185,17 +185,17 @@ def _safe_journal_events(raw: str) -> str | None:
         return None
     safe: list[str] = []
     io = re.compile(
-        r"(?i)\\b(?:Buffer I/O error|blk_update_request: I/O error|"
-        r"EXT4-fs error|ZFS:.*I/O error|nvme.*(?:timeout|I/O error))\\b")
+        r"(?i)\b(?:Buffer I/O error|blk_update_request: I/O error|"
+        r"EXT4-fs error|ZFS:.*I/O error|nvme.*(?:timeout|I/O error))\b")
     usb = re.compile(
-        r"(?i)(?:reset\\s+(?:SuperSpeed|high-speed|full-speed)\\s+USB device|"
+        r"(?i)(?:reset\s+(?:SuperSpeed|high-speed|full-speed)\s+USB device|"
         r"uas_eh_abort_handler|uas_eh_device_reset_handler)")
     for line in lines:
         if io.search(line):
             safe.append("Buffer I/O error")
         if usb.search(line):
             safe.append("reset SuperSpeed USB device")
-    return "\\n".join(safe)
+    return "\n".join(safe)
 
 
 def _safe_proxy_excerpt(raw: str) -> str:
