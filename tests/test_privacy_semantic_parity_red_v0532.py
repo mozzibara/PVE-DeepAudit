@@ -154,6 +154,14 @@ class PrivacySemanticDifferentialTests(unittest.TestCase):
         self.assertTrue(project_report(report, KEY_A)["findings"][0]
                         ["title"].startswith("value-hmac:"))
 
+    def test_source_scoped_key_does_not_escape_metrics_namespace(self):
+        raw = synthetic_report()
+        raw["smart_model_assurance"] = {"raw_value": 9}
+        projected = project_report(raw, KEY_A)
+        self.assertNotIn("smart_model_assurance", projected)
+        self.assertTrue(any(k.startswith("field-hmac:")
+                            for k in projected))
+
     def test_invalid_severity_fails_to_unknown(self):
         raw = synthetic_report()
         raw["findings"][0]["severity"] = OPAQUE
@@ -286,6 +294,17 @@ def run():
 """)
         self.assertTrue(any("partial:" in x["callee"] or
                             "bound-partial:" in x["callee"] for x in hits), hits)
+
+    def test_registered_callsite_count_change_is_reviewed(self):
+        from unittest.mock import patch
+        from tools import audit_persistence_sinks as checker
+        known = checker.inventory()
+        self.assertTrue(known["site_count_matches_baseline"])
+        with patch.object(checker, "EXPECTED_CALLSITES",
+                          known["callsite_count"] - 1):
+            drift = checker.inventory()
+            self.assertFalse(drift["ok"])
+            self.assertFalse(drift["site_count_matches_baseline"])
 
     def test_getattr_reader_does_not_create_false_write(self):
         hits = self._hits("""
