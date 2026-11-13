@@ -235,5 +235,4 @@ def evaluate_backup_job_detail(probes: list[dict[str, Any]]) -> tuple[dict[str, 
     return {"status": "partial" if observed else "unavailable",
             "attempted": len(probes), "successful": observed,
             "evidence_ids": [p["evidence"] for p in probes if p.get("evidence")],
-            "scope": "caller-visible-16-selected-vzdump-jobs-list-vs-detail"},
-           findings
+            "scope": "caller-visible-16-selected-vzdump-jobs-list-vs-detail"}, findings
