@@ -95,8 +95,12 @@ def docker_inventory(records: dict[str, dict[str, Any]]) -> dict[str, Any]:
         if source["malformed"]:
             source["status"] = "partial"
     return {
-        "status": "observed" if sources and all(s["status"] == "observed" for s in sources)
-                  else "partial" if sources else "not-collected",
+        "status": ("observed" if sources and all(s["status"] == "observed" for s in sources)
+                   else "partial" if any(
+                       s["status"] == "observed" or
+                       (s["status"] == "partial" and s["observed"] > 0)
+                       for s in sources)
+                   else "unavailable" if sources else "not-collected"),
         "sources": sources, "containers": services,
         "scope": "Docker ps -a on host and explicitly opted-in LXC only; no VM internal Docker discovery",
     }
