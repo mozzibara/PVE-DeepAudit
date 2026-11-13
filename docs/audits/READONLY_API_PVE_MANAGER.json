@@ -44,7 +44,13 @@
     "PVE/API2/NodeConfig.pm",
     "PVE/API2/Nodes.pm",
     "PVE/API2/Pool.pm",
-    "PVE/API2/Replication.pm"
+    "PVE/API2/Replication.pm",
+    "PVE/API2/ReplicationConfig.pm",
+    "PVE/API2/Services.pm",
+    "PVE/API2/Subscription.pm",
+    "PVE/API2/Tasks.pm",
+    "PVE/API2/VZDump.pm",
+    "PVE/API2Tools.pm"
   ],
   "entries": [
     {
@@ -1060,6 +1066,102 @@
       "line": 411,
       "name": "read_job_log",
       "fragment": "{id}/log",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ReplicationConfig.pm",
+      "line": 32,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/ReplicationConfig.pm",
+      "line": 75,
+      "name": "read",
+      "fragment": "{id}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Services.pm",
+      "line": 216,
+      "name": "index",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Services.pm",
+      "line": 261,
+      "name": "srvcmdidx",
+      "fragment": "{service}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Services.pm",
+      "line": 301,
+      "name": "service_state",
+      "fragment": "{service}/state",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Subscription.pm",
+      "line": 128,
+      "name": "get",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Tasks.pm",
+      "line": 39,
+      "name": "node_tasks",
+      "fragment": "",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Tasks.pm",
+      "line": 261,
+      "name": "upid_index",
+      "fragment": "{upid}",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Tasks.pm",
+      "line": 334,
+      "name": "read_task_log",
+      "fragment": "{upid}/log",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/Tasks.pm",
+      "line": 453,
+      "name": "read_task_status",
+      "fragment": "{upid}/status",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/VZDump.pm",
+      "line": 182,
+      "name": "defaults",
+      "fragment": "defaults",
+      "method": "GET",
+      "source": "static-register-method"
+    },
+    {
+      "file": "PVE/API2/VZDump.pm",
+      "line": 269,
+      "name": "extractconfig",
+      "fragment": "extractconfig",
       "method": "GET",
       "source": "static-register-method"
     }
