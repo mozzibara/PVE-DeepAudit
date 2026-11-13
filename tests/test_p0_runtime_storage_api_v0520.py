@@ -43,6 +43,7 @@ class P0RuntimeStorageTests(unittest.TestCase):
              "delete": 1}])
         result = project_guest_pending(raw)
         self.assertEqual(json.loads(result)["pending_changes"], 2)
+        self.assertEqual(json.loads(project_guest_pending(json.dumps([{"key": "scsi1", "delete": 2}]))["pending_changes"], 1)
         for word in ("PRIVATE", "virtio", "/home"):
             self.assertNotIn(word, result)
         current = project_guest_current(json.dumps({
