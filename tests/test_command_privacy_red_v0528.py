@@ -105,12 +105,14 @@ class CommandPrivacyRedCases(unittest.TestCase):
     def test_openssl_certificate_subject_and_san_never_persist(self):
         argv = ("openssl", "x509", "-in",
                 "/etc/pve/local/pveproxy-ssl.pem", "-noout", "-text")
-        raw = ("Certificate:\\n"
-               "    Signature Algorithm: sha256WithRSAEncryption\\n"
-               "    Subject: CN=PRIVATE-CERT-FQDN\\n"
-               "    X509v3 Subject Alternative Name:\\n"
-               "        DNS:PRIVATE-CERT-ALT-NAME\\n"
-               "    Public-Key: (2048 bit)\\n")
+        raw = "\n".join([
+            "Certificate:",
+            "    Signature Algorithm: sha256WithRSAEncryption",
+            "    Subject: CN=PRIVATE-CERT-FQDN",
+            "    X509v3 Subject Alternative Name:",
+            "        DNS:PRIVATE-CERT-ALT-NAME",
+            "    Public-Key: (2048 bit)",
+        ]) + "\n"
         with tempfile.TemporaryDirectory() as tmp:
             store = EvidenceStore(Path(tmp))
             runner = SafeRunner(store)
