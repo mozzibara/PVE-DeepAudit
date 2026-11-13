@@ -4,6 +4,14 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## P0 read-only counterexamples and fail-closed repair (v0.5.24)
+
+- **PVE pending and runtime:** malformed dict entries, conflicting keys and unsupported deletion markers fail closed instead of being reported as zero pending changes; a current-status payload without recognized state/gauges is UNKNOWN.
+- **Guest coverage at safe limits:** the bounded first-256 pending/current GET budget is unchanged; omitted guests appear as `not-collected:limit` with explicit attempted/success/failed/skipped counts and `GUEST_RUNTIME_COVERAGE_LIMIT` (UNKNOWN). Full-guest coverage is not claimed.
+- **PBS group counts:** missing or malformed `backup-count` no longer becomes zero. Reports distinguish exact `reported_snapshots` from `known_reported_snapshots`, unknown-group counts and caller-visible completeness; ACL-hidden namespaces are never asserted complete.
+- Synthetic red tests failed on [CI 43385171520](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43385171520), before fixes; green regression passed on [CI 43385429274](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43385429274). See [source and test audit](docs/P0-READONLY-CONFIDENCE-V0524.md).
+- No new external requests, tests on production hardware, storage writes or restore/verify operations.
+
 ## Official Proxmox source P0 parity (v0.5.19)
 
 - **Backup job disks:** bounded read-only `GET /cluster/backup/{id}/included_volumes` for up to 16 jobs; report observed excluded disk slots without retaining raw job IDs, guest names, volume IDs or arbitrary inclusion reasons.

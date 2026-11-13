@@ -517,6 +517,13 @@ class Collector:
                         observed["status"] if safe is not None else "unknown")
                     guest[label + "_evidence"] = observed["id"]
                     guest[label + "_info"] = json.loads(safe) if safe is not None else None
+            else:
+                # Preserve explicit missing scope for coverage/UNKNOWN; do not
+                # perform additional GETs beyond the 256-guest safety budget.
+                for label in ("pending", "runtime"):
+                    guest[label + "_status"] = "not-collected:limit"
+                    guest[label + "_evidence"] = None
+                    guest[label + "_info"] = None
             config = self.take(
                 f"{kind}-{vmid}-config",
                 ("pvesh", "get", f"/nodes/{node}/{kind}/{vmid}/config",

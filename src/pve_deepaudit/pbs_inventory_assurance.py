@@ -98,16 +98,24 @@ def project_groups(data: Any) -> dict[str, Any] | None:
     if not isinstance(data, list) or len(data) > MAX_LIST:
         return None
     kinds = {name: 0 for name in _TYPES}
-    snapshots = 0
+    known_snapshots = 0
+    missing_counts = 0
     for row in data:
         if not isinstance(row, dict) or row.get("backup-type") not in _TYPES:
             return None
         kinds[row["backup-type"]] += 1
         count = row.get("backup-count")
         if type(count) is int and 0 <= count <= 1_000_000:
-            snapshots += count
+            known_snapshots += count
+        else:
+            # Unknown per-group count must not become a false zero. The
+            # caller may still use the count of permission-visible groups.
+            missing_counts += 1
     return {"visible_groups": len(data), "type_counts": kinds,
-            "reported_snapshots": snapshots,
+            "reported_snapshots": known_snapshots if missing_counts == 0 else None,
+            "known_reported_snapshots": known_snapshots,
+            "groups_with_unknown_backup_count": missing_counts,
+            "snapshot_count_complete": missing_counts == 0,
             "scope": "caller-visible-namespace-only-no-ownership-proof",
             "all_namespaces_visible_proven": False}
 
