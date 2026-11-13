@@ -171,6 +171,25 @@ def _bounded_task_page_options(options: tuple[str, ...]) -> bool:
 
 
 
+def _safe_openssl_certificate_text(raw: str) -> str | None:
+    """Persist bounded certificate cryptographic metadata, not Subject/SAN."""
+    if not isinstance(raw, str) or len(raw) > OUTPUT_LIMIT:
+        return None
+    key = re.search(r"(?mi)^\s*Public-Key:\s*\(([0-9]{2,5})\s+bit\)\s*$", raw)
+    if not key:
+        return None
+    bits = int(key.group(1))
+    if not 128 <= bits <= 32768:
+        return None
+    algorithm = re.search(
+        r"(?mi)^\s*Signature Algorithm:\s*([A-Za-z0-9_.-]{1,70})\s*$", raw)
+    return json.dumps({
+        "key_bits": bits,
+        "signature_algorithm": algorithm.group(1) if algorithm else "unknown",
+        "scope": "cryptographic-metadata-only-subject-and-SAN-not-persisted",
+    }, separators=(",", ":"))
+
+
 def _safe_journal_events(raw: str) -> str | None:
     """Store only fixed diagnostic event tokens, never raw journal messages.
 
@@ -947,6 +966,25 @@ class SafeRunner:
         }
         if args in journal_commands and name != journal_commands[args]:
             raise ValueError("Journal probe requires a projection-bound name")
+        guest_probe_labels = {
+            ("cat", "/etc/os-release"): "os",
+            ("uname", "-a"): "uname",
+            ("df", "-P"): "df",
+            ("systemctl", "--failed", "--no-pager", "--plain"): "services",
+            ("docker", "ps", "-a", "--format", "{{json .}}"): "docker",
+        }
+        if args[:2] == ("pct", "exec") and len(args) >= 5:
+            suffix = guest_probe_labels.get(args[4:])
+            if name != f"lxc-{args[2]}-{suffix}":
+                raise ValueError("Guest command requires its immutable evidence name")
+        cert_commands = {
+            ("openssl", "x509", "-in", "/etc/pve/local/pveproxy-ssl.pem",
+             "-noout", "-text"): "pve-custom-cert",
+            ("openssl", "x509", "-in", "/etc/pve/local/pve-ssl.pem",
+             "-noout", "-text"): "pve-default-cert",
+        }
+        if args in cert_commands and name != cert_commands[args]:
+            raise ValueError("Certificate text requires a projection-bound name")
         from .storage_detail_preview import (
             volume_target, preview_target, volume_evidence_name,
             preview_evidence_name,
@@ -1405,6 +1443,16 @@ class SafeRunner:
                     stdout, stderr = projected, ""
             else:
                 stdout, stderr = "", "Firewall metadata unavailable"
+        if args in cert_commands:
+            if status == "ok":
+                projected = _safe_openssl_certificate_text(stdout)
+                if projected is None:
+                    status, stdout, stderr = "error", "", "Certificate text projection rejected"
+                else:
+                    private_raw_stdout = stdout
+                    stdout, stderr = projected, ""
+            else:
+                stdout, stderr = "", "Certificate text unavailable"
         if args in journal_commands:
             if status == "ok":
                 projected = _safe_journal_events(stdout)
