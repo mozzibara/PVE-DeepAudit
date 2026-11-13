@@ -55,7 +55,17 @@
     "src/api2/helpers.rs",
     "src/api2/mod.rs",
     "src/api2/node/apt.rs",
-    "src/api2/node/certificates.rs"
+    "src/api2/node/certificates.rs",
+    "src/api2/node/config.rs",
+    "src/api2/node/disks/directory.rs",
+    "src/api2/node/disks/mod.rs",
+    "src/api2/node/disks/zfs.rs",
+    "src/api2/node/dns.rs",
+    "src/api2/node/journal.rs",
+    "src/api2/node/mod.rs",
+    "src/api2/node/network.rs",
+    "src/api2/node/report.rs",
+    "src/api2/node/rrd.rs"
   ],
   "entries": [
     {
@@ -876,6 +886,123 @@
       "source": "rust-router-method",
       "path_status": "source-relative-route-unresolved",
       "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/config.rs",
+      "line": 14,
+      "name": "GET_NODE_CONFIG",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/disks/directory.rs",
+      "line": 291,
+      "name": "LIST_DATASTORE_MOUNTS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/disks/mod.rs",
+      "line": 233,
+      "name": "LIST_DISKS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/disks/mod.rs",
+      "line": 234,
+      "name": "SMART_STATUS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/disks/zfs.rs",
+      "line": 337,
+      "name": "ZPOOL_DETAILS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/disks/zfs.rs",
+      "line": 340,
+      "name": "LIST_ZPOOLS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/dns.rs",
+      "line": 244,
+      "name": "GET_DNS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/journal.rs",
+      "line": 130,
+      "name": "GET_JOURNAL",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/mod.rs",
+      "line": 352,
+      "name": "LIST_NODES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/network.rs",
+      "line": 899,
+      "name": "READ_INTERFACE",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/network.rs",
+      "line": 904,
+      "name": "LIST_NETWORK_DEVICES",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/report.rs",
+      "line": 36,
+      "name": "GET_REPORT",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
+    },
+    {
+      "file": "src/api2/node/rrd.rs",
+      "line": 105,
+      "name": "GET_NODE_STATS",
+      "method": "GET",
+      "source": "rust-router-method",
+      "path_status": "source-relative-route-unresolved",
+      "read_only_semantics": "requires-review"
     }
   ],
   "parse_stats": [
@@ -1227,6 +1354,76 @@
       "get_calls": 3,
       "named": 1,
       "index_only": 2,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/config.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/disks/directory.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/node/disks/mod.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/disks/zfs.rs",
+      "get_calls": 4,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 2
+    },
+    {
+      "file": "src/api2/node/dns.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/journal.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/mod.rs",
+      "get_calls": 2,
+      "named": 1,
+      "index_only": 1,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/network.rs",
+      "get_calls": 3,
+      "named": 2,
+      "index_only": 0,
+      "unresolved": 1
+    },
+    {
+      "file": "src/api2/node/report.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
+      "unresolved": 0
+    },
+    {
+      "file": "src/api2/node/rrd.rs",
+      "get_calls": 1,
+      "named": 1,
+      "index_only": 0,
       "unresolved": 0
     }
   ]
