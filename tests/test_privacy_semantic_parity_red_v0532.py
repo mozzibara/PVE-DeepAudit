@@ -158,9 +158,12 @@ class PrivacySemanticDifferentialTests(unittest.TestCase):
         raw = synthetic_report()
         raw["smart_model_assurance"] = {"raw_value": 9}
         projected = project_report(raw, KEY_A)
-        self.assertNotIn("smart_model_assurance", projected)
+        # The source domain name is an existing registered report field,
+        # but its reviewed *nested* fields must not gain root-level privilege.
+        self.assertIn("smart_model_assurance", projected)
+        self.assertNotIn("raw_value", projected["smart_model_assurance"])
         self.assertTrue(any(k.startswith("field-hmac:")
-                            for k in projected))
+                            for k in projected["smart_model_assurance"]))
 
     def test_invalid_severity_fails_to_unknown(self):
         raw = synthetic_report()
