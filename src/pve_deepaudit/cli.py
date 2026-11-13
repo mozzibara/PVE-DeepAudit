@@ -79,6 +79,8 @@ def scan(args: argparse.Namespace) -> int:
         raise ValueError("Expected up to eight unique STORAGE:qemu|lxc:vmid prune targets")
     runner.enable_volume_detail = bool(volume_targets)
     runner.enable_prune_preview = bool(prune_targets)
+    runner.allowed_volume_targets = frozenset(volume_targets)
+    runner.allowed_prune_targets = frozenset(prune_targets)
     collector.requested_volume_targets = volume_targets
     collector.requested_prune_targets = prune_targets
     if not 0 <= args.vcpu_warn_ratio <= 64 or not 0 <= args.vcpu_critical_ratio <= 64:
