@@ -91,6 +91,9 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
     ("cli", "scan", "getattr:dynamic"):
         ("reviewed-argument-selector", "fixed CLI adapter argument names",
          "no-file-write", "process-lifetime"),
+    ("config_archive", "_file_digest", "getattr:dynamic"):
+        ("reviewed-stat-attributes", "fixed stat_result immutable field names",
+         "no-file-write", "process-lifetime"),
 }
 
 WRITE_CALLS = {
