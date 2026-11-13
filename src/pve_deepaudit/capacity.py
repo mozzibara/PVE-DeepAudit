@@ -19,6 +19,21 @@ def _int(value: Any) -> int | None:
         return None
 
 
+def _storage_active(value: Any) -> bool | None:
+    """Tri-state PVE node-storage activation, without implicit success.
+
+    Only documented 0/1 and normalized boolean representations can establish
+    enabled or disabled. Missing/malformed data is indeterminate.
+    """
+    if type(value) is bool:
+        return value
+    if type(value) is int and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value.lower() in ("0", "1", "true", "false"):
+        return value.lower() in ("1", "true")
+    return None
+
+
 def storage_metrics(records: dict[str, dict[str, Any]], node: str = "") -> list[dict[str, Any]]:
     rec = records.get("node-storage")
     if not rec or rec.get("status") != "ok" or rec.get("truncated"):
@@ -46,15 +61,7 @@ def storage_metrics(records: dict[str, dict[str, Any]], node: str = "") -> list[
             total, used = _int(obj.get("maxdisk")), _int(obj.get("disk"))
         # Missing or malformed "active" is not positive activation proof.
         # PVE may omit the field under limited/older API projections.
-        raw_active = obj.get("active")
-        if type(raw_active) is bool:
-            active = raw_active
-        elif type(raw_active) is int and raw_active in (0, 1):
-            active = bool(raw_active)
-        elif isinstance(raw_active, str) and raw_active.lower() in ("0", "1", "true", "false"):
-            active = raw_active.lower() in ("1", "true")
-        else:
-            active = None
+        active = _storage_active(obj.get("active"))
         valid = total is not None and used is not None and total > 0 and used <= total
         status = ("inactive" if active is False
                   else "observed" if active is True and valid else "unknown")
