@@ -235,6 +235,7 @@ class Collector:
         # Only pools explicitly referenced by observed backup jobs; GET
         # requires Pool.Audit and is HMAC-minimized before disk persistence.
         self._pool_members()
+        self._official_backup_inclusions()
         hostname = self.collected["hostname"]["_stdout"].strip().split("\n")[0]
         self.take("nodes-list", ("pvesh", "get", "/nodes", "--output-format", "json"))
         listed = as_json(self.collected["nodes-list"])
@@ -271,6 +272,27 @@ class Collector:
             selector = "pool-members-" + pool_hash(self.runner._volume_join_key, pool)
             self.take(selector, ("pvesh", "get", "/pools", "--poolid", pool,
                                  "--output-format", "json"))
+
+    def _official_backup_inclusions(self) -> None:
+        """Query only bounded official job disk decisions; no write operations."""
+        from .official_backup_inclusion import JOB_ID, job_token
+        jobs = as_json(self.collected.get("backup-jobs", {}))
+        secret = getattr(self.runner, "_volume_join_key", None)
+        if not isinstance(jobs, list) or not isinstance(secret, bytes) or len(secret) < 32:
+            return
+        seen: set[str] = set()
+        for job in jobs:
+            if len(seen) >= 16:
+                break
+            if not isinstance(job, dict):
+                continue
+            identifier = job.get("id")
+            if not isinstance(identifier, str) or not JOB_ID.fullmatch(identifier) or identifier in seen:
+                continue
+            seen.add(identifier)
+            label = "backup-included-" + job_token(secret, identifier)
+            self.take(label, ("pvesh", "get", f"/cluster/backup/{identifier}/included_volumes",
+                              "--output-format", "json"))
 
     def _node(self, node: str) -> None:
         self.take("node-status", ("pvesh", "get", f"/nodes/{node}/status",
