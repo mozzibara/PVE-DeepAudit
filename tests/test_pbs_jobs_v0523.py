@@ -126,6 +126,15 @@ class PBSJobMetadataV0523Tests(unittest.TestCase):
                 for rec in store.manifest())
             return metrics, findings, evidence, [x.args[1] for x in mocked.call_args_list]
 
+    def test_endpoint_hash_is_private_execution_scoped(self):
+        def get(*_):
+            return [], "a" * 64
+        first, _, _, _ = self._run(get, job_config=False)
+        second, _, _, _ = self._run(get, job_config=False)
+        self.assertNotEqual(first["endpoint_hash"], second["endpoint_hash"])
+        self.assertEqual(len(first["endpoint_hash"]), 16)
+        self.assertNotIn("hidden-pbs.invalid", json.dumps(first))
+
     def test_opt_in_off_preserves_three_baseline_gets(self):
         m, _, _, paths = self._run(
             lambda *a: ([{"last-run-state": "OK"}], "a" * 64),
