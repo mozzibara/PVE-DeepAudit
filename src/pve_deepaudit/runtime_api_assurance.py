@@ -294,9 +294,15 @@ def evaluate_storage_status(probes: list[dict[str, Any]]) -> tuple[dict[str, Any
     findings: list[dict[str, Any]] = []
     evidences: list[str] = []
     successes = 0
+    attempted = 0
+    skipped = 0
     for probe in probes:
         if probe.get("evidence"):
             evidences.append(probe["evidence"])
+        if probe.get("status") == "not-collected":
+            skipped += 1
+            continue
+        attempted += 1
         if probe.get("status") != "ok":
             continue
         # The individual status GET must contain an interpretable active bit.
@@ -314,7 +320,8 @@ def evaluate_storage_status(probes: list[dict[str, Any]]) -> tuple[dict[str, Any
                 "detail": "Storage active state differs between list and per-storage status",
                 "target": "pve/storage", "evidence_ids": [probe["evidence"]],
                 "source": "native:pve-storage-status"})
-    return {"status": "partial" if successes else "unavailable",
-            "attempted": len(probes), "successful": successes,
-            "evidence_ids": evidences,
+    return {"status": "partial" if successes else
+            "unavailable" if attempted else "not-collected",
+            "attempted": attempted, "successful": successes,
+            "skipped": skipped, "evidence_ids": evidences,
             "scope": "bounded caller-visible per-storage status, no identity GET"}, findings
