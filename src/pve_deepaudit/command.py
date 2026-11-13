@@ -1387,10 +1387,18 @@ class SafeRunner:
                                         r"(?:scsi|sata|virtio|ide|mp|unused)[0-9]{1,3}|rootfs|efidisk0|tpmstate0",
                                         str(key)) and isinstance(value, str):
                                     sensitive_strings.append(("volume-selector", value.split(",", 1)[0]))
-                        for field, value in sensitive_strings[:4096]:
-                            if len(value) >= 4 and len(value) <= 512 and len(self._privacy_values) < 4096:
-                                self._privacy_values[value] = (
-                                    field + "-hmac:" + token(self._volume_join_key, field, value))
+                        # If we cannot register every eligible private
+                        # selector, we cannot truthfully guarantee that the
+                        # later derived portable report will be anonymized.
+                        if len(sensitive_strings) > 4096:
+                            raise ValueError("Private selector projection budget exceeded")
+                        for field, value in sensitive_strings:
+                            if not 4 <= len(value) <= 512:
+                                continue
+                            if value not in self._privacy_values and len(self._privacy_values) >= 4096:
+                                raise ValueError("Private selector projection budget exceeded")
+                            self._privacy_values[value] = (
+                                field + "-hmac:" + token(self._volume_join_key, field, value))
                     except (ValueError, TypeError, RecursionError):
                         pass  # successful allowlisted projection remains authoritative
             else:
