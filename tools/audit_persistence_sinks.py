@@ -76,17 +76,37 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("pre-projected", "EvidenceStore.record()", "0600", "run-lifetime"),
     ("cli", "scan", "write_reports"):
         ("report-semantic-projected", "report.json/md/html", "0600", "run-lifetime"),
+    ("command", "bounded_capture", "subprocess.Popen"):
+        ("external-execution", "read-only-capture-pipes", "no-app-file-write",
+         "child-side-effects-not-proven"),
+    ("ai", "_bounded_codex", "subprocess.Popen"):
+        ("external-runtime-unverified", "Codex child and inherited HOME",
+         "outside-Python-write-proof", "external-process-policy-dependent"),
 }
 
 WRITE_CALLS = {
-    "open", "os.open", "os.fdopen", "os.mkdir", "json.dump", "json.dump",
+    "open", "builtins.open", "io.open", "os.open", "os.fdopen",
+    "os.mkdir", "os.makedirs", "os.system", "os.popen",
+    "json.dump", "pickle.dump",
     "tempfile.TemporaryFile", "tempfile.NamedTemporaryFile",
-    "tempfile.TemporaryDirectory", "write_reports",
-    "self._private_write", "self.write", "self.store.record", "store.record",
+    "tempfile.TemporaryDirectory", "tempfile.SpooledTemporaryFile",
+    "tempfile.mkstemp", "tempfile.mkdtemp",
+    "shutil.copy", "shutil.copy2", "shutil.copyfile",
+    "shutil.copytree", "shutil.move", "shutil.rmtree",
+    "logging.FileHandler", "logging.handlers.RotatingFileHandler",
+    "logging.handlers.TimedRotatingFileHandler", "logging.basicConfig",
+    "traceback.print_exc", "traceback.print_exception",
+    "contextlib.redirect_stdout", "contextlib.redirect_stderr",
+    "subprocess.Popen", "subprocess.run", "subprocess.call",
+    "subprocess.check_call", "subprocess.check_output",
+    "importlib.import_module", "exec", "eval",
+    "write_reports", "self._private_write", "self.write",
+    "self.store.record", "store.record",
 }
 WRITABLE_METHODS = {
     "write", "write_text", "write_bytes", "mkdir", "unlink", "rename",
     "touch", "chmod", "writelines", "to_csv", "to_json", "save", "json",
+    "replace", "copy", "copyfile", "copy2", "rmtree", "dump",
 }
 
 
@@ -102,22 +122,89 @@ def symbol(node: ast.AST) -> str:
 
 
 class Detector(ast.NodeVisitor):
+    """Conservative AST candidate discovery, including common indirections.
+
+    Imports, simple writer aliases, static getattr() writer selectors and
+    external process boundaries are included. Runtime monkeypatches,
+    dynamic import hooks and third-party internals remain outside proof.
+    """
     def __init__(self, module: str):
         self.module = module
         self.stack: list[str] = []
         self.hits: list[dict] = []
+        self.import_aliases: dict[str, str] = {}
+        self.bound_writers: dict[str, str] = {}
+
+    def _resolved(self, value: str) -> str:
+        prefix, sep, rest = value.partition(".")
+        if prefix in self.bound_writers:
+            return self.bound_writers[prefix] + (sep + rest if sep else "")
+        if prefix in self.import_aliases:
+            return self.import_aliases[prefix] + (sep + rest if sep else "")
+        return value
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            self.import_aliases[alias.asname or alias.name.split(".")[0]] = (
+                alias.name if alias.asname else alias.name.split(".")[0])
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.module and node.level == 0:
+            for alias in node.names:
+                if alias.name != "*":
+                    self.import_aliases[alias.asname or alias.name] = (
+                        node.module + "." + alias.name)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self.stack.append(node.name)
+        saved = self.bound_writers
+        self.bound_writers = dict(saved)
         self.generic_visit(node)
+        self.bound_writers = saved
         self.stack.pop()
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
+    def visit_Assign(self, node: ast.Assign) -> None:
+        value = self._resolved(symbol(node.value))
+        leaf = value.rsplit(".", 1)[-1]
+        candidate = None
+        if isinstance(node.value, ast.Attribute) and (
+                leaf in WRITABLE_METHODS or value in WRITE_CALLS):
+            candidate = "bound-writer:" + value
+        elif isinstance(node.value, ast.Call) and self._resolved(
+                symbol(node.value.func)) in {"getattr", "builtins.getattr"}:
+            if len(node.value.args) >= 2 and isinstance(
+                    node.value.args[1], ast.Constant) and isinstance(
+                    node.value.args[1].value, str) and (
+                    node.value.args[1].value in WRITABLE_METHODS or
+                    node.value.args[1].value in {"open", "dump"}):
+                candidate = "bound-getattr:" + node.value.args[1].value
+        elif isinstance(node.value, ast.Name):
+            if node.value.id in self.bound_writers:
+                candidate = self.bound_writers[node.value.id]
+            elif value in WRITE_CALLS:
+                candidate = value
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                if candidate:
+                    self.bound_writers[target.id] = candidate
+                else:
+                    self.bound_writers.pop(target.id, None)
+        self.generic_visit(node)
+
     def visit_Call(self, node: ast.Call) -> None:
-        callee = symbol(node.func)
+        callee = self._resolved(symbol(node.func))
+        if callee in {"getattr", "builtins.getattr"} and len(node.args) >= 2:
+            arg = node.args[1]
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                if arg.value in WRITABLE_METHODS or arg.value in {"open", "dump"}:
+                    callee = "getattr:" + arg.value
         leaf = callee.rsplit(".", 1)[-1]
-        if (callee in WRITE_CALLS or leaf in WRITABLE_METHODS or
+        if (callee in WRITE_CALLS or
+                callee.startswith(("getattr:", "bound-writer:",
+                                   "bound-getattr:")) or
+                leaf in WRITABLE_METHODS or
                 (leaf == "open" and callee.endswith(".open"))):
             func = self.stack[-1] if self.stack else "<module>"
             key = (self.module, func, callee)
