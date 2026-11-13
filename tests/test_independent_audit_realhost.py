@@ -44,7 +44,10 @@ class AcceptanceSourceStatusTests(unittest.TestCase):
             run = self.make_run(root, "ok", "ok")
             result = evaluate_run(run, expected_major=9,
                 require_live_tls=True, require_sys_audit=True)
-            self.assertNotIn("Sys.Audit", " ".join(result["blockers"]))
+            # The portable node identity is HMAC-projected. A raw permission
+            # path cannot be joined offline to that node; do not promote this
+            # self-reported permission to verified Sys.Audit.
+            self.assertIn("Sys.Audit", " ".join(result["blockers"]))
             self.assertTrue(result["checks"]["loopback_tls_candidate_matched"])
             self.assertEqual(result["state"], "rejected") # other mandatory probes absent
 
