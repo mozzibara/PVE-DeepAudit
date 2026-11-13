@@ -90,14 +90,24 @@ def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str,
         previous.get("findings", []), current.get("findings", []))
     prev_cov, curr_cov = previous.get("coverage", {}), current.get("coverage", {})
     regressions = []
+    # Coverage can degrade from a bounded partial observation to a complete
+    # inability to observe. Do not flag only complete->partial while treating
+    # partial->unavailable as a clean or resolved diagnostic.
+    rank = {"complete": 3, "partial": 2,
+            "unavailable": 1, "unknown": 1, "not-collected": 0}
     for area in sorted(set(prev_cov) | set(curr_cov)):
         old, now = prev_cov.get(area, {}), curr_cov.get(area, {})
         was = str(old.get("status", "not-collected"))
         is_now = str(now.get("status", "not-collected"))
-        if was == "complete" and is_now != "complete":
+        if not old:
+            continue
+        if not now:
+            if was != "not-collected":
+                regressions.append({"area": area, "from": was, "to": "not-collected"})
+        elif was in rank and is_now in rank and rank[is_now] < rank[was]:
             regressions.append({"area": area, "from": was, "to": is_now})
-        elif old and not now:
-            regressions.append({"area": area, "from": was, "to": "not-collected"})
+        elif was == "complete" and is_now != "complete":
+            regressions.append({"area": area, "from": was, "to": is_now})
     levels = Counter(str(f.get("severity", "unknown")) for f in current.get("findings", [])
                      if isinstance(f, dict))
     # Only compare devices with a stable serial-derived identity; /dev/sdX can reorder.
