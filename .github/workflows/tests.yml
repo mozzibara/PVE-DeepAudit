@@ -31,6 +31,8 @@ jobs:
         run: python tools/audit_direct_evidence.py --format summary
       - name: Complete persistent-write AST classification
         run: python tools/audit_persistence_sinks.py --format summary
+      - name: Check all production analyzer report schemas and semantic field registry
+        run: python tools/audit_report_semantics.py --format summary
       - name: Run tests
         run: python -m unittest discover -s tests -v
       - name: CLI smoke test

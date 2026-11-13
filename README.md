@@ -4,6 +4,14 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Automatically generated source-backed report differential tests (v0.5.33)
+
+- [Independent v0.5.33 audit](docs/audits/AUTO_REPORT_SCHEMA_DIFFERENTIAL_V0533.md): all **27 current CLI metric producers plus storage and network topologies** have a pinned, source-checked schema registry; **31 producer modules / 29 report domains / 768 per-field automatically generated differential tests**. CI rejects new or stale statically emitted fields and any new unregistered report domain.
+- The production report projector retains reviewed source-scoped structural keys without leaking untrusted string values, numeric guest IDs or dynamic JSON keys. Distinct run-private graph HMAC domains preserve links between block-device nodes/edges and interface/bridge graph references. Legacy v0.5.32 source declarations remain compatible.
+- **75 production Python modules / 39 classified persistence-or-process AST candidates / zero unclassified**, plus 29-domain field registry verification. The existing 39-site persistence baseline remains pinned.
+- Python 3.11/3.13 each pass **1,534 unittest cases** including the auto-generated field cases and an entirely inert, network/subprocess-blocked invocation of the real `cli.scan()` analyzer and report writer; the JSON/Markdown/HTML and offline verifier boundaries remain tested.
+- Scope: AST-derived field declarations can include source input keys as well as output keys; they do not certify that every runtime branch emitted those fields. The inert mock exercises actual production analyzer/report code in unavailable-source conditions, not real PVE/PBS/HDD success, failure, or permission branches. External Codex caches and OS-level persistence remain unverified.
+
 ## Privacy × diagnostic semantic parity and indirect persistence audit (v0.5.32)
 
 - The new [v0.5.32 independent privacy/diagnostic and indirect-sink audit](docs/audits/PRIVACY_SEMANTIC_PARITY_AND_INDIRECT_SINKS_V0532.md) documents synthetic RED/GREEN differential tests, schema preservation, and unresolved external-executor risks.

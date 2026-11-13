@@ -19,6 +19,7 @@ import re
 from typing import Any
 
 from .direct_evidence import SAFE_FIELDS, SAFE_STRINGS, ProjectionFailure
+from .semantic_registry import source_fields
 
 MAX_NODES = 50000
 MAX_DEPTH = 28
@@ -160,7 +161,11 @@ RISK_FIELDS = frozenset({
     "mountpoint", "device", "image", "model", "firmware", "path",
     "physical_path_hash", "identity", "identity_secondary",
 })
-ID_FIELDS = frozenset({"vmid", "ctid", "guest_id", "nodeid", "owner", "username", "userid"})
+ID_FIELDS = frozenset({
+    "vmid", "ctid", "guest_id", "nodeid", "owner", "username", "userid",
+    "owner_vmid", "principal_id", "uid", "gid", "host_id", "node_id",
+    "backup_id", "container_id",
+})
 CANONICAL_TARGETS = frozenset({
     "host", "node", "guest", "qemu", "lxc", "storage", "backup",
     "pbs", "network", "disk", "cluster", "firewall", "unknown",
@@ -332,6 +337,7 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
     if not isinstance(secret, bytes) or len(secret) < 32:
         raise ProjectionFailure("Invalid run HMAC secret")
     budget = [0]
+    approved_source_fields = source_fields()
 
     def visit(value: Any, field: str = "", depth: int = 0,
               source: str = "") -> Any:
@@ -339,6 +345,12 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
         if budget[0] > MAX_NODES or depth > MAX_DEPTH:
             raise ProjectionFailure("Report structure exceeds bounds")
         if value is None or type(value) in (bool, int):
+            if (value is not None and type(value) is not bool and
+                    source in {"topology", "network_topology"} and
+                    field in ({"device", "from", "to"} if source == "topology"
+                              else {"name", "from", "to", "bridge"})):
+                return "graph-hmac:" + _tag(secret, "graph-node:" + source,
+                                            str(value))
             if field in ID_FIELDS and value is not None:
                 return "id-hmac:" + _tag(secret, field, str(value))
             return value
@@ -347,6 +359,12 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
                 raise ProjectionFailure("Invalid numeric report value")
             return value
         if isinstance(value, str):
+            if source in {"topology", "network_topology"} and (
+                    field in ({"device", "from", "to"} if source == "topology"
+                              else {"name", "from", "to", "bridge"})):
+                if HMAC_TOKEN.fullmatch(value):
+                    return value
+                return "graph-hmac:" + _tag(secret, "graph-node:" + source, value)
             if field in ID_FIELDS:
                 if HMAC_TOKEN.fullmatch(value):
                     return value
@@ -366,11 +384,17 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
                 # Only a known source subtree can retain its reviewed
                 # semantic keys. Unknown source names and dynamic keys
                 # continue to get per-run HMAC labels.
-                source_root = field == "metrics" and key in SOURCE_METRIC_FIELDS
-                child_source = key if source_root else source
-                source_field = key in SOURCE_METRIC_FIELDS.get(source, ())
+                source_root = (field == "metrics" and (
+                               ("metrics." + key) in approved_source_fields or
+                               key in SOURCE_METRIC_FIELDS))
+                graph_root = field == "" and key in {"topology", "network_topology"}
+                child_source = ("metrics." + key if source_root else
+                                key if graph_root else source)
+                source_field = (key in approved_source_fields.get(source, ()) or
+                                (source.startswith("metrics.") and
+                                 key in SOURCE_METRIC_FIELDS.get(source[8:], ())))
                 stored_key = key if (key in REPORT_FIELDS or source_root or
-                    source_field or (
+                    graph_root or source_field or (
                     field == "ata_attributes" and key.isascii() and
                     key.isdecimal() and 1 <= int(key) <= 255) or (
                     field in {"groups", "namespaces", "datastores"} and
