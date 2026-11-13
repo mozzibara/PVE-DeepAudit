@@ -185,7 +185,8 @@ def _text(value: str, field: str, secret: bytes) -> str:
     return "value-hmac:" + _tag(secret, "report-field:" + field, value)
 
 
-def project_report(report: dict[str, Any], secret: bytes | None = None) -> dict[str, Any]:
+def project_report(report: dict[str, Any], secret: bytes | None = None,
+                   *, trusted_manifest: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Return a separate portable object; never mutate the analysis view.
 
     A separate key is generated for direct write_reports callers. CLI callers
@@ -241,6 +242,24 @@ def project_report(report: dict[str, Any], secret: bytes | None = None) -> dict[
         raise ProjectionFailure("Unsupported report data type")
 
     projected = visit(report)
+    # Evidence IDs, category and name form a checked equality link to the
+    # evidence body. Preserve only entries supplied by the current store,
+    # never arbitrary caller-provided manifest strings. SafeRunner and
+    # record_direct authorize these producer-generated names at their source.
+    if (trusted_manifest is not None and
+            report.get("evidence_manifest") == trusted_manifest and
+            isinstance(trusted_manifest, list)):
+        entries = projected.get("evidence_manifest")
+        if not isinstance(entries, list) or len(entries) != len(trusted_manifest):
+            raise ProjectionFailure("Trusted manifest projection mismatch")
+        for original, saved in zip(trusted_manifest, entries):
+            if not isinstance(original, dict) or not isinstance(saved, dict):
+                raise ProjectionFailure("Invalid trusted manifest entry")
+            for field in ("category", "name"):
+                value = original.get(field)
+                if not isinstance(value, str) or len(value) > 512:
+                    raise ProjectionFailure("Invalid trusted evidence metadata")
+                saved[field] = value
     # Bound the actual serialized artifact, including generated HMAC labels.
     body = json.dumps(projected, ensure_ascii=False, allow_nan=False)
     if len(body.encode("utf-8")) > MAX_BYTES:
