@@ -996,10 +996,11 @@ class SafeRunner:
                        volume_detail_enabled=self.enable_volume_detail,
                        prune_preview_enabled=self.enable_prune_preview):
             raise ValueError("Command rejected by immutable read-only policy")
-        from .evidence_routes import projection_route
+        from .evidence_routes import projection_route, safe_evidence_category
         # A command may be syntactically allowlisted yet still lack a safe
         # evidence route. Reject it *before* executable lookup or PVE access.
         evidence_route = projection_route(args, name)
+        safe_category = safe_evidence_category(category, self._volume_join_key)
         # The collector normally supplies a standby guard; the immutable
         # command execution boundary must independently enforce it.
         if (args and args[0] == "smartctl" and "-n" not in args
@@ -1178,7 +1179,7 @@ class SafeRunner:
             data = project_local_tls_metadata(local_tls_fingerprint())
             state = "ok" if data.get("sha256") else "error"
             return self.store.record(
-                category, name, ["tls-local", "projection=" + evidence_route],
+                safe_category, name, ["tls-local", "projection=" + evidence_route],
                 state, json.dumps(data, separators=(",", ":")), "",
                 0 if state == "ok" else 1, 0.0, OUTPUT_LIMIT)
         binary = shutil.which(args[0], path=SAFE_PATH)
@@ -1679,7 +1680,7 @@ class SafeRunner:
             stored_args.append("<redacted-principal>")
         stored_name = safe_evidence_name(name, evidence_route, self._volume_join_key)
         record = self.store.record(
-            category, stored_name, stored_args, status, stdout, stderr, rc,
+            safe_category, stored_name, stored_args, status, stdout, stderr, rc,
             round(time.monotonic() - started, 3), OUTPUT_LIMIT
         )
         if private_auth_users is not None and status == "ok":
