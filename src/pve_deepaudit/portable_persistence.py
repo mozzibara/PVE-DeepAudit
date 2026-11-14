@@ -20,6 +20,7 @@ from typing import Any
 
 from .direct_evidence import SAFE_FIELDS, SAFE_STRINGS, ProjectionFailure
 from .semantic_registry import source_fields
+from .report_contract_v0534 import TOP_LEVEL_NAMES, envelope_fields
 
 MAX_NODES = 50000
 MAX_DEPTH = 28
@@ -344,6 +345,10 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
         budget[0] += 1
         if budget[0] > MAX_NODES or depth > MAX_DEPTH:
             raise ProjectionFailure("Report structure exceeds bounds")
+        # Guest/principal IDs are identifiers even when their JSON type is
+        # numeric. Bool and float must never bypass the identifier HMAC gate.
+        if field in ID_FIELDS and value is not None and type(value) not in (str, int):
+            raise ProjectionFailure("Invalid sensitive identifier type")
         if value is None or type(value) in (bool, int):
             if (value is not None and type(value) is not bool and
                     source in {"topology", "network_topology"} and
@@ -384,17 +389,22 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
                 # Only a known source subtree can retain its reviewed
                 # semantic keys. Unknown source names and dynamic keys
                 # continue to get per-run HMAC labels.
-                source_root = (field == "metrics" and (
+                source_root = (depth == 1 and field == "metrics" and (
                                ("metrics." + key) in approved_source_fields or
                                key in SOURCE_METRIC_FIELDS))
                 graph_root = field == "" and key in {"topology", "network_topology"}
+                envelope_root = field == "" and key in TOP_LEVEL_NAMES
                 child_source = ("metrics." + key if source_root else
-                                key if graph_root else source)
+                                key if graph_root or envelope_root else source)
+                envelope_field = (source in TOP_LEVEL_NAMES and
+                                  depth == (1 if source == "summary" else 2) and
+                                  key in envelope_fields(source))
                 source_field = (key in approved_source_fields.get(source, ()) or
                                 (source.startswith("metrics.") and
-                                 key in SOURCE_METRIC_FIELDS.get(source[8:], ())))
+                                 key in SOURCE_METRIC_FIELDS.get(source[8:], ())) or
+                                envelope_field)
                 stored_key = key if (key in REPORT_FIELDS or source_root or
-                    graph_root or source_field or (
+                    graph_root or envelope_root or source_field or (
                     field == "ata_attributes" and key.isascii() and
                     key.isdecimal() and 1 <= int(key) <= 255) or (
                     field in {"groups", "namespaces", "datastores"} and
