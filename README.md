@@ -4,6 +4,34 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Pre-live AI audit P0 tools (v0.5.35)
+
+v0.5.35 provides a **nonexecuting**, externally usable interface above the
+existing read-only evidence layer. It does **not** grant AI direct host access,
+invoke arbitrary shell commands, or make the current `scan` zero-I/O.
+
+```bash
+# Safe on any machine: source-only advisory, NEVER runs any probes.
+pve-deepaudit plan-scan --profile baseline
+pve-deepaudit ai-tool get_capabilities
+# After an independently approved/finished scan:
+pve-deepaudit verify /absolute/private/run
+mkdir -m 700 /absolute/private/ai-export
+pve-deepaudit export-safe-bundle /absolute/private/run --output-dir /absolute/private/ai-export
+pve-deepaudit ai-tool verify_run --run-dir /absolute/private/run
+pve-deepaudit ai-tool get_findings --run-dir /absolute/private/run --limit 50
+pve-deepaudit ai-tool get_coverage --run-dir /absolute/private/run --limit 50
+pve-deepaudit ai-tool read_evidence --run-dir /absolute/private/run --evidence-id 0001
+```
+
+- `plan-scan` reports the **known categories and possible storage/guest/API effects** of a default scan; discovery-dependent commands cannot be listed exactly before contacting a live host. It is advisory and *not* an automatic safety gate for `scan`.
+- `export-safe-bundle` writes exactly one 0600 `ai-safe-bundle.json` file to an **existing absolute directory outside the run**, refuses overwrites/symlinks, and verifies the evidence manifest before writing. Dynamic labels, findings prose, raw stdout/stderr and command arguments are withheld. The output contains finding rule code (only if source-registered), severity, bounded counts/status, canonical run-local evidence IDs and integrity hashes. **It does not copy raw evidence files.**
+- `ai-tool` exposes only six closed read functions (capabilities, plan, findings, coverage, evidence *metadata*, verification). It never runs `SafeRunner.run`, `pvesh`, `pct exec`, Codex, SSH, or an API write. This first release intentionally has **no** arbitrary probe method or autonomous analysis/execution.
+- `verify_run` proves local evidence hash and reference integrity, **not** third-party authenticity; externally anchored authenticity requires a separately controlled attestation key. AI export intentionally minimizes diagnosable detail and cannot independently prove the operating system, disk health or backup restorability.
+- The existing `scan` may perform storage-backend reads and wake idle devices despite `--wake-disks` being disabled; obtain operator approval for physical-host execution. This release executes no actual PVE/PBS/HDD probes.
+
+[Detailed P0 security/accuracy audit](docs/audits/AI_P0_SAFE_TOOLS_V0535.md).
+
 ## Whole-report typed envelope contracts and runtime differential (v0.5.34)
 
 - [v0.5.34 security and accuracy audit](docs/audits/REPORT_SCHEMA_RUNTIME_V0534.md): the five remaining top-level envelopes (`summary`, `findings`, `coverage`, `adapters`, `evidence_manifest`) now have **source-anchored, typed contracts (45 declared field/type pairs)** and a mandatory CI schema-inventory gate. They are tracked separately from the **existing 29 metric/topology areas and 768 AST-derived field cases**, which have not been removed.
