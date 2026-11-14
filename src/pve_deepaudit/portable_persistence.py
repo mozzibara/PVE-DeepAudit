@@ -152,6 +152,7 @@ ok no-data unreachable healthy offline online disabled enabled
 running pending paused skipped suspended disconnected connected
 true false expected unexpected no no-match yes
 kernel-observed not-established no-evidence no-snapshot
+observed-node-only
 genuine uncertainty-suspected unavailable unverified-coverage
 auto manual sata usb nvme scsi virtio raid ssd hdd
 vm qemu lxc ct host node pbs
