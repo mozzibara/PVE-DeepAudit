@@ -23,6 +23,11 @@ from .reports import write_reports
 from .privacy_projection import token
 from .smart_state import is_explicit_standby
 from .safeio import read_regular_bounded
+from .metrics import disk_metrics
+from .smart_model_assurance import smart_model_assurance
+from .docker_inventory import docker_inventory, docker_inventory_checks
+from .mdraid_state import mdraid_metrics, mdraid_checks
+from .capacity import storage_metrics
 
 ACTIONS = (
     "inventory", "guests", "smart-raid", "docker", "storage", "backup",
@@ -181,6 +186,8 @@ class _Session:
         self.disks: list[dict[str, Any]] = []
         self.storages: list[dict[str, Any]] = []
         self.mdstat = ""
+        self.analysis_findings: list[dict[str, Any]] = []
+        self.analysis_metrics: dict[str, Any] = {}
         self.calls = 0
         self.deadline = time.monotonic() + MAX_WALL_SECONDS
         self.incomplete: set[str] = set()
@@ -403,6 +410,26 @@ class _Session:
             # Untrusted live inventory or projection failures are recorded as
             # incomplete; never promote to healthy or echo raw diagnostics.
             self.incomplete.add("source-validation-or-command-rejected")
+        # Use existing production analyzers on the same ephemeral source view.
+        # No unprojected analyzer input may be written to the report.
+        action_findings: list[dict[str, Any]] = []
+        if action == "smart-raid":
+            disks = disk_metrics(self.records)
+            smart, f_smart = smart_model_assurance(disks)
+            md = mdraid_metrics(self.records)
+            action_findings.extend(f_smart)
+            action_findings.extend(mdraid_checks(md))
+            self.analysis_metrics["disks"] = disks
+            self.analysis_metrics["smart_model_assurance"] = smart
+            self.analysis_metrics["mdraid"] = md
+        elif action == "docker":
+            docker = docker_inventory(self.records)
+            action_findings.extend(docker_inventory_checks(docker))
+            self.analysis_metrics["docker"] = docker
+        elif action == "storage" and self.node:
+            self.analysis_metrics["storages"] = storage_metrics(
+                self.records, self.node)
+        self.analysis_findings.extend(action_findings)
         count = sum(r.get("status") == "ok" for r in self._current)
         all_count = len(self._current)
         new_missing = sorted(self.incomplete - before_missing)
@@ -413,6 +440,7 @@ class _Session:
             "status": state, "evidence_ids": [r["id"] for r in self._current],
             "incomplete_scope_count": len(new_missing),
             "reason_codes": new_missing,
+            "analyzer_finding_count": len(action_findings),
         }
 
 
@@ -439,7 +467,7 @@ def run_autonomous_audit(
                        pbs_config=pbs_config)
     state: dict[str, Any] = {
         "completed": [], "pending": list(ACTIONS),
-        "observed": {}, "status": {},
+        "observed": {}, "status": {}, "finding_counts": {},
     }
     results: list[dict[str, Any]] = []
     model_decisions = 0
@@ -476,6 +504,7 @@ def run_autonomous_audit(
         state["completed"].append(action)
         state["pending"].remove(action)
         state["status"][action] = result["status"]
+        state["finding_counts"][action] = result["analyzer_finding_count"]
         if action == "inventory":
             state["observed"] = {
                 "guests": len(session.guests),
@@ -492,6 +521,7 @@ def run_autonomous_audit(
                 "attempted": result["attempted"],
                 "successful": result["successful"], "status": result["status"],
                 "unverified_scope": result["incomplete_scope_count"],
+                "findings_count": result["analyzer_finding_count"],
             }, separators=(",", ":")), "", 0, 0.0, 4000)
         evidence_ids.extend(result["evidence_ids"] + [trace["id"]])
     failures = [r for r in results if r["status"] != "complete"]
@@ -502,6 +532,7 @@ def run_autonomous_audit(
         "evidence_ids": r["evidence_ids"],
         "source": "native:autonomous-readonly",
     } for r in failures]
+    findings.extend(session.analysis_findings)
     if aborted:
         findings.append({
             "rule_id": "AUTONOMOUS_PROBE_UNAVAILABLE", "severity": "unknown",
@@ -528,7 +559,8 @@ def run_autonomous_audit(
                 "scope": "adaptive source-bound dynamic checks only; complete host health unproven",
             },
         },
-        "metrics": {}, "topology": {}, "network_topology": {}, "adapters": [],
+        "metrics": session.analysis_metrics,
+        "topology": {}, "network_topology": {}, "adapters": [],
         "evidence_manifest": session.store.manifest(),
     }
     write_reports(
