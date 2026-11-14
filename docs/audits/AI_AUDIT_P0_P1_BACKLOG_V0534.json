@@ -495,9 +495,10 @@
       "scope": "typed get_capabilities, plan_scan, verify_run, coverage, list/findings/evidence, explain_unknown. No arbitrary shell, no API POST/PUT/DELETE, no listener by default",
       "current_evidence": "command.py; cli.py; evidence_routes.py",
       "acceptance": "Tool schema validation; exact-name allowlist; bounded output; untrusted report content never becomes instructions",
-      "implementation_status": "partial-implemented-readonly-tools",
+      "implementation_status": "partial-implemented-adaptive-loop",
       "implementation_review_note_v0535": "get_capabilities/plan_scan/get_findings/get_coverage/read_evidence(metadata)/verify_run implemented; interactive run_named_probe and explain_unknown remain missing",
-      "reviewed_against": "v0.5.35"
+      "reviewed_against": "v0.5.37",
+      "implementation_review_note_v0537": "External model stdio decision protocol and deterministic fallback; bounded dynamic PVE guest/SMART/USB RAID/Docker/storage/PBS families implemented; Work Live connection and arbitrary live-host acceptance not yet proven"
     },
     {
       "id": "AI-P0-02",
@@ -531,9 +532,10 @@
       "scope": "record tool ID, immutable arguments, operator permission, execution outcome, budgets, rejected capabilities without sensitive inputs",
       "current_evidence": "evidence.py; safeio.py; command.py",
       "acceptance": "Fail-closed unknown request; no command text injection; per-scan budget, no credentials in logs",
-      "implementation_status": "proposal-not-yet-implemented",
+      "implementation_status": "partial-implemented-tool-call-ledger",
       "implementation_review_note_v0535": "No persistent AI-tool invocation audit trail; read-only tools do not execute host probes",
-      "reviewed_against": "v0.5.35"
+      "reviewed_against": "v0.5.37",
+      "implementation_review_note_v0537": "Enumerated family decisions, invalid model replies and counters stored through record_direct HMAC evidence; separate per-command outcome evidence retained; no long-running cross-session actor log/remote attestation"
     },
     {
       "id": "SERVICE-P0-01",
@@ -593,7 +595,9 @@
       "scope": "expose only non-mutating typed methods over SSH/connected local host, authenticated, no public listener",
       "current_evidence": "cli.py; command.py",
       "acceptance": "Network segmentation, role separation, audit logs, no open command executor",
-      "implementation_status": "proposal-not-yet-implemented"
+      "implementation_status": "partial-implemented-stdio-bridge",
+      "implementation_review_note_v0537": "Strict JSON stdio Work handoff API implemented; actual Work Local access, SSH credentials, remote execution broker and host deployment not configured or tested",
+      "reviewed_against": "v0.5.37"
     },
     {
       "id": "AI-P1-03",
@@ -673,6 +677,6 @@
     "AI-P0-04-if-interactive"
   ],
   "note": "P0/P1 candidates are not automatically prerequisites for an initial bounded metadata-only pilot; implementation status and physical acceptance are separate.",
-  "latest_implementation_review": "v0.5.35",
+  "latest_implementation_review": "v0.5.37",
   "original_P0_P1_priorities_unchanged": true
 }
