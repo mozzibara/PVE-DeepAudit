@@ -4,6 +4,37 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## AI autonomy with explicit separation of host and source permissions (v0.5.36)
+
+The operator authorizes **AI-guided observation** without one-by-one probe
+approvals and full **add/update/delete/refactor** rights to the Git *project*,
+not to a live Proxmox host, guests, PBS, services, disks or configurations.
+
+```bash
+# Safe static metadata: can run offline. Inspect allowable targets and I/O risks.
+pve-deepaudit ai-probe-catalog
+# Example on authorized audit execution host: records a new private evidence run.
+pve-deepaudit ai-probe --probes pveversion cpu free failed-services \
+  --output /var/lib/pve-deepaudit/audits --timeout 20
+# After the run, use verify, ai-tool and export-safe-bundle from v0.5.35.
+```
+
+- Agent chooses named fixed read-only probes, order and follow-up batches
+  autonomously (up to 16 per batch). Execution still passes immutable
+  `SafeRunner` policy, evidence routes, HMAC privacy projector and private
+  report persistence. It cannot supply arbitrary shell text or host write
+  operations; `ai-probe` does not accept QEMU/LXC dynamic selectors, guest
+  execution or PBS tokens. Read-only can cause storage I/O or spinup.
+- `AGENTS.md` provides standing authorization to an **already connected**
+  source-code agent to edit or delete repository files, run RED/GREEN CI,
+  create PRs and merge when both Python checks pass. Source edit rights
+  **never authorize live host changes or self-deployment**.
+- This release is a **safe execution interface**, not a continuously running
+  AI decision engine. A separate authorized Work/Codex worker must actually
+  connect to the CLI and GitHub to make independent decisions.
+
+[Scope and runtime limitations](docs/audits/AUTONOMOUS_READONLY_V0536.md).
+
 ## Pre-live AI audit P0 tools (v0.5.35)
 
 v0.5.35 provides a **nonexecuting**, externally usable interface above the
