@@ -207,7 +207,8 @@ def _scenario_test(scenario):
             checks = _compare_tree(prewrite, durable)
             self.assertGreater(sum(checks.values()), 0)
             _assert_evidence_links(self, durable)
-            self.assertTrue(verify_run(run)["ok"])
+            verification = verify_run(run)
+            self.assertTrue(verification["ok"], verification["problems"])
             for name in ("report.json", "report.md", "report.html"):
                 data = (run / name).read_text(encoding="utf-8")
                 self.assertNotIn(SECRET, data)
@@ -244,7 +245,7 @@ class EnvelopeSourceContractTests(unittest.TestCase):
     def test_source_type_contract_preserves_false_zero_and_missing(self):
         data = {"coverage": {"backup": {"attempted": 0, "successful": None,
                                           "reconciled": False, "status": "unknown"}}}
-        saved = project_report(data, b"A" * 32)["coverage"]["backup"]
+        saved = next(iter(project_report(data, b"A" * 32)["coverage"].values()))
         self.assertEqual(saved["attempted"], 0)
         self.assertIsNone(saved["successful"])
         self.assertIs(saved["reconciled"], False)
