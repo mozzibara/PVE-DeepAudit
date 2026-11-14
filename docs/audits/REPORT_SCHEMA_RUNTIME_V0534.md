@@ -34,6 +34,7 @@
 | 민감한 숫자형 식별자 | `vmid=True` 또는 `vmid=101.5` 값이 정수 ID HMAC 정책을 우회 | ID_FIELDS는 `str`·`int`·`None`만 지원. `bool`·`float`은 `ProjectionFailure` | 개인정보 원문 노출 및 자료형 모호성 차단 |
 | 게스트 증거 연결 | `snapshot_evidence`, `inventory_source`가 HMAC 처리되어 `verify_run`에서 미등록 참조 발생 | 해당 `summary.guests[]` 증거 참조를 현재 `evidence_manifest`의 실제 ID에 연결하고, 미등록 ID 거부 | 증거 메니페스트·분석 결과의 참조 무결성 회복 |
 | 출처 경계 | 중첩 구조의 `metrics`처럼 보이는 객체가 등록된 metric 영역이라고 오인될 위험 | `source_root` 인식은 진짜 보고서 루트의 `metrics` 직계에서만 수행 | 미검증 중첩 JSON의 출처 권한 승격 방지 |
+| 진단 상태 정규화 | `observed-node-only`가 영속 경계에서 `unknown`으로 변환 | 소스에서 정의한 `observed-node-only`만 안전한 상태 집합에 등록 | 실제 관찰 범위의 의미 보존 |
 | 정적 모듈 인벤토리 | 신규 모듈 1개 추가로 기존 75개 고정 단언 불일치 | 새 계약 파일을 infrastructure로 명시 분류하고 76개 기준 대조 | 누락 모듈이 정적 검사에서 조용히 제외되지 않음 |
 | 타입·상태 코드 | 문자열이라는 이유만으로 유효하지 않은 상태를 계약상 정상값으로 인정할 위험 | 보고서의 유효한 상태 열거형, severity 범위 및 숫자/Boolean 자료형 검사 | `unknown`과 실제 정상 상태의 혼동 방지 |
 
@@ -55,7 +56,7 @@ CI 테스트 로그의 `V0534_RUNTIME_DIFFERENTIAL_JSON=` 줄은 기계가 읽�
 
 ## 5. 확인된 CI 실행 데이터
 
-검증 수치는 [Python 3.11/3.13 CI 43550020744](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43550020744)에서 동일 버전의 합성 테스트와 전역 감사 실행을 근거로 한다.
+검증 수치는 [Python 3.11/3.13 CI 43550340332](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/43550340332)에서 동일 버전의 합성 테스트와 전역 감사 실행을 근거로 한다.
 
 | 항목 | 관찰된 결과 | 증명 수준 |
 |---|---:|---|
@@ -66,12 +67,12 @@ CI 테스트 로그의 `V0534_RUNTIME_DIFFERENTIAL_JSON=` 줄은 기계가 읽�
 | 실제 호출된 등록 엔벌로프 생산 함수 | 8 | 호출 프로파일 기반 |
 | 45개 신규 타입 계약 중 실행 출력에서 관찰된 고유 필드 | 39 | 합성 런타임 필드 |
 | 신규 타입 계약 중 미관찰 필드 | 6 | 정적 근거만 |
-| 값/키 비교의 보존(PRESERVED) | 21,580 | 실행별·경로별 누적 관찰 |
+| 값/키 비교의 보존(PRESERVED) | 21,582 | 실행별·경로별 누적 관찰 |
 | 계획된 비식별화(PSEUDONYMIZED) | 5,474 | 실행별·경로별 누적 관찰 |
-| 정규화(NORMALIZED) | 32 | 실행별·경로별 누적 관찰 |
+| 정규화(NORMALIZED) | 30 | 실행별·경로별 누적 관찰 |
 | 감지된 의미 손상 | 0 | 실행된 모의 시나리오 한정 |
 | 감지된 개인정보 누출 | 0 | 실행된 모의 시나리오 한정 |
-| `unittest` | 1,562 PASS × Python 3.11/3.13 | CI 합성 회귀 |
+| `unittest` | 1,563 PASS × Python 3.11/3.13 | CI 합성 회귀 |
 | 실물 PVE/PBS/HDD 직접 실행 | 0 | 미검증 |
 
 **비교 건수는 독립적인 고유 필드나 실제 장비 검증 건수가 아니다.** 16번 실행에서 여러 필드가 반복 관찰된 누적 검사 횟수다. 정상 미수집 분기에서는 일부 어댑터의 선택 필드가 생성되지 않아 런타임 검증 수에 포함되지 않는다.
@@ -89,7 +90,7 @@ python -m unittest discover -s tests -v
 pve-deepaudit --version
 ```
 
-위 실행을 GitHub Actions `.github/workflows/tests.yml`의 Python 3.11, 3.13 매트릭스가 수행한다. 신규 contract 감사기에서 상위 도메인·필드의 함수 출처 근거가 사라지면 실패한다. 기존 768 필드에 새로운 정적 키가 생겨도 구형 감사기가 실패한다.
+위 실행을 GitHub Actions `.github/workflows/tests.yml`의 Python 3.11, 3.13 매트릭스가 수행한다. 신규 contract 감사기에서 상위 도메인·필드의 함수 출처 근거가 사라지거나 CLI 보고서의 고정 최상위 키 목록이 달라지면 실패한다. 기존 768 필드에 새로운 정적 키가 생겨도 구형 감사기가 실패한다.
 
 ## 7. 향후 해결해야 할 미검증 영역
 
