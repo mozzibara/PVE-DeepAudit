@@ -166,6 +166,16 @@ def type_violation(field: str, kind: str, value: Any) -> str | None:
     if kind in {"identifier", "state", "sensitive_string", "evidence_id", "sha256"}:
         if kind == "identifier":
             return None if value is None or type(value) in (str, int) else field
+        if kind == "state":
+            if type(value) is not str:
+                return field
+            if field == "severity":
+                return None if value in {"critical", "warning", "unknown",
+                                         "info", "informational"} else field
+            # Import only at runtime: the persistence projector imports the
+            # contract module, so a module-level circular dependency is unsafe.
+            from .portable_persistence import STATES
+            return None if value in STATES else field
         return None if isinstance(value, str) else field
     return None
 
