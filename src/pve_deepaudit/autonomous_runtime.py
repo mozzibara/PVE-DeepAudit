@@ -28,6 +28,7 @@ from .smart_model_assurance import smart_model_assurance
 from .docker_inventory import docker_inventory, docker_inventory_checks
 from .mdraid_state import mdraid_metrics, mdraid_checks
 from .capacity import storage_metrics
+from .health import runtime_checks
 
 ACTIONS = (
     "inventory", "guests", "smart-raid", "docker", "storage", "backup",
@@ -429,6 +430,12 @@ class _Session:
         elif action == "docker":
             docker = docker_inventory(self.records)
             action_findings.extend(docker_inventory_checks(docker))
+            # Preserve established runtime unhealthy/restarting checks, which
+            # are distinct from intentional nonzero exit observations.
+            action_findings.extend(runtime_checks({
+                key: value for key, value in self.records.items()
+                if key == "host-docker" or re.fullmatch(r"lxc-[0-9]+-docker", key)
+            }))
             self.analysis_metrics["docker"] = docker
         elif action == "storage" and self.node:
             self.analysis_metrics["storages"] = storage_metrics(
