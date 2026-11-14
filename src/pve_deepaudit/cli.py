@@ -831,7 +831,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Run bounded AI-selected static read-only probes; no source or host mutations")
     p_ai_probe.add_argument("--probes", nargs="+", required=True,
                             help="Exact named IDs from ai-probe-catalog (max 16)")
-    p_ai_probe.add_argument("--output", default="./audits",
+    p_ai_probe.add_argument("--output", required=True,
                             help="Audit evidence-only output parent; no host configuration changes")
     p_ai_probe.add_argument("--timeout", type=int, default=20)
     p_ai_probe.set_defaults(func=lambda a: print(json.dumps(
