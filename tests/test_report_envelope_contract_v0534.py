@@ -70,8 +70,11 @@ class SensitiveIdentifierTypeBoundaryTests(unittest.TestCase):
             "evidence_manifest": [{"id": "0001"}],
         }
         saved = project_report(report, KEY)["metrics"]["docker"]
-        self.assertNotIn("snapshot_evidence", saved)
-        self.assertTrue(any(k.startswith("field-hmac:") for k in saved))
+        # Existing v0.5.33 structural names may be global, but the new
+        # guest-reference value exemption must NOT leak into metrics.
+        self.assertIn("snapshot_evidence", saved)
+        self.assertRegex(saved["snapshot_evidence"],
+                         r"^value-hmac:[a-f0-9]{32}$")
 
 
 if __name__ == "__main__":
