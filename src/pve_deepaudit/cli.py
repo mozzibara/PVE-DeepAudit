@@ -53,6 +53,7 @@ from .volume_assurance import assess_volume_references
 from .network_runtime_assurance import network_runtime_assurance
 from .schedule_execution_assurance import schedule_execution_assurance
 from .smart_model_assurance import smart_model_assurance
+from .ai_audit_tools import plan_scan, export_safe_bundle, invoke_read_tool, TOOL_NAMES
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -790,6 +791,35 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 1 if result["state"] == "run-missing" else 2 if result["state"] == "unknown" else 0
     p_schedule.set_defaults(func=do_schedule)
+    p_plan = commands.add_parser(
+        "plan-scan", help="Nonexecuting operator safety preflight; not an execution promise")
+    p_plan.add_argument("--profile", choices=("baseline", "expanded"), default="baseline")
+    p_plan.set_defaults(func=lambda a: print(json.dumps(
+        plan_scan(a.profile), ensure_ascii=False, indent=2)) or 0)
+    p_export = commands.add_parser(
+        "export-safe-bundle", help="Write a minimal verified JSON bundle, never raw evidence")
+    p_export.add_argument("run_dir", type=Path)
+    p_export.add_argument("--output-dir", type=Path, required=True,
+                          help="Existing absolute directory outside the audit run")
+    def do_safe_export(a: argparse.Namespace) -> int:
+        result = export_safe_bundle(a.run_dir, a.output_dir)
+        print(json.dumps({"saved_to": str(result), "raw_evidence_included": False}))
+        return 0
+    p_export.set_defaults(func=do_safe_export)
+    p_tools = commands.add_parser(
+        "ai-tool", help="Closed, verified, nonexecuting read-only AI JSON interface")
+    p_tools.add_argument("tool", choices=sorted(TOOL_NAMES))
+    p_tools.add_argument("--run-dir", type=Path)
+    p_tools.add_argument("--evidence-id", default="")
+    p_tools.add_argument("--profile", choices=("baseline", "expanded"), default="baseline")
+    p_tools.add_argument("--limit", type=int, default=50)
+    def do_ai_tool(a: argparse.Namespace) -> int:
+        result = invoke_read_tool(a.tool, run_dir=a.run_dir,
+                                  evidence_id=a.evidence_id, profile=a.profile,
+                                  limit=a.limit)
+        print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        return 0
+    p_tools.set_defaults(func=do_ai_tool)
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")

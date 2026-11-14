@@ -43,7 +43,16 @@ class UpstreamV0534LedgerTests(unittest.TestCase):
         new = current["new_candidates"]
         self.assertEqual(len(set(t["id"] for t in new)), len(new))
         self.assertTrue(all(t["priority"] in {"P0", "P1"} for t in new))
-        self.assertTrue(all(t["implementation_status"] == "proposal-not-yet-implemented" for t in new))
+        accepted = {
+            "proposal-not-yet-implemented", "partial-implemented-readonly-tools",
+            "partial-implemented-advisory", "partial-implemented-minimal-export",
+        }
+        self.assertTrue(all(t["implementation_status"] in accepted for t in new))
+        state = {t["id"]: t["implementation_status"] for t in new}
+        self.assertEqual(state["AI-P0-01"], "partial-implemented-readonly-tools")
+        self.assertEqual(state["AI-P0-02"], "partial-implemented-advisory")
+        self.assertEqual(state["AI-P0-03"], "partial-implemented-minimal-export")
+        self.assertEqual(state["AI-P0-04"], "proposal-not-yet-implemented")
         self.assertTrue(all(t["id"] not in current["retained_original_p0_p1_ids"] for t in new))
 
 

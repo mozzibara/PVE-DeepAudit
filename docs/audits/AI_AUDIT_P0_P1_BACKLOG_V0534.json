@@ -495,7 +495,9 @@
       "scope": "typed get_capabilities, plan_scan, verify_run, coverage, list/findings/evidence, explain_unknown. No arbitrary shell, no API POST/PUT/DELETE, no listener by default",
       "current_evidence": "command.py; cli.py; evidence_routes.py",
       "acceptance": "Tool schema validation; exact-name allowlist; bounded output; untrusted report content never becomes instructions",
-      "implementation_status": "proposal-not-yet-implemented"
+      "implementation_status": "partial-implemented-readonly-tools",
+      "implementation_review_note_v0535": "get_capabilities/plan_scan/get_findings/get_coverage/read_evidence(metadata)/verify_run implemented; interactive run_named_probe and explain_unknown remain missing",
+      "reviewed_against": "v0.5.35"
     },
     {
       "id": "AI-P0-02",
@@ -505,7 +507,9 @@
       "scope": "dry-run plan of exact commands, privilege/ACL, network/storage/USB access, disk standby caveat, guest/PBS opt-ins; block all unapproved potentially waking GETs",
       "current_evidence": "collect.py; command.py; storage_detail_preview.py",
       "acceptance": "No execution in plan mode; every high I/O or process-affecting probe explicitly gated; UNKNOWN on skipped",
-      "implementation_status": "proposal-not-yet-implemented"
+      "implementation_status": "partial-implemented-advisory",
+      "implementation_review_note_v0535": "plan_scan is side-effect-free and shows static command candidate risks; cannot produce exact dynamic plan or gate current scan execution",
+      "reviewed_against": "v0.5.35"
     },
     {
       "id": "AI-P0-03",
@@ -515,7 +519,9 @@
       "scope": "portable minimum-necessary report bundle, allowlisted files and safe evidence references, redaction/HMAC scan, verify and attestation before sharing",
       "current_evidence": "portable_persistence.py; verify.py; attest.py",
       "acceptance": "No token, user/path/IP/MAC/serial leakage; evidence hash integrity; controlled size and provenance",
-      "implementation_status": "proposal-not-yet-implemented"
+      "implementation_status": "partial-implemented-minimal-export",
+      "implementation_review_note_v0535": "export_safe_bundle verifies local hashes and writes 0600 minimum report, no raw evidence; external attestation and all source-specific semantic fields are not proven",
+      "reviewed_against": "v0.5.35"
     },
     {
       "id": "AI-P0-04",
@@ -525,7 +531,9 @@
       "scope": "record tool ID, immutable arguments, operator permission, execution outcome, budgets, rejected capabilities without sensitive inputs",
       "current_evidence": "evidence.py; safeio.py; command.py",
       "acceptance": "Fail-closed unknown request; no command text injection; per-scan budget, no credentials in logs",
-      "implementation_status": "proposal-not-yet-implemented"
+      "implementation_status": "proposal-not-yet-implemented",
+      "implementation_review_note_v0535": "No persistent AI-tool invocation audit trail; read-only tools do not execute host probes",
+      "reviewed_against": "v0.5.35"
     },
     {
       "id": "SERVICE-P0-01",
@@ -664,5 +672,7 @@
     "AI-P0-01-if-interactive",
     "AI-P0-04-if-interactive"
   ],
-  "note": "P0/P1 candidates are not automatically prerequisites for an initial bounded metadata-only pilot; implementation status and physical acceptance are separate."
+  "note": "P0/P1 candidates are not automatically prerequisites for an initial bounded metadata-only pilot; implementation status and physical acceptance are separate.",
+  "latest_implementation_review": "v0.5.35",
+  "original_P0_P1_priorities_unchanged": true
 }
