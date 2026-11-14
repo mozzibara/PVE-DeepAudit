@@ -342,6 +342,8 @@ class EnvelopeSourceContractTests(unittest.TestCase):
             ("attempted", "count_nullable", -1),
             ("complete", "bool_nullable", 0),
             ("status", "state", 0),
+            ("status", "state", "definitely-online"),
+            ("severity", "state", "healthy"),
             ("evidence_ids", "evidence_ids", [100]),
             ("elapsed_seconds", "number", -1),
         ):
