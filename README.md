@@ -4,6 +4,42 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Adaptive Work-driven dynamic read-only audit (v0.5.37)
+
+v0.5.37 adds an 8-family adaptive audit tool with **source-discovered**
+VM/LXC, SMART/USB SAT/RAID, Docker, PVE storage/content, backup, network and
+optional PBS read-only metadata scopes. A trusted external AI model may decide
+the **next family only**, not VM IDs, device paths, storage selectors, shell
+arguments, PBS endpoints or credentials.
+
+```bash
+# Owner-only dedicated audit directory must exist before starting.
+pve-deepaudit ai-audit-loop --output /var/lib/pve-deepaudit/audits \
+  --rounds 8 --decision-provider deterministic
+# Work Local/SSH external AI can stream JSON action decisions over stdio:
+pve-deepaudit ai-audit-loop --output /var/lib/pve-deepaudit/audits \
+  --rounds 8 --decision-provider stdio
+```
+
+The stdio protocol requests `{"next_action":"inventory"}`, then another
+strict one-key JSON response every round. Requests disclose **only** completed,
+pending family names, explicit statuses and aggregate inventory counts.
+Decision events are persisted through the mandatory
+`direct_evidence.record_direct` projector, with run-local HMAC. It is not an
+always-on LLM daemon: without a connected Work/Codex worker,
+`deterministic` is a bounded policy-based fallback, **not AI inference**.
+
+Key limits: up to 8 rounds, 96 read probes and 600 seconds wall time.
+Local identity confidence and incomplete/failed source coverage remain
+UNKNOWN; PBS requires separately pre-provisioned private operator JSON.
+Root/guest host writes, SMART self-test, PBS restore or arbitrary shell
+are never introduced. Read-only storage/PBS checks can still cause I/O.
+
+**Work↔miniPC live SSH credentials/connection and automatic re-deployment
+have not been configured by the repository**; GitHub CI is synthetic.
+
+[Work/GitHub connection and autonomous source-fix/re-audit procedure](docs/audits/WORK_GITHUB_LIVE_LOOP_V0537.md).
+
 ## AI autonomy with explicit separation of host and source permissions (v0.5.36)
 
 The operator authorizes **AI-guided observation** without one-by-one probe
