@@ -98,18 +98,12 @@ def select_probes(probes: list[str], *, timeout: int = 20) -> list[tuple[str, tu
     return [(name, catalog[name]) for name in probes]
 
 
-def run_probe_batch(probes: list[str], output: Path, *, timeout: int = 20
-                    ) -> dict[str, Any]:
-    """Run only explicitly registered read-only probes, producing a verified run.
+def validate_audit_output_root(output: Path) -> Path:
+    """One shared output-path gate for static and adaptive AI runs.
 
-    This function has no AI model loop or live code self-modification. A
-    separately configured autonomous agent chooses the probe names and can
-    repeat a batch after inspecting minimized evidence. All execution goes
-    through the source-bound SafeRunner and pre-persistence projection.
+    The model can choose an audit family but never a filesystem write target.
+    An operator provisions this fixed owner-only directory in advance.
     """
-    selected = select_probes(probes, timeout=timeout)  # Must validate BEFORE IO.
-    # The AI is allowed to create *audit evidence*, not arbitrary files on the
-    # hypervisor. Require a pre-provisioned private directory with fixed layout.
     root = Path(output).expanduser()
     if (not root.is_absolute() or root.is_symlink() or
             root.name != "audits" or root.parent.name != "pve-deepaudit"):
@@ -130,6 +124,14 @@ def run_probe_batch(probes: list[str], output: Path, *, timeout: int = 20
             ("etc",), ("boot",), ("dev",), ("proc",), ("sys",),
             ("run",), ("usr",), ("bin",), ("sbin",), ("lib",), ("lib64",)):
         raise ValueError("AI audit output may not be under system configuration")
+    return root
+
+
+def run_probe_batch(probes: list[str], output: Path, *, timeout: int = 20
+                    ) -> dict[str, Any]:
+    """Run only immutable source-registered read-only commands."""
+    selected = select_probes(probes, timeout=timeout)
+    root = validate_audit_output_root(output)
     store = EvidenceStore(root)
     runner = SafeRunner(store, guest_enabled=False, timeout=timeout)
     attempts: list[dict[str, Any]] = []
