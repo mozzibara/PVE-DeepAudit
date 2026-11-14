@@ -8,6 +8,8 @@ Repository source changes are a separate Git/CI workflow, never host probes.
 from __future__ import annotations
 
 from pathlib import Path
+import os
+import stat
 from typing import Any
 
 from . import __version__
@@ -106,7 +108,29 @@ def run_probe_batch(probes: list[str], output: Path, *, timeout: int = 20
     through the source-bound SafeRunner and pre-persistence projection.
     """
     selected = select_probes(probes, timeout=timeout)  # Must validate BEFORE IO.
-    store = EvidenceStore(Path(output))
+    # The AI is allowed to create *audit evidence*, not arbitrary files on the
+    # hypervisor. Require a pre-provisioned private directory with fixed layout.
+    root = Path(output).expanduser()
+    if (not root.is_absolute() or root.is_symlink() or
+            root.name != "audits" or root.parent.name != "pve-deepaudit"):
+        raise ValueError("AI output must be a dedicated absolute pve-deepaudit/audits directory")
+    # Check every ancestor to prevent symbolic-link redirection into system
+    # directories. No new directory is ever created from an AI-chosen path.
+    if any(part.is_symlink() for part in (root, *root.parents)):
+        raise ValueError("Symlinked AI output parent rejected")
+    try:
+        metadata = root.stat()
+    except OSError:
+        raise ValueError("AI audit output directory must be pre-created") from None
+    if (not stat.S_ISDIR(metadata.st_mode) or
+            stat.S_IMODE(metadata.st_mode) != 0o700 or
+            metadata.st_uid != os.geteuid()):
+        raise ValueError("AI audit output directory must be owned and mode 0700")
+    if root.resolve().parts[1:2] in (
+            ("etc",), ("boot",), ("dev",), ("proc",), ("sys",),
+            ("run",), ("usr",), ("bin",), ("sbin",), ("lib",), ("lib64",)):
+        raise ValueError("AI audit output may not be under system configuration")
+    store = EvidenceStore(root)
     runner = SafeRunner(store, guest_enabled=False, timeout=timeout)
     attempts: list[dict[str, Any]] = []
     findings: list[dict[str, Any]] = []
