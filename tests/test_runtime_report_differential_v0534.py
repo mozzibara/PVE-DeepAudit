@@ -230,6 +230,19 @@ def _scenario_test(scenario):
                     executed.add((Path(filename).stem, frame.f_code.co_name))
 
         with tempfile.TemporaryDirectory() as directory:
+            scan_args = ["scan", "--output", directory]
+            if scenario in {"normal", "invalid_json"}:
+                # A bounded data-only external adapter is the only local
+                # source file used by these otherwise inert run scenarios.
+                adapter = Path(directory) / "synthetic-adapter.json"
+                if scenario == "normal":
+                    adapter.write_text(json.dumps({"findings": [{
+                        "severity": "warning", "title": SECRET,
+                        "detail": "synthetic input must not persist as prose",
+                    }]}), encoding="utf-8")
+                else:
+                    adapter.write_text('{"findings":', encoding="utf-8")
+                scan_args.extend(["--adapter", "synthetic=" + str(adapter)])
             with (
                 patch.object(SafeRunner, "run", _fake_source(scenario)),
                 patch.object(privacy_projection, "project_portable_report", capture_projection),
@@ -242,7 +255,7 @@ def _scenario_test(scenario):
             ):
                 try:
                     sys.setprofile(on_call)
-                    self.assertEqual(cli.main(["scan", "--output", directory]), 0)
+                    self.assertEqual(cli.main(scan_args), 0)
                 finally:
                     sys.setprofile(old_profile)
             self.assertEqual([entry[0] for entry in captured],
