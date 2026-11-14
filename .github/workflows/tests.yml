@@ -40,6 +40,8 @@ jobs:
       - name: CLI smoke test
         run: |
           pve-deepaudit --version
+          pve-deepaudit plan-scan --profile baseline
+          pve-deepaudit ai-tool get_capabilities
           pve-deepaudit doctor
           pve-deepaudit acceptance --help
           pve-deepaudit attest --help
@@ -55,6 +57,12 @@ jobs:
           pve-deepaudit scan --output "$RUNNER_TEMP/pve-audit"
           RUN_DIR="$(find "$RUNNER_TEMP/pve-audit" -mindepth 1 -maxdepth 1 -type d | head -1)"
           pve-deepaudit verify "$RUN_DIR"
+          mkdir -p "$RUNNER_TEMP/ai-safe-export"
+          pve-deepaudit export-safe-bundle "$RUN_DIR" --output-dir "$RUNNER_TEMP/ai-safe-export"
+          python -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x["source_integrity"]["verified"] and x["overview"]["report_contains_private_raw_evidence"] is False' "$RUNNER_TEMP/ai-safe-export/ai-safe-bundle.json"
+          pve-deepaudit ai-tool verify_run --run-dir "$RUN_DIR"
+          pve-deepaudit ai-tool get_findings --run-dir "$RUN_DIR" --limit 10
+          pve-deepaudit ai-tool get_coverage --run-dir "$RUN_DIR" --limit 10
           POLICY="$RUNNER_TEMP/backup-expectations.json"
           printf '{"schema":"pve-deepaudit-backup-expectations-v1","guests":[{"type":"qemu","vmid":"101","max_age_hours":24}]}\n' > "$POLICY"
           chmod 600 "$POLICY"
