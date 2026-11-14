@@ -96,6 +96,10 @@ class DynamicTrustTests(unittest.TestCase):
         state["completed"].append("guests")
         state["pending"].remove("guests")
         self.assertIn(choose_next(state), {"smart-raid", "storage", "docker"})
+        state["pending"] = ["inventory", "guests"]
+        state["completed"] = ["inventory"]
+        self.assertEqual(choose_next(state), "guests")
+
 
 
 class AdaptiveAuditTests(unittest.TestCase):
@@ -177,6 +181,16 @@ class AdaptiveAuditTests(unittest.TestCase):
             self.assertEqual(result["rounds"], 0)
             self.assertTrue(result["stopped_due_to_invalid_model_decision"])
             self.assertTrue(verify_run(Path(result["report_dir"]))["ok"])
+
+    def test_unbounded_round_limit_is_rejected_before_host_access(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root) / "pve-deepaudit" / "audits"
+            base.mkdir(parents=True, mode=0o700)
+            for turns in (0, -1, 9, True, 2000):
+                with self.subTest(turns=turns):
+                    with self.assertRaises(ValueError):
+                        run_autonomous_audit(base, max_rounds=turns)
+            self.assertEqual(list(base.iterdir()), [])
 
     def test_missing_private_root_prevents_even_first_probe(self):
         with tempfile.TemporaryDirectory() as root:
