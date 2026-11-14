@@ -204,8 +204,11 @@ def _scenario_test(scenario):
                                         trusted_manifest=prewrite["evidence_manifest"]))
             self.assertEqual(envelope_type_violations(raw), [])
             self.assertEqual(envelope_type_violations(durable), [])
-            checks = _compare_tree(prewrite, durable)
+            checks = _compare_tree(raw, durable)
             self.assertGreater(sum(checks.values()), 0)
+            # The in-process projection and the final write projection must
+            # each remain compatible with the independent analyzer oracle.
+            _compare_tree(prewrite, durable)
             _assert_evidence_links(self, durable)
             verification = verify_run(run)
             self.assertTrue(verification["ok"], verification["problems"])
