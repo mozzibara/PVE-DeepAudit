@@ -18,6 +18,7 @@ from .autonomous_probes import validate_audit_output_root
 from .command import SafeRunner, _bound_pve_probe_name, allowed
 from .collect import as_json
 from .evidence import EvidenceStore
+from .direct_evidence import record_direct
 from .reports import write_reports
 from .privacy_projection import token
 from .smart_state import is_explicit_standby
@@ -462,9 +463,9 @@ def run_autonomous_audit(
             except (ValueError, TypeError, RuntimeError, KeyError):
                 aborted = True
                 # No untrusted model text ever reaches evidence or stderr.
-                entry = session.store.record(
-                    "host", "autonomous-decision-trace",
-                    ["registered-model-decision"], "error",
+                entry = record_direct(
+                    session.store, "autonomous-decision", "autonomous-decision-trace",
+                    ["audit-decision"], "error",
                     '{"decision":"rejected","scope":"no-command-executed"}',
                     "", 1, 0.0, 2000)
                 evidence_ids.append(entry["id"])
@@ -483,9 +484,9 @@ def run_autonomous_audit(
                 "disks": len(session.disks),
                 "storages": len(session.storages),
             }
-        trace = session.store.record(
-            "host", "autonomous-decision-trace",
-            ["registered-action", action], "ok",
+        trace = record_direct(
+            session.store, "autonomous-decision", "autonomous-decision-trace",
+            ["audit-decision"], "ok",
             json.dumps({
                 "turn": round_num + 1, "action": action,
                 "attempted": result["attempted"],
