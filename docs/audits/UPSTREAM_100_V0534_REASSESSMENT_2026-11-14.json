@@ -1,0 +1,3238 @@
+{
+  "schema": "pve-deepaudit-upstream-100-v0534-scope-reassessment-v1",
+  "date": "2026-11-14",
+  "target_repo": "mozzibara/PVE-DeepAudit",
+  "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+  "original_matrix": "docs/UPSTREAM-100-FEATURE-COMPARISON-2026-11-12.json",
+  "original_candidate_registry": "docs/UPSTREAM-100-CANDIDATES-2026-11-12.json",
+  "scope": "100 source-level functional reference mappings cross-linked against v0.5.34 current tree and selected source implementations; NOT line-by-line current upstream source verification",
+  "method": [
+    "Reuse 2026-11-12 upstream snapshot and source-cohort confidence",
+    "Verify all mapped target paths in current v0.5.34 Git tree",
+    "Inspect current selected behavior for official GET, PBS, backup, Docker/systemd, privacy, AI, QGA/LXC, storage/network and tests",
+    "Distinguish bounded selected-function implementation from full upstream parity",
+    "Keep former gaps as historical when not individually rechecked; never use stale gap as proof of unimplemented current code"
+  ],
+  "limitations": [
+    "No upstream 100 full source-tree re-fetch for this update; 47 new upstreams previously README/tree primarily",
+    "No live PVE 8/9, PBS 4.2+, physical UASP/SAT/SMART, VM guest network execution",
+    "No claim of parity for any entire upstream repository",
+    "Old mapped regression path existence is not proof that all its cases cover upstream semantics",
+    "Mapped code paths are real on main but code-existence alone is not functionality proof"
+  ],
+  "status_definitions": {
+    "selected_bounded_implemented": "Source-identified narrow feature exists as production code; may require explicit opt-in, tests, or realhost acceptance; NO upstream-wide parity",
+    "partial_implemented": "Only some relevant concepts or probes are implemented; material feature/accuracy gaps remain",
+    "not_implemented_source_specific": "Source serves as design reference only; its native domain functionality is not implemented, not automatically a backlog item",
+    "deferred_not_applicable": "Out of scope for single-host current environment or requires separate system",
+    "excluded_by_policy": "Remote writes, destructive operations, always-on daemon or privileged arbitrary executor intentionally excluded"
+  },
+  "counts": {
+    "selected_bounded_implemented": 16,
+    "not_implemented_source_specific": 20,
+    "excluded_by_policy": 17,
+    "deferred_not_applicable": 4,
+    "partial_implemented": 43
+  },
+  "entries": [
+    {
+      "rank": 1,
+      "repository": "openai/codex",
+      "url": "https://github.com/openai/codex",
+      "source_cohort": "legacy_53",
+      "source_capability": "ChatGPT OAuth Codex exec, sandbox/read-only, ignore-user-config, ignore-rules, ephemeral",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Non-root report-only Codex exec wrapper with bounded prompt and fixed flags; live OS sandbox still unverified",
+      "current_code_paths": [
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/attest.py",
+        "src/pve_deepaudit/report_contract_v0534.py",
+        "src/pve_deepaudit/portable_persistence.py"
+      ],
+      "current_test_paths": [
+        "tests/test_ai.py"
+      ],
+      "previous_gap": "안전한 CLI 플래그/非root 요구, 실제 버전/OS sandbox 검증 미완",
+      "remaining_gap_v0534": "Exact nonroot bounded read-only report analysis code exists; installed CLI version, OS sandbox, network/file isolation and host deployment not live validated",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F20"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 2,
+      "repository": "kubernetes/kubernetes",
+      "url": "https://github.com/kubernetes/kubernetes",
+      "source_cohort": "new_47",
+      "source_capability": "Resource and workload health condition models",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/pve_status.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/network_topology.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "리소스 건강 및 condition 상태 개념 일부만; K8s control-plane 자체는 미지원",
+      "remaining_gap_v0534": "리소스 건강 및 condition 상태 개념 일부만; K8s control-plane 자체는 미지원",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F24",
+        "F26"
+      ],
+      "priority_lanes": [
+        "defer",
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 3,
+      "repository": "netdata/netdata",
+      "url": "https://github.com/netdata/netdata",
+      "source_cohort": "legacy_53",
+      "source_capability": "초 단위 상주 모니터링/대시보드/알림 에이전트",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/reports.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "단발 리포트라 Netdata 지속 모니터/agent/경고 시스템은 미포함",
+      "remaining_gap_v0534": "단발 리포트라 Netdata 지속 모니터/agent/경고 시스템은 미포함",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 4,
+      "repository": "grafana/grafana",
+      "url": "https://github.com/grafana/grafana",
+      "source_cohort": "new_47",
+      "source_capability": "Dashboards and alert visualization",
+      "previous_verdict": "deferred_not_applicable",
+      "implementation_status_v0534": "deferred_not_applicable",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/reports.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "정적 Markdown/HTML 보고서 외 대시보드 관리·상주 알림 미구현",
+      "remaining_gap_v0534": "정적 Markdown/HTML 보고서 외 대시보드 관리·상주 알림 미구현",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 5,
+      "repository": "moby/moby",
+      "url": "https://github.com/moby/moby",
+      "source_cohort": "new_47",
+      "source_capability": "Guest container storage, lifecycle and health models",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Docker ps -a metadata-only inventory, state and reported health; no Docker inspect or image inventory",
+      "current_code_paths": [
+        "src/pve_deepaudit/docker_inventory.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "Docker 목록 최소 투영, Compose와 health 진실성 검증 제한",
+      "remaining_gap_v0534": "Only bounded Docker ps inventory and state/health inspection; full image/config/ports/volumes/packages not audited",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F21"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 6,
+      "repository": "ansible/ansible",
+      "url": "https://github.com/ansible/ansible",
+      "source_cohort": "new_47",
+      "source_capability": "Inventory, configuration checks, idempotent testing",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "정적 구성 해시/보고서 diff, 선언형 상태와 실제 차이의 필드 대조 미흡",
+      "remaining_gap_v0534": "정적 구성 해시/보고서 diff, 선언형 상태와 실제 차이의 필드 대조 미흡",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F19"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 7,
+      "repository": "prometheus/prometheus",
+      "url": "https://github.com/prometheus/prometheus",
+      "source_cohort": "new_47",
+      "source_capability": "Metrics and alert rules",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/system_counters.py",
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "정적 metrics와 offline 비교만, TSDB·경고 규칙 엔진 미구현",
+      "remaining_gap_v0534": "정적 metrics와 offline 비교만, TSDB·경고 규칙 엔진 미구현",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F17",
+        "F26"
+      ],
+      "priority_lanes": [
+        "code",
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 8,
+      "repository": "rclone/rclone",
+      "url": "https://github.com/rclone/rclone",
+      "source_cohort": "new_47",
+      "source_capability": "Remote storage data transfer and verification",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/recovery_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "원격 백업 사본의 실체와 원본 동일 시점 증거가 부족",
+      "remaining_gap_v0534": "원격 백업 사본의 실체와 원본 동일 시점 증거가 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F11"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 9,
+      "repository": "etcd-io/etcd",
+      "url": "https://github.com/etcd-io/etcd",
+      "source_cohort": "new_47",
+      "source_capability": "Distributed state consistency concepts",
+      "previous_verdict": "deferred_not_applicable",
+      "implementation_status_v0534": "deferred_not_applicable",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/network_topology.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "분산 consensus는 단일 PVE와 다른 구조; 자동 복제 관리 구현 제외",
+      "remaining_gap_v0534": "분산 consensus는 단일 PVE와 다른 구조; 자동 복제 관리 구현 제외",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F24"
+      ],
+      "priority_lanes": [
+        "defer"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 10,
+      "repository": "aquasecurity/trivy",
+      "url": "https://github.com/aquasecurity/trivy",
+      "source_cohort": "legacy_53",
+      "source_capability": "취약점/설정 오류·컨테이너/파일시스템/SBOM 스캐닝",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Previously produced Trivy JSON data-only import; not a live vulnerability scan",
+      "current_code_paths": [
+        "src/pve_deepaudit/adapters.py",
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/osquery_adapter.py"
+      ],
+      "current_test_paths": [
+        "tests/test_trivy.py"
+      ],
+      "previous_gap": "Trivy result import와 외부 검사 수입, DB 시각·사슬 검증 미완",
+      "remaining_gap_v0534": "Trivy result import와 외부 검사 수입, DB 시각·사슬 검증 미완",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F15"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 11,
+      "repository": "firecracker-microvm/firecracker",
+      "url": "https://github.com/firecracker-microvm/firecracker",
+      "source_cohort": "new_47",
+      "source_capability": "VM isolation and lifecycle patterns, not PVE parity",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/qga_assurance.py",
+        "src/pve_deepaudit/lxc_mount_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "Firecracker와 QEMU PVE 수명주기 다름; 격리 설계 참고만 가능",
+      "remaining_gap_v0534": "Firecracker와 QEMU PVE 수명주기 다름; 격리 설계 참고만 가능",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 12,
+      "repository": "restic/restic",
+      "url": "https://github.com/restic/restic",
+      "source_cohort": "new_47",
+      "source_capability": "Backup repository checking and restoration",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/pbs_readonly.py",
+        "src/pve_deepaudit/backup_proof_chain.py",
+        "src/pve_deepaudit/pbs_inventory_assurance.py",
+        "src/pve_deepaudit/backup_log_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "backup 검증 결과와 실제 restore proof를 구분, 실제 저장소 검증은 불가",
+      "remaining_gap_v0534": "backup 검증 결과와 실제 restore proof를 구분, 실제 저장소 검증은 불가",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F03",
+        "F25"
+      ],
+      "priority_lanes": [
+        "code",
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 13,
+      "repository": "opentofu/opentofu",
+      "url": "https://github.com/opentofu/opentofu",
+      "source_cohort": "new_47",
+      "source_capability": "Declared state versus observed state",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "계획 상태와 PVE 관측 설정 드리프트의 명시적 동등성 규칙 부족",
+      "remaining_gap_v0534": "계획 상태와 PVE 관측 설정 드리프트의 명시적 동등성 규칙 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F19"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 14,
+      "repository": "grafana/loki",
+      "url": "https://github.com/grafana/loki",
+      "source_cohort": "new_47",
+      "source_capability": "Log retention and labels",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "kernel journal 일부 수집만, 장기 log 이벤트 상관관계 미구현",
+      "remaining_gap_v0534": "kernel journal 일부 수집만, 장기 log 이벤트 상관관계 미구현",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F18"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 15,
+      "repository": "cilium/cilium",
+      "url": "https://github.com/cilium/cilium",
+      "source_cohort": "new_47",
+      "source_capability": "Network topology and policy evidence",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/network_topology.py",
+        "src/pve_deepaudit/network_runtime_assurance.py",
+        "src/pve_deepaudit/bridge_vlan_runtime.py",
+        "src/pve_deepaudit/sdn_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "eBPF CNI 정책은 PVE 브리지 정책과 같지 않음, 개념 참고만",
+      "remaining_gap_v0534": "eBPF CNI 정책은 PVE 브리지 정책과 같지 않음, 개념 참고만",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F05"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 16,
+      "repository": "argoproj/argo-cd",
+      "url": "https://github.com/argoproj/argo-cd",
+      "source_cohort": "new_47",
+      "source_capability": "Configuration drift and audit events",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "원하는 상태 대 실행 상태 조합·drift 판정 규칙 제한",
+      "remaining_gap_v0534": "원하는 상태 대 실행 상태 조합·drift 판정 규칙 제한",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F19"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 17,
+      "repository": "osquery/osquery",
+      "url": "https://github.com/osquery/osquery",
+      "source_cohort": "legacy_53",
+      "source_capability": "SQL 기반 OS process/package/port/network instrumentation",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Previously exported name/version package JSON safe import; SQL query not run",
+      "current_code_paths": [
+        "src/pve_deepaudit/osquery_adapter.py",
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_osquery_adapter.py"
+      ],
+      "previous_gap": "외부 package JSON 안전 수입만 존재, SQL OS 스캔 agent 미실행",
+      "remaining_gap_v0534": "Only exported package name/version JSON data-only import; no direct host SQL or installed software exhaustive discovery",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F15"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 18,
+      "repository": "netbox-community/netbox",
+      "url": "https://github.com/netbox-community/netbox",
+      "source_cohort": "legacy_53",
+      "source_capability": "VLAN/IP/포트·회선·자산 계획의 network source of truth",
+      "previous_verdict": "deferred_not_applicable",
+      "implementation_status_v0534": "deferred_not_applicable",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/network_topology.py",
+        "src/pve_deepaudit/sdn_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "외부 network SoT/CMDB 수입·계획 상태 차이 분석은 미지원",
+      "remaining_gap_v0534": "외부 network SoT/CMDB 수입·계획 상태 차이 분석은 미지원",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F24"
+      ],
+      "priority_lanes": [
+        "defer"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 19,
+      "repository": "fail2ban/fail2ban",
+      "url": "https://github.com/fail2ban/fail2ban",
+      "source_cohort": "new_47",
+      "source_capability": "Host intrusion prevention configuration",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/security_extensions.py",
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/checks.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "호스트 SSH 일부 설정 감지, 실제 jail 상태/ban 검증 범위 제한",
+      "remaining_gap_v0534": "호스트 SSH 일부 설정 감지, 실제 jail 상태/ban 검증 범위 제한",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F10"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 20,
+      "repository": "influxdata/telegraf",
+      "url": "https://github.com/influxdata/telegraf",
+      "source_cohort": "legacy_53",
+      "source_capability": "다중 입력·출력 플러그인 기반 시계열 수집 파이프라인",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/reports.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "Telegraf 입력/출력 플러그인 daemon·metrics push는 미포함",
+      "remaining_gap_v0534": "Telegraf 입력/출력 플러그인 daemon·metrics push는 미포함",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 21,
+      "repository": "wazuh/wazuh",
+      "url": "https://github.com/wazuh/wazuh",
+      "source_cohort": "legacy_53",
+      "source_capability": "상주 보안 에이전트·SIEM·FIM·active response",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/security_extensions.py",
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "SIEM/FIM agent·active response 상주 서비스 제외",
+      "remaining_gap_v0534": "SIEM/FIM agent·active response 상주 서비스 제외",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 22,
+      "repository": "ceph/ceph",
+      "url": "https://github.com/ceph/ceph",
+      "source_cohort": "new_47",
+      "source_capability": "Ceph OSD, pool and placement group health",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "OSD up/in 단순 투영, PG·scrub·recovery 상태 증명 제한",
+      "remaining_gap_v0534": "OSD up/in 단순 투영, PG·scrub·recovery 상태 증명 제한",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F23"
+      ],
+      "priority_lanes": [
+        "defer"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 23,
+      "repository": "systemd/systemd",
+      "url": "https://github.com/systemd/systemd",
+      "source_cohort": "new_47",
+      "source_capability": "Units, journal and boot state",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/pve_status.py",
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/checks.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "일부 pve 서비스 상태만, systemd 전체 dependency·restart-needed 미평가",
+      "remaining_gap_v0534": "list-units and --failed invoked; full unit file inventory, normalized per-service evidence and dependency/override checks missing",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F10"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 24,
+      "repository": "CISOfy/lynis",
+      "url": "https://github.com/CISOfy/lynis",
+      "source_cohort": "legacy_53",
+      "source_capability": "Unix 보안 점검 + 반복 warning/suggestion 보고서",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Bounded prior Lynis report import; host Lynis not executed",
+      "current_code_paths": [
+        "src/pve_deepaudit/adapters.py",
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/compliance_profiles.py"
+      ],
+      "current_test_paths": [
+        "tests/test_lynis.py"
+      ],
+      "previous_gap": "Lynis 결과 제한 import·PVE별 공식 보안 프로파일 근거 부족",
+      "remaining_gap_v0534": "Lynis 결과 제한 import·PVE별 공식 보안 프로파일 근거 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F16"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 25,
+      "repository": "crowdsecurity/crowdsec",
+      "url": "https://github.com/crowdsecurity/crowdsec",
+      "source_cohort": "new_47",
+      "source_capability": "Host detection and decision semantics",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/security_extensions.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "외부 탐지 이벤트는 default 수집 안 함, active response 제외",
+      "remaining_gap_v0534": "외부 탐지 이벤트는 default 수집 안 함, active response 제외",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 26,
+      "repository": "OpenVPN/openvpn",
+      "url": "https://github.com/OpenVPN/openvpn",
+      "source_cohort": "new_47",
+      "source_capability": "VPN configuration and certificate checks",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py",
+        "src/pve_deepaudit/tls_probe.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "관리 TLS 프로브 있으나 OpenVPN config·실 tunnel 통신 확인은 별개",
+      "remaining_gap_v0534": "관리 TLS 프로브 있으나 OpenVPN config·실 tunnel 통신 확인은 별개",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F12"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 27,
+      "repository": "kopia/kopia",
+      "url": "https://github.com/kopia/kopia",
+      "source_cohort": "new_47",
+      "source_capability": "Snapshot and backup consistency",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/pbs_readonly.py",
+        "src/pve_deepaudit/backup_proof_chain.py",
+        "src/pve_deepaudit/pbs_inventory_assurance.py",
+        "src/pve_deepaudit/backup_log_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "backup snapshot verification/restore proof 별도 증거 검증 부족",
+      "remaining_gap_v0534": "backup snapshot verification/restore proof 별도 증거 검증 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F03",
+        "F25"
+      ],
+      "priority_lanes": [
+        "code",
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 28,
+      "repository": "coredns/coredns",
+      "url": "https://github.com/coredns/coredns",
+      "source_cohort": "new_47",
+      "source_capability": "DNS availability and plugin health",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py",
+        "src/pve_deepaudit/tls_probe.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "선언 DNS와 이용자 관점 조회 성공은 별개; DNS 서비스 감사 범위 제한",
+      "remaining_gap_v0534": "선언 DNS와 이용자 관점 조회 성공은 별개; DNS 서비스 감사 범위 제한",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F12"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 29,
+      "repository": "cert-manager/cert-manager",
+      "url": "https://github.com/cert-manager/cert-manager",
+      "source_cohort": "new_47",
+      "source_capability": "Certificate life cycle and expiration",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py",
+        "src/pve_deepaudit/tls_probe.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "서비스 TLS SAN 일부 관측, certificate renewal lifecycle 추적 미완",
+      "remaining_gap_v0534": "서비스 TLS SAN 일부 관측, certificate renewal lifecycle 추적 미완",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F12"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 30,
+      "repository": "qemu/qemu",
+      "url": "https://github.com/qemu/qemu",
+      "source_cohort": "new_47",
+      "source_capability": "QMP and VM runtime state models",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/qga_assurance.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/lxc_mount_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "QGA GET 3개 및 정적 VM config 이외의 QMP 상태 상세는 제한",
+      "remaining_gap_v0534": "QGA GET 3개 및 정적 VM config 이외의 QMP 상태 상세는 제한",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 31,
+      "repository": "prometheus/node_exporter",
+      "url": "https://github.com/prometheus/node_exporter",
+      "source_cohort": "legacy_53",
+      "source_capability": "상주 Linux 커널/디스크/NIC/systemd 메트릭 수집기",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/system_counters.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_counter_rates.py"
+      ],
+      "previous_gap": "누적값+보고서 diff 존재, 부팅·counter reset/재열거 판정 보완",
+      "remaining_gap_v0534": "누적값+보고서 diff 존재, 부팅·counter reset/재열거 판정 보완",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F17"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 32,
+      "repository": "borgbackup/borg",
+      "url": "https://github.com/borgbackup/borg",
+      "source_cohort": "new_47",
+      "source_capability": "Backup integrity and restore verification",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/pbs_readonly.py",
+        "src/pve_deepaudit/backup_proof_chain.py",
+        "src/pve_deepaudit/pbs_inventory_assurance.py",
+        "src/pve_deepaudit/backup_log_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "repo check·archive verification 유사 증거를 직접 수행하지 않음",
+      "remaining_gap_v0534": "repo check·archive verification 유사 증거를 직접 수행하지 않음",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F03",
+        "F25"
+      ],
+      "priority_lanes": [
+        "code",
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 33,
+      "repository": "opencontainers/runc",
+      "url": "https://github.com/opencontainers/runc",
+      "source_cohort": "new_47",
+      "source_capability": "Container runtime and isolation controls",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/lxc_mount_assurance.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/qga_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "LXC 런타임의 실제 uid/gid map·namespace 격리는 설정만 대조",
+      "remaining_gap_v0534": "LXC 런타임의 실제 uid/gid map·namespace 격리는 설정만 대조",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 34,
+      "repository": "anchore/grype",
+      "url": "https://github.com/anchore/grype",
+      "source_cohort": "legacy_53",
+      "source_capability": "Grype SBOM/컨테이너 vulnerability·EPSS/KEV risk scoring",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Previously produced Grype results data-only import; database freshness not attested",
+      "current_code_paths": [
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/adapters.py",
+        "src/pve_deepaudit/osquery_adapter.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "previous_gap": "Grype JSON 수입 존재, DB/EPSS/KEV/Fix evidence 검증 부족",
+      "remaining_gap_v0534": "Grype JSON 수입 존재, DB/EPSS/KEV/Fix evidence 검증 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F15"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 35,
+      "repository": "openzfs/zfs",
+      "url": "https://github.com/openzfs/zfs",
+      "source_cohort": "new_47",
+      "source_capability": "Pool status, resilver, scrub, ZFS event model",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/mdraid_state.py",
+        "src/pve_deepaudit/storage_risk_assurance.py",
+        "src/pve_deepaudit/zfs_disk_aliases.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "ZFS pool/vdev scrub/resilver 상세 연계·source별 건강 근거 부족",
+      "remaining_gap_v0534": "ZFS pool/vdev scrub/resilver 상세 연계·source별 건강 근거 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F07"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 36,
+      "repository": "open-policy-agent/opa",
+      "url": "https://github.com/open-policy-agent/opa",
+      "source_cohort": "new_47",
+      "source_capability": "Declarative policy test evaluation",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/compliance_profiles.py",
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/adapters.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "정적 rule 적용 조건 해석만 가능, 범용 정책 엔진은 불필요",
+      "remaining_gap_v0534": "정적 rule 적용 조건 해석만 가능, 범용 정책 엔진은 불필요",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F16"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 37,
+      "repository": "google/osv-scanner",
+      "url": "https://github.com/google/osv-scanner",
+      "source_cohort": "legacy_53",
+      "source_capability": "OSV lockfile/SBOM/OS 취약점 및 호출 경로 분석",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Previously produced OSV result data-only import; database freshness not attested",
+      "current_code_paths": [
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/osquery_adapter.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "previous_gap": "OSV 결과 수입 존재, 취약점 DB·package provenance·진위 확인 부족",
+      "remaining_gap_v0534": "OSV 결과 수입 존재, 취약점 DB·package provenance·진위 확인 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F15"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 38,
+      "repository": "healthchecks/healthchecks",
+      "url": "https://github.com/healthchecks/healthchecks",
+      "source_cohort": "legacy_53",
+      "source_capability": "cron 작업의 시작·완료·실행 누락 ping 모니터",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Offline audit schedule-check from local verified run; no active ping monitor",
+      "current_code_paths": [
+        "src/pve_deepaudit/heartbeat.py",
+        "src/pve_deepaudit/backup_expectations.py",
+        "src/pve_deepaudit/schedule_execution_assurance.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_heartbeat.py"
+      ],
+      "previous_gap": "일회성 기대 시각·run-missing 검사 존재; 외부 알림 전달 증빙 없음",
+      "remaining_gap_v0534": "Offline last-verified audit schedule freshness exists; no push-based pings, alert delivery or acknowledgements",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F09"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 39,
+      "repository": "bpftrace/bpftrace",
+      "url": "https://github.com/bpftrace/bpftrace",
+      "source_cohort": "new_47",
+      "source_capability": "Read-only Linux tracing and event observation",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "권한 높은 eBPF 동적 추적은 원칙적 최소권한 수집에서 제외",
+      "remaining_gap_v0534": "권한 높은 eBPF 동적 추적은 원칙적 최소권한 수집에서 제외",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 40,
+      "repository": "falcosecurity/falco",
+      "url": "https://github.com/falcosecurity/falco",
+      "source_cohort": "new_47",
+      "source_capability": "Runtime security events and detections",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/security_extensions.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "kernel event collector/active response 미운영·의도적으로 제외",
+      "remaining_gap_v0534": "kernel event collector/active response 미운영·의도적으로 제외",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F26"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 41,
+      "repository": "kata-containers/kata-containers",
+      "url": "https://github.com/kata-containers/kata-containers",
+      "source_cohort": "new_47",
+      "source_capability": "Guest isolation models, not PVE implementation",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/lxc_mount_assurance.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/qga_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "Kata VM-sandbox와 PVE LXC의 격리는 다르며 대체 적용 불가",
+      "remaining_gap_v0534": "Kata VM-sandbox와 PVE LXC의 격리는 다르며 대체 적용 불가",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 42,
+      "repository": "prometheus/alertmanager",
+      "url": "https://github.com/prometheus/alertmanager",
+      "source_cohort": "new_47",
+      "source_capability": "Alerts, silencing and routing semantics",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/heartbeat.py",
+        "src/pve_deepaudit/backup_expectations.py",
+        "src/pve_deepaudit/schedule_execution_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "이벤트 표시/heartbeat 구현, 알림 전달과 ack 가시성 별도",
+      "remaining_gap_v0534": "이벤트 표시/heartbeat 구현, 알림 전달과 ack 가시성 별도",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F09"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 43,
+      "repository": "AnalogJ/scrutiny",
+      "url": "https://github.com/AnalogJ/scrutiny",
+      "source_cohort": "legacy_53",
+      "source_capability": "디스크 독립 ID·SMART 이력·제조사 임계치·건강 추세 Web UI",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/smart_attribute_assurance.py",
+        "src/pve_deepaudit/history.py",
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/smart_model_assurance.py"
+      ],
+      "current_test_paths": [
+        "tests/test_scrutiny_safety.py"
+      ],
+      "previous_gap": "제조사 정의 임계값·영속 추세 모델 없이 보수적 관측만",
+      "remaining_gap_v0534": "SMART normalization, drive-reported thresholds and cautious prior-report deltas exist; vendor raw units, firmware profile and USB bridge live proof missing",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F14"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 44,
+      "repository": "kyverno/kyverno",
+      "url": "https://github.com/kyverno/kyverno",
+      "source_cohort": "new_47",
+      "source_capability": "Policy evaluation and explicit unknown outcomes",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/compliance_profiles.py",
+        "src/pve_deepaudit/adapters.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "Kubernetes mutation policy 직접 불필요, deny/unknown 테스트 방식만 참고",
+      "remaining_gap_v0534": "Kubernetes mutation policy 직접 불필요, deny/unknown 테스트 방식만 참고",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F16"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 45,
+      "repository": "fluent/fluent-bit",
+      "url": "https://github.com/fluent/fluent-bit",
+      "source_cohort": "new_47",
+      "source_capability": "Structured log intake and transport",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "비정형 log 단발 수집만, 외부 로그 수입·부팅간 사건 사슬 제한",
+      "remaining_gap_v0534": "비정형 log 단발 수집만, 외부 로그 수입·부팅간 사건 사슬 제한",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F18"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 46,
+      "repository": "open-telemetry/opentelemetry-collector",
+      "url": "https://github.com/open-telemetry/opentelemetry-collector",
+      "source_cohort": "new_47",
+      "source_capability": "Telemetry pipeline and component errors",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/system_counters.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "일회성 상태 데이터만, push exporter/OTLP 서비스는 범위 밖",
+      "remaining_gap_v0534": "일회성 상태 데이터만, push exporter/OTLP 서비스는 범위 밖",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F17",
+        "F26"
+      ],
+      "priority_lanes": [
+        "code",
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 47,
+      "repository": "rcourtman/Pulse",
+      "url": "https://github.com/rcourtman/Pulse",
+      "source_cohort": "legacy_53",
+      "source_capability": "PVE 노드별 Sys.Audit·200/page·시간 제한·Complete/Reason 백업 집계",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/task_response.py",
+        "src/pve_deepaudit/backup_history_quality.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/backup_log_assurance.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_private_task_evidence.py"
+      ],
+      "previous_gap": "UPID/페이지/시각 검증 구현, 동시 offset drift와 가시성 불완전성",
+      "remaining_gap_v0534": "Task page bound, UPID sampling, log verdicts and freshness evidence exist; live offset-drift and caller scope completeness unproven",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F08"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 48,
+      "repository": "prometheus/blackbox_exporter",
+      "url": "https://github.com/prometheus/blackbox_exporter",
+      "source_cohort": "legacy_53",
+      "source_capability": "외부 HTTP(S)/TCP/DNS/ICMP/gRPC 실효성 probe",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Explicit CA-verified management TLS hostname probe; not general TCP/DNS/HTTP reachability",
+      "current_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py",
+        "src/pve_deepaudit/tls_probe.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_management_remote_tls.py"
+      ],
+      "previous_gap": "localhost/선택 원격 HTTPS 검사, 고객 관점 외부 TLS/실효 도달성 부족",
+      "remaining_gap_v0534": "Opt-in validated management TLS probe exists; generic DNS/ICMP/TCP/HTTP reachability and external vantage not provided",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F12"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 49,
+      "repository": "ossf/scorecard",
+      "url": "https://github.com/ossf/scorecard",
+      "source_cohort": "new_47",
+      "source_capability": "Repository supply-chain risk assessment",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/adapters.py",
+        "src/pve_deepaudit/attest.py",
+        "src/pve_deepaudit/safeio.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "외부 코드 실행 위험 차단은 있음, 신규 참고 저장소 공급망 점수 없음",
+      "remaining_gap_v0534": "외부 코드 실행 위험 차단은 있음, 신규 참고 저장소 공급망 점수 없음",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F22"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 50,
+      "repository": "openvswitch/ovs",
+      "url": "https://github.com/openvswitch/ovs",
+      "source_cohort": "new_47",
+      "source_capability": "Bridge and VLAN topology",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/network_topology.py",
+        "src/pve_deepaudit/bridge_vlan_runtime.py",
+        "src/pve_deepaudit/network_runtime_assurance.py",
+        "src/pve_deepaudit/sdn_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "OVS 브리지·flow/port 런타임과 PVE guest 설정의 실제 관계 불명",
+      "remaining_gap_v0534": "OVS 브리지·flow/port 런타임과 PVE guest 설정의 실제 관계 불명",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F05"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 51,
+      "repository": "ytti/oxidized",
+      "url": "https://github.com/ytti/oxidized",
+      "source_cohort": "legacy_53",
+      "source_capability": "스위치/라우터 설정 자동 수집 및 버전 기록",
+      "previous_verdict": "deferred_not_applicable",
+      "implementation_status_v0534": "deferred_not_applicable",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/network_topology.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "PVE 로컬 NIC 토폴로지와 스위치/라우터 설정 백업은 다른 범위",
+      "remaining_gap_v0534": "PVE 로컬 NIC 토폴로지와 스위치/라우터 설정 백업은 다른 범위",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F24"
+      ],
+      "priority_lanes": [
+        "defer"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 52,
+      "repository": "ComplianceAsCode/content",
+      "url": "https://github.com/ComplianceAsCode/content",
+      "source_cohort": "legacy_53",
+      "source_capability": "CIS/규정 정책 콘텐츠·XCCDF·Ansible·Bash remediation 생성",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/compliance_profiles.py",
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/adapters.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_compliance_profiles.py"
+      ],
+      "previous_gap": "규정별 진단 내용 자체의 PVE 8/9 적합성·위험 예외 검증 필요",
+      "remaining_gap_v0534": "규정별 진단 내용 자체의 PVE 8/9 적합성·위험 예외 검증 필요",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F16"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 53,
+      "repository": "pytest-dev/pytest-testinfra",
+      "url": "https://github.com/pytest-dev/pytest-testinfra",
+      "source_cohort": "legacy_53",
+      "source_capability": "pytest로 원격 호스트 상태 검증, SSH/docker backends",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/verify.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "PVE 8/9 오프라인 acceptance gate 존재, 실호스트 검수 자료 부재",
+      "remaining_gap_v0534": "PVE 8/9 오프라인 acceptance gate 존재, 실호스트 검수 자료 부재",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F01"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 54,
+      "repository": "linux-nvme/nvme-cli",
+      "url": "https://github.com/linux-nvme/nvme-cli",
+      "source_cohort": "new_47",
+      "source_capability": "NVMe health log and device identity",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/smart_state.py",
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/usb_assurance.py",
+        "src/pve_deepaudit/smart_model_assurance.py",
+        "src/pve_deepaudit/smart_attribute_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "NVMe SMART 보수적 요약 구현, 컨트롤러 오류로그/telemetry 범위 제한",
+      "remaining_gap_v0534": "NVMe SMART 보수적 요약 구현, 컨트롤러 오류로그/telemetry 범위 제한",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F02",
+        "F14"
+      ],
+      "priority_lanes": [
+        "live",
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 55,
+      "repository": "OpenSCAP/openscap",
+      "url": "https://github.com/OpenSCAP/openscap",
+      "source_cohort": "legacy_53",
+      "source_capability": "XCCDF·OVAL·SCAP 정책 문서 유효성 검사와 보안 평가",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Bounded external SCAP result import; no native policy evaluation",
+      "current_code_paths": [
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/compliance_profiles.py",
+        "src/pve_deepaudit/adapters.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "previous_gap": "제한된 SCAP XCCDF 결과 import 존재, 실제 호스트 평가·프로파일 검증 없음",
+      "remaining_gap_v0534": "제한된 SCAP XCCDF 결과 import 존재, 실제 호스트 평가·프로파일 검증 없음",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F16"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 56,
+      "repository": "libvirt/libvirt",
+      "url": "https://github.com/libvirt/libvirt",
+      "source_cohort": "new_47",
+      "source_capability": "Domain runtime states and guest lifecycle",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/qga_assurance.py",
+        "src/pve_deepaudit/lxc_mount_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "PVE가 QEMU 관리하므로 libvirt API 직접 지원하지 않음; 상태 모델만 참고",
+      "remaining_gap_v0534": "PVE가 QEMU 관리하므로 libvirt API 직접 지원하지 않음; 상태 모델만 참고",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 57,
+      "repository": "prometheus-pve/prometheus-pve-exporter",
+      "url": "https://github.com/prometheus-pve/prometheus-pve-exporter",
+      "source_cohort": "legacy_53",
+      "source_capability": "PVE exporter 백업/클러스터/스토리지 metrics 및 인증 스코프",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/pve_status.py",
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/system_counters.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_counter_rates.py"
+      ],
+      "previous_gap": "PVE exporter 상주 수집 대신 단발 조사; 카운터 비교 보완 가능",
+      "remaining_gap_v0534": "Selected PVE statuses and one-shot metrics exist; exporter protocol/daemon/long-term time series intentionally absent",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F17"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 58,
+      "repository": "proxmoxer/proxmoxer",
+      "url": "https://github.com/proxmoxer/proxmoxer",
+      "source_cohort": "legacy_53",
+      "source_capability": "PVE/PBS HTTPS·SSH/pvesh Python API wrapper",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/pbs_readonly.py",
+        "src/pve_deepaudit/evidence_routes.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "PVE 원격 API wrapper 제공하지 않고 로컬 read-only 명령만 수행",
+      "remaining_gap_v0534": "PVE 원격 API wrapper 제공하지 않고 로컬 read-only 명령만 수행",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 59,
+      "repository": "RekklesNA/ProxmoxMCP-Plus",
+      "url": "https://github.com/RekklesNA/ProxmoxMCP-Plus",
+      "source_cohort": "legacy_53",
+      "source_capability": "MCP/OpenAPI 제어 평면과 guest command·persistent task jobs·approval",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/qga_assurance.py",
+        "src/pve_deepaudit/evidence_routes.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "게스트 명령 실행·VM lifecycle·지속 task 생성은 audit-only 범위 밖",
+      "remaining_gap_v0534": "게스트 명령 실행·VM lifecycle·지속 task 생성은 audit-only 범위 밖",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 60,
+      "repository": "prometheus-community/smartctl_exporter",
+      "url": "https://github.com/prometheus-community/smartctl_exporter",
+      "source_cohort": "legacy_53",
+      "source_capability": "smartctl JSON 기반 광범위 ATA/NVMe/SCSI 텔레메트리",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/smart_attribute_assurance.py",
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/smart_state.py",
+        "src/pve_deepaudit/usb_assurance.py",
+        "src/pve_deepaudit/smart_model_assurance.py"
+      ],
+      "current_test_paths": [
+        "tests/test_smartctl_exporter_shapes.py",
+        "tests/test_scrutiny_safety.py"
+      ],
+      "previous_gap": "ATA/SCSI/NVMe 유형별 성능·vendor 유효성 및 USB bridge 실증 제한",
+      "remaining_gap_v0534": "ATA/SCSI/NVMe 유형별 성능·vendor 유효성 및 USB bridge 실증 제한",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F02",
+        "F14"
+      ],
+      "priority_lanes": [
+        "live",
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 61,
+      "repository": "HomeSecExplorer/Proxmox-Hardening-Guide",
+      "url": "https://github.com/HomeSecExplorer/Proxmox-Hardening-Guide",
+      "source_cohort": "legacy_53",
+      "source_capability": "PVE 8/9·PBS 3/4 보안 하드닝·CIS Debian 정책과 DR 점검",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/compliance_profiles.py",
+        "src/pve_deepaudit/security_extensions.py",
+        "src/pve_deepaudit/adapters.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "PVE 8/9 적용 가능한 CIS-style 규칙별 제외·예외 정책 불충분",
+      "remaining_gap_v0534": "PVE 8/9 적용 가능한 CIS-style 규칙별 제외·예외 정책 불충분",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F16"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 62,
+      "repository": "tis24dev/proxsave",
+      "url": "https://github.com/tis24dev/proxsave",
+      "source_cohort": "legacy_53",
+      "source_capability": "PVE/PBS 호스트 자체 설정 백업 생성·사본·암호화·복원 계획",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/attest.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_config_archive.py"
+      ],
+      "previous_gap": "host backup archive 해시와 외부 증거 수용, 검증된 오프사이트 복구는 미확정",
+      "remaining_gap_v0534": "host backup archive 해시와 외부 증거 수용, 검증된 오프사이트 복구는 미확정",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F11",
+        "F25"
+      ],
+      "priority_lanes": [
+        "code",
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 63,
+      "repository": "proxmox/qemu-server",
+      "url": "https://github.com/proxmox/qemu-server",
+      "source_cohort": "legacy_53",
+      "source_capability": "QGA get-osinfo/get-fsinfo/network-get-interfaces의 GET·VM.GuestAgent.Audit 범위",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Allowlisted subset of QEMU config/pending/current/snapshot and QGA GETs; not all QMP",
+      "current_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/qga_assurance.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/lxc_mount_assurance.py"
+      ],
+      "current_test_paths": [
+        "tests/test_collect.py"
+      ],
+      "previous_gap": "3종 QGA GET 최소 투영, guest 상태 정확성/버전별 응답 실증 부족",
+      "remaining_gap_v0534": "Pending/current, selected QGA disk counters and snapshot GET implemented; kernel/guest actual state and ACL/PVE8/9 responses not live-proven",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 64,
+      "repository": "proxmox/proxmox-backup",
+      "url": "https://github.com/proxmox/proxmox-backup",
+      "source_cohort": "legacy_53",
+      "source_capability": "PBS GET verify jobs(특정 권한), GC/prune 상태/작업 스키마",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Opt-in TLS/token-bound PBS inventory, verify/prune job metadata and snapshot hints; not verification/restore",
+      "current_code_paths": [
+        "src/pve_deepaudit/pbs_readonly.py",
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/backup_proof_chain.py",
+        "src/pve_deepaudit/pbs_inventory_assurance.py",
+        "src/pve_deepaudit/backup_log_assurance.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_pbs_readonly.py"
+      ],
+      "previous_gap": "verify/gc/prune 작업 상태 GET 존재, snapshot별 증명과 restore 연계 부족",
+      "remaining_gap_v0534": "PBS opt-in datastore/status/groups/snapshots/files and verify/prune config GET implemented; snapshot chunk integrity and restore unproven",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F03",
+        "F25"
+      ],
+      "priority_lanes": [
+        "code",
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 65,
+      "repository": "proxmox/pve-kernel",
+      "url": "https://github.com/proxmox/pve-kernel",
+      "source_cohort": "new_47",
+      "source_capability": "Kernel version and reboot signals",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/checks.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "running versus installed kernel·pending reboot의 공식 버전 연계 부족",
+      "remaining_gap_v0534": "running versus installed kernel·pending reboot의 공식 버전 연계 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F10"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 66,
+      "repository": "proxmox/pve-manager",
+      "url": "https://github.com/proxmox/pve-manager",
+      "source_cohort": "legacy_53",
+      "source_capability": "PVE 공식 Tasks GET의 start/limit/since/source/권한/상태 스키마",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Bounded task, guest, storage, backup and selected RRD GET; caller ACL-limited",
+      "current_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/task_response.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/backup_history_quality.py",
+        "src/pve_deepaudit/backup_log_assurance.py"
+      ],
+      "current_test_paths": [
+        "tests/test_independent_audit_tasks.py"
+      ],
+      "previous_gap": "PVE Task GET 일부 엄격 파싱, PVE 8/9 실제 schema와 권한 실증 대기",
+      "remaining_gap_v0534": "Selected task pages, per-job details, RRD and current-status GET exist; PVE 8/9 live ACL/schema and full API coverage unproven",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F01",
+        "F08"
+      ],
+      "priority_lanes": [
+        "live",
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 67,
+      "repository": "proxmox/pve-common",
+      "url": "https://github.com/proxmox/pve-common",
+      "source_cohort": "new_47",
+      "source_capability": "Common config parsers",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/realhost.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "PVE 정형 API/인자 파싱은 일부 allowlist만, 구성 필드 의미 실증 부족",
+      "remaining_gap_v0534": "PVE 정형 API/인자 파싱은 일부 allowlist만, 구성 필드 의미 실증 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F01"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 68,
+      "repository": "ry-ops/proxmox-mcp-server",
+      "url": "https://github.com/ry-ops/proxmox-mcp-server",
+      "source_cohort": "legacy_53",
+      "source_capability": "341 API tools, 안전 주석·read-only switch·task wait·SDN/HA",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/network_runtime_assurance.py",
+        "src/pve_deepaudit/bridge_vlan_runtime.py",
+        "src/pve_deepaudit/sdn_assurance.py"
+      ],
+      "current_test_paths": [
+        "tests/test_v053_resilience.py"
+      ],
+      "previous_gap": "SDN·HA 일부 GET만 고정 허용, 실제 API 권한/형태와 구조 차이 잔존",
+      "remaining_gap_v0534": "SDN·HA 일부 GET만 고정 허용, 실제 API 권한/형태와 구조 차이 잔존",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F01",
+        "F05"
+      ],
+      "priority_lanes": [
+        "live",
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 69,
+      "repository": "proxmox/pve-docs",
+      "url": "https://github.com/proxmox/pve-docs",
+      "source_cohort": "new_47",
+      "source_capability": "PVE API and permission reference",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "공식 버전별 지원 API/권한 규격의 자동 호환성 테스트 없음",
+      "remaining_gap_v0534": "공식 버전별 지원 API/권한 규격의 자동 호환성 테스트 없음",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F01"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 70,
+      "repository": "proxmox/pve-container",
+      "url": "https://github.com/proxmox/pve-container",
+      "source_cohort": "legacy_53",
+      "source_capability": "LXC 목록·config·snapshot API 및 privileged restore 제한",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Allowlisted subset of LXC config/pending/current/snapshots and opt-in fixed guest probes",
+      "current_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/lxc_mount_assurance.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/qga_assurance.py"
+      ],
+      "current_test_paths": [
+        "tests/test_collect.py",
+        "tests/test_upstream_v058_security.py"
+      ],
+      "previous_gap": "설정상 ID map/mount 분류, 실제 커널 격리 및 정지 guest 사각지대",
+      "remaining_gap_v0534": "Pending/current, selected interface and fixed opt-in probes implemented; effective namespace/idmaps and guest services not fully audited",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F13"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 71,
+      "repository": "Corsinvest/cv4pve-report",
+      "url": "https://github.com/Corsinvest/cv4pve-report",
+      "source_cohort": "legacy_53",
+      "source_capability": "NIC/bridge/bond/VLAN/OVS/guest attachment, Excel/SVG, RRD and full PVE inventory",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/network_topology.py",
+        "src/pve_deepaudit/bridge_vlan_runtime.py",
+        "src/pve_deepaudit/sdn_assurance.py",
+        "src/pve_deepaudit/network_runtime_assurance.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_network_topology.py",
+        "tests/test_upstream_v0510_vlan_runtime.py"
+      ],
+      "previous_gap": "설정·커널 VLAN 연계는 있으나 SDN·OVS 유효 연결·정책 판정 미완",
+      "remaining_gap_v0534": "VLAN/kernel bridge/guest graph and reports implemented; RRD full trend, OVS, Excel, SVG and effective SDN dataplane missing",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F05"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 72,
+      "repository": "Techdox/trove",
+      "url": "https://github.com/Techdox/trove",
+      "source_cohort": "legacy_53",
+      "source_capability": "읽기 전용 Docker/Compose/Proxmox/Linux 서비스 카탈로그·heartbeat",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Fixed host/LXC Docker ps inventory, cautious state/health and report diff; no Compose graph",
+      "current_code_paths": [
+        "src/pve_deepaudit/docker_inventory.py",
+        "src/pve_deepaudit/heartbeat.py",
+        "src/pve_deepaudit/history.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_docker_projection.py"
+      ],
+      "previous_gap": "Docker 서비스/Compose health 근거를 한정된 범위에서만 확보",
+      "remaining_gap_v0534": "Host/opt-in LXC docker ps, state and health, Compose hashes and offline diff implemented; inspect/health policy/volume/port dependency graph missing",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F21"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 73,
+      "repository": "proxmox/pve-cluster",
+      "url": "https://github.com/proxmox/pve-cluster",
+      "source_cohort": "new_47",
+      "source_capability": "pmxcfs and quorum; single-node specifics",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/network_topology.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "single-node quorum/corosync 구성과 런타임 일치성 검토 제한",
+      "remaining_gap_v0534": "single-node quorum/corosync 구성과 런타임 일치성 검토 제한",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F01",
+        "F24"
+      ],
+      "priority_lanes": [
+        "live",
+        "defer"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 74,
+      "repository": "Corsinvest/cv4pve-diag",
+      "url": "https://github.com/Corsinvest/cv4pve-diag",
+      "source_cohort": "legacy_53",
+      "source_capability": "170+ PVE cluster-wide diagnostics including backups, kernel/reboot, HA, orphan storage, compliance",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/checks.py",
+        "src/pve_deepaudit/volume_assurance.py",
+        "src/pve_deepaudit/storage_detail_preview.py",
+        "src/pve_deepaudit/storage_plugin_assurance.py",
+        "src/pve_deepaudit/management_security.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_reboot_sentinel.py"
+      ],
+      "previous_gap": "전체 진단 규칙 대비 고아 디스크 및 패치·재부팅 정확성 검증 제한",
+      "remaining_gap_v0534": "Native health, backup and orphan-volume candidate rules implemented; upstream's full diagnostic rule breadth and realhost accuracy unproven",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F04",
+        "F10"
+      ],
+      "priority_lanes": [
+        "code",
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 75,
+      "repository": "proxmox/pve-firewall",
+      "url": "https://github.com/proxmox/pve-firewall",
+      "source_cohort": "new_47",
+      "source_capability": "Firewall rule semantics",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/bridge_vlan_runtime.py",
+        "src/pve_deepaudit/network_runtime_assurance.py",
+        "src/pve_deepaudit/sdn_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "rules/방화벽 서비스 일부 관측, effective backend 규칙 평가 미완",
+      "remaining_gap_v0534": "rules/방화벽 서비스 일부 관측, effective backend 규칙 평가 미완",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F05"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 76,
+      "repository": "proxmox/pve-access-control",
+      "url": "https://github.com/proxmox/pve-access-control",
+      "source_cohort": "new_47",
+      "source_capability": "Authentication, TFA and ACL data model",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/auth_assurance.py",
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/root_token_assurance.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/realhost.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "ACL/TFA 실제 권한 inheritance 및 제한된 응답 스키마 실증 부족",
+      "remaining_gap_v0534": "ACL/TFA 실제 권한 inheritance 및 제한된 응답 스키마 실증 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F06",
+        "F01"
+      ],
+      "priority_lanes": [
+        "live",
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 77,
+      "repository": "proxmox/pve-ha-manager",
+      "url": "https://github.com/proxmox/pve-ha-manager",
+      "source_cohort": "new_47",
+      "source_capability": "HA state transitions",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "HA read-only status 일부 투영, CRM state/timestamp 동기화 제한",
+      "remaining_gap_v0534": "HA read-only status 일부 투영, CRM state/timestamp 동기화 제한",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F23"
+      ],
+      "priority_lanes": [
+        "defer"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 78,
+      "repository": "Palleri/Proxmox-restore-test",
+      "url": "https://github.com/Palleri/Proxmox-restore-test",
+      "source_cohort": "legacy_53",
+      "source_capability": "임시 VM 복원·부팅·ping 검증 및 이후 제거",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "VM 복원/부팅/삭제를 직접 수행하지 않음; 외부 실증 증거로만 수입",
+      "remaining_gap_v0534": "VM 복원/부팅/삭제를 직접 수행하지 않음; 외부 실증 증거로만 수입",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F25"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 79,
+      "repository": "proxmox/pve-storage",
+      "url": "https://github.com/proxmox/pve-storage",
+      "source_cohort": "new_47",
+      "source_capability": "Storage plugin and status definitions",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "selected_bounded_implemented",
+      "selected_implemented_slice": "Bounded node storage status and explicit volume metadata/prune preview; backend I/O possible",
+      "current_code_paths": [
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/volume_assurance.py",
+        "src/pve_deepaudit/storage_detail_preview.py",
+        "src/pve_deepaudit/storage_plugin_assurance.py",
+        "src/pve_deepaudit/storage_risk_assurance.py",
+        "src/pve_deepaudit/mdraid_state.py",
+        "src/pve_deepaudit/zfs_disk_aliases.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "storage content/status/API owner scope·disk orphan/vol ref 관계 제한",
+      "remaining_gap_v0534": "Per-storage status, opt-in volume detail and dry-run prune GET implemented; backend activation/I-O and plugin-specific semantics not live-proven",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F04",
+        "F07"
+      ],
+      "priority_lanes": [
+        "code",
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 80,
+      "repository": "proxmox/pve-network",
+      "url": "https://github.com/proxmox/pve-network",
+      "source_cohort": "new_47",
+      "source_capability": "SDN zones and VNets",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/sdn_assurance.py",
+        "src/pve_deepaudit/network_topology.py",
+        "src/pve_deepaudit/network_runtime_assurance.py",
+        "src/pve_deepaudit/bridge_vlan_runtime.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "SDN zone/VNet 이름 관계만 제한 투영, host/node 상태 연결성 부족",
+      "remaining_gap_v0534": "SDN zone/VNet 이름 관계만 제한 투영, host/node 상태 연결성 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F05"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 81,
+      "repository": "Lazarev-Cloud/proxmox-prometheus-exporter",
+      "url": "https://github.com/Lazarev-Cloud/proxmox-prometheus-exporter",
+      "source_cohort": "legacy_53",
+      "source_capability": "mdadm 실패/스페어/동기화·SMART/UPS/ZFS/CPU 네트워크 exporter",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/mdraid_state.py",
+        "src/pve_deepaudit/mdraid_history.py",
+        "src/pve_deepaudit/smart_state.py",
+        "src/pve_deepaudit/usb_assurance.py",
+        "src/pve_deepaudit/smart_model_assurance.py",
+        "src/pve_deepaudit/storage_risk_assurance.py",
+        "src/pve_deepaudit/zfs_disk_aliases.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_mdraid_progress_window.py"
+      ],
+      "previous_gap": "USB SAT·UASP 재연결, RAID 진행 시간 및 UPS/ARC 측정 일부 제한",
+      "remaining_gap_v0534": "USB SAT·UASP 재연결, RAID 진행 시간 및 UPS/ARC 측정 일부 제한",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F02",
+        "F07"
+      ],
+      "priority_lanes": [
+        "live",
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 82,
+      "repository": "danielrosehill/Proxmox-Mgmt-Plugin",
+      "url": "https://github.com/danielrosehill/Proxmox-Mgmt-Plugin",
+      "source_cohort": "legacy_53",
+      "source_capability": "접속 설정·비밀 키 경로를 플러그인 코드와 분리",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/management_remote_tls.py",
+        "src/pve_deepaudit/report_contract_v0534.py",
+        "src/pve_deepaudit/portable_persistence.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "remote SSH plugin credential storage 미운영, Codex 실행 실증 별도 필요",
+      "remaining_gap_v0534": "remote SSH plugin credential storage 미운영, Codex 실행 실증 별도 필요",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F20"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 83,
+      "repository": "eddygk/proxmox-ops",
+      "url": "https://github.com/eddygk/proxmox-ops",
+      "source_cohort": "legacy_53",
+      "source_capability": "Proxmox REST 조회/제어를 정형화한 command classification과 인증 관리",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/evidence_routes.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "REST 쓰기·guest command·MCP 운영권한 제외",
+      "remaining_gap_v0534": "REST 쓰기·guest command·MCP 운영권한 제외",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 84,
+      "repository": "Sunwood-ai-labs/proxmox-skill",
+      "url": "https://github.com/Sunwood-ai-labs/proxmox-skill",
+      "source_cohort": "legacy_53",
+      "source_capability": "Proxmox Codex skill 노드·게스트 조회, 생성, 시작, 클론; 로컬 .env 관리",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/evidence_routes.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "운영 명령 프로비저닝 기능은 제외, 최소 skill 체계만 유지",
+      "remaining_gap_v0534": "운영 명령 프로비저닝 기능은 제외, 최소 skill 체계만 유지",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 85,
+      "repository": "lidless-labs/proxmox-mcp",
+      "url": "https://github.com/lidless-labs/proxmox-mcp",
+      "source_cohort": "legacy_53",
+      "source_capability": "AI 도구 96종의 읽기/수정/파괴 작업 권한 스코프",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/evidence_routes.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "원격 MCP 임의 파일 접근·명령/VM 조작은 의도적으로 미지원",
+      "remaining_gap_v0534": "원격 MCP 임의 파일 접근·명령/VM 조작은 의도적으로 미지원",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 86,
+      "repository": "proxmox/pve-guest-common",
+      "url": "https://github.com/proxmox/pve-guest-common",
+      "source_cohort": "new_47",
+      "source_capability": "Shared VM/LXC settings and storage",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/lxc_mount_assurance.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/qga_assurance.py",
+        "src/pve_deepaudit/volume_assurance.py",
+        "src/pve_deepaudit/storage_detail_preview.py",
+        "src/pve_deepaudit/storage_plugin_assurance.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "guest common disk/tag/config 의존성과 실제 runtime 권한 일부 불명",
+      "remaining_gap_v0534": "guest common disk/tag/config 의존성과 실제 runtime 권한 일부 불명",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F13",
+        "F04"
+      ],
+      "priority_lanes": [
+        "live",
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "upstream-overview-or-targeted-official-code-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 87,
+      "repository": "Breadth-Security/PVE-Backup-Proofing",
+      "url": "https://github.com/Breadth-Security/PVE-Backup-Proofing",
+      "source_cohort": "legacy_53",
+      "source_capability": "백업 복원으로 VM 부팅·검증·삭제까지 실시하는 보호·복구 증명",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_pbs_readonly.py"
+      ],
+      "previous_gap": "복원 수행은 의도적 제외, 외부 복원·부팅 근거만 허용",
+      "remaining_gap_v0534": "복원 수행은 의도적 제외, 외부 복원·부팅 근거만 허용",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F25"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 88,
+      "repository": "kevwillow/proxmox-manager-agent-skill",
+      "url": "https://github.com/kevwillow/proxmox-manager-agent-skill",
+      "source_cohort": "legacy_53",
+      "source_capability": "운영 사전 조사, VMID 범위·변경 승인·dead-man rollback",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/runtime_api_assurance.py",
+        "src/pve_deepaudit/p1_api_assurance.py",
+        "src/pve_deepaudit/evidence_routes.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "runbook 검수기는 있으나 자동 승인·되돌림·guest 변경은 제외",
+      "remaining_gap_v0534": "runbook 검수기는 있으나 자동 승인·되돌림·guest 변경은 제외",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F01",
+        "F27"
+      ],
+      "priority_lanes": [
+        "live",
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 89,
+      "repository": "akmalovaa/proxmox-mcp",
+      "url": "https://github.com/akmalovaa/proxmox-mcp",
+      "source_cohort": "legacy_53",
+      "source_capability": "50-tool MCP, 위험 등급별 실행권한 및 위험 작업 게이트",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/evidence_routes.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "agent 권한별 write/MCP 도구는 audit-only 범위 밖",
+      "remaining_gap_v0534": "agent 권한별 write/MCP 도구는 audit-only 범위 밖",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 90,
+      "repository": "Bldg-7/proxmox-mcp",
+      "url": "https://github.com/Bldg-7/proxmox-mcp",
+      "source_cohort": "legacy_53",
+      "source_capability": "92 MCP tools, basic/elevated 접근통제, 상태 변경 기능",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/security_extensions.py",
+        "src/pve_deepaudit/evidence_routes.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "권한 상승형 MCP와 VM 상태 변경 제외",
+      "remaining_gap_v0534": "권한 상승형 MCP와 VM 상태 변경 제외",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 91,
+      "repository": "ahmetem/homelab-proxmox-mcp",
+      "url": "https://github.com/ahmetem/homelab-proxmox-mcp",
+      "source_cohort": "legacy_53",
+      "source_capability": "토큰 기반 MCP의 호스트 SMART/ZFS/backup, VM/LXC CRUD 및 작업 완료 대기",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/smart_state.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/usb_assurance.py",
+        "src/pve_deepaudit/smart_model_assurance.py",
+        "src/pve_deepaudit/storage_risk_assurance.py",
+        "src/pve_deepaudit/mdraid_state.py",
+        "src/pve_deepaudit/zfs_disk_aliases.py"
+      ],
+      "current_test_paths": [
+        "tests/test_collect.py",
+        "tests/test_upstream_pbs_readonly.py"
+      ],
+      "previous_gap": "하드웨어 bridge SMART 실측·ZFS pool 건강·PBS 가시성 검증 부족",
+      "remaining_gap_v0534": "하드웨어 bridge SMART 실측·ZFS pool 건강·PBS 가시성 검증 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F02",
+        "F07"
+      ],
+      "priority_lanes": [
+        "live",
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 92,
+      "repository": "lidless-labs/proxguard",
+      "url": "https://github.com/lidless-labs/proxguard",
+      "source_cohort": "legacy_53",
+      "source_capability": "user.cfg 기반 root-token·TFA·Admin-role 및 firewall/storage 위험 판정",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/auth_assurance.py",
+        "src/pve_deepaudit/root_token_assurance.py",
+        "src/pve_deepaudit/management_security.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_proxguard_scope.py",
+        "tests/test_upstream_v058_security.py"
+      ],
+      "previous_gap": "원 계정 TFA 활성과 토큰 유효권한을 실제 PVE ACL에서 검증해야 함",
+      "remaining_gap_v0534": "Hash-correlated TFA, root-token, selected ACL/security rules implemented; effective privilege inheritance and live authentication enforcement unproven",
+      "gap_note": "Source-file behavior cross-checked; live system still unverified",
+      "candidate_ids": [
+        "F06"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 93,
+      "repository": "NANDI-Services/proxmox-mcp",
+      "url": "https://github.com/NANDI-Services/proxmox-mcp",
+      "source_cohort": "legacy_53",
+      "source_capability": "140+ MCP tools, SSH/guest execution, remote writes, read-execute/full 권한",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/evidence_routes.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "SSH·guest exec·140+ mutation tool은 보안 정책상 제외",
+      "remaining_gap_v0534": "SSH·guest exec·140+ mutation tool은 보안 정책상 제외",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 94,
+      "repository": "wvogel/backup-sentinel",
+      "url": "https://github.com/wvogel/backup-sentinel",
+      "source_cohort": "legacy_53",
+      "source_capability": "PBS 보호/암호화/verify/복원 시험 및 복제 토폴로지",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/pbs_readonly.py",
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/backup_proof_chain.py",
+        "src/pve_deepaudit/pbs_inventory_assurance.py",
+        "src/pve_deepaudit/backup_log_assurance.py",
+        "src/pve_deepaudit/config_archive.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_pbs_readonly.py",
+        "tests/test_upstream_v059_backup_expectations.py"
+      ],
+      "previous_gap": "PBS 작업 GET만 있고 저장소·namespace 전체 topology/verify by snapshot 부족",
+      "remaining_gap_v0534": "PBS 작업 GET만 있고 저장소·namespace 전체 topology/verify by snapshot 부족",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F03",
+        "F11"
+      ],
+      "priority_lanes": [
+        "code",
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 95,
+      "repository": "ascii42/check_pve_health",
+      "url": "https://github.com/ascii42/check_pve_health",
+      "source_cohort": "legacy_53",
+      "source_capability": "PVE API 서비스·Guest agent·CPU/PSI/vCPU·storage/backup/HA/Ceph 임계치",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/pressure.py",
+        "src/pve_deepaudit/pve_status.py",
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/system_counters.py",
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/checks.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_counter_rates.py",
+        "tests/test_v053_resilience.py"
+      ],
+      "previous_gap": "실시간 성능 임계값과 커널/PVE 호스트 차이·보완 신호 검증 필요",
+      "remaining_gap_v0534": "실시간 성능 임계값과 커널/PVE 호스트 차이·보완 신호 검증 필요",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F10",
+        "F17"
+      ],
+      "priority_lanes": [
+        "code",
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 96,
+      "repository": "Enzojol/claude-homelab-skills",
+      "url": "https://github.com/Enzojol/claude-homelab-skills",
+      "source_cohort": "legacy_53",
+      "source_capability": "백업 선확인·snapshot-before-write·명령 승인·Tailscale 운영 스킬",
+      "previous_verdict": "design_reference",
+      "implementation_status_v0534": "not_implemented_source_specific",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/realhost.py"
+      ],
+      "current_test_paths": [],
+      "previous_gap": "snapshot-before-write는 안전 변경 작업용이며 DeepAudit는 write 제외",
+      "remaining_gap_v0534": "snapshot-before-write는 안전 변경 작업용이며 DeepAudit는 write 제외",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F25"
+      ],
+      "priority_lanes": [
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 97,
+      "repository": "3kirt/proxmox-mcp",
+      "url": "https://github.com/3kirt/proxmox-mcp",
+      "source_cohort": "legacy_53",
+      "source_capability": "Rust MCP의 최소 권한·GET-only API와 읽기 전용 PVEAuditor 토큰",
+      "previous_verdict": "excluded_by_policy",
+      "implementation_status_v0534": "excluded_by_policy",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/safeio.py",
+        "src/pve_deepaudit/evidence_routes.py"
+      ],
+      "current_test_paths": [
+        "tests/test_command.py"
+      ],
+      "previous_gap": "GET-only 허용목록은 있으나 MCP 원격 control plane 의도적 미지원",
+      "remaining_gap_v0534": "GET-only 허용목록은 있으나 MCP 원격 control plane 의도적 미지원",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F27"
+      ],
+      "priority_lanes": [
+        "exclude"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 98,
+      "repository": "didimozg/proxmox-maintenance-scripts",
+      "url": "https://github.com/didimozg/proxmox-maintenance-scripts",
+      "source_cohort": "legacy_53",
+      "source_capability": "vzdump 성공/실패/경과 시간·노드 필터·Telegram 통지",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/backup_expectations.py",
+        "src/pve_deepaudit/heartbeat.py",
+        "src/pve_deepaudit/schedule_execution_assurance.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_backup_history_quality.py"
+      ],
+      "previous_gap": "누락 백업 알림과 시간/권한 보증 기능은 일부 검사만 존재",
+      "remaining_gap_v0534": "누락 백업 알림과 시간/권한 보증 기능은 일부 검사만 존재",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F09"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 99,
+      "repository": "edymol/proxmox-mcp",
+      "url": "https://github.com/edymol/proxmox-mcp",
+      "source_cohort": "legacy_53",
+      "source_capability": "타입 기반 완전 거부형 비밀정보 경계·Docker 메타데이터 최소 투영",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/docker_inventory.py",
+        "src/pve_deepaudit/evidence.py",
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_docker_projection.py"
+      ],
+      "previous_gap": "Docker 최소 투영 구현, Compose·health 상세 및 누락시 사유 제한",
+      "remaining_gap_v0534": "Docker 최소 투영 구현, Compose·health 상세 및 누락시 사유 제한",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F21"
+      ],
+      "priority_lanes": [
+        "code"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    },
+    {
+      "rank": 100,
+      "repository": "mlab-sh/mlab-proxmox",
+      "url": "https://github.com/mlab-sh/mlab-proxmox",
+      "source_cohort": "legacy_53",
+      "source_capability": "수동 변경 없는 보안 감사; 백업 보존·검증·저장소 위험·권한/서비스/네트워크",
+      "previous_verdict": "bounded_partial",
+      "implementation_status_v0534": "partial_implemented",
+      "selected_implemented_slice": null,
+      "current_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py",
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/pbs_readonly.py",
+        "src/pve_deepaudit/backup_proof_chain.py",
+        "src/pve_deepaudit/pbs_inventory_assurance.py",
+        "src/pve_deepaudit/backup_log_assurance.py",
+        "src/pve_deepaudit/tls_probe.py"
+      ],
+      "current_test_paths": [
+        "tests/test_upstream_management_remote_tls.py"
+      ],
+      "previous_gap": "TLS 원격 관점과 백업 실제 복원·verified snapshot 증거 단절",
+      "remaining_gap_v0534": "TLS 원격 관점과 백업 실제 복원·verified snapshot 증거 단절",
+      "gap_note": "Baseline gap retained pending feature-specific deeper inspection; presence of mapped paths is not completion proof",
+      "candidate_ids": [
+        "F03",
+        "F12"
+      ],
+      "priority_lanes": [
+        "code",
+        "live"
+      ],
+      "current_code_path_exists": true,
+      "legacy_source_confidence": "selected-source-prior-audit-plus-current-target-file-existence",
+      "target_main_sha": "81c0ce83e0e88a4044dbea1b83d606b7bf288470",
+      "live_proven": false,
+      "whole_upstream_parity_proven": false
+    }
+  ]
+}
