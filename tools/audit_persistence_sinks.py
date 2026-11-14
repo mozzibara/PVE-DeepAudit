@@ -52,8 +52,6 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("report-semantic-projected", "autonomous-readonly/report.json/md/html", "0600", "run-lifetime"),
     ("autonomous_runtime", "run_autonomous_audit", "write_reports"):
         ("report-semantic-projected", "adaptive-readonly/report.json/md/html", "0600", "run-lifetime"),
-    ("autonomous_runtime", "run_autonomous_audit", "session.store.record"):
-        ("pre-projected-enum-only", "adaptive tool decision evidence JSON", "0600", "run-lifetime"),
     ("ai_audit_tools", "export_safe_bundle", "os.open"):
         ("private-export-descriptor", "pre-verified-ai-safe-bundle-only", "0600", "operator-export"),
     ("ai_audit_tools", "export_safe_bundle", "os.fdopen"):
