@@ -45,6 +45,29 @@ delete original P0/P1 tasks, redact tests, security gates or CI definitions
 to get a passing result. Updates to guardrails require stronger tests and
 explicit documented rationale; no auto-weakening of the read-only boundary.
 
+## Adaptive v0.5.37 Work↔GitHub loop
+
+The external Work model may choose only enumerated action IDs via
+`ai-audit-loop --decision-provider stdio`. Requests received from the
+miniPC contain aggregate counts, statuses and family names—not raw VMID,
+serial, IP, PBS token or command output. The model must answer with exactly
+`{"next_action":"<pending-family>"}`. Unknown actions, arbitrary argv,
+host configuration updates, source-code hot deployment and unbounded
+retries are rejected by the runtime. See
+`docs/audits/WORK_GITHUB_LIVE_LOOP_V0537.md`.
+
+When a verified audit finding suggests a **source defect**, use the
+`RED-test → edit source → full CI on Python 3.11/3.13 → PR → merge →
+postmerge CI` loop without additional approval. Do not assume a source
+commit updates installed miniPC binaries. Real-host retest needs a
+separately approved deploy to a non-root isolated audit workspace; never
+change PVE services, guests or storage to perform a code fix.
+
+The current GitHub connector can update the repository, but does not
+by itself establish a private miniPC network connection. Do not
+advertise this integration as live until SSH permissions, exact running
+code version and a safe report handoff are observed.
+
 ## AI probe interface
 
 `pve-deepaudit ai-probe-catalog` yields source-checked fixed read-only
