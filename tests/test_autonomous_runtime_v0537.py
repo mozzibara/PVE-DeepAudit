@@ -9,6 +9,7 @@ from unittest.mock import patch
 from pve_deepaudit.autonomous_runtime import (
     ACTIONS, MAX_ACTIONS, MAX_GUESTS, MAX_DISKS, MAX_STORAGES,
     validate_decision, choose_next, dynamic_targets, run_autonomous_audit,
+    load_operator_pbs_config,
 )
 from pve_deepaudit.verify import verify_run
 from pve_deepaudit.ai_audit_tools import invoke_read_tool
@@ -58,6 +59,31 @@ class DynamicTrustTests(unittest.TestCase):
              {"storage":"a/../secret","active":1}, {"storage":"offline","active":0}])
         self.assertEqual([s["storage"] for s in storages["targets"]], ["local"])
         self.assertTrue(all(n in ACTIONS for n in ACTIONS))
+
+    def test_private_operator_PBS_profile_cannot_be_set_by_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            token = Path(tmp) / "token"
+            token.write_text("PBSAPIToken=auditor@pam!audit:abcdefghijklmnopqrstu")
+            token.chmod(0o600)
+            cfg = Path(tmp) / "config.json"
+            valid = {"url": "https://pbs.example.invalid:8007",
+                     "token_file": str(token)}
+            cfg.write_text(json.dumps(valid))
+            cfg.chmod(0o600)
+            actual = load_operator_pbs_config(cfg)
+            self.assertEqual(actual["url"], valid["url"])
+            self.assertNotIn("PBSAPIToken", json.dumps(actual))
+            cfg.write_text('{"url":"https://pbs.example.invalid","url":"http://wrong",'
+                           '"token_file":' + json.dumps(str(token)) + '}')
+            with self.assertRaises(ValueError):
+                load_operator_pbs_config(cfg)
+            cfg.write_text(json.dumps({**valid, "unexpected": "shell"}))
+            with self.assertRaises(ValueError):
+                load_operator_pbs_config(cfg)
+            cfg.write_text(json.dumps(valid))
+            cfg.chmod(0o644)
+            with self.assertRaises(ValueError):
+                load_operator_pbs_config(cfg)
 
     def test_policy_choice_is_adaptive_and_bounded(self):
         state = {"completed": [], "pending": list(ACTIONS),
@@ -127,6 +153,10 @@ class AdaptiveAuditTests(unittest.TestCase):
             self.assertTrue(verify_run(run)["ok"])
             report = json.loads((run / "report.json").read_text())
             self.assertIn("autonomous-readonly", report["coverage"])
+            self.assertIn("docker", report["metrics"])
+            self.assertIn("disks", report["metrics"])
+            self.assertIn("smart_model_assurance", report["metrics"])
+            self.assertIn("mdraid", report["metrics"])
             self.assertFalse(result["complete_full_host_audit"])
             self.assertTrue(any(entry["category"]=="host" for entry in report["evidence_manifest"]))
             for path in (run/"evidence").iterdir():
