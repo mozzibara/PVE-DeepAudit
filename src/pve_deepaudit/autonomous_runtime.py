@@ -10,10 +10,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import time
 from typing import Any, Callable
 
 from . import __version__
-from .autonomous_probes import run_probe_batch, _registry as _static_registry
 from .autonomous_probes import validate_audit_output_root
 from .command import SafeRunner, _bound_pve_probe_name, allowed
 from .collect import as_json
@@ -30,7 +30,8 @@ MAX_ACTIONS = 8
 MAX_GUESTS = 16
 MAX_DISKS = 16
 MAX_STORAGES = 12
-MAX_CALLS = 160
+MAX_CALLS = 96
+MAX_WALL_SECONDS = 600
 VMID = re.compile(r"[1-9][0-9]{1,9}\Z")
 NODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\Z")
 DEVICE = re.compile(r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+)\Z")
@@ -134,7 +135,7 @@ class _Session:
                  include_volume_metadata: bool = True,
                  pbs_config: dict[str, Any] | None = None) -> None:
         self.store = EvidenceStore(root)
-        self.runner = SafeRunner(self.store, guest_enabled=allow_lxc_processes, timeout=20)
+        self.runner = SafeRunner(self.store, guest_enabled=allow_lxc_processes, timeout=8)
         self.allow_lxc_processes = allow_lxc_processes
         self.include_volume_metadata = include_volume_metadata
         self.pbs_config = pbs_config
@@ -145,13 +146,14 @@ class _Session:
         self.storages: list[dict[str, Any]] = []
         self.mdstat = ""
         self.calls = 0
+        self.deadline = time.monotonic() + MAX_WALL_SECONDS
         self.incomplete: set[str] = set()
         self._current: list[dict[str, Any]] = []
 
     def take(self, label: str, argv: tuple[str, ...], category: str = "host"
              ) -> dict[str, Any] | None:
-        if self.calls >= MAX_CALLS:
-            self.incomplete.add("total-command-budget")
+        if self.calls >= MAX_CALLS or time.monotonic() >= self.deadline:
+            self.incomplete.add("total-command-or-wall-budget")
             return None
         # The SafeRunner binds the exact expected evidence name, projector and
         # source-authenticated selector. This is never a generic subprocess call.
