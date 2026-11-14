@@ -13,6 +13,7 @@ not to a live Proxmox host, guests, PBS, services, disks or configurations.
 ```bash
 # Safe static metadata: can run offline. Inspect allowable targets and I/O risks.
 pve-deepaudit ai-probe-catalog
+# The dedicated output parent must be pre-created, owner-only, mode 0700.
 # Example on authorized audit execution host: records a new private evidence run.
 pve-deepaudit ai-probe --probes pveversion cpu free failed-services \
   --output /var/lib/pve-deepaudit/audits --timeout 20
