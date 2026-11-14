@@ -47,7 +47,7 @@ FIXED_NAMES = frozenset({
 # object keys are HMAC-labeled, including keys that look like normal words.
 SAFE_FIELDS = frozenset("""
 schema source source_sha256 response_sha256 policy_sha256 sha256
-turn action attempted successful unverified_scope decision
+turn action attempted successful unverified_scope decision findings_count
 vmid ctid guest_id userid owner username nodeid
 format trust scope note status state result kind type severity
 version version_family tls_version tls_cipher
