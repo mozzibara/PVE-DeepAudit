@@ -100,7 +100,18 @@ def _compare_tree(before, after, field="", path="$", out=None):
     if out is None:
         out = Counter()
     if type(before) is dict:
-        if type(after) is not dict or len(before) != len(after):
+        if type(after) is not dict:
+            raise AssertionError("SEMANTIC_REGRESSION at " + path + ": dictionary type")
+        if (path == "$" and set(after) - set(before) == {"privacy_projection"}
+                and set(before).issubset(after)):
+            # A source-backed, derived privacy attestation is intentionally
+            # appended after the raw analyzer result has been finalized.
+            if after["privacy_projection"].get("mode") != (
+                    "pre-persistence-allowlist-and-per-run-hmac"):
+                raise AssertionError("SEMANTIC_REGRESSION at privacy_projection")
+            after = {key: after[key] for key in before}
+            out["NORMALIZED"] += 1
+        if len(before) != len(after):
             raise AssertionError("SEMANTIC_REGRESSION at " + path + ": dictionary shape")
         for (old_key, old_val), (new_key, new_val) in zip(
                 before.items(), after.items()):
