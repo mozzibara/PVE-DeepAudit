@@ -205,12 +205,29 @@ def plan_scan(profile: str = "baseline") -> dict[str, Any]:
     """
     if profile not in {"baseline", "expanded"} or type(profile) is not str:
         raise ValueError("Unknown audit preflight profile")
+    def impact(argv: tuple[str, ...]) -> str:
+        if (argv[0] in {"pvesm", "zpool", "zfs", "smartctl", "nvme", "df"}
+                or argv[:2] == ("lsblk", "-b")):
+            return "storage_or_device_io_possible"
+        if argv[0] in {"docker", "pct", "qm"}:
+            return "daemon_or_guest_state_access"
+        if argv[0] in {"journalctl", "sshd", "nft"}:
+            return "local_security_config_or_logs"
+        return "host_metadata_read"
+    # Static allowlist includes commands not necessarily executed by scan.
+    # Suppress the temptation to present all allowed commands as one real run.
+    static_candidates = [
+        {"argv": list(argv), "risk": impact(argv),
+         "status": "allowed-candidate-not-guaranteed-execution"}
+        for argv in sorted(STATIC)
+    ]
     return {
         "schema": "pve-deepaudit-scan-plan-v1", "profile": profile,
         "executes_commands": False,
         "ready_to_execute_without_approval": False,
         "complete_exact_command_plan": False,
         "static_allowlisted_command_candidates": len(STATIC),
+        "static_candidate_commands": static_candidates,
         "known_dynamic_sources": [
             "node-and-guest-inventory", "node-storage-status",
             "backup-task-pages-and-details", "VM-LXC-current-and-pending",
