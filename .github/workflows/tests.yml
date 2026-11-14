@@ -33,6 +33,8 @@ jobs:
         run: python tools/audit_persistence_sinks.py --format summary
       - name: Check all production analyzer report schemas and semantic field registry
         run: python tools/audit_report_semantics.py --format summary
+      - name: Audit all five top-level report schema contracts
+        run: python tools/audit_report_contract_v0534.py --format summary
       - name: Run tests
         run: python -m unittest discover -s tests -v
       - name: CLI smoke test
