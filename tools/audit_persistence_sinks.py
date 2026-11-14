@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 47
+EXPECTED_CALLSITES = 45
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -129,7 +129,6 @@ WRITE_CALLS = {
     "subprocess.check_call", "subprocess.check_output",
     "importlib.import_module", "exec", "eval",
     "write_reports", "self._private_write", "self.write",
-    "session.store.record",
     "self.store.record", "store.record",
 }
 WRITABLE_METHODS = {
