@@ -21,6 +21,7 @@ from .evidence import EvidenceStore
 from .reports import write_reports
 from .privacy_projection import token
 from .smart_state import is_explicit_standby
+from .safeio import read_regular_bounded
 
 ACTIONS = (
     "inventory", "guests", "smart-raid", "docker", "storage", "backup",
@@ -37,6 +38,40 @@ NODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\Z")
 DEVICE = re.compile(r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+)\Z")
 STORAGE = NODE
 MD = re.compile(r"md[0-9]+\Z")
+
+
+def load_operator_pbs_config(path: Path | None) -> dict[str, Any] | None:
+    """Trusted operator-owned 0600 profile; never provided inside AI decisions."""
+    if path is None:
+        return None
+    data = read_regular_bounded(Path(path), 4096, min_bytes=20,
+                                require_private=True)
+    def pairs(rows: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in rows:
+            if key in result:
+                raise ValueError("Duplicate operator profile key")
+            result[key] = value
+        return result
+    profile = json.loads(data.decode("utf-8"), object_pairs_hook=pairs)
+    if (not isinstance(profile, dict) or
+            not {"url", "token_file"} <= set(profile) or
+            set(profile) - {"url", "token_file", "ca_file"}):
+        raise ValueError("Invalid operator PBS profile")
+    from .pbs_readonly import _origin, _token
+    if type(profile["url"]) is not str:
+        raise ValueError("Invalid operator PBS profile URL")
+    _origin(profile["url"])
+    file = profile["token_file"]
+    if type(file) is not str or not Path(file).is_absolute():
+        raise ValueError("Operator token path must be absolute")
+    _token(Path(file))  # Validate private file shape; value never returned.
+    if "ca_file" in profile:
+        ca = profile["ca_file"]
+        if type(ca) is not str or not Path(ca).is_absolute():
+            raise ValueError("Operator CA path must be absolute")
+        read_regular_bounded(Path(ca), 128000, min_bytes=50)
+    return profile
 
 
 def validate_decision(raw: str, pending: set[str]) -> str:
@@ -325,11 +360,17 @@ class _Session:
         # The external agent can only choose this *family*. It cannot provide
         # or alter URL, token, datastore, CA or HTTP method; these are pinned
         # by a local operator-controlled private configuration.
-        result, extra_findings = collect_pbs_readonly(
-            config["url"], Path(config["token_file"]), self.store,
-            ca_file=(Path(config["ca_file"]) if config.get("ca_file") else None),
-            timeout=8, datastore_inventory=True,
-            job_config=True, namespace_children=False)
+        try:
+            result, _ = collect_pbs_readonly(
+                config["url"], Path(config["token_file"]), self.store,
+                ca_file=(Path(config["ca_file"]) if config.get("ca_file") else None),
+                timeout=8, datastore_inventory=True,
+                job_config=True, namespace_children=False)
+        except (ValueError, OSError, RuntimeError):
+            # Never include URL, token path, certificate or response text in
+            # model-facing output. PBS failure is UNKNOWN, not healthy.
+            self.incomplete.add("pbs-get-unavailable-or-untrusted")
+            return
         if result.get("status") != "complete":
             self.incomplete.add("pbs-partial-visibility")
         # Results have been pre-projected by PBS' direct evidence writer.
@@ -355,7 +396,12 @@ class _Session:
             "network": self._network,
             "pbs": self._pbs,
         }
-        actions[action]()
+        try:
+            actions[action]()
+        except (ValueError, OSError, RuntimeError, KeyError, TypeError):
+            # Untrusted live inventory or projection failures are recorded as
+            # incomplete; never promote to healthy or echo raw diagnostics.
+            self.incomplete.add("source-validation-or-command-rejected")
         count = sum(r.get("status") == "ok" for r in self._current)
         all_count = len(self._current)
         new_missing = sorted(self.incomplete - before_missing)
