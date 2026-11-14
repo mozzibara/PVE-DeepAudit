@@ -54,6 +54,7 @@ from .network_runtime_assurance import network_runtime_assurance
 from .schedule_execution_assurance import schedule_execution_assurance
 from .smart_model_assurance import smart_model_assurance
 from .ai_audit_tools import plan_scan, export_safe_bundle, invoke_read_tool, TOOL_NAMES
+from .autonomous_probes import get_probe_catalog, run_probe_batch
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -820,6 +821,22 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
         return 0
     p_tools.set_defaults(func=do_ai_tool)
+    p_probe_catalog = commands.add_parser(
+        "ai-probe-catalog",
+        help="Enumerate immutable read-only commands available to a trusted AI agent")
+    p_probe_catalog.set_defaults(func=lambda a: print(json.dumps(
+        get_probe_catalog(), ensure_ascii=False, indent=2)) or 0)
+    p_ai_probe = commands.add_parser(
+        "ai-probe",
+        help="Run bounded AI-selected static read-only probes; no source or host mutations")
+    p_ai_probe.add_argument("--probes", nargs="+", required=True,
+                            help="Exact named IDs from ai-probe-catalog (max 16)")
+    p_ai_probe.add_argument("--output", required=True,
+                            help="Audit evidence-only output parent; no host configuration changes")
+    p_ai_probe.add_argument("--timeout", type=int, default=20)
+    p_ai_probe.set_defaults(func=lambda a: print(json.dumps(
+        run_probe_batch(a.probes, Path(a.output), timeout=a.timeout),
+        ensure_ascii=False, indent=2)) or 0)
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")

@@ -45,7 +45,7 @@ SAFE_COVERAGE_AREAS = frozenset({
     "p0-backup-proof", "p0-backup-schedule", "p0-smart-model",
     "p0-task-continuity", "p1-vzdump-guest-log-samples",
     "pve-backup-job-detail", "official-backup-disk-inclusion",
-    "official-storage-plugin-scope",
+    "official-storage-plugin-scope", "autonomous-readonly",
 })
 
 
