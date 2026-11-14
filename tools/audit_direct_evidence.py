@@ -14,12 +14,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "src" / "pve_deepaudit"
 EXPECTED_DIRECT_MODULES = frozenset({
-    "adapters", "cli", "compliance_profiles", "config_archive",
+    "adapters", "cli", "autonomous_runtime", "compliance_profiles", "config_archive",
     "external_security_adapters", "management_remote_tls",
     "osquery_adapter", "pbs_readonly", "recovery_assurance",
 })
 EXPECTED_CALLS = {
-    "adapters": 3, "cli": 13, "compliance_profiles": 1,
+    "adapters": 3, "cli": 13, "autonomous_runtime": 2, "compliance_profiles": 1,
     "config_archive": 2, "external_security_adapters": 1,
     "management_remote_tls": 1, "osquery_adapter": 1,
     "pbs_readonly": 23, "recovery_assurance": 1,
