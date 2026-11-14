@@ -42,6 +42,8 @@ jobs:
           pve-deepaudit --version
           pve-deepaudit plan-scan --profile baseline
           pve-deepaudit ai-tool get_capabilities
+          mkdir -p "$RUNNER_TEMP/pve-deepaudit/audits"
+          chmod 700 "$RUNNER_TEMP/pve-deepaudit/audits"
           pve-deepaudit ai-audit-loop --output "$RUNNER_TEMP/pve-deepaudit/audits" --rounds 1 > "$RUNNER_TEMP/ai-loop-result.json"
           python -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x["rounds"]==1 and x["read_only_policy"] and not x["complete_full_host_audit"]' "$RUNNER_TEMP/ai-loop-result.json"
           LOOP_RUN="$(find "$RUNNER_TEMP/pve-deepaudit/audits" -mindepth 1 -maxdepth 1 -type d | head -1)"
