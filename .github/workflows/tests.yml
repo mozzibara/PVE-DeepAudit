@@ -44,9 +44,11 @@ jobs:
           pve-deepaudit ai-tool get_capabilities
           pve-deepaudit ai-probe-catalog > "$RUNNER_TEMP/ai-probe-catalog.json"
           python -c 'import json,sys; x=json.load(open(sys.argv[1])); assert not x["proxmox_write_operations_allowed"] and len(x["probes"])>=30' "$RUNNER_TEMP/ai-probe-catalog.json"
-          pve-deepaudit ai-probe --probes hostname --output "$RUNNER_TEMP/ai-probes" --timeout 3 > "$RUNNER_TEMP/ai-probe-result.json"
+          mkdir -p "$RUNNER_TEMP/pve-deepaudit/audits"
+          chmod 700 "$RUNNER_TEMP/pve-deepaudit/audits"
+          pve-deepaudit ai-probe --probes hostname --output "$RUNNER_TEMP/pve-deepaudit/audits" --timeout 3 > "$RUNNER_TEMP/ai-probe-result.json"
           python -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x["attempted"]==1 and x["read_only_policy"] and not x["raw_command_output_exposed"]' "$RUNNER_TEMP/ai-probe-result.json"
-          PROBE_RUN="$(find "$RUNNER_TEMP/ai-probes" -mindepth 1 -maxdepth 1 -type d | head -1)"
+          PROBE_RUN="$(find "$RUNNER_TEMP/pve-deepaudit/audits" -mindepth 1 -maxdepth 1 -type d | head -1)"
           pve-deepaudit verify "$PROBE_RUN"
           pve-deepaudit ai-tool get_coverage --run-dir "$PROBE_RUN"
           pve-deepaudit doctor
