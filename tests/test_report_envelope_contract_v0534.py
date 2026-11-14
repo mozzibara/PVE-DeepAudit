@@ -40,5 +40,39 @@ class SensitiveIdentifierTypeBoundaryTests(unittest.TestCase):
         self.assertIsNone(row["successful"])
 
 
+    def test_manifest_bound_guest_evidence_links_remain_verifiable(self):
+        report = {
+            "summary": {"guests": [{
+                "vmid": 101, "snapshot_evidence": "0001",
+                "inventory_source": "0002", "config_evidence": "0003",
+            }]},
+            "evidence_manifest": [
+                {"id": "0001"}, {"id": "0002"}, {"id": "0003"},
+            ],
+        }
+        saved = project_report(report, KEY)
+        guest = saved["summary"]["guests"][0]
+        for name, value in (("snapshot_evidence", "0001"),
+                            ("inventory_source", "0002"),
+                            ("config_evidence", "0003")):
+            self.assertEqual(guest[name], value)
+        self.assertNotEqual(guest["vmid"], 101)
+
+    def test_unbound_guest_evidence_link_is_rejected(self):
+        report = {"summary": {"guests": [{"snapshot_evidence": "0004"}]},
+                  "evidence_manifest": [{"id": "0001"}]}
+        with self.assertRaises(ProjectionFailure):
+            project_report(report, KEY)
+
+    def test_report_source_only_allows_guest_evidence_reference_under_summary(self):
+        report = {
+            "metrics": {"docker": {"snapshot_evidence": "0001"}},
+            "evidence_manifest": [{"id": "0001"}],
+        }
+        saved = project_report(report, KEY)["metrics"]["docker"]
+        self.assertNotIn("snapshot_evidence", saved)
+        self.assertTrue(any(k.startswith("field-hmac:") for k in saved))
+
+
 if __name__ == "__main__":
     unittest.main()
