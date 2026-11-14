@@ -50,7 +50,7 @@ class AutonomousReadOnlyTests(unittest.TestCase):
 
     def test_stored_evidence_projected_and_replay_verifiable(self):
         with tempfile.TemporaryDirectory() as root:
-            with patch("pve_deepaudit.command.bounded_capture", return_value=(
+            with patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/true"), patch("pve_deepaudit.command.bounded_capture", return_value=(
                   "PRIVATE-AUDIT-CREDENTIAL-PASSWORD=example", "", 0, False, False)):
                 result = run_probe_batch(["hostname", "pveversion"], Path(root), timeout=4)
             self.assertEqual(result["attempted"], 2)
