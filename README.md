@@ -4,6 +4,13 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Whole-report typed envelope contracts and runtime differential (v0.5.34)
+
+- [v0.5.34 security and accuracy audit](docs/audits/REPORT_SCHEMA_RUNTIME_V0534.md): the five remaining top-level envelopes (`summary`, `findings`, `coverage`, `adapters`, `evidence_manifest`) now have **source-anchored, typed contracts (45 declared field/type pairs)** and a mandatory CI schema-inventory gate. They are tracked separately from the **existing 29 metric/topology areas and 768 AST-derived field cases**, which have not been removed.
+- The guarded projector rejects Boolean/float guest identifiers rather than leaking an ambiguous numeric value. Canonical guest evidence references are preserved **only when they refer to an ID in the current report's evidence manifest**; unrelated free text continues through per-run HMAC projection.
+- **16 synthetic, externally inert scenarios** invoke the actual CLI collector/analyzer pipeline, capture its in-memory result, and compare it to the durable JSON and evidence references. A separate audit summary records only **observed typed field paths and actually called production functions**; these counters are not inferred from static registrations. Diagnostic 0, False, None, missing and UNKNOWN are differentiated.
+- Python 3.11/3.13 CI checks the typed contract, original 29-domain schema drift, full unittest suite, command allowlist and persistence AST inventory, JSON/Markdown/HTML, and mock CLI smoke. These tests do not grant broader data-read permissions, attest hardware accuracy, exercise live PVE/PBS endpoints, or prove every non-executed analyzer branch.
+
 ## Automatically generated source-backed report differential tests (v0.5.33)
 
 - [Independent v0.5.33 audit](docs/audits/AUTO_REPORT_SCHEMA_DIFFERENTIAL_V0533.md): all **27 current CLI metric producers plus storage and network topologies** have a pinned, source-checked schema registry; **31 producer modules / 29 report domains / 768 per-field automatically generated differential tests**. CI rejects new or stale statically emitted fields and any new unregistered report domain.
