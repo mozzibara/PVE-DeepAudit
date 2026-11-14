@@ -34,6 +34,7 @@ ACTIONS = (
     "network", "pbs",
 )
 MAX_ACTIONS = 8
+MAX_ACTION_RETRIES = 1
 MAX_GUESTS = 16
 MAX_DISKS = 16
 MAX_STORAGES = 12
@@ -153,7 +154,10 @@ def choose_next(state: dict[str, Any]) -> str | None:
     pending = state.get("pending", [])
     if not isinstance(pending, list):
         raise ValueError("Invalid planner state")
-    allowed_next = set(pending)
+    # Explore unattempted domains before retrying one temporarily failed
+    # family; the model may choose an available retry sooner.
+    first_attempts = set(pending) - set(state.get("completed", []))
+    allowed_next = first_attempts if first_attempts else set(pending)
     if "inventory" in allowed_next:
         return "inventory"
     observed = state.get("observed", {})
@@ -467,7 +471,7 @@ def run_autonomous_audit(
                        pbs_config=pbs_config)
     state: dict[str, Any] = {
         "completed": [], "pending": list(ACTIONS),
-        "observed": {}, "status": {}, "finding_counts": {},
+        "observed": {}, "status": {}, "finding_counts": {}, "attempts": {},
     }
     results: list[dict[str, Any]] = []
     model_decisions = 0
@@ -505,6 +509,12 @@ def run_autonomous_audit(
         state["pending"].remove(action)
         state["status"][action] = result["status"]
         state["finding_counts"][action] = result["analyzer_finding_count"]
+        state["attempts"][action] = state["attempts"].get(action, 0) + 1
+        if (result["status"] != "complete" and result["attempted"] > 0 and
+                state["attempts"][action] <= MAX_ACTION_RETRIES):
+            # A single bounded retry of an *already named* read-only family.
+            # No retry for unconfigured PBS or an empty/invalid source.
+            state["pending"].append(action)
         if action == "inventory":
             state["observed"] = {
                 "guests": len(session.guests),
