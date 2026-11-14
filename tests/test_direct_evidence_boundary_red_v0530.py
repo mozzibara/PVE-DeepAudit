@@ -108,7 +108,7 @@ class DirectEvidenceRedTests(unittest.TestCase):
 
     def test_all_source_category_operation_pairs_are_closed(self):
         from pve_deepaudit.direct_evidence import (
-            CATEGORY_OPERATIONS, OPERATIONS, record_direct,
+            CATEGORY_OPERATIONS, OPERATIONS, FIXED_NAMES, record_direct,
         )
         self.assertEqual(set().union(*CATEGORY_OPERATIONS.values()),
                          OPERATIONS)
