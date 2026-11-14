@@ -11,6 +11,7 @@
 ## 명령 예시
 ```bash
 pve-deepaudit ai-probe-catalog
+# 감사 출력 경로는 운영자가 미리 만들고 소유자-only 0700으로 관리
 # 실제 호스트에서 실행하는 것은 관측 명령이며, 디스크 및 데몬 I/O를 유발할 수 있음
 pve-deepaudit ai-probe --probes pveversion cpu free failed-services \
   --output /var/lib/pve-deepaudit/audits --timeout 20
