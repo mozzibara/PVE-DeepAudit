@@ -40,6 +40,16 @@ class SensitiveIdentifierTypeBoundaryTests(unittest.TestCase):
         self.assertIsNone(row["successful"])
 
 
+    def test_source_defined_observed_node_only_is_not_lost_as_unknown(self):
+        source = {"coverage": {"official-storage-plugin-scope": {
+            "status": "observed-node-only", "successful": 0,
+        }}}
+        projected = project_report(source, KEY)["coverage"]
+        row = next(iter(projected.values()))
+        self.assertEqual(row["status"], "observed-node-only")
+        self.assertIs(type(row["successful"]), int)
+        self.assertEqual(row["successful"], 0)
+
     def test_manifest_bound_guest_evidence_links_remain_verifiable(self):
         report = {
             "summary": {"guests": [{
