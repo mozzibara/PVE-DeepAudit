@@ -72,7 +72,9 @@ class AutonomousReadOnlyTests(unittest.TestCase):
 
     def test_failed_probe_is_not_marked_healthy(self):
         with tempfile.TemporaryDirectory() as root:
-            with patch("pve_deepaudit.command.bounded_capture", return_value=(
+            audit = Path(root) / "pve-deepaudit" / "audits"
+            audit.mkdir(parents=True, mode=0o700)
+            with patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/true"), patch("pve_deepaudit.command.bounded_capture", return_value=(
                  "", "private-password=wrong", 1, False, False)):
                 result = run_probe_batch(["hostname"], audit, timeout=2)
             self.assertEqual(result["success"], 0)
@@ -92,7 +94,8 @@ class AutonomousReadOnlyTests(unittest.TestCase):
     def test_dedicated_private_output_is_required_without_any_execution(self):
         with tempfile.TemporaryDirectory() as root:
             public = Path(root) / "pve-deepaudit" / "audits"
-            public.mkdir(parents=True, mode=0o755)
+            public.mkdir(parents=True, mode=0o700)
+            public.chmod(0o755)
             with patch("pve_deepaudit.command.bounded_capture",
                        side_effect=AssertionError("executed")):
                 with self.assertRaises(ValueError):
@@ -107,7 +110,9 @@ class AutonomousReadOnlyTests(unittest.TestCase):
 
     def test_probe_output_is_bounded_and_has_no_command_source_text(self):
         with tempfile.TemporaryDirectory() as root:
-            with patch("pve_deepaudit.command.bounded_capture", return_value=(
+            audit = Path(root) / "pve-deepaudit" / "audits"
+            audit.mkdir(parents=True, mode=0o700)
+            with patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/true"), patch("pve_deepaudit.command.bounded_capture", return_value=(
                  "PERSONAL-UNSTRUCTURED-SECRET", "", 0, False, False)):
                 result = run_probe_batch(["hostname"], audit)
             self.assertNotIn("PERSONAL", json.dumps(result))
