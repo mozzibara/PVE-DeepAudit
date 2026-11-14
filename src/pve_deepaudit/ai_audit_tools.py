@@ -263,7 +263,7 @@ def _bundle(report: dict[str, Any], payload: bytes, verified: dict[str, Any],
             "coverage": len(report["coverage"]) > limit,
             "evidence": len(entries) > limit,
         },
-        "note": "Free text, dynamic names, command arguments and stdout/stderr withheld; "
+        "note": "Free text, dynamic names, and raw command payloads withheld; "
                 "diagnostic scope is partial, not proof of system health.",
     }
 
@@ -336,6 +336,6 @@ def invoke_read_tool(name: str, *, run_dir: Path | None = None,
         if rec is None:
             raise ValueError("Evidence ID not found in verified report")
         return {**common, "evidence": _safe_manifest([rec], 1)[0],
-                "raw_stdout_and_stderr": "withheld",
+                "raw_payload": "withheld",
                 "note": "Original command payload is deliberately not exposed to AI."}
     raise ValueError("AI tool denied")
