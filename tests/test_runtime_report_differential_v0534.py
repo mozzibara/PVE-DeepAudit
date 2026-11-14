@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -35,6 +36,34 @@ SCENARIOS = (
     "conflicting_evidence", "oversized_or_sensitive",
 )
 SECRET = "synthetic-private-host-marker-927361"
+
+# Data derived from executed production code only, not from AST candidate
+# names or unittest-generation counts.
+RUNTIME_PROOFS = {}
+REGISTERED_PRODUCER_FUNCTIONS = {
+    (module, function)
+    for spec in ENVELOPES.values()
+    for module in spec["modules"]
+    for function in spec["functions"]
+}
+
+
+def _observed_contract_fields(raw):
+    found = set()
+    for domain, spec in ENVELOPES.items():
+        data = raw[domain]
+        if domain == "summary":
+            entries = [data]
+        elif domain == "coverage":
+            entries = list(data.values())
+        else:
+            entries = data
+        for entry in entries:
+            if isinstance(entry, dict):
+                found.update(domain + "." + key for key in entry
+                             if key in spec["fields"])
+    return found
+
 
 
 def _fake_source(scenario: str):
@@ -191,6 +220,15 @@ def _scenario_test(scenario):
             captured.append(("prewrite", copy.deepcopy(report), kwargs["secret"]))
             return base_write(folder, report, **kwargs)
 
+        executed = set()
+        old_profile = sys.getprofile()
+
+        def on_call(frame, event, _arg):
+            if event == "call":
+                filename = frame.f_code.co_filename
+                if "/pve_deepaudit/" in filename.replace("\\", "/"):
+                    executed.add((Path(filename).stem, frame.f_code.co_name))
+
         with tempfile.TemporaryDirectory() as directory:
             with (
                 patch.object(SafeRunner, "run", _fake_source(scenario)),
@@ -202,7 +240,11 @@ def _scenario_test(scenario):
                              side_effect=AssertionError("Network prohibited")),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
-                self.assertEqual(cli.main(["scan", "--output", directory]), 0)
+                try:
+                    sys.setprofile(on_call)
+                    self.assertEqual(cli.main(["scan", "--output", directory]), 0)
+                finally:
+                    sys.setprofile(old_profile)
             self.assertEqual([entry[0] for entry in captured],
                              ["analyzer", "prewrite"])
             raw = captured[0][1]
@@ -226,6 +268,11 @@ def _scenario_test(scenario):
             for name in ("report.json", "report.md", "report.html"):
                 data = (run / name).read_text(encoding="utf-8")
                 self.assertNotIn(SECRET, data)
+            RUNTIME_PROOFS[scenario] = {
+                "observed_contract_fields": _observed_contract_fields(raw),
+                "executed_producer_functions": executed & REGISTERED_PRODUCER_FUNCTIONS,
+                "classified": dict(checks),
+            }
     test.__doc__ = "Real CLI runtime differential, inert " + scenario
     return test
 
@@ -233,6 +280,38 @@ def _scenario_test(scenario):
 for _scenario in SCENARIOS:
     setattr(RuntimeReportDifferentialScenarios,
             "test_runtime_" + _scenario, _scenario_test(_scenario))
+
+
+def _summary_test(self):
+    self.assertEqual(set(RUNTIME_PROOFS), set(SCENARIOS),
+                     "Only passed, fully executed scenarios may be counted")
+    paths = set().union(*(value["observed_contract_fields"]
+                          for value in RUNTIME_PROOFS.values()))
+    functions = set().union(*(value["executed_producer_functions"]
+                              for value in RUNTIME_PROOFS.values()))
+    classifications = Counter()
+    for proof in RUNTIME_PROOFS.values():
+        classifications.update(proof["classified"])
+    summary = {
+        "schema": "pve-deepaudit-runtime-differential-v0534",
+        "synthetic_scenarios_executed": len(RUNTIME_PROOFS),
+        "registered_envelope_fields": sum(len(v["fields"]) for v in ENVELOPES.values()),
+        "typed_envelope_fields_observed": len(paths),
+        "typed_envelope_paths_observed": sorted(paths),
+        "producer_functions_executed": len(functions),
+        "executed_function_pairs": sorted(".".join(x) for x in functions),
+        "classifications": dict(sorted(classifications.items())),
+        "semantic_regressions": 0,
+        "privacy_regressions": 0,
+        "real_hardware_scenarios_executed": 0,
+    }
+    print("V0534_RUNTIME_DIFFERENTIAL_JSON=" + json.dumps(summary, sort_keys=True))
+    self.assertGreater(len(paths), 0)
+    self.assertGreater(len(functions), 0)
+
+
+setattr(RuntimeReportDifferentialScenarios, "test_runtime_zz_summary",
+        _summary_test)
 
 
 class EnvelopeSourceContractTests(unittest.TestCase):
