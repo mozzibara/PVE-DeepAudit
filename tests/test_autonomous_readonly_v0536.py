@@ -50,9 +50,11 @@ class AutonomousReadOnlyTests(unittest.TestCase):
 
     def test_stored_evidence_projected_and_replay_verifiable(self):
         with tempfile.TemporaryDirectory() as root:
+            audit = Path(root) / "pve-deepaudit" / "audits"
+            audit.mkdir(parents=True, mode=0o700)
             with patch("pve_deepaudit.command.shutil.which", return_value="/usr/bin/true"), patch("pve_deepaudit.command.bounded_capture", return_value=(
                   "PRIVATE-AUDIT-CREDENTIAL-PASSWORD=example", "", 0, False, False)):
-                result = run_probe_batch(["hostname", "pveversion"], Path(root), timeout=4)
+                result = run_probe_batch(["hostname", "pveversion"], audit, timeout=4)
             self.assertEqual(result["attempted"], 2)
             self.assertEqual(result["success"], 2)
             run = Path(result["report_dir"])
@@ -72,7 +74,7 @@ class AutonomousReadOnlyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             with patch("pve_deepaudit.command.bounded_capture", return_value=(
                  "", "private-password=wrong", 1, False, False)):
-                result = run_probe_batch(["hostname"], Path(root), timeout=2)
+                result = run_probe_batch(["hostname"], audit, timeout=2)
             self.assertEqual(result["success"], 0)
             data = json.loads((Path(result["report_dir"]) / "report.json").read_text())
             self.assertNotEqual(data["coverage"]["autonomous-readonly"]["status"], "complete")
@@ -87,11 +89,27 @@ class AutonomousReadOnlyTests(unittest.TestCase):
                     run_probe_batch(["hostname", "fake-command"], Path(root))
             self.assertEqual(list(Path(root).iterdir()), [])
 
+    def test_dedicated_private_output_is_required_without_any_execution(self):
+        with tempfile.TemporaryDirectory() as root:
+            public = Path(root) / "pve-deepaudit" / "audits"
+            public.mkdir(parents=True, mode=0o755)
+            with patch("pve_deepaudit.command.bounded_capture",
+                       side_effect=AssertionError("executed")):
+                with self.assertRaises(ValueError):
+                    run_probe_batch(["hostname"], public)
+                public.chmod(0o700)
+                with self.assertRaises(ValueError):
+                    run_probe_batch(["hostname"], Path(root))
+                alias = Path(root) / "alias"
+                alias.symlink_to(public, target_is_directory=True)
+                with self.assertRaises(ValueError):
+                    run_probe_batch(["hostname"], alias)
+
     def test_probe_output_is_bounded_and_has_no_command_source_text(self):
         with tempfile.TemporaryDirectory() as root:
             with patch("pve_deepaudit.command.bounded_capture", return_value=(
                  "PERSONAL-UNSTRUCTURED-SECRET", "", 0, False, False)):
-                result = run_probe_batch(["hostname"], Path(root))
+                result = run_probe_batch(["hostname"], audit)
             self.assertNotIn("PERSONAL", json.dumps(result))
             run = Path(result["report_dir"])
             bundle = invoke_read_tool("read_evidence", run_dir=run, evidence_id="0001")
