@@ -1,0 +1,505 @@
+"""Bounded adaptive read-only PVE audit with model/Work decision injection.
+
+The trusted agent decides a *family*, not a shell argv, device path, vmid,
+storage selector or PBS authority. Selectors are derived strictly from
+read-only runtime inventories and remain in-process. Persistent decision
+records contain only registered family names, counters and evidence IDs.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+from typing import Any, Callable
+
+from . import __version__
+from .autonomous_probes import run_probe_batch, _registry as _static_registry
+from .autonomous_probes import validate_audit_output_root
+from .command import SafeRunner, _bound_pve_probe_name, allowed
+from .collect import as_json
+from .evidence import EvidenceStore
+from .reports import write_reports
+from .privacy_projection import token
+from .smart_state import is_explicit_standby
+
+ACTIONS = (
+    "inventory", "guests", "smart-raid", "docker", "storage", "backup",
+    "network", "pbs",
+)
+MAX_ACTIONS = 8
+MAX_GUESTS = 16
+MAX_DISKS = 16
+MAX_STORAGES = 12
+MAX_CALLS = 160
+VMID = re.compile(r"[1-9][0-9]{1,9}\Z")
+NODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\Z")
+DEVICE = re.compile(r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+)\Z")
+STORAGE = NODE
+MD = re.compile(r"md[0-9]+\Z")
+
+
+def validate_decision(raw: str, pending: set[str]) -> str:
+    """Strict one-key schema: model never controls host command arguments."""
+    if type(raw) is not str or len(raw.encode("utf-8")) > 256:
+        raise ValueError("AI decision exceeds fixed JSON budget")
+    if type(pending) is not set or not pending.issubset(ACTIONS):
+        raise ValueError("Invalid pending action set")
+    def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate AI decision key")
+            result[key] = value
+        return result
+    try:
+        payload = json.loads(raw, object_pairs_hook=no_duplicates)
+    except (TypeError, json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError("AI decision is not strict JSON") from None
+    if (not isinstance(payload, dict) or set(payload) != {"next_action"} or
+            type(payload["next_action"]) is not str or
+            payload["next_action"] not in pending):
+        raise ValueError("AI requested an unregistered or repeated action")
+    return payload["next_action"]
+
+
+def dynamic_targets(family: str, values: list[dict[str, Any]],
+                    *, node: str = "") -> dict[str, Any]:
+    """Derive bounded local selectors from trusted PVE/lsblk GETs; no AI input."""
+    if family not in {"guests", "disks", "storages"} or type(values) is not list:
+        raise ValueError("Invalid dynamic discovery family")
+    if len(values) > 4096:
+        raise ValueError("Dynamic inventory response exceeds item budget")
+    if family == "guests" and (not isinstance(node, str) or not NODE.fullmatch(node)):
+        raise ValueError("Invalid local PVE node selector")
+    cap = {"guests": MAX_GUESTS, "disks": MAX_DISKS, "storages": MAX_STORAGES}[family]
+    seen: set[Any] = set()
+    targets: list[Any] = []
+    eligible = 0
+    for item in values:
+        if not isinstance(item, dict):
+            continue
+        target: Any | None = None
+        if family == "guests":
+            kind = item.get("type")
+            value = item.get("vmid")
+            vmid = str(value) if type(value) in (int, str) else ""
+            if (kind in {"qemu", "lxc"} and item.get("node") == node and
+                    VMID.fullmatch(vmid)):
+                target = (kind, vmid)
+        elif family == "disks":
+            name = item.get("name")
+            if item.get("type") == "disk" and type(name) is str and DEVICE.fullmatch(name):
+                target = name
+        else:
+            name = item.get("storage")
+            active = item.get("active")
+            if (type(name) is str and STORAGE.fullmatch(name) and
+                    (active is True or type(active) is int and active == 1)):
+                target = name
+        if target is None or target in seen:
+            continue
+        seen.add(target)
+        eligible += 1
+        if len(targets) < cap:
+            targets.append(item if family == "storages" else target)
+    return {"targets": targets, "truncated": eligible > cap,
+            "eligible": eligible, "limit": cap}
+
+
+def choose_next(state: dict[str, Any]) -> str | None:
+    """Fallback heuristic, not represented as an LLM; Work can override."""
+    pending = state.get("pending", [])
+    if not isinstance(pending, list):
+        raise ValueError("Invalid planner state")
+    allowed_next = set(pending)
+    if "inventory" in allowed_next:
+        return "inventory"
+    observed = state.get("observed", {})
+    preference = (
+        (observed.get("guests", 0) > 0, "guests"),
+        (observed.get("disks", 0) > 0, "smart-raid"),
+        (observed.get("storages", 0) > 0, "storage"),
+        (True, "docker"),
+        (True, "backup"),
+        (True, "network"),
+        (True, "pbs"),
+    )
+    return next((action for ready, action in preference
+                 if ready and action in allowed_next), None)
+
+
+class _Session:
+    def __init__(self, root: Path, *,
+                 allow_lxc_processes: bool = False,
+                 include_volume_metadata: bool = True,
+                 pbs_config: dict[str, Any] | None = None) -> None:
+        self.store = EvidenceStore(root)
+        self.runner = SafeRunner(self.store, guest_enabled=allow_lxc_processes, timeout=20)
+        self.allow_lxc_processes = allow_lxc_processes
+        self.include_volume_metadata = include_volume_metadata
+        self.pbs_config = pbs_config
+        self.records: dict[str, dict[str, Any]] = {}
+        self.node: str | None = None
+        self.guests: list[dict[str, Any]] = []
+        self.disks: list[dict[str, Any]] = []
+        self.storages: list[dict[str, Any]] = []
+        self.mdstat = ""
+        self.calls = 0
+        self.incomplete: set[str] = set()
+        self._current: list[dict[str, Any]] = []
+
+    def take(self, label: str, argv: tuple[str, ...], category: str = "host"
+             ) -> dict[str, Any] | None:
+        if self.calls >= MAX_CALLS:
+            self.incomplete.add("total-command-budget")
+            return None
+        # The SafeRunner binds the exact expected evidence name, projector and
+        # source-authenticated selector. This is never a generic subprocess call.
+        if not allowed(argv, guest_enabled=self.allow_lxc_processes):
+            raise ValueError("Generated command refused by immutable read-only policy")
+        rec = self.runner.run(category, label, argv)
+        self.calls += 1
+        self._current.append(rec)
+        self.records[label] = rec
+        return rec
+
+    def _pve(self, path: str, category: str = "host") -> dict[str, Any] | None:
+        argv = ("pvesh", "get", path, "--output-format", "json")
+        label = _bound_pve_probe_name(argv)
+        if not label:
+            raise ValueError("Discovered PVE GET lacks exact source evidence binding")
+        return self.take(label, argv, category)
+
+    def _inventory(self) -> None:
+        hostname = self.take("hostname", ("hostname",))
+        nodes = self._pve("/nodes")
+        resources = self.take("resources", ("pvesh", "get", "/cluster/resources",
+                                            "--type", "vm", "--output-format", "json"))
+        lsblk = self.take("lsblk", ("lsblk", "-b", "-J", "-o",
+            "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL,TRAN,SERIAL,WWN,RM,RO,PKNAME"))
+        mdstat = self.take("mdstat", ("cat", "/proc/mdstat"))
+        nodelist = as_json(nodes) if nodes is not None else None
+        candidate = (hostname.get("_stdout", "").strip().splitlines()[0] if
+                     hostname and hostname.get("status") == "ok" else "")
+        if candidate and isinstance(nodelist, list):
+            names = {row.get("node") for row in nodelist if isinstance(row, dict)}
+            if candidate not in names and candidate.split(".")[0] in names:
+                candidate = candidate.split(".")[0]
+            if NODE.fullmatch(candidate) and candidate in names:
+                self.node = candidate
+        if not self.node:
+            self.incomplete.add("node-unverified")
+        rows = as_json(resources) if resources is not None else None
+        self.guests = rows if isinstance(rows, list) else []
+        parsed = as_json(lsblk) if lsblk is not None else None
+        disks = parsed.get("blockdevices") if isinstance(parsed, dict) else None
+        self.disks = disks if isinstance(disks, list) else []
+        self.mdstat = (mdstat.get("_stdout", "") if
+                       mdstat and mdstat.get("status") == "ok" else "")
+        if self.node:
+            response = self._pve(f"/nodes/{self.node}/storage")
+            data = as_json(response) if response is not None else None
+            self.storages = data if isinstance(data, list) else []
+        if not self.guests or not self.disks or not self.storages:
+            # Empty inventories can be correct. Do not claim their
+            # completeness without checking the source response status.
+            for label, observed in (("resources", self.guests),
+                                    ("lsblk", self.disks), ("node-storage", self.storages)):
+                source = self.records.get(label)
+                if source is None or source["status"] != "ok":
+                    self.incomplete.add("inventory-" + label)
+
+    def _guests(self) -> None:
+        if not self.node:
+            self.incomplete.add("no-verified-node")
+            return
+        selection = dynamic_targets("guests", self.guests, node=self.node)
+        if selection["truncated"]:
+            self.incomplete.add("guest-limit")
+        for kind, vmid in selection["targets"]:
+            for suffix in ("config", "pending", "status/current", "snapshot"):
+                self._pve(f"/nodes/{self.node}/{kind}/{vmid}/{suffix}", "guest")
+            # QGA GET is a status/inventory read that may still contact a
+            # guest agent. No arbitrary QGA command/exec or file-read API.
+            item = next((x for x in self.guests if str(x.get("vmid")) == vmid
+                         and x.get("type") == kind), {})
+            if kind == "qemu" and item.get("status") == "running":
+                for suffix in ("get-osinfo", "get-fsinfo"):
+                    self._pve(f"/nodes/{self.node}/qemu/{vmid}/agent/{suffix}", "guest")
+            elif kind == "lxc" and item.get("status") == "running":
+                self._pve(f"/nodes/{self.node}/lxc/{vmid}/interfaces", "guest")
+
+    def _smart_raid(self) -> None:
+        selection = dynamic_targets("disks", self.disks)
+        if selection["truncated"]:
+            self.incomplete.add("disk-limit")
+        for name in selection["targets"]:
+            self.take("udev-" + name, ("udevadm", "info", "--query=property",
+                                      "--name=/dev/" + name))
+            args = ("smartctl", "-j", "-a", "-n", "standby", "/dev/" + name)
+            smart = self.take("smart-" + name, args, "storage")
+            row = next((x for x in self.disks if x.get("name") == name), {})
+            rc = smart.get("returncode") if smart else None
+            if (name.startswith("sd") and str(row.get("tran", "")).lower() == "usb"
+                    and type(rc) is int and bool(rc & 0x03) and
+                    not is_explicit_standby(as_json(smart))):
+                self.take("smart-sat-" + name, (
+                    "smartctl", "-j", "-a", "-n", "standby", "-d", "sat",
+                    "/dev/" + name), "storage")
+            if name.startswith("nvme"):
+                self.take("nvme-" + name, ("nvme", "smart-log", "/dev/" + name), "storage")
+        for md in list(dict.fromkeys(re.findall(r"(?m)^(md[0-9]+)\s*:", self.mdstat)))[:8]:
+            if MD.fullmatch(md):
+                self.take("mdadm-" + md, ("mdadm", "--detail", "/dev/" + md), "storage")
+
+    def _docker(self) -> None:
+        self.take("host-docker", ("docker", "ps", "-a", "--format", "{{json .}}"))
+        if not self.allow_lxc_processes:
+            self.incomplete.add("lxc-process-probes-disabled")
+            return
+        if not self.node:
+            self.incomplete.add("no-verified-node")
+            return
+        selection = dynamic_targets("guests", self.guests, node=self.node)
+        for kind, vmid in selection["targets"]:
+            if kind == "lxc":
+                item = next((x for x in self.guests if
+                             x.get("type") == kind and str(x.get("vmid")) == vmid), {})
+                if item.get("status") == "running":
+                    self.take(f"lxc-{vmid}-docker", (
+                        "pct", "exec", vmid, "--",
+                        "docker", "ps", "-a", "--format", "{{json .}}"), "guest")
+
+    def _storage(self) -> None:
+        if not self.node:
+            self.incomplete.add("no-verified-node")
+            return
+        selection = dynamic_targets("storages", self.storages)
+        if selection["truncated"]:
+            self.incomplete.add("storage-limit")
+        for storage in selection["targets"]:
+            ident = storage["storage"]
+            label = "storage-status-" + token(
+                self.runner._volume_join_key, "pve-storage-selector", ident, length=24)
+            self.take(label, ("pvesh", "get",
+                f"/nodes/{self.node}/storage/{ident}/status",
+                "--output-format", "json"), "storage")
+            if not self.include_volume_metadata:
+                self.incomplete.add("volume-metadata-disabled")
+                continue
+            content = {s.strip() for s in str(storage.get("content", "")).split(",")}
+            for kind in ("backup", "images", "rootdir"):
+                if kind not in content:
+                    continue
+                name = ("backup-content-" + ident if kind == "backup"
+                        else "volume-content-" + kind + "-" + ident)
+                self.take(name, ("pvesh", "get",
+                    f"/nodes/{self.node}/storage/{ident}/content", "--content",
+                    kind, "--output-format", "json"), "storage")
+
+    def _backup(self) -> None:
+        for key, path in (
+            ("backup-jobs", "/cluster/backup"),
+            ("backup-policy-not-backed-up", "/cluster/backup-info/not-backed-up"),
+        ):
+            self._pve(path, "backup")
+
+    def _network(self) -> None:
+        for name, argv in (
+            ("ip-address", ("ip", "-j", "addr")),
+            ("ip-route", ("ip", "-j", "route")),
+            ("bridge-vlan-runtime", ("bridge", "-j", "vlan", "show")),
+        ):
+            self.take(name, argv, "network")
+        if self.node:
+            self._pve(f"/nodes/{self.node}/network", "network")
+
+    def _pbs(self) -> None:
+        if self.pbs_config is None:
+            self.incomplete.add("pbs-credentials-not-configured")
+            return
+        from .pbs_readonly import collect_pbs_readonly
+        config = self.pbs_config
+        # The external agent can only choose this *family*. It cannot provide
+        # or alter URL, token, datastore, CA or HTTP method; these are pinned
+        # by a local operator-controlled private configuration.
+        result, extra_findings = collect_pbs_readonly(
+            config["url"], Path(config["token_file"]), self.store,
+            ca_file=(Path(config["ca_file"]) if config.get("ca_file") else None),
+            timeout=8, datastore_inventory=True,
+            job_config=True, namespace_children=False)
+        if result.get("status") != "complete":
+            self.incomplete.add("pbs-partial-visibility")
+        # Results have been pre-projected by PBS' direct evidence writer.
+        # No external text is copied into this audit's free-text findings.
+        self._current.extend(
+            {"id": entry["id"], "status": entry["status"]}
+            for entry in self.store.manifest()
+            if entry["id"] not in {r["id"] for r in self._current}
+            and entry.get("name", "").startswith("pbs-")
+        )
+
+    def act(self, action: str) -> dict[str, Any]:
+        self._current = []
+        before = self.calls
+        before_missing = set(self.incomplete)
+        actions = {
+            "inventory": self._inventory,
+            "guests": self._guests,
+            "smart-raid": self._smart_raid,
+            "docker": self._docker,
+            "storage": self._storage,
+            "backup": self._backup,
+            "network": self._network,
+            "pbs": self._pbs,
+        }
+        actions[action]()
+        count = sum(r.get("status") == "ok" for r in self._current)
+        all_count = len(self._current)
+        new_missing = sorted(self.incomplete - before_missing)
+        state = ("complete" if count == all_count and all_count and not new_missing
+                 else "partial" if count else "unavailable")
+        return {
+            "action": action, "attempted": all_count, "successful": count,
+            "status": state, "evidence_ids": [r["id"] for r in self._current],
+            "incomplete_scope_count": len(new_missing),
+            "reason_codes": new_missing,
+        }
+
+
+def run_autonomous_audit(
+    output: Path, *, decide: Callable[[dict[str, Any]], str] | None = None,
+    max_rounds: int = MAX_ACTIONS,
+    allow_lxc_processes: bool = False,
+    include_volume_metadata: bool = True,
+    pbs_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Execute bounded adaptive rounds. External Work may supply decision callback.
+
+    The fallback decision strategy is deterministic *not an LLM*.
+    External model responses must be strict one-key action JSON with no raw
+    selectors or shell fragments. It never edits running host code.
+    """
+    if type(max_rounds) is not int or not 1 <= max_rounds <= MAX_ACTIONS:
+        raise ValueError("Invalid autonomous round limit")
+    if decide is not None and not callable(decide):
+        raise ValueError("Model decision adapter must be callable")
+    root = validate_audit_output_root(output)
+    session = _Session(root, allow_lxc_processes=allow_lxc_processes,
+                       include_volume_metadata=include_volume_metadata,
+                       pbs_config=pbs_config)
+    state: dict[str, Any] = {
+        "completed": [], "pending": list(ACTIONS),
+        "observed": {}, "status": {},
+    }
+    results: list[dict[str, Any]] = []
+    model_decisions = 0
+    aborted = False
+    evidence_ids: list[str] = []
+    for round_num in range(max_rounds):
+        if not state["pending"]:
+            break
+        # Copy only enumerated source-supported counts; no raw node, VMID,
+        # serial, IP, storage, command output or model-supplied free text.
+        safe_context = json.loads(json.dumps(state))
+        if decide is None:
+            action = choose_next(safe_context)
+            if action is None:
+                break
+        else:
+            model_decisions += 1
+            try:
+                action = validate_decision(
+                    decide(safe_context), set(state["pending"]))
+            except (ValueError, TypeError, RuntimeError, KeyError):
+                aborted = True
+                # No untrusted model text ever reaches evidence or stderr.
+                entry = session.store.record(
+                    "host", "autonomous-decision-trace",
+                    ["registered-model-decision"], "error",
+                    '{"decision":"rejected","scope":"no-command-executed"}',
+                    "", 1, 0.0, 2000)
+                evidence_ids.append(entry["id"])
+                session.incomplete.add("invalid-model-decision")
+                break
+        result = session.act(action)
+        results.append(result)
+        state["completed"].append(action)
+        state["pending"].remove(action)
+        state["status"][action] = result["status"]
+        if action == "inventory":
+            state["observed"] = {
+                "guests": len(session.guests),
+                "lxc": sum(row.get("type") == "lxc" for row in session.guests
+                           if isinstance(row, dict)),
+                "disks": len(session.disks),
+                "storages": len(session.storages),
+            }
+        trace = session.store.record(
+            "host", "autonomous-decision-trace",
+            ["registered-action", action], "ok",
+            json.dumps({
+                "turn": round_num + 1, "action": action,
+                "attempted": result["attempted"],
+                "successful": result["successful"], "status": result["status"],
+                "unverified_scope": result["incomplete_scope_count"],
+            }, separators=(",", ":")), "", 0, 0.0, 4000)
+        evidence_ids.extend(result["evidence_ids"] + [trace["id"]])
+    failures = [r for r in results if r["status"] != "complete"]
+    findings = [{
+        "rule_id": "AUTONOMOUS_PROBE_UNAVAILABLE", "severity": "unknown",
+        "title": "Autonomous read-only audit domain is incomplete",
+        "detail": "Unavailable, skipped or truncated observations are not proof of health",
+        "evidence_ids": r["evidence_ids"],
+        "source": "native:autonomous-readonly",
+    } for r in failures]
+    if aborted:
+        findings.append({
+            "rule_id": "AUTONOMOUS_PROBE_UNAVAILABLE", "severity": "unknown",
+            "title": "Untrusted model decision rejected",
+            "detail": "No command executed for an invalid proposal",
+            "evidence_ids": evidence_ids[-1:],
+            "source": "native:autonomous-readonly",
+        })
+    attempted = sum(r["attempted"] for r in results)
+    succeeded = sum(r["successful"] for r in results)
+    full = (len(results) == len(ACTIONS) and not failures and not aborted
+            and not session.incomplete)
+    # Even full coverage of these bounded families is not whole-host health.
+    report = {
+        "schema_version": "1", "tool_version": __version__,
+        "read_only_policy": True,
+        "summary": {"guests": []},
+        "findings": findings,
+        "coverage": {
+            "autonomous-readonly": {
+                "status": ("complete" if full else "partial" if succeeded else "unavailable"),
+                "attempted": attempted, "successful": succeeded,
+                "evidence_ids": evidence_ids,
+                "scope": "adaptive source-bound dynamic checks only; complete host health unproven",
+            },
+        },
+        "metrics": {}, "topology": {}, "network_topology": {}, "adapters": [],
+        "evidence_manifest": session.store.manifest(),
+    }
+    write_reports(
+        session.store.path, report, secret=session.runner._volume_join_key,
+        trusted_manifest=session.store.manifest(),
+    )
+    return {
+        "schema": "pve-deepaudit-autonomous-loop-v1",
+        "read_only_policy": True,
+        "report_dir": str(session.store.path),
+        "rounds": len(results),
+        "model_decisions": model_decisions,
+        "decision_mode": "external-model" if decide else "deterministic-fallback",
+        "calls": session.calls,
+        "actions": [r["action"] for r in results],
+        "status": report["coverage"]["autonomous-readonly"]["status"],
+        "unknown_domains": [r["action"] for r in failures] +
+                           (["model-decision"] if aborted else []),
+        "stopped_due_to_invalid_model_decision": aborted,
+        "complete_full_host_audit": False,
+        "local_evidence_integrity_not_remote_attestation": True,
+        "raw_source_identifiers_exposed": False,
+    }
