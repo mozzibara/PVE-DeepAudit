@@ -162,6 +162,7 @@ RISK_FIELDS = frozenset({
     "mountpoint", "device", "image", "model", "firmware", "path",
     "physical_path_hash", "identity", "identity_secondary",
 })
+GUEST_EVIDENCE_FIELDS = frozenset({"config_evidence", "snapshot_evidence", "inventory_source"})
 ID_FIELDS = frozenset({
     "vmid", "ctid", "guest_id", "nodeid", "owner", "username", "userid",
     "owner_vmid", "principal_id", "uid", "gid", "host_id", "node_id",
@@ -339,6 +340,12 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
         raise ProjectionFailure("Invalid run HMAC secret")
     budget = [0]
     approved_source_fields = source_fields()
+    # A guest's cross-reference is not an opaque personal ID: it is an
+    # equality link to an actual record in this report's own manifest.
+    manifest = report.get("evidence_manifest")
+    manifest_ids = ({entry["id"] for entry in manifest
+                     if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+                    if isinstance(manifest, list) else set())
 
     def visit(value: Any, field: str = "", depth: int = 0,
               source: str = "") -> Any:
@@ -364,6 +371,10 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
                 raise ProjectionFailure("Invalid numeric report value")
             return value
         if isinstance(value, str):
+            if source == "summary" and field in GUEST_EVIDENCE_FIELDS:
+                if not EVIDENCE_ID.fullmatch(value) or value not in manifest_ids:
+                    raise ProjectionFailure("Guest evidence reference is not in manifest")
+                return value
             if source in {"topology", "network_topology"} and (
                     field in ({"device", "from", "to"} if source == "topology"
                               else {"name", "from", "to", "bridge"})):
@@ -399,10 +410,12 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
                 envelope_field = (source in TOP_LEVEL_NAMES and
                                   depth == (1 if source == "summary" else 2) and
                                   key in envelope_fields(source))
+                guest_ref_field = (source == "summary" and field == "guests"
+                                   and depth == 3 and key in GUEST_EVIDENCE_FIELDS)
                 source_field = (key in approved_source_fields.get(source, ()) or
                                 (source.startswith("metrics.") and
                                  key in SOURCE_METRIC_FIELDS.get(source[8:], ())) or
-                                envelope_field)
+                                envelope_field or guest_ref_field)
                 stored_key = key if (key in REPORT_FIELDS or source_root or
                     graph_root or envelope_root or source_field or (
                     field == "ata_attributes" and key.isascii() and
