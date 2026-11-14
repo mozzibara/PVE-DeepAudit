@@ -1,0 +1,78 @@
+# PVE DeepAudit — autonomous AI contributor and read-only host audit policy
+
+This file records the operator's standing authorization for autonomous AI work.
+
+## Two independent authority scopes
+
+**A. Source repository — autonomous edits allowed.**
+An AI developer may **add, modify, delete, rename, refactor, update dependencies
+and documentation, create branches/commits/PRs, fix bugs, execute synthetic
+tests, rerun CI, and merge CI-green PRs to `main`** without a new human approval
+for each Git operation. Use the connected GitHub app or an isolated
+non-hypervisor development runner. Roll back defects by new commits.
+
+**B. Proxmox/VM/LXC/PBS/network/storage — non-mutating observation only.**
+Read-only API/commands and limited metadata collection may be selected,
+prioritized and retried autonomously without individual approval. No
+`POST`/`PUT`/`DELETE` host operations, start/stop/reset/backup-creation,
+restores, scrub, SMART self-tests, RAID repair, mount/umount, permission
+changes, package installation, daemon reload, host file edits, kernel
+adjustments or destructive commands. This includes **automatic repairs** to
+the running mini-PC. Audit output files in a dedicated directory are an
+allowed local exception; they are not PVE configuration modifications.
+
+**Source-code write permission does NOT imply host-code-install permission.**
+The AI may merge source changes in Git; deployment on the hypervisor is a
+separate trusted operational action. Never implement a policy loophole by
+modifying the installed auditing program during an audit.
+
+## Autonomous development loop
+
+1. Read current `main`, existing P0/P1 backlog and CI before a code change.
+2. Reproduce the defect with a targeted RED test; add test for missing
+   behavior. Preserve existing tests and evidence/PII contracts.
+3. Implement the smallest source-code repair, retaining source-bound command
+   allowlist and pre-persistence projection. Run targeted and full tests.
+4. Use PR with a mandatory Python 3.11/3.13 matrix and static AST
+   command/evidence/secret persistence audits. On CI failure, fix and retry.
+5. Merge only after all required CI checks pass on the exact proposed head.
+   Record PR, SHA and evidence, and recheck post-merge `main` CI.
+6. When a defect cannot be validated safely, leave it as UNKNOWN/open and
+   do not claim a PVE/PBS/USB runtime fix is verified by synthetic tests.
+
+You may freely delete obsolete **repository** files when needed. Do not
+delete original P0/P1 tasks, redact tests, security gates or CI definitions
+to get a passing result. Updates to guardrails require stronger tests and
+explicit documented rationale; no auto-weakening of the read-only boundary.
+
+## AI probe interface
+
+`pve-deepaudit ai-probe-catalog` yields source-checked fixed read-only
+probe IDs and risk classes. The AI may choose up to 16 distinct IDs per batch
+in any order with `pve-deepaudit ai-probe --probes ID ... --output DIRECTORY`.
+No arbitrary `argv`, shell, unbounded device selector, guest exec, or
+dynamic network API operation is exposed. The AI may schedule more batches
+after inspecting the **verified minimized** reports; this is not an
+unlimited always-on model daemon. Use `verify`, `ai-tool`,
+`export-safe-bundle` to interpret the result.
+
+`GET`/read-only commands can generate I/O, disk spinups, QGA or daemon logs;
+the authorization accepts non-mutating observational effects but is not a
+zero-impact guarantee. Do not claim automatic live host inspection until
+an external, separately authorized execution point is connected.
+
+## Secret and infrastructure safety
+
+No model-facing raw `argv`, `stdout`, `stderr`, host paths, disk serials,
+principal names, API tokens, OAuth caches or credential files. All evidence
+must use run-private HMAC and source-specific projectors. Do not commit raw
+audit evidence or token files to Git. External AI should run on a separate
+unprivileged workstation or Work connection. Do not expose PVE management
+UI/API to the public internet merely to enable cloud AI.
+
+## Operational honesty
+
+An updated GitHub repository is not an updated running PVE host. CI-green
+Python tests are not real-hardware acceptance. Autonomous Git writes exist
+only when an actual AI worker and GitHub connector are running; this policy
+file does not spawn a background agent.
