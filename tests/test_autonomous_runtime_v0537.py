@@ -111,7 +111,8 @@ class AdaptiveAuditTests(unittest.TestCase):
                 remaining = set(context["pending"])
                 action = next(x for x in preferred if x in remaining)
                 return json.dumps({"next_action": action})
-            with (patch.object(command.shutil, "which", return_value="/usr/bin/fake"),
+            with (patch.object(command.shutil, "which",
+                           side_effect=lambda name, **kw: "/usr/bin/" + name),
                   patch.object(command, "bounded_capture", side_effect=fake_capture)):
                 result = run_autonomous_audit(base, decide=model, max_rounds=6)
             self.assertEqual(result["rounds"], 6)
