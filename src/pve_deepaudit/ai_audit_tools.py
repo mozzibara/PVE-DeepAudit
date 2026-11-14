@@ -159,6 +159,12 @@ def _safe_coverage(report: dict[str, Any], known: set[str],
                 if value is not None and (type(value) is not int or value < 0):
                     raise ValueError("Invalid coverage diagnostic count")
                 item[key] = value
+        for key in ("reconciled", "complete", "deletion_safe"):
+            if key in body:
+                value = body[key]
+                if value is not None and type(value) is not bool:
+                    raise ValueError("Invalid coverage diagnostic Boolean")
+                item[key] = value
         result.append(item)
     return result
 
@@ -176,9 +182,11 @@ def _safe_manifest(entries: list[dict[str, Any]],
         if seconds is not None and (type(seconds) not in (float, int) or
                                     seconds < 0 or seconds > 86400):
             raise ValueError("Invalid evidence elapsed time")
+        if type(rec.get("truncated")) is not bool:
+            raise ValueError("Evidence truncation flag missing or invalid")
         result.append({
             "id": rec["id"], "status": _safe_status(rec.get("status")),
-            "returncode": rc, "truncated": rec.get("truncated") is True,
+            "returncode": rc, "truncated": rec["truncated"],
             "sha256": rec["sha256"],
             "raw_payload_exposed": False,
         })
