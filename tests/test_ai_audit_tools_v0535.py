@@ -32,6 +32,7 @@ class AiAuditP0ToolsTests(unittest.TestCase):
                           "evidence_ids": [e["id"]]}],
             "coverage": {"synthetic_secret_domain": {
                 "status": "unknown", "successful": 0, "attempted": 1,
+                "reconciled": False, "complete": None,
                 "evidence_ids": [e["id"]]}},
             "metrics": {}, "topology": {}, "network_topology": {}, "adapters": [],
             "evidence_manifest": store.manifest(),
@@ -72,6 +73,10 @@ class AiAuditP0ToolsTests(unittest.TestCase):
             self.assertEqual(obj["source_integrity"]["verified"], True)
             self.assertEqual(obj["findings"][0]["evidence_ids"], [eid])
             self.assertEqual(obj["coverage"][0]["successful"], 0)
+            self.assertIs(obj["coverage"][0]["reconciled"], False)
+            self.assertIsNone(obj["coverage"][0]["complete"])
+            with self.assertRaises(FileExistsError):
+                export_safe_bundle(run, target)
             self.assertEqual(out.stat().st_mode & 0o777, 0o600)
 
     def test_bundle_refuses_tampered_evidence_and_leaves_no_output(self):
@@ -93,6 +98,23 @@ class AiAuditP0ToolsTests(unittest.TestCase):
             alias.symlink_to(output, target_is_directory=True)
             with self.assertRaises(ValueError):
                 export_safe_bundle(run, alias)
+
+    def test_read_tools_do_not_invoke_host_commands_or_network(self):
+        from pve_deepaudit.command import SafeRunner
+        with tempfile.TemporaryDirectory() as tmp:
+            run, eid = self.fixture(tmp)
+            with (patch.object(SafeRunner, "run", side_effect=AssertionError("host")),
+                  patch.object(subprocess, "Popen", side_effect=AssertionError("host")),
+                  patch.object(socket, "create_connection", side_effect=AssertionError("network"))):
+                for tool in ("get_findings", "get_coverage", "verify_run", "read_evidence"):
+                    result = invoke_read_tool(tool, run_dir=run, evidence_id=eid)
+                    self.assertTrue(result)
+
+    def test_bundle_rejects_output_inside_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, _ = self.fixture(tmp)
+            with self.assertRaises(ValueError):
+                export_safe_bundle(run, run)
 
     def test_closed_read_tool_registry_and_evidence_metadata_only(self):
         with tempfile.TemporaryDirectory() as tmp:
