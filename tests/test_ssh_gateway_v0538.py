@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from pve_deepaudit.ssh_gateway import (
     COMMANDS, GatewayPolicyError, dispatch_gateway, load_gateway_config,
-    select_latest_run, append_event, ssh_gateway_main,
+    select_latest_run, append_event, exclusive_audit_session,
+    ssh_gateway_main,
 )
 from pve_deepaudit.autonomous_runtime import run_autonomous_audit
 
@@ -181,6 +182,21 @@ class SSHGatewayTests(unittest.TestCase):
             with self.assertRaises((OSError, GatewayPolicyError)):
                 append_event(root, "capabilities", "ok")
             self.assertEqual(cfg.read_bytes(), before)
+
+    def test_two_concurrent_ssh_sessions_cannot_run_overlapping_audits(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg, root = self.fixture(td)
+            policy = load_gateway_config(cfg)
+            with exclusive_audit_session(root):
+                with patch("pve_deepaudit.ssh_gateway.run_autonomous_audit",
+                           side_effect=AssertionError("host execution bypassed lock")):
+                    with self.assertRaises(GatewayPolicyError):
+                        dispatch_gateway(policy, "audit-deterministic")
+            self.assertEqual((root / "ssh-gateway-audit.lock").stat().st_mode & 0o777,
+                             0o600)
+            # Once the first session exits, the lock must become available.
+            with exclusive_audit_session(root):
+                pass
 
     def test_entrypoint_requires_original_ssh_command_and_generic_error_only(self):
         with tempfile.TemporaryDirectory() as td:
