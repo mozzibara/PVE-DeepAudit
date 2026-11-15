@@ -367,13 +367,17 @@ def stage_release(bundle: Path, trusted_signers: Path = TRUST, *,
             shutil.rmtree(staging)
 
 
+def _pointer_root_owned(pointer: Path) -> bool:
+    return pointer.lstat().st_uid == 0
+
+
 def _current(base: Path) -> str | None:
     pointer = base / "active"
     if not pointer.is_symlink():
         if pointer.exists():
             raise ReleaseDenied("Active release pointer must be a symlink")
         return None
-    if pointer.lstat().st_uid != 0:
+    if not _pointer_root_owned(pointer):
         raise ReleaseDenied("Active release pointer ownership not trusted")
     text = os.readlink(pointer)
     if not text.startswith("releases/") or not RELEASE_ID.fullmatch(text[9:]):
