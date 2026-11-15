@@ -119,6 +119,12 @@ class HostReadOnly:
         except UnicodeError:
             return None
 
+    def readlink(self, path: str) -> str | None:
+        try:
+            return os.readlink(path)
+        except (OSError, ValueError):
+            return None
+
     def uid(self) -> int:
         return os.geteuid()
 
@@ -148,6 +154,7 @@ def _metadata_file(probe, path: str, modes: tuple[int, ...], uid: int = 0) -> st
     if meta is None:
         return "MISSING"
     if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != uid or
+            (uid == 0 and path.endswith(("privileged-broker.json", "release-allowed-signers")) and meta.st_gid != 0) or
             stat.S_IMODE(meta.st_mode) not in modes):
         return "BAD"
     return "OK"
@@ -198,7 +205,11 @@ def _check_policy(probe, kind: str, path: str) -> dict[str, str]:
         if (policy.get("allow_root") is not False or
                 ("broker_socket" in policy and policy["broker_socket"] != POLICY_SOCKET) or
                 type(policy.get("audit_root")) is not str or
-                not policy["audit_root"].startswith("/var/lib/pve-deepaudit/audits")):
+                (not Path(policy["audit_root"]).is_absolute() or
+                 Path(policy["audit_root"]).name != "audits" or
+                 Path(policy["audit_root"]).parent.name != "pve-deepaudit" or
+                 Path(policy["audit_root"]).parts[1:2] in
+                 (("etc",), ("dev",), ("proc",), ("sys",), ("run",), ("usr",), ("boot",)))):
             return _item(kind + "_policy", "BLOCK", "Gateway authority or pinned output is invalid")
     return _item(kind + "_policy", "PASS", "Private operator policy structure compatible")
 
@@ -321,16 +332,36 @@ def check_host(probe=None, *, ssh_client_addr: str | None = None,
     checks.append(_check_policy(probe, "gateway", "/etc/pve-deepaudit/ssh-gateway.json"))
     active = probe.stat(ROOT_BASE + "/active")
     if active is not None:
-        # Active must be a symlink; do not follow or expose its target here.
+        target = probe.readlink(ROOT_BASE + "/active")
+        valid = bool(
+            stat.S_ISLNK(active.st_mode) and active.st_uid == 0 and
+            active.st_gid == 0 and type(target) is str and
+            re.fullmatch(r"releases/v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-[a-f0-9]{12}",
+                         target))
         checks.append(_item("active_release_pointer",
-                            "PASS" if stat.S_ISLNK(active.st_mode) and active.st_uid == 0
-                            else "BLOCK", "Release pointer metadata only"))
+                            "PASS" if valid else "BLOCK",
+                            "Active release pointer pinned" if valid else
+                            "Active pointer does not refer to a safe versioned release"))
     else:
         checks.append(_item("active_release_pointer", "PREPARE", "No active release; initial installation not yet done"))
     legacy = probe.stat(ROOT_BASE + "/venv/bin/pve-deepaudit", follow=True)
     if legacy is not None:
         checks.append(_item("legacy_venv_launcher", "WARN",
                             "Legacy launcher exists; active SSH/service references must be reviewed"))
+    run_parent = _meta_dir(probe, "/run/pve-deepaudit")
+    checks.append(_item("broker_socket_parent",
+                        {"OK": "PASS", "MISSING": "PREPARE", "BAD": "BLOCK"}[run_parent],
+                        "Root-owned socket directory" if run_parent == "OK" else
+                        "Broker socket directory missing or untrusted"))
+    sock = probe.stat(POLICY_SOCKET)
+    if sock is None:
+        checks.append(_item("broker_socket", "PREPARE", "Broker socket not provisioned"))
+    else:
+        valid_sock = (stat.S_ISSOCK(sock.st_mode) and sock.st_uid == 0 and
+                      stat.S_IMODE(sock.st_mode) == 0o660)
+        checks.append(_item("broker_socket", "PASS" if valid_sock else "BLOCK",
+                            "Broker socket metadata" if valid_sock else
+                            "Unexpected broker socket type, owner or mode"))
     checks.append(_check_systemctl(probe))
     checks.append(_check_sshd(probe, ssh_client_addr, ssh_client_host))
     checks.append(_item("manual_bootstrap", "UNKNOWN",
