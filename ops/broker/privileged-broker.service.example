@@ -9,8 +9,10 @@ Type=simple
 User=root
 Group=root
 WorkingDirectory=/
-# Operator must pin a reviewed immutable root-owned release; never an AI worktree.
-ExecStart=/opt/pve-deepaudit/releases/PINNED_REVIEWED_RELEASE/.venv/bin/pve-deepaudit privileged-broker --config /etc/pve-deepaudit/privileged-broker.json
+# Only the operator selects /opt/pve-deepaudit/active through a reviewed,
+# detached-signed immutable release. Never resolve an AI/GitHub worktree.
+# -I removes ambient user Python paths; -B suppresses bytecode writes.
+ExecStart=/usr/bin/python3 -I -B /opt/pve-deepaudit/active/entrypoint.py privileged-broker --config /etc/pve-deepaudit/privileged-broker.json
 RuntimeDirectory=pve-deepaudit
 RuntimeDirectoryMode=0755
 UMask=0077
