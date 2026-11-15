@@ -52,6 +52,7 @@ class FakeHost:
                 "broker_socket": host.POLICY_SOCKET,
             }).encode(),
         }
+        self.links = {"/opt/pve-deepaudit/active": "releases/v0.5.40-" + "a" * 12}
         self.commands = {
             "python": "3.13\n",
             "pveversion": "pve-manager/9.2.24/abcde (running kernel: 7.0)\n",
@@ -70,6 +71,9 @@ class FakeHost:
     def run(self, name, args):
         self.invocations.append((name, args))
         return self.commands.get(name)
+
+    def readlink(self, path):
+        return self.links.get(path)
 
     def uid(self):
         return 0
@@ -241,6 +245,33 @@ class HostPreflightTests(unittest.TestCase):
                           "os.O_WRONLY", "os.O_RDWR", "os.O_CREAT", "os.O_TRUNC"):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, source)
+
+
+    def test_existing_active_pointer_path_traversal_blocks(self):
+        p = FakeHost()
+        p.links["/opt/pve-deepaudit/active"] = "releases/../../etc"
+        self.assertEqual(results(host.check_host(p))["active_release_pointer"], "BLOCK")
+
+    def test_suspicious_broker_socket_collision_blocks_without_unlink(self):
+        p = FakeHost()
+        p.paths[host.POLICY_SOCKET] = meta()
+        self.assertEqual(results(host.check_host(p))["broker_socket"], "BLOCK")
+        self.assertEqual(p.paths[host.POLICY_SOCKET].st_uid, 0)
+
+    def test_broker_policy_group_and_trust_anchor_owner_checked(self):
+        p = FakeHost()
+        p.paths["/etc/pve-deepaudit/privileged-broker.json"] = meta(gid=101)
+        p.paths["/etc/pve-deepaudit/release-allowed-signers"] = meta(gid=101, mode=0o644)
+        out = host.check_host(p)
+        self.assertEqual(results(out)["broker_policy"], "BLOCK")
+        self.assertEqual(results(out)["release_trust_anchor"], "BLOCK")
+
+    def test_gateway_output_directory_prefix_spoof_denied(self):
+        p = FakeHost()
+        obj = json.loads(p.raw["/etc/pve-deepaudit/ssh-gateway.json"])
+        obj["audit_root"] = "/var/lib/pve-deepaudit/audits-fake"
+        p.raw["/etc/pve-deepaudit/ssh-gateway.json"] = json.dumps(obj).encode()
+        self.assertEqual(results(host.check_host(p))["gateway_policy"], "BLOCK")
 
 
 if __name__ == "__main__":
