@@ -39,6 +39,7 @@ class FakeHost:
         for name, path in host.BINARIES.items():
             self.paths[path] = meta(mode=0o755)
         self.raw = {
+            "/usr/lib/os-release": b'ID=debian\nVERSION_ID="13"\n',
             "/etc/pve-deepaudit/release-allowed-signers":
                 b"pve-deepaudit-release ssh-ed25519 " + b"A" * 68 + b" reviewer\n",
             "/etc/pve-deepaudit/privileged-broker.json": json.dumps({
@@ -272,6 +273,19 @@ class HostPreflightTests(unittest.TestCase):
         obj["audit_root"] = "/var/lib/pve-deepaudit/audits-fake"
         p.raw["/etc/pve-deepaudit/ssh-gateway.json"] = json.dumps(obj).encode()
         self.assertEqual(results(host.check_host(p))["gateway_policy"], "BLOCK")
+
+
+    def test_pve9_mixed_debian12_base_blocks(self):
+        p = FakeHost()
+        p.raw["/usr/lib/os-release"] = b'ID=debian\nVERSION_ID="12"\n'
+        out = host.check_host(p)
+        self.assertEqual(results(out)["debian_base"], "BLOCK")
+        self.assertEqual(out["decision"], "BLOCKED")
+
+    def test_no_os_release_remains_unknown_not_healthy(self):
+        p = FakeHost()
+        p.raw.pop("/usr/lib/os-release")
+        self.assertEqual(results(host.check_host(p))["debian_base"], "UNKNOWN")
 
 
 if __name__ == "__main__":
