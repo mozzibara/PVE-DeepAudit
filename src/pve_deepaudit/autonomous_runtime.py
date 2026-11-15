@@ -446,6 +446,7 @@ class _Session:
     def act(self, action: str) -> dict[str, Any]:
         self._current = []
         before = self.calls
+        before_findings = len(self.analysis_findings)
         before_missing = set(self.incomplete)
         actions = {
             "inventory": self._inventory,
@@ -485,7 +486,8 @@ class _Session:
             "status": state, "evidence_ids": [r["id"] for r in self._current],
             "incomplete_scope_count": len(new_missing),
             "reason_codes": new_missing,
-            "analyzer_finding_count": len(action_findings),
+            "analyzer_finding_count": max(
+                0, len(self.analysis_findings) - before_findings),
         }
 
     def _evaluate_action(self, action: str,
