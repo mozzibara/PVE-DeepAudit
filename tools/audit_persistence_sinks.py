@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 81
+EXPECTED_CALLSITES = 83
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -69,6 +69,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("root-owned-uds-cleanup", "/run/pve-deepaudit/broker.sock", "owner-checked", "service-shutdown"),
     ("privileged_broker", "handle_connection", "syslog.syslog"):
         ("enumerated-privileged-event", "system journal enum-only outcome", "system-journal", "operator-journal-policy"),
+    ("ssh_gateway", "exclusive_audit_session", "fcntl.flock"):
+        ("existing-gateway-session-lock", "private nonroot SSH gateway exclusive audit lock", "LOCK_EX|LOCK_UN", "one-session"),
     ("ssh_gateway", "exclusive_audit_session", "os.open"):
         ("private-concurrency-lock", "owner-only gateway audit lock", "0600/0700", "one-session"),
     ("ai_audit_tools", "export_safe_bundle", "os.open"):
