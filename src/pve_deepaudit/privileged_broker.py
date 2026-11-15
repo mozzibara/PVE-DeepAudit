@@ -100,6 +100,8 @@ def _validate_policy(raw: Any) -> dict[str, Any]:
                 any(type(v) is not str or not pattern.fullmatch(v) for v in values)
                 or len(values) != len(set(values))):
             raise BrokerDenied("Broker resource scopes must be exact unique identifiers")
+    if raw["scope_mode"] == "verified-inventory" and any(raw[k] for k in ("vmids", "storages", "devices")):
+        raise BrokerDenied("Verified discovery and pinned selector lists must not be mixed")
     families = raw["enabled_families"]
     if (type(families) is not list or not families or
             len(families) != len(set(families)) or
@@ -417,7 +419,7 @@ def handle_connection(policy: dict[str, Any], conn: socket.socket, *,
 
 def _trusted_socket(path: Path) -> None:
     """Client refuses socket replacement, symlinks and world access."""
-    if str(path) != SOCKET_PATH or path.is_symlink():
+    if str(path) != SOCKET_PATH or path.is_symlink() or path.parent.is_symlink():
         raise BrokerDenied("Untrusted privileged socket path")
     try:
         parent = path.parent.stat()
