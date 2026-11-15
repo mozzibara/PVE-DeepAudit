@@ -46,7 +46,7 @@ class AdaptiveFeedbackHardeningTests(unittest.TestCase):
             return json.dumps({"next_action": action})
         def capture(argv, timeout, cap):
             if argv[0].endswith("docker"):
-                return ('{"ID":"PRIVATE_ID","Names":"PRIVATE_CONTAINER_SECRET",'
+                return ('{"ID":"abc123abc123","Names":"PRIVATE_CONTAINER_SECRET",'
                         '"Image":"PRIVATE_IMAGE","State":"restarting",'
                         '"Status":"Restarting (1)"}', "", 0, False, False)
             return ("[]", "", 0, False, False)
