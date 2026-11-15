@@ -34,6 +34,8 @@ wake_disks_enabled volume_inventory_enabled backup_max_age_hours
 snapshot_max_age_days snapshot_warn_count snapshot_critical_count
 summary findings metrics topology network_topology coverage adapters
 evidence_manifest privacy_projection autonomous-readonly
+autonomous-inventory autonomous-guests autonomous-smart-raid autonomous-docker
+autonomous-storage autonomous-backup autonomous-network autonomous-pbs
 node guests guest_count type vmid name status state internal_probe
 internal_evidence snapshot_evidence inventory_source config snapshots
 description source target title detail message recommendation finding

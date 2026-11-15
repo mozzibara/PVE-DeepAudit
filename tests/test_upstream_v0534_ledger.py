@@ -46,13 +46,16 @@ class UpstreamV0534LedgerTests(unittest.TestCase):
         accepted = {
             "proposal-not-yet-implemented", "partial-implemented-readonly-tools",
             "partial-implemented-advisory", "partial-implemented-minimal-export",
+            "partial-implemented-adaptive-loop", "partial-implemented-tool-call-ledger",
+            "partial-implemented-stdio-bridge",
         }
         self.assertTrue(all(t["implementation_status"] in accepted for t in new))
         state = {t["id"]: t["implementation_status"] for t in new}
-        self.assertEqual(state["AI-P0-01"], "partial-implemented-readonly-tools")
+        self.assertEqual(state["AI-P0-01"], "partial-implemented-adaptive-loop")
         self.assertEqual(state["AI-P0-02"], "partial-implemented-advisory")
         self.assertEqual(state["AI-P0-03"], "partial-implemented-minimal-export")
-        self.assertEqual(state["AI-P0-04"], "proposal-not-yet-implemented")
+        self.assertEqual(state["AI-P0-04"], "partial-implemented-tool-call-ledger")
+        self.assertEqual(state["AI-P1-02"], "partial-implemented-stdio-bridge")
         self.assertTrue(all(t["id"] not in current["retained_original_p0_p1_ids"] for t in new))
 
 

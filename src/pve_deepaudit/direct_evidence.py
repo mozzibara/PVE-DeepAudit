@@ -27,6 +27,7 @@ CATEGORY_OPERATIONS = {
     "host-config-integrity": frozenset({"hash-host-config-archive"}),
     "management-external-tls": frozenset({"tls-ca-verified"}),
     "operator-policy": frozenset({"private-bounded-expectation-json"}),
+    "autonomous-decision": frozenset({"audit-decision"}),
 }
 CATEGORIES = frozenset(CATEGORY_OPERATIONS)
 OPERATIONS = frozenset().union(*CATEGORY_OPERATIONS.values())
@@ -38,6 +39,7 @@ FIXED_NAMES = frozenset({
     "pbs-configuration-rejected", "archive-config-rejected",
     "remote-tls-config-error", "remote-tls-target-missing",
     "trusted-management-remote", "backup-expectations",
+    "autonomous-decision-trace",
     "pbs-version", "pbs-inventory-version", "pbs-visible-datastores",
     "pbs-job-config-version", "pbs-verify", "pbs-prune", "pbs-gc",
 })
@@ -45,6 +47,7 @@ FIXED_NAMES = frozenset({
 # object keys are HMAC-labeled, including keys that look like normal words.
 SAFE_FIELDS = frozenset("""
 schema source source_sha256 response_sha256 policy_sha256 sha256
+turn action attempted successful unverified_scope decision findings_count
 vmid ctid guest_id userid owner username nodeid
 format trust scope note status state result kind type severity
 version version_family tls_version tls_cipher
@@ -106,6 +109,7 @@ on off enabled disabled active inactive
 empty non-empty valid invalid
 passed failed skipped
 read-only manual operator external
+inventory guests smart-raid docker storage backup network pbs rejected no-command-executed
 archived unarchived
 not-established
 """ .split())

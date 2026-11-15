@@ -42,6 +42,14 @@ jobs:
           pve-deepaudit --version
           pve-deepaudit plan-scan --profile baseline
           pve-deepaudit ai-tool get_capabilities
+          mkdir -p "$RUNNER_TEMP/pve-deepaudit/audits"
+          chmod 700 "$RUNNER_TEMP/pve-deepaudit/audits"
+          pve-deepaudit ai-audit-loop --output "$RUNNER_TEMP/pve-deepaudit/audits" --rounds 1 > "$RUNNER_TEMP/ai-loop-result.json"
+          python -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x["rounds"]==1 and x["read_only_policy"] and not x["complete_full_host_audit"]' "$RUNNER_TEMP/ai-loop-result.json"
+          LOOP_RUN="$(find "$RUNNER_TEMP/pve-deepaudit/audits" -mindepth 1 -maxdepth 1 -type d | head -1)"
+          pve-deepaudit verify "$LOOP_RUN"
+          printf '%s\n' '{"next_action":"pbs"}' | pve-deepaudit ai-audit-loop --output "$RUNNER_TEMP/pve-deepaudit/audits" --rounds 1 --decision-provider stdio > "$RUNNER_TEMP/work-stdio.out"
+          python -c 'import json,sys; txt=open(sys.argv[1],encoding="utf-8").read(); prompt, final=txt.split("\n",1); a=json.loads(prompt); b=json.loads(final); assert a["type"]=="decision-request" and b["type"]=="audit-complete"; assert not b["run_path_disclosed"] and "report_dir" not in txt and sys.argv[2] not in txt' "$RUNNER_TEMP/work-stdio.out" "$RUNNER_TEMP/pve-deepaudit/audits"
           pve-deepaudit ai-probe-catalog > "$RUNNER_TEMP/ai-probe-catalog.json"
           python -c 'import json,sys; x=json.load(open(sys.argv[1])); assert not x["proxmox_write_operations_allowed"] and len(x["probes"])>=30' "$RUNNER_TEMP/ai-probe-catalog.json"
           mkdir -p "$RUNNER_TEMP/pve-deepaudit/audits"

@@ -108,11 +108,14 @@ class DirectEvidenceRedTests(unittest.TestCase):
 
     def test_all_source_category_operation_pairs_are_closed(self):
         from pve_deepaudit.direct_evidence import (
-            CATEGORY_OPERATIONS, OPERATIONS, record_direct,
+            CATEGORY_OPERATIONS, OPERATIONS, FIXED_NAMES, record_direct,
         )
         self.assertEqual(set().union(*CATEGORY_OPERATIONS.values()),
                          OPERATIONS)
-        self.assertEqual(len(CATEGORY_OPERATIONS), 7)
+        self.assertEqual(len(CATEGORY_OPERATIONS), 8)
+        self.assertEqual(CATEGORY_OPERATIONS["autonomous-decision"],
+                         frozenset({"audit-decision"}))
+        self.assertIn("autonomous-decision-trace", FIXED_NAMES)
         with tempfile.TemporaryDirectory() as tmp:
             store = EvidenceStore(Path(tmp))
             for category, operations in CATEGORY_OPERATIONS.items():

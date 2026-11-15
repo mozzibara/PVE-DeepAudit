@@ -55,6 +55,7 @@ from .schedule_execution_assurance import schedule_execution_assurance
 from .smart_model_assurance import smart_model_assurance
 from .ai_audit_tools import plan_scan, export_safe_bundle, invoke_read_tool, TOOL_NAMES
 from .autonomous_probes import get_probe_catalog, run_probe_batch
+from .autonomous_runtime import run_autonomous_audit, load_operator_pbs_config, work_safe_completion, read_model_json_line
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -837,6 +838,46 @@ def main(argv: list[str] | None = None) -> int:
     p_ai_probe.set_defaults(func=lambda a: print(json.dumps(
         run_probe_batch(a.probes, Path(a.output), timeout=a.timeout),
         ensure_ascii=False, indent=2)) or 0)
+    p_loop = commands.add_parser(
+        "ai-audit-loop",
+        help="Bounded dynamic read-only audit, deterministic or externally model-driven")
+    p_loop.add_argument("--output", type=Path, required=True,
+                        help="Preprovisioned absolute owner-only pve-deepaudit/audits directory")
+    p_loop.add_argument("--rounds", type=int, default=8,
+                        help="Maximum eight adaptive audit families")
+    p_loop.add_argument("--decision-provider", choices=("deterministic", "stdio"),
+                        default="deterministic",
+                        help="Stdio emits sanitized state and accepts strict one-key model JSON")
+    p_loop.add_argument("--lxc-process-read", action="store_true",
+                        help="Allow registered LXC docker ps read-only process probe")
+    p_loop.add_argument("--no-storage-content", action="store_true",
+                        help="Skip backend metadata content GETs when storage I/O is undesirable")
+    p_loop.add_argument("--pbs-config", type=Path,
+                        help="Operator-maintained private JSON with pinned PBS URL/token file")
+    def run_ai_loop(a: argparse.Namespace) -> int:
+        def stdio_model(state: dict) -> str:
+            import select
+            request = {"schema": "pve-deepaudit-work-stdio-decision-v1",
+                       "type": "decision-request",
+                       "permitted_fields_only": True, "state": state}
+            print(json.dumps(request, ensure_ascii=False, separators=(",", ":")),
+                  flush=True)
+            return read_model_json_line(sys.stdin.buffer, timeout=60)
+
+        config = load_operator_pbs_config(a.pbs_config)
+        result = run_autonomous_audit(
+            a.output, decide=(stdio_model if a.decision_provider == "stdio" else None),
+            max_rounds=a.rounds,
+            allow_lxc_processes=a.lxc_process_read,
+            include_volume_metadata=not a.no_storage_content,
+            pbs_config=config)
+        # Only the operator's deterministic local mode may disclose a run
+        # directory. Work consumes stdin/stdout and must not see host paths.
+        displayed = (work_safe_completion(result)
+                     if a.decision_provider == "stdio" else result)
+        print(json.dumps(displayed, ensure_ascii=False, indent=2, allow_nan=False))
+        return 0 if not result["stopped_due_to_invalid_model_decision"] else 2
+    p_loop.set_defaults(func=run_ai_loop)
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")
