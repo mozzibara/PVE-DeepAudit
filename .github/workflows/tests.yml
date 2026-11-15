@@ -42,6 +42,12 @@ jobs:
           pve-deepaudit --version
           pve-deepaudit plan-scan --profile baseline
           pve-deepaudit ai-tool get_capabilities
+          python -c 'import os,json,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"]); d=p/"pve-deepaudit"/"audits"; d.mkdir(parents=True,exist_ok=True,mode=0o700); d.chmod(0o700); c={"schema":"pve-deepaudit-ssh-gateway-config-v1","audit_root":str(d),"enabled_commands":["capabilities","audit-stdio","latest-verify","latest-bundle"],"max_rounds":1,"allow_root":False,"allow_lxc_processes":False,"include_volume_metadata":False}; f=p/"pve-ssh-policy.json"; f.write_text(json.dumps(c)); f.chmod(0o600)'
+          SSH_ORIGINAL_COMMAND=capabilities pve-deepaudit ssh-gateway --config "$RUNNER_TEMP/pve-ssh-policy.json" > "$RUNNER_TEMP/ssh-capabilities.json"
+          python -c 'import json,sys; v=json.load(open(sys.argv[1])); assert not v["arbitrary_shell"] and not v["host_write_allowed"] and not v["run_path_disclosed"] and len(v["commands"])==4' "$RUNNER_TEMP/ssh-capabilities.json"
+          if SSH_ORIGINAL_COMMAND='bash -c whoami' pve-deepaudit ssh-gateway --config "$RUNNER_TEMP/pve-ssh-policy.json" >/dev/null 2>&1; then echo "FAIL: remote shell escaped gateway"; exit 1; fi
+          printf '%s\n' '{"next_action":"pbs"}' | SSH_ORIGINAL_COMMAND=audit-stdio pve-deepaudit ssh-gateway --config "$RUNNER_TEMP/pve-ssh-policy.json" > "$RUNNER_TEMP/ssh-model-stdio.jsonl"
+          python -c 'import json,sys; q=[json.loads(x) for x in open(sys.argv[1])]; assert len(q)==2 and q[0]["type"]=="decision-request" and q[1]["type"]=="audit-complete" and not q[1]["run_path_disclosed"]; assert sys.argv[2] not in open(sys.argv[1]).read()' "$RUNNER_TEMP/ssh-model-stdio.jsonl" "$RUNNER_TEMP/pve-deepaudit/audits"
           mkdir -p "$RUNNER_TEMP/pve-deepaudit/audits"
           chmod 700 "$RUNNER_TEMP/pve-deepaudit/audits"
           pve-deepaudit ai-audit-loop --output "$RUNNER_TEMP/pve-deepaudit/audits" --rounds 1 > "$RUNNER_TEMP/ai-loop-result.json"
