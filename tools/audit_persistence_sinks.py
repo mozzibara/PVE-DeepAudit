@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 55
+EXPECTED_CALLSITES = 83
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -69,6 +69,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("root-owned-uds-cleanup", "/run/pve-deepaudit/broker.sock", "owner-checked", "service-shutdown"),
     ("privileged_broker", "handle_connection", "syslog.syslog"):
         ("enumerated-privileged-event", "system journal enum-only outcome", "system-journal", "operator-journal-policy"),
+    ("ssh_gateway", "exclusive_audit_session", "fcntl.flock"):
+        ("existing-gateway-session-lock", "private nonroot SSH gateway exclusive audit lock", "LOCK_EX|LOCK_UN", "one-session"),
     ("ssh_gateway", "exclusive_audit_session", "os.open"):
         ("private-concurrency-lock", "owner-only gateway audit lock", "0600/0700", "one-session"),
     ("ai_audit_tools", "export_safe_bundle", "os.open"):
@@ -127,12 +129,61 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
     ("config_archive", "_file_digest", "getattr:dynamic"):
         ("reviewed-stat-attributes", "fixed stat_result immutable field names",
          "no-file-write", "process-lifetime"),
+    # Signed release packaging: exact allowlisted source projection, external
+    # detached signature, and no runtime secrets. Host writes below require a
+    # local root operator, a pinned trust anchor and stopped broker service.
+    ("release_management", "_write_new", "os.open"):
+        ("release-bounded-file", "operator-chosen offline bundle or private root staging", "0600/O_EXCL/O_NOFOLLOW", "release-lifetime"),
+    ("release_management", "_write_new", "os.fdopen"):
+        ("release-bounded-fd", "exclusive staged file descriptor", "0600", "release-lifetime"),
+    ("release_management", "_write_new", "handle.write"):
+        ("release-bounded-bytes", "allowlisted package source and signed metadata", "0600", "release-lifetime"),
+    ("release_management", "_write_new", "os.fsync"):
+        ("release-sync", "exclusive package file descriptor", "0600", "release-lifetime"),
+    ("release_management", "_write_new", "path.unlink"):
+        ("release-failure-cleanup", "private exclusive new file", "owner-only", "failed-write"),
+    ("release_management", "_command", "subprocess.run"):
+        ("offline-crypto-only", "ssh-keygen detached sign/verify, fixed namespace", "no-host-mutation", "process"),
+    ("release_management", "run", "subprocess.run"):
+        ("local-provenance-read", "git rev-parse/status source worktree", "no-host-command", "process"),
+    ("release_management", "build_bundle", "output.mkdir"):
+        ("offline-bundle-directory", "operator-specified new external directory", "0700", "bundle-lifetime"),
+    ("release_management", "build_bundle", "mkdir"):
+        ("offline-allowlisted-package-subdir", "src/python-source+json", "0700", "bundle-lifetime"),
+    ("release_management", "build_bundle", "shutil.rmtree"):
+        ("bundle-failure-cleanup", "new external output only", "0700", "failed-build"),
+    ("release_management", "stage_release", "tempfile.mkdtemp"):
+        ("root-only-stage-directory", "/opt/pve-deepaudit/releases/.stage-*", "0700", "temporary-stage"),
+    ("release_management", "stage_release", "mkdir"):
+        ("root-only-stage-subdirectory", "allowlisted src/data dirs", "0700", "temporary-stage"),
+    ("release_management", "stage_release", "chmod"):
+        ("immutable-stage-mode", "new root-owned release files and folders", "0444/0555", "release-lifetime"),
+    ("release_management", "stage_release", "staging.chmod"):
+        ("immutable-stage-root-mode", "new root-owned release root", "0555", "release-lifetime"),
+    ("release_management", "stage_release", "staging.rename"):
+        ("atomic-versioned-release", "private stage -> unique /opt/.../releases/id", "root-owned/0555", "release-lifetime"),
+    ("release_management", "stage_release", "shutil.rmtree"):
+        ("root-private-stage-cleanup", "private .stage-* only", "root-only", "failed-stage"),
+    ("release_management", "_service_inactive", "subprocess.run"):
+        ("stopped-service-check", "systemctl show read-only unit state", "no-restart", "process"),
+    ("release_management", "_operator_lock", "os.open"):
+        ("root-private-operator-lock", "/opt/pve-deepaudit/.release-switch.lock", "0600/O_NOFOLLOW", "release-lifetime"),
+    ("release_management", "_operator_lock", "fcntl.flock"):
+        ("exclusive-release-switch-guard", "root-owned release lock descriptor", "LOCK_EX|LOCK_NB", "one-switch"),
+    ("release_management", "switch_release", "os.symlink"):
+        ("manual-root-operator-link-create", "private temporary active pointer", "root-only", "one-switch"),
+    ("release_management", "switch_release", "os.replace"):
+        ("manual-root-operator-atomic-pointer", "/opt/pve-deepaudit/active", "root-only", "one-switch"),
+    ("release_management", "switch_release", "temporary.unlink"):
+        ("manual-link-failure-cleanup", "temporary active pointer only", "root-only", "failed-switch"),
+
 }
 
 WRITE_CALLS = {
     "open", "builtins.open", "io.open", "os.open", "os.fdopen", "os.write",
     "os.mkdir", "os.makedirs", "os.replace", "os.system", "os.popen",
-    "os.chown", "server.bind", "syslog.syslog",
+    "os.chown", "os.chmod", "os.fsync", "os.symlink", "os.unlink",
+    "os.rename", "fcntl.flock", "server.bind", "syslog.syslog",
     "json.dump", "pickle.dump",
     "tempfile.TemporaryFile", "tempfile.NamedTemporaryFile",
     "tempfile.TemporaryDirectory", "tempfile.SpooledTemporaryFile",
@@ -151,7 +202,7 @@ WRITE_CALLS = {
 }
 WRITABLE_METHODS = {
     "write", "write_text", "write_bytes", "mkdir", "unlink", "rename",
-    "touch", "chmod", "writelines", "to_csv", "to_json", "save", "json",
+    "touch", "chmod", "symlink_to", "writelines", "to_csv", "to_json", "save", "json",
 }
 
 

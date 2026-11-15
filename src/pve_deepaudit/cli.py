@@ -58,6 +58,8 @@ from .autonomous_probes import get_probe_catalog, run_probe_batch
 from .autonomous_runtime import run_autonomous_audit, load_operator_pbs_config, work_safe_completion, read_model_json_line
 from .ssh_gateway import ssh_gateway_main
 from .privileged_broker import serve_broker
+from .release_management import (build_bundle, verify_bundle, stage_release,
+                                 plan_switch, switch_release)
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -892,6 +894,48 @@ def main(argv: list[str] | None = None) -> int:
         help="Operator-only root-owned Unix collection broker service")
     p_broker.add_argument("--config", required=True, type=Path)
     p_broker.set_defaults(func=lambda a: serve_broker(a.config))
+    # Release-management verbs are absent from the forced-command SSH gateway
+    # and accept no AI-originated command/selector arguments.
+    p_release_build = commands.add_parser(
+        "release-build", help="Offline signed release package; NO host deployment")
+    p_release_build.add_argument("--source", type=Path, required=True)
+    p_release_build.add_argument("--output", type=Path, required=True)
+    p_release_build.add_argument("--commit", required=True)
+    p_release_build.add_argument("--version", required=True)
+    p_release_build.add_argument("--signing-key", type=Path, required=True)
+    p_release_build.set_defaults(func=lambda a: print(json.dumps({
+        "release_id": build_bundle(a.source, a.output, a.commit, a.version,
+                                   a.signing_key), "host_modified": False})) or 0)
+    p_release_verify = commands.add_parser(
+        "release-verify", help="Verify detached signature and all bundled files")
+    p_release_verify.add_argument("--bundle", type=Path, required=True)
+    p_release_verify.add_argument("--trusted-signers", type=Path, required=True)
+    p_release_verify.add_argument("--installed", action="store_true",
+                                  help="Require root-owned non-writable installed tree")
+    p_release_verify.set_defaults(func=lambda a: print(json.dumps(
+        verify_bundle(a.bundle, a.trusted_signers,
+                      require_root_owned=a.installed))) or 0)
+    p_release_stage = commands.add_parser(
+        "release-stage", help="ROOT OPERATOR ONLY: stage signed release, never activate")
+    p_release_stage.add_argument("--bundle", type=Path, required=True)
+    p_release_stage.set_defaults(func=lambda a: print(json.dumps(
+        stage_release(a.bundle))) or 0)
+    p_release_plan = commands.add_parser(
+        "release-plan", help="Read-only candidate activation/rollback planning")
+    p_release_plan.add_argument("--target", required=True)
+    p_release_plan.add_argument("--action", choices=("activate", "rollback"), required=True)
+    p_release_plan.set_defaults(func=lambda a: print(json.dumps(
+        plan_switch(a.target, a.action))) or 0)
+    p_release_switch = commands.add_parser(
+        "release-switch", help="ROOT OPERATOR ONLY: manual stopped-service link switch")
+    p_release_switch.add_argument("--target", required=True)
+    p_release_switch.add_argument("--action", choices=("activate", "rollback"), required=True)
+    p_release_switch.add_argument("--expected-current", required=True)
+    p_release_switch.add_argument("--confirm", required=True,
+                                  help="Exact literal SWITCH:<release-id>")
+    p_release_switch.set_defaults(func=lambda a: print(json.dumps(
+        switch_release(a.target, expected_current=a.expected_current,
+                       confirmation=a.confirm, action=a.action))) or 0)
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")
