@@ -4,6 +4,35 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Work Local dedicated SSH forced-command gateway (v0.5.38)
+
+A dedicated OpenSSH forced-command key and `pve-deepaudit ssh-gateway --config
+/etc/pve-deepaudit/ssh-gateway.json` permit **only seven exact, source-registered
+remote verbs**: `capabilities`, `audit-stdio`, `audit-deterministic`,
+`latest-findings`, `latest-coverage`, `latest-verify`, `latest-bundle`.
+No remote shell, arbitrary flags/paths, service restart, file write outside
+private audit evidence, raw evidence export or source auto-update is accepted.
+
+The gateway uses a **root-managed 0640** or self-owned 0600 operator JSON
+policy; audit outputs and enum-only SSH invocation ledger remain in an
+owner-only 0700 path. A local Work agent can interact with
+`audit-stdio` using source-bounded JSON next-action decisions; verified
+minimized results are fetched separately via `latest-bundle`.
+The gateway cannot establish a private SSH connection or create an SSH key
+by itself.
+
+**Proxmox `pvesh` is root-only**. The recommended non-root account
+cannot cover VM/LXC/PVE storage GETs through local `pvesh`; such results
+remain UNKNOWN until a separately reviewed root-owned read-only broker or
+scoped Proxmox HTTPS API token exists. The gateway refuses root execution
+unless a private operator policy **explicitly** enables `allow_root`.
+No root SSH access is automatically enabled and no `sudo ALL` exemption
+is added. ForceCommand alone cannot disable TCP or agent forwarding:
+the supplied OpenSSH Match/authorized_keys examples must be applied
+and verified by the miniPC administrator.
+
+[SSH gateway implementation, negative tests and PVE installation steps](docs/audits/SSH_WORK_GATEWAY_V0538.md).
+
 ## Adaptive Work-driven dynamic read-only audit (v0.5.37)
 
 v0.5.37 adds an 8-family adaptive audit tool with **source-discovered**
