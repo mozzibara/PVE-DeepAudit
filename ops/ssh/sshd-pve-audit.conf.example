@@ -1,0 +1,20 @@
+# INSTALL ONLY after reviewing the actual PVE sshd_config ordering and sshd -t.
+# ForceCommand is also set on the individual authorized_keys entry.
+# Match-specific controls apply only to the dedicated non-root auditor.
+Match User pve-audit
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    PubkeyAuthentication yes
+    AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+    ForceCommand /opt/pve-deepaudit/venv/bin/pve-deepaudit ssh-gateway --config /etc/pve-deepaudit/ssh-gateway.json
+    DisableForwarding yes
+    AllowTcpForwarding no
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitTunnel no
+    PermitTTY no
+    PermitUserEnvironment no
+    PermitUserRC no
+    PermitOpen none
+    MaxSessions 1
