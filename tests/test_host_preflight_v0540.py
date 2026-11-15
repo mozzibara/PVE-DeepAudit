@@ -105,6 +105,7 @@ class HostPreflightTests(unittest.TestCase):
                   "/etc/pve-deepaudit/release-allowed-signers",
                   "/opt/pve-deepaudit/active"):
             p.paths.pop(x)
+        p.commands["systemctl"] = "LoadState=not-found\nActiveState=inactive\nExecStart=\n"
         out = host.check_host(p)
         self.assertEqual(out["decision"], "NOT_READY", out["checks"])
         self.assertGreater(out["summary"]["PREPARE"], 0)
