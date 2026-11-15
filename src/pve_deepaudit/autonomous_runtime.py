@@ -711,7 +711,7 @@ def read_model_json_line(stream: Any, *, timeout: float = 60.0) -> str:
         char = os.read(fd, 1)
         if not char:
             raise ValueError("AI decision stream closed")
-        if char == b"\\n":
+        if char == b"\n":
             try:
                 return bytes(data).decode("utf-8")
             except UnicodeError:
