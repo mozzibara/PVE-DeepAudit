@@ -56,6 +56,7 @@ from .smart_model_assurance import smart_model_assurance
 from .ai_audit_tools import plan_scan, export_safe_bundle, invoke_read_tool, TOOL_NAMES
 from .autonomous_probes import get_probe_catalog, run_probe_batch
 from .autonomous_runtime import run_autonomous_audit, load_operator_pbs_config, work_safe_completion, read_model_json_line
+from .ssh_gateway import ssh_gateway_main
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -878,6 +879,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(displayed, ensure_ascii=False, indent=2, allow_nan=False))
         return 0 if not result["stopped_due_to_invalid_model_decision"] else 2
     p_loop.set_defaults(func=run_ai_loop)
+    p_ssh_gateway = commands.add_parser(
+        "ssh-gateway",
+        help="OpenSSH ForceCommand entrypoint, never a generic remote shell")
+    p_ssh_gateway.add_argument(
+        "--config", required=True, type=Path,
+        help="Pinned operator-owned 0600 private configuration")
+    p_ssh_gateway.set_defaults(func=lambda a: ssh_gateway_main(a.config))
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")
