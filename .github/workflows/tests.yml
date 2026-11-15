@@ -40,16 +40,16 @@ jobs:
       - name: Signed immutable bundle provenance and tamper smoke (CI only)
         run: |
           ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/ci-release-signing"
-          printf 'pve-deepaudit-release %s\\n' "$(cat "$RUNNER_TEMP/ci-release-signing.pub")" > "$RUNNER_TEMP/ci-release-signers"
+          printf 'pve-deepaudit-release %s\n' "$(cat "$RUNNER_TEMP/ci-release-signing.pub")" > "$RUNNER_TEMP/ci-release-signers"
           COMMIT="$(git rev-parse HEAD)"
-          pve-deepaudit release-build --source "$GITHUB_WORKSPACE" \\
-            --output "$RUNNER_TEMP/ci-release" --commit "$COMMIT" \\
+          pve-deepaudit release-build --source "$GITHUB_WORKSPACE" \
+            --output "$RUNNER_TEMP/ci-release" --commit "$COMMIT" \
             --version 0.5.40 --signing-key "$RUNNER_TEMP/ci-release-signing"
-          pve-deepaudit release-verify --bundle "$RUNNER_TEMP/ci-release" \\
+          pve-deepaudit release-verify --bundle "$RUNNER_TEMP/ci-release" \
             --trusted-signers "$RUNNER_TEMP/ci-release-signers"
           python -I -B "$RUNNER_TEMP/ci-release/entrypoint.py" --version
-          printf '# CI tamper negative control\\n' >> "$RUNNER_TEMP/ci-release/src/pve_deepaudit/cli.py"
-          if pve-deepaudit release-verify --bundle "$RUNNER_TEMP/ci-release" \\
+          printf '# CI tamper negative control\n' >> "$RUNNER_TEMP/ci-release/src/pve_deepaudit/cli.py"
+          if pve-deepaudit release-verify --bundle "$RUNNER_TEMP/ci-release" \
              --trusted-signers "$RUNNER_TEMP/ci-release-signers"; then
             echo "FAIL: tampered code passed release verification"; exit 1
           fi
