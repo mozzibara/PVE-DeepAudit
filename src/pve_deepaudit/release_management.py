@@ -151,14 +151,35 @@ def _verify_sig(manifest: bytes, sigpath: Path, signers: Path) -> None:
              data=manifest)
 
 
+def _check_git_source(source: Path, commit: str) -> None:
+    """Pin package provenance to one clean Git HEAD, not caller's label."""
+    def run(*args: str) -> str:
+        try:
+            proc = subprocess.run(["git", "-C", str(source), *args],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  text=True, check=False, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            raise ReleaseDenied("Git provenance unavailable") from None
+        if proc.returncode != 0:
+            raise ReleaseDenied("Git provenance unavailable")
+        return proc.stdout.strip()
+    if run("rev-parse", "--verify", "HEAD") != commit:
+        raise ReleaseDenied("Source Git HEAD differs from requested commit")
+    if run("status", "--porcelain", "--untracked-files=all", "--", "src/pve_deepaudit"):
+        raise ReleaseDenied("Release source contains uncommitted changes")
+
+
 def build_bundle(source_root: Path, output: Path, commit: str,
-                 version: str, signing_key: Path) -> str:
-    """Create a signed, reproducible source-only bundle; never deploy it."""
+                 version: str, signing_key: Path, *,
+                 verify_git: bool = True) -> str:
+    """Create signed deterministic source bundle; require clean Git by default."""
     if (type(version) is not str or not SEMVER.fullmatch(version) or
             type(commit) is not str or not SHA40.fullmatch(commit)):
         raise ReleaseDenied("Commit SHA/version must be immutable literal identifiers")
     source = Path(source_root)
     package = source / "src" / "pve_deepaudit"
+    if verify_git:
+        _check_git_source(source, commit)
     # Check all package content before writing any output; root source can have
     # unrelated project documentation but src/pve_deepaudit must be exact.
     if package.is_symlink() or (source / "src").is_symlink():
@@ -425,13 +446,16 @@ def _service_inactive() -> bool:
     """Fail closed unless the operator already stopped the configured unit."""
     try:
         status = subprocess.run(
-            ["/usr/bin/systemctl", "show", SERVICE,
-             "--property=LoadState,ActiveState", "--value"],
+            ["/usr/bin/systemctl", "show", SERVICE, "--no-pager",
+             "--property=LoadState", "--property=ActiveState"],
             capture_output=True, text=True, check=False, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return (status.returncode == 0 and status.stdout.splitlines() ==
-            ["loaded", "inactive"])
+    if status.returncode != 0:
+        return False
+    fields = dict(line.split("=", 1) for line in status.stdout.splitlines()
+                  if line.count("=") == 1)
+    return fields == {"LoadState": "loaded", "ActiveState": "inactive"}
 
 
 def switch_release(target: str, *, expected_current: str, confirmation: str,
