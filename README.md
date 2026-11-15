@@ -23,7 +23,12 @@ pve-deepaudit ai-audit-loop --output /var/lib/pve-deepaudit/audits \
 
 The stdio protocol requests `{"next_action":"inventory"}`, then another
 strict one-key JSON response every round. Requests disclose **only** completed,
-pending family names, explicit statuses and aggregate inventory counts.
+pending family names, explicit statuses, aggregate inventory counts,
+and fixed registered diagnostic rule/severity counts. Each domain has its own
+`autonomous-<family>` coverage record. Arbitrary report prose, host paths and
+source identifiers are **not** passed to the model. After the last turn,
+stdio prints a minimized `audit-complete` summary without a report path;
+retrieving a report requires an operator-side verified export.
 Decision events are persisted through the mandatory
 `direct_evidence.record_direct` projector, with run-local HMAC. It is not an
 always-on LLM daemon: without a connected Work/Codex worker,
