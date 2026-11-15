@@ -38,7 +38,7 @@ class ImmutableReleaseTests(unittest.TestCase):
         self.signers = self.root / "trusted-signers"
         self.signers.write_text("pve-deepaudit-release " + public + "\n")
         self.bundle = self.root / "bundle"
-        self.release_id = build_bundle(self.source, self.bundle, SHA, "0.5.40", self.key)
+        self.release_id = build_bundle(self.source, self.bundle, SHA, "0.5.40", self.key, verify_git=False)
 
     def check(self, **kwargs):
         return verify_bundle(self.bundle, self.signers, **kwargs)
@@ -83,20 +83,20 @@ class ImmutableReleaseTests(unittest.TestCase):
     def test_05_secret_config_or_source_symlink_never_packaged(self):
         (self.source / "src" / "pve_deepaudit" / "api-token").write_text("secret")
         with self.assertRaises(ReleaseDenied):
-            build_bundle(self.source, self.root / "extra", SHA, "0.5.40", self.key)
+            build_bundle(self.source, self.root / "extra", SHA, "0.5.40", self.key, verify_git=False)
         (self.source / "src" / "pve_deepaudit" / "api-token").unlink()
         (self.source / "src" / "pve_deepaudit" / "link.py").symlink_to(self.key)
         with self.assertRaises(ReleaseDenied):
-            build_bundle(self.source, self.root / "symlink", SHA, "0.5.40", self.key)
+            build_bundle(self.source, self.root / "symlink", SHA, "0.5.40", self.key, verify_git=False)
 
     def test_06_version_commit_and_bundle_destination_policy(self):
         for commit,version in [("short", "0.5.40"), (SHA, "v0.5.40"),
                                (SHA, "../0.5.40")]:
             with self.subTest(commit=commit, version=version), self.assertRaises(ReleaseDenied):
                 build_bundle(self.source, self.root / ("bad" + str(len(list(self.root.iterdir())))),
-                             commit, version, self.key)
+                             commit, version, self.key, verify_git=False)
         with self.assertRaises(ReleaseDenied):
-            build_bundle(self.source, self.bundle, SHA, "0.5.40", self.key)
+            build_bundle(self.source, self.bundle, SHA, "0.5.40", self.key, verify_git=False)
 
     def test_07_nonroot_cannot_stage_or_switch(self):
         with patch("pve_deepaudit.release_management._require_root",
@@ -171,14 +171,21 @@ class ImmutableReleaseTests(unittest.TestCase):
                                base=base, service_stopped=lambda: False)
             self.assertFalse((base / "active").is_symlink())
 
+    def _no_systemctl_run(self, args, **kwargs):
+        if args[0] == "/usr/bin/systemctl":
+            raise AssertionError("automatic restart forbidden")
+        return self.real_subprocess_run(args, **kwargs)
+
     def test_12_manual_activate_atomic_and_no_service_restart(self):
+        self.real_subprocess_run = subprocess.run
         base, _ = self._stage()
         with (patch("pve_deepaudit.release_management._require_root"),
               patch("pve_deepaudit.release_management._root_tree"),
               patch("pve_deepaudit.release_management._root_files"),
               patch("pve_deepaudit.release_management._pointer_root_owned", return_value=True),
               patch("pve_deepaudit.release_management.subprocess.run",
-                    side_effect=AssertionError("automatic restart forbidden"))):
+                    side_effect=self._no_systemctl_run)):
+
             result = switch_release(self.release_id, expected_current="none",
                                     confirmation="SWITCH:" + self.release_id,
                                     action="activate", trusted_signers=self.signers,
@@ -198,7 +205,7 @@ class ImmutableReleaseTests(unittest.TestCase):
         shutil.copytree(self.source, newer_source)
         (newer_source / "src" / "pve_deepaudit" / "__init__.py").write_text(
             '__version__ = "0.5.41"\n')
-        new_id = build_bundle(newer_source, newer, "d"*40, "0.5.41", self.key)
+        new_id = build_bundle(newer_source, newer, "d"*40, "0.5.41", self.key, verify_git=False)
         self._stage(newer, base)
         (base / "active").symlink_to("releases/" + new_id)
         with (patch("pve_deepaudit.release_management._root_tree"),
@@ -218,7 +225,7 @@ class ImmutableReleaseTests(unittest.TestCase):
         (newer_source / "src" / "pve_deepaudit" / "__init__.py").write_text(
             '__version__ = "0.5.41"\n')
         new_bundle = self.root / "newer"
-        new_id = build_bundle(newer_source, new_bundle, "d"*40, "0.5.41", self.key)
+        new_id = build_bundle(newer_source, new_bundle, "d"*40, "0.5.41", self.key, verify_git=False)
         self._stage(new_bundle, base)
         (base / "active").symlink_to("releases/" + new_id)
         with (patch("pve_deepaudit.release_management._require_root"),
