@@ -253,12 +253,20 @@ def validate_request(policy: dict[str, Any], request: Any, *,
         # Source-specific binding is checked AGAIN in SafeRunner before this
         # invocation. Here the evidence route must at least be registered.
         from .command import _bound_pve_probe_name
-        if re.fullmatch(r"/nodes/[^/]+/storage/[^/]+/status", argv[2]):
+        storage_status = re.fullmatch(r"/nodes/[^/]+/storage/([^/]+)/status", argv[2])
+        storage_content = re.fullmatch(r"/nodes/[^/]+/storage/([^/]+)/content", argv[2])
+        if storage_status:
             if not re.fullmatch(r"storage-status-[a-f0-9]{24}", name):
                 raise BrokerDenied("Storage status name must be HMAC-bound")
-        elif not re.fullmatch(r"/nodes/[^/]+/storage/[^/]+/content", argv[2]):
-            if _bound_pve_probe_name(argv) != name:
-                raise BrokerDenied("PVE evidence name not bound to GET path")
+        elif storage_content:
+            kind = argv[4]
+            ident = storage_content.group(1)
+            expected = ("backup-content-" + ident if kind == "backup"
+                        else "volume-content-" + kind + "-" + ident)
+            if name != expected:
+                raise BrokerDenied("Storage GET evidence name not bound to selector")
+        elif _bound_pve_probe_name(argv) != name:
+            raise BrokerDenied("PVE evidence name not bound to GET path")
     elif argv[0] == "smartctl":
         if "-n" not in argv or not _scoped(
                 policy, "devices", argv[-1].removeprefix("/dev/"), discover):
