@@ -40,7 +40,13 @@ AI는 결과를 해석해 **다음 1행 JSON만** stdin에 기록해야 한다.
 
 선택 가능한 항목: `inventory`(신뢰된 소스 목록), `guests`(동적 QEMU/LXC config/pending/current/snapshot/QGA), `smart-raid`(동적 smartctl standby, USB-SAT, NVMe/mdraid), `docker`(호스트 Docker, 선택적 LXC Docker), `storage`(선별된 active 스토리지 status/content GET), `backup`(백업 정책), `network`(브리지/host 및 node), `pbs`(운영자 고정 PBS GET). 모델은 명령, 실제 VMID, 저장소 이름, 토큰, URL, 경로를 전달할 수 없다.
 
-임의/중복 키, 길이 초과, 미등록/반복 action은 거부하며 도구 호출 기록으로 남긴다. 정적 기본 전략은 AI가 아닌 결정적 fallback이며 `--decision-provider deterministic`일 때 사용한다.
+임의/중복 키, 길이 초과, 미등록/반복 action은 거부하며 도구 호출 기록으로 남긴다. **모델 입력의 한 줄 전체 제한은 256바이트, 총 입력 시간은 최대 60초**이며, 한 바이트만 전달하고 연결이 중단되는 경우도 제한 시간 이후 거부한다. 정적 기본 전략은 AI가 아닌 결정적 fallback이며 `--decision-provider deterministic`일 때 사용한다.
+
+### 판단 결과 피드백 및 종료 출력
+
+다음 판단 요청의 `state`에는 실제 시스템 이름이 아니라 가족별 `status`, `finding_counts`, `finding_signals.by_severity`, 검토된 고정 `finding_signals.registered_rules` 및 누적 조회 개수가 포함된다. 모델이 더 정밀한 조사를 요청할 때 사용할 수 있는 것은 **등록된 검사 가족명**뿐이며, 임의 명령어나 대상 식별자는 불허한다.
+
+STDIO 실행 종료 시에는 `{"type":"audit-complete","run_path_disclosed":false,...}` 형식의 최소화된 응답을 반환한다. **실제 miniPC 파일 경로를 모델에게 제공하지 않는다.** 원본 보고서 위치는 로컬 운영자만 관리하고, 외부 AI에 필요한 상세 결과는 `verify`와 `export-safe-bundle`을 통과한 최소화 자료로 별도 전달한다. stdio 계약만으로 양방향 SSH 도구가 자동으로 설치되지는 않는다.
 
 ## PBS 운영자 프로파일 (옵션)
 
