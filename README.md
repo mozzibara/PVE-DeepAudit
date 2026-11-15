@@ -4,6 +4,25 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Operator-signed immutable release lifecycle (v0.5.40)
+
+The **optional, manual-only** lifecycle provides `release-build` (clean Git
+commit and tracked-source validation), `release-verify` (whole-bundle SHA-256
+and OpenSSH detached signature), `release-stage` (root-owned versioned
+installation), `release-plan`, and `release-switch` (explicit stopped-service
+activation or strictly earlier-version rollback). The current and target
+broker/SSH policy schemas must match; a private root-owned nonblocking file lock
+prevents competing switches.
+
+**No installation, online fetching, systemctl stop/start, automatic upgrade,
+rollback, or host modification is ever triggered by Work or GitHub Actions.**
+The release commands are **not** among the SSH gateway's seven accepted verbs.
+An operator must separately bootstrap the trusted management CLI, provision
+the pinned public-key trust anchor, and control root host service operations.
+
+[Immutable release signing, deployment and manual rollback runbook](docs/audits/IMMUTABLE_RELEASE_V0540.md).
+[Optional privileged root collection broker](docs/audits/PRIVILEGED_BROKER_V0539.md).
+
 ## Work Local dedicated SSH forced-command gateway (v0.5.38)
 
 A dedicated OpenSSH forced-command key and `pve-deepaudit ssh-gateway --config
@@ -29,8 +48,8 @@ by itself.
 
 **Proxmox `pvesh` is root-only**. The recommended non-root account
 cannot cover VM/LXC/PVE storage GETs through local `pvesh`; such results
-remain UNKNOWN until a separately reviewed root-owned read-only broker or
-scoped Proxmox HTTPS API token exists. The gateway refuses root execution
+remain UNKNOWN until the optional v0.5.39 root-owned read-only broker is
+separately installed and verified by an operator, or a scoped Proxmox HTTPS API token exists. The gateway refuses root execution
 unless a private operator policy **explicitly** enables `allow_root`.
 No root SSH access is automatically enabled and no `sudo ALL` exemption
 is added. ForceCommand alone cannot disable TCP or agent forwarding:
