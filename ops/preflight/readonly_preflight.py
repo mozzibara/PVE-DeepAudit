@@ -198,7 +198,7 @@ def _check_policy(probe, kind: str, path: str) -> dict[str, str]:
                 policy["client_uid"] <= 0 or
                 type(policy.get("client_gid")) is not int or
                 policy["client_gid"] <= 0 or
-                policy.get("node") != probe.nodename() or
+                policy.get("node") != probe.nodename().split(".", 1)[0] or
                 policy.get("scope_mode") not in ("pinned", "verified-inventory")):
             return _item(kind + "_policy", "BLOCK", "Broker pinned scope or peer identity invalid")
     else:
