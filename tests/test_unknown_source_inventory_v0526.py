@@ -51,7 +51,7 @@ class UnknownScopeInventory(unittest.TestCase):
         src = Path(__file__).resolve().parents[1] / "src" / "pve_deepaudit"
         actual = {p.stem for p in src.glob("*.py")}
         groups = (DIRECT, UNTRUSTED_IMPORTS, CROSS_LAYER, INFRASTRUCTURE)
-        self.assertEqual(len(actual), 80
+        self.assertEqual(len(actual), 80)
         self.assertEqual(actual, set().union(*groups))
         for i, group in enumerate(groups):
             for other in groups[i + 1:]:
