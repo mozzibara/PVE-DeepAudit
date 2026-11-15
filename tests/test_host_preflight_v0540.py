@@ -106,7 +106,7 @@ class HostPreflightTests(unittest.TestCase):
                   "/opt/pve-deepaudit/active"):
             p.paths.pop(x)
         out = host.check_host(p)
-        self.assertEqual(out["decision"], "NOT_READY")
+        self.assertEqual(out["decision"], "NOT_READY", out["checks"])
         self.assertGreater(out["summary"]["PREPARE"], 0)
         self.assertEqual(results(out)["ssh_forced_command"], "UNKNOWN")
 
