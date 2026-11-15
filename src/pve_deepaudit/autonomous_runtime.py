@@ -8,6 +8,8 @@ records contain only registered family names, counters and evidence IDs.
 from __future__ import annotations
 
 import json
+import os
+import select
 from pathlib import Path
 import re
 import time
@@ -682,6 +684,40 @@ def run_autonomous_audit(
         "local_evidence_integrity_not_remote_attestation": True,
         "raw_source_identifiers_exposed": False,
     }
+
+
+def read_model_json_line(stream: Any, *, timeout: float = 60.0) -> str:
+    """Read one model decision with a *total* timeout, even for partial lines.
+
+    Python buffered readline() can block forever if a remote Work client sends
+    one byte then stalls. This reads at most 256 bytes using a descriptor,
+    selecting before *each* byte, and fails closed on timeout, EOF or overrun.
+    """
+    if type(timeout) not in (int, float) or not 0 < timeout <= 60:
+        raise ValueError("Invalid AI decision timeout")
+    fd = stream.fileno()
+    end = time.monotonic() + timeout
+    data = bytearray()
+    while len(data) <= 256:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("AI decision line timed out")
+        try:
+            ready, _, _ = select.select([fd], [], [], remaining)
+        except (OSError, ValueError) as exc:
+            raise ValueError("AI decision input descriptor unavailable") from None
+        if not ready:
+            raise TimeoutError("AI decision line timed out")
+        char = os.read(fd, 1)
+        if not char:
+            raise ValueError("AI decision stream closed")
+        if char == b"\\n":
+            try:
+                return bytes(data).decode("utf-8")
+            except UnicodeError:
+                raise ValueError("AI decision not UTF-8") from None
+        data.extend(char)
+    raise ValueError("AI decision line exceeded size limit")
 
 
 def work_safe_completion(result: dict[str, Any]) -> dict[str, Any]:
