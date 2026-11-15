@@ -29,6 +29,10 @@ class ImmutableReleaseTests(unittest.TestCase):
         package.mkdir(parents=True)
         (package / "__init__.py").write_text('__version__ = "0.5.40"\n')
         (package / "cli.py").write_text('def main(): return 0\n')
+        (package / "privileged_broker.py").write_text(
+            'SCHEMA = "pve-deepaudit-privileged-broker-policy-v1"\n')
+        (package / "ssh_gateway.py").write_text(
+            'SCHEMA = "pve-deepaudit-ssh-gateway-config-v1"\n')
         (package / "data").mkdir()
         (package / "data" / "feature.json").write_text('{"ok":true}\n')
         self.key = self.root / "release-key"
@@ -47,7 +51,7 @@ class ImmutableReleaseTests(unittest.TestCase):
         result = self.check()
         self.assertEqual(result["release_id"], "v0.5.40-" + SHA[:12])
         self.assertEqual(result["commit"], SHA)
-        self.assertEqual(result["files_checked"], 4)
+        self.assertEqual(result["files_checked"], 6)
         self.assertTrue(result["signature_valid"])
 
     def test_02_tampered_code_and_manifest_rejected(self):
@@ -303,6 +307,26 @@ class ImmutableReleaseTests(unittest.TestCase):
         self.assertEqual(staged.stat().st_mode & 0o777, 0o555)
         self.assertEqual((staged / "entrypoint.py").stat().st_mode & 0o777, 0o444)
         self.assertEqual((staged / "src").stat().st_mode & 0o777, 0o555)
+
+
+    def test_22_switch_fails_closed_on_policy_schema_incompatibility(self):
+        base, _ = self._stage()
+        newer_source = self.root / "schema-upgrade"
+        shutil.copytree(self.source, newer_source)
+        package = newer_source / "src" / "pve_deepaudit"
+        (package / "__init__.py").write_text('__version__ = "0.5.41"\n')
+        (package / "privileged_broker.py").write_text(
+            'SCHEMA = "pve-deepaudit-privileged-broker-policy-v2"\n')
+        bundle = self.root / "new-schema"
+        target = build_bundle(newer_source, bundle, "f"*40, "0.5.41", self.key,
+                              verify_git=False)
+        self._stage(bundle, base)
+        (base / "active").symlink_to("releases/" + self.release_id)
+        with (patch("pve_deepaudit.release_management._root_tree"),
+              patch("pve_deepaudit.release_management._root_files"),
+              patch("pve_deepaudit.release_management._pointer_root_owned", return_value=True)):
+            with self.assertRaises(ReleaseDenied):
+                plan_switch(target, "activate", self.signers, base=base)
 
 
 if __name__ == "__main__":
