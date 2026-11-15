@@ -154,7 +154,7 @@ class SSHGatewayTests(unittest.TestCase):
             self.assertFalse(result["run_path_disclosed"])
             self.assertNotIn(str(root), json.dumps(result))
             self.assertNotIn(str(root), json.dumps(snapshots))
-            self.assertEqual(len(snapshots), 1)
+            self.assertEqual(len(snapshots), policy["max_rounds"])
             self.assertEqual(result["rounds"], 1)
 
     def test_disabled_command_is_denied_even_when_in_registry(self):
