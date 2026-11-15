@@ -6,7 +6,9 @@ The SSH service must independently disable shell, TTY and all forwarding.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -185,6 +187,41 @@ def append_event(root: Path, action: str, outcome: str) -> None:
         os.close(directory)
 
 
+@contextmanager
+def exclusive_audit_session(root: Path):
+    """One bounded audit process at a time across independent SSH sessions.
+
+    An owner-only, no-follow Linux flock is held until all model turns finish.
+    Failed locking never runs a host command or silently joins another scan.
+    """
+    parent = validate_audit_output_root(root)
+    directory = os.open(parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                        | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_CLOEXEC", 0))
+    try:
+        fd = os.open("ssh-gateway-audit.lock",
+                     os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0), 0o600, dir_fd=directory)
+        try:
+            meta = os.fstat(fd)
+            if (not stat.S_ISREG(meta.st_mode) or
+                    meta.st_uid != os.geteuid() or
+                    stat.S_IMODE(meta.st_mode) != 0o600):
+                raise GatewayPolicyError("SSH gateway audit lock is not private")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise GatewayPolicyError("Another bounded read-only audit is active") from None
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
 def _safe_capabilities(config: dict[str, Any]) -> dict[str, Any]:
     return {
         "schema": "pve-deepaudit-ssh-gateway-v1",
@@ -212,15 +249,18 @@ def dispatch_gateway(
             raise GatewayPolicyError("Model stdio decision adapter required")
         if original == "audit-deterministic" and decide is not None:
             raise GatewayPolicyError("Deterministic audit cannot accept client code")
-        pbs_profile = config["pbs_profile"]
-        pbs = load_operator_pbs_config(pbs_profile) if pbs_profile else None
-        result = run_autonomous_audit(
-            config["audit_root"],
-            decide=decide, max_rounds=config["max_rounds"],
-            allow_lxc_processes=config["allow_lxc_processes"],
-            include_volume_metadata=config["include_volume_metadata"],
-            pbs_config=pbs,
-        )
+        # A second SSH session cannot initiate concurrent root/PVE/USB
+        # observation while an earlier Work model is awaiting a decision.
+        with exclusive_audit_session(config["audit_root"]):
+            pbs_profile = config["pbs_profile"]
+            pbs = load_operator_pbs_config(pbs_profile) if pbs_profile else None
+            result = run_autonomous_audit(
+                config["audit_root"],
+                decide=decide, max_rounds=config["max_rounds"],
+                allow_lxc_processes=config["allow_lxc_processes"],
+                include_volume_metadata=config["include_volume_metadata"],
+                pbs_config=pbs,
+            )
         return work_safe_completion(result)
     run = select_latest_run(config["audit_root"])
     if original == "latest-findings":
