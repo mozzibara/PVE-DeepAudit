@@ -96,6 +96,8 @@ class SSHGatewayTests(unittest.TestCase):
             self.assertEqual(resp["schema"], "pve-deepaudit-ssh-gateway-v1")
             self.assertFalse(resp["arbitrary_shell"])
             self.assertFalse(resp["host_write_allowed"])
+            self.assertTrue(resp["requires_sshd_disableforwarding"])
+            self.assertFalse(resp["sshd_forwarding_policy_verified"])
             self.assertNotIn(str(root), text)
             self.assertNotIn("token_file", text)
             self.assertNotIn("ssh_original_command", text)
