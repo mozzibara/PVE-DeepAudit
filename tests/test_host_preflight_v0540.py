@@ -288,5 +288,11 @@ class HostPreflightTests(unittest.TestCase):
         self.assertEqual(results(host.check_host(p))["debian_base"], "UNKNOWN")
 
 
+    def test_fqdn_kernel_nodename_uses_short_proxmox_scope(self):
+        p = FakeHost()
+        p.nodename = lambda: "pve-test.example.invalid"
+        self.assertEqual(results(host.check_host(p))["broker_policy"], "PASS")
+
+
 if __name__ == "__main__":
     unittest.main()
