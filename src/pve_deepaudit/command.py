@@ -996,6 +996,9 @@ class SafeRunner:
                 self._volume_join_key = existing
             else:
                 raise ValueError("Invalid evidence-store HMAC key")
+        # An operator-injected bounded Unix-socket capture backend, never AI input.
+        # None retains the existing direct read-only command execution path.
+        self.privileged_capture = None
         self.enable_volume_detail = False
         self.enable_prune_preview = False
         self.allowed_volume_targets: frozenset[str] = frozenset()
@@ -1197,11 +1200,21 @@ class SafeRunner:
         binary = shutil.which(args[0], path=SAFE_PATH)
         status, stdout, stderr, rc = "unavailable", "", "", None
         started = time.monotonic()
-        if binary:
+        broker_enabled = (self.privileged_capture is not None and
+                          args[0] in ("pvesh", "smartctl", "nvme", "mdadm",
+                                      "udevadm", "nft", "lsblk"))
+        if binary or broker_enabled:
             try:
-                stdout, stderr, rc, limited, expired = bounded_capture(
-                    [binary, *args[1:]], self.timeout, OUTPUT_LIMIT
-                )
+                if broker_enabled:
+                    # All allowlist/evidence-name checks above already passed.
+                    # Broker independently authenticates and checks scopes.
+                    # Broker failure never falls back to a local root command.
+                    stdout, stderr, rc, limited, expired = self.privileged_capture(
+                        args, name, self.timeout, OUTPUT_LIMIT)
+                else:
+                    stdout, stderr, rc, limited, expired = bounded_capture(
+                        [binary, *args[1:]], self.timeout, OUTPUT_LIMIT
+                    )
                 status = ("timeout" if expired else "error" if limited or rc != 0 else "ok")
                 if name == "pveproxy-defaults":
                     stdout = _safe_proxy_excerpt(stdout)
