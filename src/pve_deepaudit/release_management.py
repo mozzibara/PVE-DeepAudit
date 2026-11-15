@@ -7,6 +7,8 @@ audit output and SSH material must remain outside every release.
 from __future__ import annotations
 
 import ast
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -517,38 +519,66 @@ def _service_inactive() -> bool:
     return fields == {"LoadState": "loaded", "ActiveState": "inactive"}
 
 
+def _trusted_lock(meta: os.stat_result) -> bool:
+    return (stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and
+            meta.st_gid == 0 and stat.S_IMODE(meta.st_mode) == 0o600)
+
+
+@contextmanager
+def _operator_lock(base: Path):
+    """Nonblocking exclusive lock prevents competing root operator switches."""
+    _root_tree(base / "releases")
+    lock = base / ".release-switch.lock"
+    if lock.is_symlink():
+        raise ReleaseDenied("Untrusted operator lock path")
+    flags = (os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) |
+             getattr(os, "O_CLOEXEC", 0))
+    try:
+        fd = os.open(lock, flags, 0o600)
+    except OSError:
+        raise ReleaseDenied("Operator release lock inaccessible") from None
+    try:
+        if not _trusted_lock(os.fstat(fd)):
+            raise ReleaseDenied("Operator lock is not root-owned/private")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise ReleaseDenied("Another release switch is in progress") from None
+        yield
+    finally:
+        os.close(fd)
+
+
 def switch_release(target: str, *, expected_current: str, confirmation: str,
                    action: str, trusted_signers: Path = TRUST,
                    base: Path = BASE,
                    service_stopped: Callable[[], bool] | None = None) -> dict:
-    """Only an authenticated local root operator can atomically switch a link.
-
-    Does not call systemctl, reload SSH, update PVE, or run installation code.
-    """
+    """Local root operator only; never starts/reloads a service or PVE daemon."""
     _require_root()
     if (type(expected_current) is not str or type(confirmation) is not str or
             confirmation != "SWITCH:" + target):
         raise ReleaseDenied("Explicit operator release confirmation required")
-    plan = plan_switch(target, action, trusted_signers, base=base)
-    if plan["from"] != expected_current:
-        raise ReleaseDenied("Active release changed since operator review")
-    checker = service_stopped or _service_inactive
-    if checker() is not True:
-        raise ReleaseDenied("Root broker service must be stopped before switch")
     base = Path(base)
-    _root_tree(base / "releases")
-    if (_current(base) or "none") != expected_current:
-        raise ReleaseDenied("Active release changed during transition")
-    pointer = base / "active"
-    temporary = base / (".active-switch-" + target)
-    if temporary.exists() or temporary.is_symlink():
-        raise ReleaseDenied("Untrusted temporary release pointer exists")
-    try:
-        os.symlink("releases/" + target, temporary)
-        os.replace(temporary, pointer)
-    finally:
-        if temporary.is_symlink():
-            temporary.unlink()
-    return {"previous": plan["from"], "active": target, "action": action,
-            "service_restart_required": True, "service_restarted": False,
-            "operator_initiated": True}
+    with _operator_lock(base):
+        plan = plan_switch(target, action, trusted_signers, base=base)
+        if plan["from"] != expected_current:
+            raise ReleaseDenied("Active release changed since operator review")
+        checker = service_stopped or _service_inactive
+        if checker() is not True:
+            raise ReleaseDenied("Root broker service must be stopped before switch")
+        # Repeat the link check while the nonblocking root lock is held.
+        if (_current(base) or "none") != expected_current:
+            raise ReleaseDenied("Active release changed during transition")
+        pointer = base / "active"
+        temporary = base / (".active-switch-" + target)
+        if temporary.exists() or temporary.is_symlink():
+            raise ReleaseDenied("Untrusted temporary release pointer exists")
+        try:
+            os.symlink("releases/" + target, temporary)
+            os.replace(temporary, pointer)
+        finally:
+            if temporary.is_symlink():
+                temporary.unlink()
+        return {"previous": plan["from"], "active": target, "action": action,
+                "service_restart_required": True, "service_restarted": False,
+                "operator_initiated": True}
