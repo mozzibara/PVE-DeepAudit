@@ -82,6 +82,48 @@ def load_operator_pbs_config(path: Path | None) -> dict[str, Any] | None:
     return profile
 
 
+# Public, reviewed rule names produced by the existing health/analyzer
+# functions. Never accept a regex-shaped rule name from an external report.
+AI_RULE_NAMES = frozenset({
+    "DOCKER_RESTART_LOOP", "DOCKER_UNHEALTHY", "DOCKER_EXIT_NONZERO",
+    "MD_ARRAY_INACTIVE", "MD_ARRAY_MAINTENANCE",
+    "SMART_DEVICE_THRESHOLD_STATUS_CONFLICT",
+    "SMART_MULTIBAY_IDENTIFIER_COLLISION",
+    "PBS_LIVE_JOB_LAST_RUN_FAILURE", "PBS_LIVE_JOB_STATUS_UNKNOWN",
+})
+AI_SEVERITIES = ("critical", "warning", "unknown", "info")
+
+
+def _safe_finding_signals(findings: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate safe producer findings into source-registered model signals.
+
+    Intentionally excludes free text, source selectors, vmid, host, device
+    paths, network identifiers and HMAC tokens. Unrecognized rules can only
+    affect severity totals, never become model-facing names.
+    """
+    if not isinstance(findings, list):
+        raise ValueError("Invalid producer findings collection")
+    by_severity = {level: 0 for level in AI_SEVERITIES}
+    by_rule: dict[str, int] = {}
+    for item in findings[:512]:
+        if not isinstance(item, dict):
+            continue
+        severity = item.get("severity")
+        if severity not in AI_SEVERITIES or type(severity) is not str:
+            severity = "unknown"
+        by_severity[severity] += 1
+        code = item.get("rule_id")
+        if type(code) is str and code in AI_RULE_NAMES:
+            by_rule[code] = by_rule.get(code, 0) + 1
+    return {
+        "by_severity": by_severity,
+        "registered_rules": [{"rule_id": rule, "count": count}
+                             for rule, count in sorted(by_rule.items())],
+        "unregistered_count": sum(by_severity.values()) - sum(by_rule.values()),
+        "truncated": len(findings) > 512,
+    }
+
+
 def validate_decision(raw: str, pending: set[str]) -> str:
     """Strict one-key schema: model never controls host command arguments."""
     if type(raw) is not str or len(raw.encode("utf-8")) > 256:
@@ -374,7 +416,7 @@ class _Session:
         # or alter URL, token, datastore, CA or HTTP method; these are pinned
         # by a local operator-controlled private configuration.
         try:
-            result, _ = collect_pbs_readonly(
+            result, pbs_findings = collect_pbs_readonly(
                 config["url"], Path(config["token_file"]), self.store,
                 ca_file=(Path(config["ca_file"]) if config.get("ca_file") else None),
                 timeout=8, datastore_inventory=True,
@@ -386,6 +428,12 @@ class _Session:
             return
         if result.get("status") != "complete":
             self.incomplete.add("pbs-partial-visibility")
+        # Retain only already-projected PBS inventory and findings through
+        # the portable report projection; never suppress a failed verify job.
+        if not isinstance(result, dict) or not isinstance(pbs_findings, list):
+            raise ValueError("Malformed PBS producer result")
+        self.analysis_metrics["pbs_readonly"] = result
+        self.analysis_findings.extend(pbs_findings)
         # Results have been pre-projected by PBS' direct evidence writer.
         # No external text is copied into this audit's free-text findings.
         self._current.extend(
@@ -418,6 +466,30 @@ class _Session:
         # Use existing production analyzers on the same ephemeral source view.
         # No unprojected analyzer input may be written to the report.
         action_findings: list[dict[str, Any]] = []
+        try:
+            self._evaluate_action(action, action_findings)
+        except (ValueError, OSError, RuntimeError, KeyError, TypeError, OverflowError):
+            # An analyzer error cannot turn a partially observed domain into
+            # "healthy" or discard an otherwise verifiable evidence run.
+            # The original exception can contain paths/secrets; never log it.
+            self.incomplete.add("analyzer-validation-or-data-error")
+            action_findings.clear()
+        self.analysis_findings.extend(action_findings)
+        count = sum(r.get("status") == "ok" for r in self._current)
+        all_count = len(self._current)
+        new_missing = sorted(self.incomplete - before_missing)
+        state = ("complete" if count == all_count and all_count and not new_missing
+                 else "partial" if count else "unavailable")
+        return {
+            "action": action, "attempted": all_count, "successful": count,
+            "status": state, "evidence_ids": [r["id"] for r in self._current],
+            "incomplete_scope_count": len(new_missing),
+            "reason_codes": new_missing,
+            "analyzer_finding_count": len(action_findings),
+        }
+
+    def _evaluate_action(self, action: str,
+                         action_findings: list[dict[str, Any]]) -> None:
         if action == "smart-raid":
             disks = disk_metrics(self.records)
             smart, f_smart = smart_model_assurance(disks)
@@ -440,19 +512,6 @@ class _Session:
         elif action == "storage" and self.node:
             self.analysis_metrics["storages"] = storage_metrics(
                 self.records, self.node)
-        self.analysis_findings.extend(action_findings)
-        count = sum(r.get("status") == "ok" for r in self._current)
-        all_count = len(self._current)
-        new_missing = sorted(self.incomplete - before_missing)
-        state = ("complete" if count == all_count and all_count and not new_missing
-                 else "partial" if count else "unavailable")
-        return {
-            "action": action, "attempted": all_count, "successful": count,
-            "status": state, "evidence_ids": [r["id"] for r in self._current],
-            "incomplete_scope_count": len(new_missing),
-            "reason_codes": new_missing,
-            "analyzer_finding_count": len(action_findings),
-        }
 
 
 def run_autonomous_audit(
@@ -479,6 +538,7 @@ def run_autonomous_audit(
     state: dict[str, Any] = {
         "completed": [], "pending": list(ACTIONS),
         "observed": {}, "status": {}, "finding_counts": {}, "attempts": {},
+        "finding_signals": _safe_finding_signals([]),
     }
     results: list[dict[str, Any]] = []
     model_decisions = 0
@@ -499,7 +559,8 @@ def run_autonomous_audit(
             try:
                 action = validate_decision(
                     decide(safe_context), set(state["pending"]))
-            except (ValueError, TypeError, RuntimeError, KeyError):
+            except (ValueError, TypeError, RuntimeError, KeyError,
+                    OSError, EOFError, TimeoutError):
                 aborted = True
                 # No untrusted model text ever reaches evidence or stderr.
                 entry = record_direct(
@@ -516,6 +577,7 @@ def run_autonomous_audit(
         state["pending"].remove(action)
         state["status"][action] = result["status"]
         state["finding_counts"][action] = result["analyzer_finding_count"]
+        state["finding_signals"] = _safe_finding_signals(session.analysis_findings)
         state["attempts"][action] = state["attempts"].get(action, 0) + 1
         if (result["status"] != "complete" and result["attempted"] > 0 and
                 state["attempts"][action] <= MAX_ACTION_RETRIES):
@@ -562,6 +624,22 @@ def run_autonomous_audit(
     succeeded = sum(r["successful"] for r in results)
     full = (len(results) == len(ACTIONS) and not failures and not aborted
             and not session.incomplete)
+    # Domain-specific status is required for a meaningful AI follow-up;
+    # "autonomous-readonly" alone cannot distinguish Docker vs SMART gaps.
+    domains: dict[str, dict[str, Any]] = {}
+    for entry in results:
+        key = "autonomous-" + entry["action"]
+        row = domains.setdefault(key, {
+            "status": "complete", "attempted": 0, "successful": 0,
+            "evidence_ids": [],
+        })
+        row["attempted"] += entry["attempted"]
+        row["successful"] += entry["successful"]
+        row["evidence_ids"].extend(entry["evidence_ids"])
+        if entry["status"] != "complete":
+            row["status"] = "partial" if row["successful"] else "unavailable"
+        elif row["status"] != "complete":
+            row["status"] = "partial"
     # Even full coverage of these bounded families is not whole-host health.
     report = {
         "schema_version": "1", "tool_version": __version__,
@@ -575,6 +653,7 @@ def run_autonomous_audit(
                 "evidence_ids": evidence_ids,
                 "scope": "adaptive source-bound dynamic checks only; complete host health unproven",
             },
+            **domains,
         },
         "metrics": session.analysis_metrics,
         "topology": {}, "network_topology": {}, "adapters": [],
