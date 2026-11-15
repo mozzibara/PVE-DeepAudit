@@ -4,6 +4,19 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Pre-installation compatibility check (no Proxmox changes)
+
+The standalone `ops/preflight/readonly_preflight.py` can be streamed over an
+**already authorized operator SSH session** into `/usr/bin/python3 -I -B -`.
+It uses fixed read-only metadata queries; it neither installs DeepAudit nor
+changes SSH/systemd/VM/LXC/storage settings. It reports only minimized
+PASS/BLOCK/PREPARE/WARN/UNKNOWN outcomes, and it **does not establish live
+Proxmox guest/SMART/USB diagnostic correctness**. The old SSH ForceCommand
+example and the new root broker service example are aligned to the same
+operator-selected immutable release; these are **repository examples only**.
+
+[No-install miniPC preflight command and acceptance matrix](docs/audits/HOST_PREFLIGHT_V0540.md).
+
 ## Operator-signed immutable release lifecycle (v0.5.40)
 
 The **optional, manual-only** lifecycle provides `release-build` (clean Git
