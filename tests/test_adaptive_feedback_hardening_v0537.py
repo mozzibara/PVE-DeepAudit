@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 from pve_deepaudit.autonomous_runtime import (
     _safe_finding_signals, run_autonomous_audit, work_safe_completion,
+    read_model_json_line,
 )
 from pve_deepaudit.ai_audit_tools import invoke_read_tool
 from pve_deepaudit.verify import verify_run
@@ -113,6 +115,32 @@ class AdaptiveFeedbackHardeningTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 work_safe_completion(tamper)
+
+    def test_bounded_Work_stdio_rejects_partial_line_and_oversize(self):
+        def once(data: bytes) -> str:
+            rfd, wfd = os.pipe()
+            try:
+                os.write(wfd, data)
+                with os.fdopen(rfd, "rb", buffering=0) as stream:
+                    return read_model_json_line(stream, timeout=1)
+            finally:
+                os.close(wfd)
+        self.assertEqual(once(b'{"next_action":"docker"}\\n'),
+                         '{"next_action":"docker"}')
+        with self.assertRaises(ValueError):
+            once(b"\\xff\\n")
+        with self.assertRaises(ValueError):
+            once(b"x" * 258)
+        rfd, wfd = os.pipe()
+        try:
+            os.write(wfd, b"{")
+            with os.fdopen(rfd, "rb", buffering=0) as stream:
+                with patch("pve_deepaudit.autonomous_runtime.select.select",
+                           side_effect=[([rfd], [], []), ([], [], [])]):
+                    with self.assertRaises(TimeoutError):
+                        read_model_json_line(stream, timeout=0.05)
+        finally:
+            os.close(wfd)
 
     def test_work_timeout_is_safe_rejection_with_zero_host_commands(self):
         import pve_deepaudit.command as command
