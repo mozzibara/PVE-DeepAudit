@@ -253,11 +253,11 @@ class ImmutableReleaseTests(unittest.TestCase):
     def test_17_systemd_must_be_loaded_and_inactive(self):
         from pve_deepaudit.release_management import _service_inactive
         for output,ret,expected in (
-            ("LoadState=loaded\\nActiveState=inactive\\n", 0, True),
-            ("LoadState=loaded\\nActiveState=active\\n", 0, False),
-            ("LoadState=loaded\\nActiveState=failed\\n", 0, False),
-            ("LoadState=not-found\\nActiveState=inactive\\n", 0, False),
-            ("LoadState=loaded\\nActiveState=inactive\\n", 1, False),
+            ("LoadState=loaded\nActiveState=inactive\n", 0, True),
+            ("LoadState=loaded\nActiveState=active\n", 0, False),
+            ("LoadState=loaded\nActiveState=failed\n", 0, False),
+            ("LoadState=not-found\nActiveState=inactive\n", 0, False),
+            ("LoadState=loaded\nActiveState=inactive\n", 1, False),
             ("", 0, False),
         ):
             with self.subTest(output=output, ret=ret):
