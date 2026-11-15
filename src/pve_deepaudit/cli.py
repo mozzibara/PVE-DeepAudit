@@ -55,7 +55,7 @@ from .schedule_execution_assurance import schedule_execution_assurance
 from .smart_model_assurance import smart_model_assurance
 from .ai_audit_tools import plan_scan, export_safe_bundle, invoke_read_tool, TOOL_NAMES
 from .autonomous_probes import get_probe_catalog, run_probe_batch
-from .autonomous_runtime import run_autonomous_audit, load_operator_pbs_config, work_safe_completion
+from .autonomous_runtime import run_autonomous_audit, load_operator_pbs_config, work_safe_completion, read_model_json_line
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -862,17 +862,7 @@ def main(argv: list[str] | None = None) -> int:
                        "permitted_fields_only": True, "state": state}
             print(json.dumps(request, ensure_ascii=False, separators=(",", ":")),
                   flush=True)
-            try:
-                readable, _, _ = select.select([sys.stdin], [], [], 60)
-            except (OSError, ValueError):
-                raise ValueError("No trusted model decision stream") from None
-            if not readable:
-                raise ValueError("Model decision stream timed out")
-            line = sys.stdin.buffer.readline(257)
-            try:
-                return line.decode("utf-8")
-            except UnicodeDecodeError:
-                raise ValueError("Model response must be UTF-8 JSON") from None
+            return read_model_json_line(sys.stdin.buffer, timeout=60)
 
         config = load_operator_pbs_config(a.pbs_config)
         result = run_autonomous_audit(
