@@ -58,7 +58,7 @@ def _valid_source(path: str) -> bool:
     return False
 
 
-def _files(root: Path, *, bundle: bool) -> dict[str, Path]:
+def _files(root: Path, *, bundle: bool, skip_cache: bool = False) -> dict[str, Path]:
     """Allow only explicitly understood paths and reject symlinks/special files."""
     root = Path(root)
     if root.is_symlink() or not root.is_dir():
@@ -67,6 +67,10 @@ def _files(root: Path, *, bundle: bool) -> dict[str, Path]:
     directories = {"src", "src/pve_deepaudit", "src/pve_deepaudit/data"}
     for current, folders, files in os.walk(root, followlinks=False):
         base = Path(current)
+        if skip_cache:
+            # Python imports/compileall may create cache directories in a
+            # clean Git worktree. They are NEVER signed or installed.
+            folders[:] = [folder for folder in folders if folder != "__pycache__"]
         for folder in folders:
             child = base / folder
             relative = child.relative_to(root).as_posix()
@@ -74,6 +78,8 @@ def _files(root: Path, *, bundle: bool) -> dict[str, Path]:
                     not stat.S_ISDIR(child.lstat().st_mode)):
                 raise ReleaseDenied("Unexpected or linked release directory")
         for name in files:
+            if skip_cache and name.endswith((".pyc", ".pyo")):
+                continue
             child = base / name
             relative = child.relative_to(root).as_posix()
             if (not _valid_source(relative) and not
@@ -151,7 +157,7 @@ def _verify_sig(manifest: bytes, sigpath: Path, signers: Path) -> None:
              data=manifest)
 
 
-def _check_git_source(source: Path, commit: str) -> None:
+def _check_git_source(source: Path, commit: str, files: set[str]) -> None:
     """Pin package provenance to one clean Git HEAD, not caller's label."""
     def run(*args: str) -> str:
         try:
@@ -167,6 +173,9 @@ def _check_git_source(source: Path, commit: str) -> None:
         raise ReleaseDenied("Source Git HEAD differs from requested commit")
     if run("status", "--porcelain", "--untracked-files=all", "--", "src/pve_deepaudit"):
         raise ReleaseDenied("Release source contains uncommitted changes")
+    tracked = set(run("ls-files", "--cached", "--", "src/pve_deepaudit").splitlines())
+    if tracked != files:
+        raise ReleaseDenied("Release package contains untracked or missing tracked source")
 
 
 def build_bundle(source_root: Path, output: Path, commit: str,
@@ -178,13 +187,13 @@ def build_bundle(source_root: Path, output: Path, commit: str,
         raise ReleaseDenied("Commit SHA/version must be immutable literal identifiers")
     source = Path(source_root)
     package = source / "src" / "pve_deepaudit"
-    if verify_git:
-        _check_git_source(source, commit)
     # Check all package content before writing any output; root source can have
     # unrelated project documentation but src/pve_deepaudit must be exact.
     if package.is_symlink() or (source / "src").is_symlink():
         raise ReleaseDenied("Linked package source directory")
-    src_files = _files(source, bundle=False)
+    src_files = _files(source, bundle=False, skip_cache=True)
+    if verify_git:
+        _check_git_source(source, commit, set(src_files))
     output = Path(output)
     if (not output.is_absolute() or output.is_symlink() or output.exists() or
             output.resolve().is_relative_to(source.resolve())):
@@ -304,12 +313,13 @@ def verify_bundle(bundle: Path, trusted_signers: Path, *,
 def _root_files(files: dict[str, Path]) -> None:
     for file in files.values():
         meta = file.lstat()
-        if meta.st_uid != 0 or stat.S_IMODE(meta.st_mode) & 0o022:
+        if meta.st_uid != 0 or meta.st_gid != 0 or stat.S_IMODE(meta.st_mode) & 0o022:
             raise ReleaseDenied("Release contains writable or non-root-owned files")
 
 
 def _require_root() -> None:
-    if os.geteuid() != 0 or os.environ.get("SSH_ORIGINAL_COMMAND") is not None:
+    if (os.geteuid() != 0 or os.getegid() != 0 or
+            os.environ.get("SSH_ORIGINAL_COMMAND") is not None):
         raise ReleaseDenied("Release management requires local root operator context")
 
 
@@ -320,14 +330,14 @@ def _root_tree(path: Path) -> None:
         raise ReleaseDenied("Only absolute operator-owned paths are permitted")
     for part in (path, *path.parents):
         meta = part.lstat()
-        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or
+        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_gid != 0 or
                 stat.S_IMODE(meta.st_mode) & 0o022):
             raise ReleaseDenied("Release directory parent is not root-protected")
     for current, dirs, files in os.walk(path, followlinks=False):
         for name in dirs + files:
             child = Path(current) / name
             info = child.lstat()
-            if info.st_uid != 0 or stat.S_IMODE(info.st_mode) & 0o022:
+            if info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) & 0o022:
                 raise ReleaseDenied("Release file/directory writable by non-root")
 
 
@@ -336,7 +346,7 @@ def _host_trust_anchor(path: Path) -> None:
         raise ReleaseDenied("Host trust anchor path is pinned")
     _root_tree(TRUST.parent)
     meta = TRUST.lstat()
-    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_gid != 0 or
             stat.S_IMODE(meta.st_mode) & 0o022):
         raise ReleaseDenied("Host trust anchor is not root-protected")
 
@@ -389,7 +399,8 @@ def stage_release(bundle: Path, trusted_signers: Path = TRUST, *,
 
 
 def _pointer_root_owned(pointer: Path) -> bool:
-    return pointer.lstat().st_uid == 0
+    meta = pointer.lstat()
+    return meta.st_uid == 0 and meta.st_gid == 0
 
 
 def _current(base: Path) -> str | None:
