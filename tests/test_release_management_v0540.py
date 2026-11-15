@@ -240,5 +240,70 @@ class ImmutableReleaseTests(unittest.TestCase):
         self.assertEqual(os.readlink(base / "active"), "releases/" + self.release_id)
 
 
+    def test_16_python_bytecode_cache_is_never_signed_or_packaged(self):
+        cached = self.source / "src" / "pve_deepaudit" / "__pycache__"
+        cached.mkdir()
+        (cached / "cli.cpython-311.pyc").write_bytes(b"not a source file")
+        bundle = self.root / "cache-build"
+        build_bundle(self.source, bundle, "d"*40, "0.5.40", self.key,
+                     verify_git=False)
+        self.assertFalse((bundle / "src" / "pve_deepaudit" / "__pycache__").exists())
+        self.assertTrue(verify_bundle(bundle, self.signers)["signature_valid"])
+
+    def test_17_systemd_must_be_loaded_and_inactive(self):
+        from pve_deepaudit.release_management import _service_inactive
+        for output,ret,expected in (
+            ("LoadState=loaded\\nActiveState=inactive\\n", 0, True),
+            ("LoadState=loaded\\nActiveState=active\\n", 0, False),
+            ("LoadState=loaded\\nActiveState=failed\\n", 0, False),
+            ("LoadState=not-found\\nActiveState=inactive\\n", 0, False),
+            ("LoadState=loaded\\nActiveState=inactive\\n", 1, False),
+            ("", 0, False),
+        ):
+            with self.subTest(output=output, ret=ret):
+                done = subprocess.CompletedProcess(args=[], returncode=ret,
+                                                   stdout=output, stderr="")
+                with patch("pve_deepaudit.release_management.subprocess.run",
+                           return_value=done):
+                    self.assertIs(_service_inactive(), expected)
+
+    def test_18_duplicate_signed_manifest_keys_rejected(self):
+        original = (self.bundle / "manifest.json").read_bytes()
+        (self.bundle / "manifest.json").write_bytes(
+            original.replace(b'"schema":', b'"schema":"evil","schema":', 1))
+        with self.assertRaises(ReleaseDenied):
+            self.check()
+
+    def test_19_active_symlink_absolute_or_escaped_denied(self):
+        from pve_deepaudit.release_management import _current
+        base = self._base()
+        for value in ("/opt/other", "../releases/" + self.release_id,
+                      "releases/../../etc", "releases/invalid"):
+            active = base / "active"
+            if active.is_symlink():
+                active.unlink()
+            active.symlink_to(value)
+            with patch("pve_deepaudit.release_management._pointer_root_owned",
+                       return_value=True), self.assertRaises(ReleaseDenied):
+                _current(base)
+
+    def test_20_stage_rejects_existing_active_release_without_mutation(self):
+        base, _ = self._stage()
+        active = base / "active"
+        active.symlink_to("releases/" + self.release_id)
+        with (patch("pve_deepaudit.release_management._require_root"),
+              patch("pve_deepaudit.release_management._root_tree")):
+            with self.assertRaises(ReleaseDenied):
+                stage_release(self.bundle, self.signers, base=base)
+        self.assertEqual(os.readlink(active), "releases/" + self.release_id)
+
+    def test_21_staged_permissions_are_immutable_for_nonroot(self):
+        base, _ = self._stage()
+        staged = base / "releases" / self.release_id
+        self.assertEqual(staged.stat().st_mode & 0o777, 0o555)
+        self.assertEqual((staged / "entrypoint.py").stat().st_mode & 0o777, 0o444)
+        self.assertEqual((staged / "src").stat().st_mode & 0o777, 0o555)
+
+
 if __name__ == "__main__":
     unittest.main()
