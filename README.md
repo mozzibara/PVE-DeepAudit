@@ -13,6 +13,12 @@ remote verbs**: `capabilities`, `audit-stdio`, `audit-deterministic`,
 No remote shell, arbitrary flags/paths, service restart, file write outside
 private audit evidence, raw evidence export or source auto-update is accepted.
 
+Each remote audit holds a private nonblocking `flock`, so two SSH
+sessions cannot concurrently execute the bounded scan. The gateway
+reports `requires_sshd_disableforwarding=true` and
+`sshd_forwarding_policy_verified=false` until an administrator
+verifies actual SSH server configuration.
+
 The gateway uses a **root-managed 0640** or self-owned 0600 operator JSON
 policy; audit outputs and enum-only SSH invocation ledger remain in an
 owner-only 0700 path. A local Work agent can interact with
