@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 45
+EXPECTED_CALLSITES = 48
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -52,6 +52,10 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("report-semantic-projected", "autonomous-readonly/report.json/md/html", "0600", "run-lifetime"),
     ("autonomous_runtime", "run_autonomous_audit", "write_reports"):
         ("report-semantic-projected", "adaptive-readonly/report.json/md/html", "0600", "run-lifetime"),
+    ("ssh_gateway", "append_event", "os.open"):
+        ("private-descriptor", "owned audit root/ssh-gateway-events.jsonl", "0600/0700", "bounded-append-only"),
+    ("ssh_gateway", "append_event", "os.write"):
+        ("pre-enumerated-event-json", "ssh-gateway-events.jsonl", "0600", "bounded-append-only"),
     ("ai_audit_tools", "export_safe_bundle", "os.open"):
         ("private-export-descriptor", "pre-verified-ai-safe-bundle-only", "0600", "operator-export"),
     ("ai_audit_tools", "export_safe_bundle", "os.fdopen"):
@@ -111,7 +115,7 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
 }
 
 WRITE_CALLS = {
-    "open", "builtins.open", "io.open", "os.open", "os.fdopen",
+    "open", "builtins.open", "io.open", "os.open", "os.fdopen", "os.write",
     "os.mkdir", "os.makedirs", "os.replace", "os.system", "os.popen",
     "json.dump", "pickle.dump",
     "tempfile.TemporaryFile", "tempfile.NamedTemporaryFile",
