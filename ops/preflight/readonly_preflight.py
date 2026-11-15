@@ -304,6 +304,29 @@ def check_host(probe=None, *, ssh_client_addr: str | None = None,
         checks.append(_item("pve_version", "PASS" if ver == 9 else "BLOCK",
                             "Proxmox VE 9 supported target" if ver == 9
                             else "Proxmox VE major outside approved supported target"))
+    # PVE 9 is based on Debian 13; a mixed-major installation is not a
+    # supported target even if PVE's own executable reports a 9.x version.
+    os_release = probe.read("/usr/lib/os-release", 8192)
+    if os_release is None:
+        checks.append(_item("debian_base", "UNKNOWN",
+                            "Local Debian release metadata unavailable"))
+    else:
+        fields = {}
+        try:
+            for line in os_release.decode("utf-8").splitlines():
+                key, sep, val = line.partition("=")
+                if sep and key in ("ID", "VERSION_ID"):
+                    fields[key] = val.strip().strip('"')
+        except UnicodeError:
+            fields = {}
+        if not fields.get("ID") or not fields.get("VERSION_ID"):
+            checks.append(_item("debian_base", "UNKNOWN",
+                                "Base distribution cannot be established"))
+        else:
+            match_base = fields == {"ID": "debian", "VERSION_ID": "13"}
+            checks.append(_item("debian_base", "PASS" if match_base else "BLOCK",
+                                "Debian 13 base for Proxmox VE 9" if match_base else
+                                "Unexpected Debian base for the approved target"))
     critical = {"pvesh", "ssh-keygen", "systemctl"}
     for name in ("pvesh", "smartctl", "nvme", "mdadm", "udevadm", "nft", "lsblk",
                  "ssh-keygen", "systemctl", "sshd"):
