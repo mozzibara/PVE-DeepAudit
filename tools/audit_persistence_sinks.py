@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 79
+EXPECTED_CALLSITES = 81
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -164,6 +164,10 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("root-private-stage-cleanup", "private .stage-* only", "root-only", "failed-stage"),
     ("release_management", "_service_inactive", "subprocess.run"):
         ("stopped-service-check", "systemctl show read-only unit state", "no-restart", "process"),
+    ("release_management", "_operator_lock", "os.open"):
+        ("root-private-operator-lock", "/opt/pve-deepaudit/.release-switch.lock", "0600/O_NOFOLLOW", "release-lifetime"),
+    ("release_management", "_operator_lock", "fcntl.flock"):
+        ("exclusive-release-switch-guard", "root-owned release lock descriptor", "LOCK_EX|LOCK_NB", "one-switch"),
     ("release_management", "switch_release", "os.symlink"):
         ("manual-root-operator-link-create", "private temporary active pointer", "root-only", "one-switch"),
     ("release_management", "switch_release", "os.replace"):
@@ -177,7 +181,7 @@ WRITE_CALLS = {
     "open", "builtins.open", "io.open", "os.open", "os.fdopen", "os.write",
     "os.mkdir", "os.makedirs", "os.replace", "os.system", "os.popen",
     "os.chown", "os.chmod", "os.fsync", "os.symlink", "os.unlink",
-    "os.rename", "server.bind", "syslog.syslog",
+    "os.rename", "fcntl.flock", "server.bind", "syslog.syslog",
     "json.dump", "pickle.dump",
     "tempfile.TemporaryFile", "tempfile.NamedTemporaryFile",
     "tempfile.TemporaryDirectory", "tempfile.SpooledTemporaryFile",
