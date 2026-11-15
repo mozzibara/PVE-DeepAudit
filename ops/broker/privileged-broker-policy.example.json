@@ -1,0 +1,18 @@
+{
+  "schema": "pve-deepaudit-privileged-broker-policy-v1",
+  "socket_path": "/run/pve-deepaudit/broker.sock",
+  "client_uid": 1001,
+  "client_gid": 1001,
+  "node": "pve",
+  "scope_mode": "verified-inventory",
+  "vmids": [],
+  "storages": [],
+  "devices": [],
+  "enabled_families": [
+    "pvesh", "smartctl", "nvme", "mdadm", "udevadm", "nft", "lsblk"
+  ],
+  "allow_qga": false,
+  "allow_storage_content": false,
+  "max_capture_seconds": 8,
+  "max_requests_per_minute": 96
+}

@@ -1,0 +1,36 @@
+# Operator installation example; never auto-deployed from CI.
+[Unit]
+Description=PVE DeepAudit isolated root read-only collection broker
+After=local-fs.target
+ConditionPathExists=/etc/pve-deepaudit/privileged-broker.json
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/
+# Operator must pin a reviewed immutable root-owned release; never an AI worktree.
+ExecStart=/opt/pve-deepaudit/releases/PINNED_REVIEWED_RELEASE/.venv/bin/pve-deepaudit privileged-broker --config /etc/pve-deepaudit/privileged-broker.json
+RuntimeDirectory=pve-deepaudit
+RuntimeDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+ReadWritePaths=/run/pve-deepaudit
+# Do not use PrivateDevices=true: SMART may require direct /dev access.
+# Do not assume all root pvesh paths work with a reduced capability set.
+StandardOutput=null
+StandardError=journal
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

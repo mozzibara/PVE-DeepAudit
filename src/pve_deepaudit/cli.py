@@ -57,6 +57,7 @@ from .ai_audit_tools import plan_scan, export_safe_bundle, invoke_read_tool, TOO
 from .autonomous_probes import get_probe_catalog, run_probe_batch
 from .autonomous_runtime import run_autonomous_audit, load_operator_pbs_config, work_safe_completion, read_model_json_line
 from .ssh_gateway import ssh_gateway_main
+from .privileged_broker import serve_broker
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -886,6 +887,11 @@ def main(argv: list[str] | None = None) -> int:
         "--config", required=True, type=Path,
         help="Pinned operator-owned 0600 private configuration")
     p_ssh_gateway.set_defaults(func=lambda a: ssh_gateway_main(a.config))
+    p_broker = commands.add_parser(
+        "privileged-broker",
+        help="Operator-only root-owned Unix collection broker service")
+    p_broker.add_argument("--config", required=True, type=Path)
+    p_broker.set_defaults(func=lambda a: serve_broker(a.config))
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")
