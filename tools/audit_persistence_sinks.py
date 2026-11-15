@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 50
+EXPECTED_CALLSITES = 55
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -56,6 +56,19 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("private-descriptor", "owned audit root/ssh-gateway-events.jsonl", "0600/0700", "bounded-append-only"),
     ("ssh_gateway", "append_event", "os.write"):
         ("pre-enumerated-event-json", "ssh-gateway-events.jsonl", "0600", "bounded-append-only"),
+    # The new root-owned UDS broker writes only its fixed socket inode and
+    # enumerated journal event. No host configuration or collected stdout is
+    # written by the privileged service.
+    ("privileged_broker", "serve_broker", "server.bind"):
+        ("root-owned-uds-inode", "/run/pve-deepaudit/broker.sock", "0660", "service-lifetime"),
+    ("privileged_broker", "serve_broker", "os.chown"):
+        ("root-owned-uds-ownership", "/run/pve-deepaudit/broker.sock", "root:pve-audit", "service-lifetime"),
+    ("privileged_broker", "serve_broker", "os.chmod"):
+        ("root-owned-uds-mode", "/run/pve-deepaudit/broker.sock", "0660", "service-lifetime"),
+    ("privileged_broker", "serve_broker", "path.unlink"):
+        ("root-owned-uds-cleanup", "/run/pve-deepaudit/broker.sock", "owner-checked", "service-shutdown"),
+    ("privileged_broker", "handle_connection", "syslog.syslog"):
+        ("enumerated-privileged-event", "system journal enum-only outcome", "system-journal", "operator-journal-policy"),
     ("ssh_gateway", "exclusive_audit_session", "os.open"):
         ("private-concurrency-lock", "owner-only gateway audit lock", "0600/0700", "one-session"),
     ("ai_audit_tools", "export_safe_bundle", "os.open"):
@@ -119,6 +132,7 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
 WRITE_CALLS = {
     "open", "builtins.open", "io.open", "os.open", "os.fdopen", "os.write",
     "os.mkdir", "os.makedirs", "os.replace", "os.system", "os.popen",
+    "os.chown", "server.bind", "syslog.syslog",
     "json.dump", "pickle.dump",
     "tempfile.TemporaryFile", "tempfile.NamedTemporaryFile",
     "tempfile.TemporaryDirectory", "tempfile.SpooledTemporaryFile",
