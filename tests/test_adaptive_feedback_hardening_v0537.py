@@ -125,10 +125,10 @@ class AdaptiveFeedbackHardeningTests(unittest.TestCase):
                     return read_model_json_line(stream, timeout=1)
             finally:
                 os.close(wfd)
-        self.assertEqual(once(b'{"next_action":"docker"}\\n'),
+        self.assertEqual(once(b'{"next_action":"docker"}\n'),
                          '{"next_action":"docker"}')
         with self.assertRaises(ValueError):
-            once(b"\\xff\\n")
+            once(b"\xff\n")
         with self.assertRaises(ValueError):
             once(b"x" * 258)
         rfd, wfd = os.pipe()
