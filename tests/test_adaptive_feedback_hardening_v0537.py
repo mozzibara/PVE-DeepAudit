@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from pve_deepaudit.autonomous_runtime import (
-    _safe_finding_signals, run_autonomous_audit,
+    _safe_finding_signals, run_autonomous_audit, work_safe_completion,
 )
 from pve_deepaudit.ai_audit_tools import invoke_read_tool
 from pve_deepaudit.verify import verify_run
@@ -86,6 +86,33 @@ class AdaptiveFeedbackHardeningTests(unittest.TestCase):
                              (root / "report.json").read_text())
             self.assertEqual(json.loads((root / "report.json").read_text())
                              ["coverage"]["autonomous-docker"]["status"], "partial")
+
+    def test_Work_completion_never_discloses_run_dir_or_unknown_fields(self):
+        original = {
+            "schema": "pve-deepaudit-autonomous-loop-v1",
+            "read_only_policy": True,
+            "rounds": 1, "calls": 2, "status": "partial",
+            "actions": ["inventory"], "unknown_domains": ["inventory"],
+            "report_dir": "/PRIVATE/LOCAL/secret-path",
+            "raw_source_identifiers_exposed": False,
+            "host_secret": "NEVER_COPY_TO_MODEL",
+            "stopped_due_to_invalid_model_decision": False,
+        }
+        projected = work_safe_completion(original)
+        content = json.dumps(projected)
+        self.assertNotIn("LOCAL", content)
+        self.assertNotIn("secret-path", content)
+        self.assertNotIn("report_dir", content)
+        self.assertNotIn("NEVER_COPY", content)
+        self.assertFalse(projected["run_path_disclosed"])
+        self.assertEqual(projected["actions"], ["inventory"])
+        for tamper in (
+            {**original, "actions": ["inventory", "rm"]},
+            {**original, "unknown_domains": ["PRIVATE"]},
+            {**original, "calls": True},
+        ):
+            with self.assertRaises(ValueError):
+                work_safe_completion(tamper)
 
     def test_work_timeout_is_safe_rejection_with_zero_host_commands(self):
         import pve_deepaudit.command as command
