@@ -59,12 +59,22 @@ def load_gateway_config(file: Path) -> dict[str, Any]:
     if not path.is_absolute() or any(part.is_symlink() for part in (path, *path.parents)):
         raise GatewayPolicyError("Gateway policy must be an absolute non-symlink file")
     try:
-        raw = read_regular_bounded(path, 8192, require_private=True)
+        raw = read_regular_bounded(path, 8192)
         meta = path.stat()
     except (OSError, ValueError) as exc:
         raise GatewayPolicyError("Gateway policy is inaccessible or not private") from None
-    if meta.st_uid != os.geteuid() or not stat.S_ISREG(meta.st_mode):
-        raise GatewayPolicyError("Gateway policy must be owned by the execution account")
+    file_mode = stat.S_IMODE(meta.st_mode)
+    # A restricted SSH account must not need write permission to its own
+    # policy. Accept root-owned, group-readable 0640, if the account belongs
+    # to precisely that group. The operator provisions a root-owned parent.
+    own_private = (meta.st_uid == os.geteuid() and file_mode in (0o400, 0o600))
+    root_group_read = (
+        os.geteuid() != 0 and meta.st_uid == 0 and
+        meta.st_gid in (os.getegid(), *os.getgroups()) and
+        file_mode in (0o440, 0o640)
+    )
+    if not stat.S_ISREG(meta.st_mode) or not (own_private or root_group_read):
+        raise GatewayPolicyError("Gateway policy ownership/mode not trusted")
     try:
         policy = json.loads(raw.decode("utf-8"), object_pairs_hook=_object_pairs,
                             parse_constant=lambda _: (_ for _ in ()).throw(
@@ -145,7 +155,7 @@ def append_event(root: Path, action: str, outcome: str) -> None:
     """Persist bounded enum-only SSH invocation metadata without credentials."""
     parent = validate_audit_output_root(root)
     safe_action = action if type(action) is str and action in COMMANDS else "rejected"
-    if outcome not in {"ok", "denied", "error"}:
+    if outcome not in {"started", "ok", "denied", "error"}:
         raise GatewayPolicyError("Invalid SSH event status")
     record = {
         "schema": "pve-deepaudit-ssh-invocation-v1",
@@ -229,14 +239,18 @@ def dispatch_gateway(
 
 
 def ssh_gateway_main(config_path: Path) -> int:
-    """Entry for sshd ForceCommand. Never interpolate SSH_ORIGINAL_COMMAND."""
+    """Entrypoint for an SSH forced-command key; fail closed on log failure."""
     policy = None
     action = os.environ.get("SSH_ORIGINAL_COMMAND")
-    outcome = "error"
+    started = False
     try:
         policy = load_gateway_config(config_path)
         if type(action) is not str or action not in policy["enabled_commands"]:
             raise GatewayPolicyError("Unregistered SSH forced command")
+        # This log must succeed BEFORE any privileged/observational probe.
+        # It contains no raw SSH_ORIGINAL_COMMAND, address or user identity.
+        append_event(policy["audit_root"], action, "started")
+        started = True
 
         def work_decision(state: dict[str, Any]) -> str:
             request = {
@@ -251,21 +265,21 @@ def ssh_gateway_main(config_path: Path) -> int:
             policy, action,
             decide=(work_decision if action == "audit-stdio" else None),
         )
-        outcome = "ok"
+        # The operation is not acknowledged unless an enum-only terminal
+        # event was durably appended to the owner-private audit directory.
+        append_event(policy["audit_root"], action, "ok")
         print(json.dumps(result, separators=(",", ":"), ensure_ascii=True,
                          allow_nan=False), flush=True)
         return 0
     except (GatewayPolicyError, ValueError, OSError, RuntimeError,
             TypeError, TimeoutError, EOFError):
-        outcome = "denied"
-        # No exception message, remote command text, token, URL or host path.
+        if policy is not None:
+            try:
+                append_event(policy["audit_root"], action or "", "error" if started
+                             else "denied")
+            except (GatewayPolicyError, OSError, ValueError):
+                print("SSH audit invocation ledger unavailable", file=sys.stderr)
+        # Never print the exception or raw original command/token/path.
         print("SSH audit gateway denied or unable to complete request",
               file=sys.stderr)
         return 2
-    finally:
-        if policy is not None:
-            try:
-                append_event(policy["audit_root"], action or "", outcome)
-            except (GatewayPolicyError, OSError, ValueError):
-                # Operational logging failure must not expose a private path.
-                print("SSH audit invocation ledger unavailable", file=sys.stderr)
