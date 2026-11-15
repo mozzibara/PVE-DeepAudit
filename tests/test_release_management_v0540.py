@@ -146,9 +146,9 @@ class ImmutableReleaseTests(unittest.TestCase):
         new = "v0.5.41-" + "d" * 12
         (base / "releases" / new).mkdir()
         (base / "active").symlink_to("releases/" + new)
-        with patch("pve_deepaudit.release_management._root_tree"),
+        with (patch("pve_deepaudit.release_management._root_tree"),
               patch("pve_deepaudit.release_management._root_files"),
-              patch("pve_deepaudit.release_management._pointer_root_owned", return_value=True):
+              patch("pve_deepaudit.release_management._pointer_root_owned", return_value=True)):
             with self.assertRaises(ReleaseDenied):
                 plan_switch(self.release_id, "rollback", self.signers, base=base)
 
@@ -201,9 +201,9 @@ class ImmutableReleaseTests(unittest.TestCase):
         new_id = build_bundle(newer_source, newer, "d"*40, "0.5.41", self.key)
         self._stage(newer, base)
         (base / "active").symlink_to("releases/" + new_id)
-        with patch("pve_deepaudit.release_management._root_tree"),
+        with (patch("pve_deepaudit.release_management._root_tree"),
               patch("pve_deepaudit.release_management._root_files"),
-              patch("pve_deepaudit.release_management._pointer_root_owned", return_value=True):
+              patch("pve_deepaudit.release_management._pointer_root_owned", return_value=True)):
             plan = plan_switch(self.release_id, "rollback", self.signers, base=base)
             self.assertTrue(plan["ready"])
             self.assertEqual(plan["from"], new_id)
