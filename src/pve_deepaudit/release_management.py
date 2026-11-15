@@ -64,9 +64,15 @@ def _files(root: Path, *, bundle: bool, skip_cache: bool = False) -> dict[str, P
     root = Path(root)
     if root.is_symlink() or not root.is_dir():
         raise ReleaseDenied("Release root must be a real directory")
+    # A Git checkout legitimately contains .git, tests, docs and tooling.
+    # Inspect ONLY the package subtree during build; inspect the ENTIRE signed
+    # release during verification to reject any extra payload.
+    scan = root if bundle else root / "src" / "pve_deepaudit"
+    if scan.is_symlink() or not scan.is_dir():
+        raise ReleaseDenied("Release package source directory is not trusted")
     found: dict[str, Path] = {}
     directories = {"src", "src/pve_deepaudit", "src/pve_deepaudit/data"}
-    for current, folders, files in os.walk(root, followlinks=False):
+    for current, folders, files in os.walk(scan, followlinks=False):
         base = Path(current)
         if skip_cache:
             # Python imports/compileall may create cache directories in a
