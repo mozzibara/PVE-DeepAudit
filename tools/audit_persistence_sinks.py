@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 48
+EXPECTED_CALLSITES = 50
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -56,6 +56,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("private-descriptor", "owned audit root/ssh-gateway-events.jsonl", "0600/0700", "bounded-append-only"),
     ("ssh_gateway", "append_event", "os.write"):
         ("pre-enumerated-event-json", "ssh-gateway-events.jsonl", "0600", "bounded-append-only"),
+    ("ssh_gateway", "exclusive_audit_session", "os.open"):
+        ("private-concurrency-lock", "owner-only gateway audit lock", "0600/0700", "one-session"),
     ("ai_audit_tools", "export_safe_bundle", "os.open"):
         ("private-export-descriptor", "pre-verified-ai-safe-bundle-only", "0600", "operator-export"),
     ("ai_audit_tools", "export_safe_bundle", "os.fdopen"):
