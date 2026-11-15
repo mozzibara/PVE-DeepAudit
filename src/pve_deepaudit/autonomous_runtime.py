@@ -18,6 +18,7 @@ from typing import Any, Callable
 from . import __version__
 from .autonomous_probes import validate_audit_output_root
 from .command import SafeRunner, _bound_pve_probe_name, allowed
+from .privileged_broker import BrokerClient
 from .collect import as_json
 from .evidence import EvidenceStore
 from .direct_evidence import record_direct
@@ -223,9 +224,12 @@ class _Session:
     def __init__(self, root: Path, *,
                  allow_lxc_processes: bool = False,
                  include_volume_metadata: bool = True,
-                 pbs_config: dict[str, Any] | None = None) -> None:
+                 pbs_config: dict[str, Any] | None = None,
+                 privileged_broker: Path | None = None) -> None:
         self.store = EvidenceStore(root)
         self.runner = SafeRunner(self.store, guest_enabled=allow_lxc_processes, timeout=8)
+        if privileged_broker is not None:
+            self.runner.privileged_capture = BrokerClient(privileged_broker).capture
         self.allow_lxc_processes = allow_lxc_processes
         self.include_volume_metadata = include_volume_metadata
         self.pbs_config = pbs_config
@@ -524,6 +528,7 @@ def run_autonomous_audit(
     allow_lxc_processes: bool = False,
     include_volume_metadata: bool = True,
     pbs_config: dict[str, Any] | None = None,
+    privileged_broker: Path | None = None,
 ) -> dict[str, Any]:
     """Execute bounded adaptive rounds. External Work may supply decision callback.
 
@@ -538,7 +543,7 @@ def run_autonomous_audit(
     root = validate_audit_output_root(output)
     session = _Session(root, allow_lxc_processes=allow_lxc_processes,
                        include_volume_metadata=include_volume_metadata,
-                       pbs_config=pbs_config)
+                       pbs_config=pbs_config, privileged_broker=privileged_broker)
     state: dict[str, Any] = {
         "completed": [], "pending": list(ACTIONS),
         "observed": {}, "status": {}, "finding_counts": {}, "attempts": {},
