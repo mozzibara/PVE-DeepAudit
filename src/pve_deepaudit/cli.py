@@ -55,7 +55,7 @@ from .schedule_execution_assurance import schedule_execution_assurance
 from .smart_model_assurance import smart_model_assurance
 from .ai_audit_tools import plan_scan, export_safe_bundle, invoke_read_tool, TOOL_NAMES
 from .autonomous_probes import get_probe_catalog, run_probe_batch
-from .autonomous_runtime import run_autonomous_audit, load_operator_pbs_config
+from .autonomous_runtime import run_autonomous_audit, load_operator_pbs_config, work_safe_completion
 
 def scan(args: argparse.Namespace) -> int:
     store = EvidenceStore(Path(args.output))
@@ -881,7 +881,11 @@ def main(argv: list[str] | None = None) -> int:
             allow_lxc_processes=a.lxc_process_read,
             include_volume_metadata=not a.no_storage_content,
             pbs_config=config)
-        print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        # Only the operator's deterministic local mode may disclose a run
+        # directory. Work consumes stdin/stdout and must not see host paths.
+        displayed = (work_safe_completion(result)
+                     if a.decision_provider == "stdio" else result)
+        print(json.dumps(displayed, ensure_ascii=False, indent=2, allow_nan=False))
         return 0 if not result["stopped_due_to_invalid_model_decision"] else 2
     p_loop.set_defaults(func=run_ai_loop)
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
