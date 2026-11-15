@@ -53,6 +53,16 @@ jobs:
              --trusted-signers "$RUNNER_TEMP/ci-release-signers"; then
             echo "FAIL: tampered code passed release verification"; exit 1
           fi
+      - name: Standalone read-only host preflight (CI is NOT Proxmox)
+        run: |
+          set +e
+          python -I -B ops/preflight/readonly_preflight.py > "$RUNNER_TEMP/pve-preflight.json"
+          status=$?
+          set -e
+          if [ "$status" -ne 1 ] && [ "$status" -ne 2 ]; then
+            echo "FAIL: unknown CI runner incorrectly classified as provisioned host"; exit 1
+          fi
+          python -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x["schema"]=="pve-deepaudit-host-preflight-v1"; assert x["mode"]=="READ_ONLY_NO_INSTALL" and not x["deployment_performed"] and not x["service_modified"]; assert x["decision"] in ("NOT_READY","BLOCKED") and x["summary"]["UNKNOWN"]>=1; assert x["raw_host_identifiers_included"] is False' "$RUNNER_TEMP/pve-preflight.json"
       - name: CLI smoke test
         run: |
           pve-deepaudit --version
