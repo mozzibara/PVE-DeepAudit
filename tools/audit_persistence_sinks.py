@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 80
+EXPECTED_CALLSITES = 79
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -142,7 +142,7 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("release-failure-cleanup", "private exclusive new file", "owner-only", "failed-write"),
     ("release_management", "_command", "subprocess.run"):
         ("offline-crypto-only", "ssh-keygen detached sign/verify, fixed namespace", "no-host-mutation", "process"),
-    ("release_management", "_check_git_source", "subprocess.run"):
+    ("release_management", "run", "subprocess.run"):
         ("local-provenance-read", "git rev-parse/status source worktree", "no-host-command", "process"),
     ("release_management", "build_bundle", "output.mkdir"):
         ("offline-bundle-directory", "operator-specified new external directory", "0700", "bundle-lifetime"),
