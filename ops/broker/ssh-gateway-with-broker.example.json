@@ -1,0 +1,13 @@
+{
+  "schema": "pve-deepaudit-ssh-gateway-config-v1",
+  "audit_root": "/var/lib/pve-deepaudit/audits",
+  "enabled_commands": [
+    "capabilities", "audit-stdio", "audit-deterministic",
+    "latest-findings", "latest-coverage", "latest-verify", "latest-bundle"
+  ],
+  "max_rounds": 8,
+  "allow_root": false,
+  "allow_lxc_processes": false,
+  "include_volume_metadata": false,
+  "broker_socket": "/run/pve-deepaudit/broker.sock"
+}
