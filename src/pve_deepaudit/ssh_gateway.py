@@ -24,6 +24,7 @@ from .autonomous_runtime import (
     run_autonomous_audit, work_safe_completion,
 )
 from .safeio import read_regular_bounded
+from .privileged_broker import SOCKET_PATH
 
 SCHEMA = "pve-deepaudit-ssh-gateway-config-v1"
 COMMANDS = frozenset({
@@ -37,9 +38,9 @@ MAX_LOG_BYTES = 1_048_576
 CONFIG_FIELDS = frozenset({
     "schema", "audit_root", "enabled_commands", "max_rounds",
     "allow_root", "allow_lxc_processes", "include_volume_metadata",
-    "pbs_profile",
+    "pbs_profile", "broker_socket",
 })
-CONFIG_REQUIRED = CONFIG_FIELDS - {"pbs_profile"}
+CONFIG_REQUIRED = CONFIG_FIELDS - {"pbs_profile", "broker_socket"}
 
 
 class GatewayPolicyError(ValueError):
@@ -107,6 +108,9 @@ def load_gateway_config(file: Path) -> dict[str, Any]:
         root = validate_audit_output_root(Path(policy["audit_root"]))
     except (OSError, ValueError):
         raise GatewayPolicyError("Gateway evidence root is not pre-provisioned privately") from None
+    if "broker_socket" in policy:
+        if type(policy["broker_socket"]) is not str or policy["broker_socket"] != SOCKET_PATH:
+            raise GatewayPolicyError("Untrusted or non-pinned privileged broker socket")
     if "pbs_profile" in policy:
         if type(policy["pbs_profile"]) is not str or not Path(
                 policy["pbs_profile"]).is_absolute():
@@ -123,6 +127,7 @@ def load_gateway_config(file: Path) -> dict[str, Any]:
         "allow_lxc_processes": policy["allow_lxc_processes"],
         "include_volume_metadata": policy["include_volume_metadata"],
         "pbs_profile": (Path(policy["pbs_profile"]) if "pbs_profile" in policy else None),
+        "broker_socket": (Path(policy["broker_socket"]) if "broker_socket" in policy else None),
     }
 
 
@@ -230,6 +235,8 @@ def _safe_capabilities(config: dict[str, Any]) -> dict[str, Any]:
         "sshd_forwarding_policy_verified": False,
         "requires_sshd_disableforwarding": True,
         "raw_evidence_exposed": False,
+        "privileged_broker_configured": config.get("broker_socket") is not None,
+        "privileged_broker_runtime_verified": False,
         "run_path_disclosed": False, "pvesh_is_root_only": True,
         "authenticity": "local-integrity-not-remote-attestation",
         "note": "OpenSSH key/Match restrictions are external prerequisites",
@@ -262,6 +269,7 @@ def dispatch_gateway(
                 allow_lxc_processes=config["allow_lxc_processes"],
                 include_volume_metadata=config["include_volume_metadata"],
                 pbs_config=pbs,
+                privileged_broker=config.get("broker_socket"),
             )
         return work_safe_completion(result)
     run = select_latest_run(config["audit_root"])
