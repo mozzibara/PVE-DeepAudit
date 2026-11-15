@@ -682,3 +682,44 @@ def run_autonomous_audit(
         "local_evidence_integrity_not_remote_attestation": True,
         "raw_source_identifiers_exposed": False,
     }
+
+
+def work_safe_completion(result: dict[str, Any]) -> dict[str, Any]:
+    """Produce the only permitted AI-facing final result on the stdio bridge.
+
+    The operator-only direct CLI return includes the local evidence path;
+    stdout consumed by an external model must never contain that path.
+    """
+    if (not isinstance(result, dict) or
+            result.get("schema") != "pve-deepaudit-autonomous-loop-v1" or
+            result.get("read_only_policy") is not True or
+            type(result.get("rounds")) is not int or
+            not 0 <= result["rounds"] <= MAX_ACTIONS or
+            type(result.get("calls")) is not int or
+            not 0 <= result["calls"] <= MAX_CALLS):
+        raise ValueError("Malformed autonomous result; Work handoff refused")
+    actions = result.get("actions")
+    domains = result.get("unknown_domains")
+    if (type(actions) is not list or len(actions) > MAX_ACTIONS or
+            any(type(v) is not str or v not in ACTIONS for v in actions) or
+            type(domains) is not list or len(domains) > MAX_ACTIONS + 1 or
+            any(type(v) is not str or v not in (*ACTIONS, "model-decision")
+                for v in domains)):
+        raise ValueError("Untrusted autonomous result selector")
+    if result.get("status") not in {"complete", "partial", "unavailable"}:
+        raise ValueError("Invalid autonomous status")
+    return {
+        "schema": "pve-deepaudit-work-stdio-completion-v1",
+        "type": "audit-complete",
+        "read_only_policy": True,
+        "rounds": result["rounds"],
+        "calls": result["calls"],
+        "actions": list(actions),
+        "status": result["status"],
+        "unknown_domains": list(domains),
+        "stopped_due_to_invalid_model_decision": (
+            result.get("stopped_due_to_invalid_model_decision") is True),
+        "complete_full_host_audit": False,
+        "run_path_disclosed": False,
+        "safe_export_status": "separate-operator-handoff-required",
+    }
