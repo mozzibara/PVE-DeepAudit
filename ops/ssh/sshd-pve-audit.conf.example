@@ -7,7 +7,7 @@ Match User pve-audit
     KbdInteractiveAuthentication no
     PubkeyAuthentication yes
     AuthorizedKeysFile /etc/ssh/authorized_keys/%u
-    ForceCommand /opt/pve-deepaudit/venv/bin/pve-deepaudit ssh-gateway --config /etc/pve-deepaudit/ssh-gateway.json
+    ForceCommand /usr/bin/python3 -I -B /opt/pve-deepaudit/active/entrypoint.py ssh-gateway --config /etc/pve-deepaudit/ssh-gateway.json
     DisableForwarding yes
     AllowTcpForwarding no
     AllowAgentForwarding no
