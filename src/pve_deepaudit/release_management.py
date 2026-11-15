@@ -6,6 +6,7 @@ audit output and SSH material must remain outside every release.
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -115,6 +116,33 @@ def _write_new(path: Path, content: bytes) -> None:
         raise
 
 
+def _interfaces(files: dict[str, Path]) -> dict[str, str]:
+    """Bind declared compatibility to literal source SCHEMA assignments."""
+    result = {}
+    for module in ("privileged_broker", "ssh_gateway"):
+        path = "src/pve_deepaudit/" + module + ".py"
+        if path not in files:
+            raise ReleaseDenied("Release policy module missing")
+        try:
+            tree = ast.parse(read_regular_bounded(files[path], MAX_FILE))
+        except (SyntaxError, ValueError):
+            raise ReleaseDenied("Release policy source is not parseable") from None
+        declared = []
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and
+                    any(isinstance(t, ast.Name) and t.id == "SCHEMA"
+                        for t in node.targets) and
+                    isinstance(node.value, ast.Constant) and
+                    type(node.value.value) is str):
+                declared.append(node.value.value)
+        if (len(declared) != 1 or
+                not re.fullmatch(r"pve-deepaudit-[a-z-]+-v[1-9][0-9]*",
+                                 declared[0])):
+            raise ReleaseDenied("Release policy schema must be a unique literal")
+        result[module] = declared[0]
+    return result
+
+
 def _version(source_init: bytes, version: str) -> None:
     # Reject attempts to sign a commit/version label inconsistent with its code.
     match = re.search(rb"(?m)^__version__\s*=\s*[\"']([0-9]+\.[0-9]+\.[0-9]+)[\"']\s*$",
@@ -200,6 +228,7 @@ def build_bundle(source_root: Path, output: Path, commit: str,
         raise ReleaseDenied("Output must be a new external absolute directory")
     _version(read_regular_bounded(src_files["src/pve_deepaudit/__init__.py"], MAX_FILE),
              version)
+    interfaces = _interfaces(src_files)
     release_id = "v" + version + "-" + commit[:12]
     try:
         output.mkdir(mode=0o700)
@@ -219,7 +248,7 @@ def build_bundle(source_root: Path, output: Path, commit: str,
                             "sha256": hashlib.sha256(data).hexdigest()})
         manifest = {"schema": RELEASE_SCHEMA, "release_id": release_id,
                     "version": version, "commit": commit,
-                    "runtime_dependencies": [],
+                    "runtime_dependencies": [], "interfaces": interfaces,
                     "files": entries}
         serialized = (json.dumps(manifest, sort_keys=True, separators=(",", ":"),
                                  ensure_ascii=True) + "\n").encode("ascii")
@@ -249,7 +278,7 @@ def _manifest(raw: bytes) -> dict:
     except (ValueError, UnicodeError, TypeError, RecursionError):
         raise ReleaseDenied("Invalid release manifest JSON") from None
     required = {"schema", "release_id", "version", "commit",
-                "runtime_dependencies", "files"}
+                "runtime_dependencies", "interfaces", "files"}
     if type(manifest) is not dict or set(manifest) != required:
         raise ReleaseDenied("Unexpected release manifest schema")
     version, commit = manifest["version"], manifest["commit"]
@@ -259,6 +288,13 @@ def _manifest(raw: bytes) -> dict:
             manifest["release_id"] != "v" + version + "-" + commit[:12] or
             manifest["runtime_dependencies"] != []):
         raise ReleaseDenied("Untrusted release identity")
+    interfaces = manifest["interfaces"]
+    if (type(interfaces) is not dict or
+            set(interfaces) != {"privileged_broker", "ssh_gateway"} or
+            any(type(v) is not str or
+                not re.fullmatch(r"pve-deepaudit-[a-z-]+-v[1-9][0-9]*", v)
+                for v in interfaces.values())):
+        raise ReleaseDenied("Release declared policy interfaces are invalid")
     entries = manifest["files"]
     if type(entries) is not list or not 3 <= len(entries) <= MAX_FILES + 1:
         raise ReleaseDenied("Unexpected release file count")
@@ -300,12 +336,15 @@ def verify_bundle(bundle: Path, trusted_signers: Path, *,
         raise ReleaseDenied("Unreviewed root entrypoint")
     _version(read_regular_bounded(found["src/pve_deepaudit/__init__.py"], MAX_FILE),
              manifest["version"])
+    if _interfaces(found) != manifest["interfaces"]:
+        raise ReleaseDenied("Signed policy schemas differ from source")
     _verify_sig(raw, found["manifest.sig"], trusted_signers)
     if require_root_owned:
         _root_tree(bundle)
         _root_files(found)
     return {"schema": RELEASE_SCHEMA, "release_id": manifest["release_id"],
             "version": manifest["version"], "commit": manifest["commit"],
+            "interfaces": manifest["interfaces"],
             "files_checked": len(entries), "signature_valid": True,
             "root_owned_checked": require_root_owned}
 
@@ -443,12 +482,15 @@ def plan_switch(target: str, action: str, trusted_signers: Path = TRUST, *,
                                      require_root_owned=True)
         if verified_old["release_id"] != old:
             raise ReleaseDenied("Active release mismatch")
+    if old is not None and selected["interfaces"] != verified_old["interfaces"]:
+        raise ReleaseDenied("Policy schema transition requires a separate operator migration")
     if action == "rollback":
         if old is None or _version_tuple(target) >= _version_tuple(old):
             raise ReleaseDenied("Rollback must target a strictly older signed release")
     elif old is not None and _version_tuple(target) <= _version_tuple(old):
         raise ReleaseDenied("Activation must target a newer signed release")
     return {"action": action, "from": old or "none", "to": target,
+            "interfaces": selected["interfaces"],
             "ready": True, "service_stop_required": True,
             "service_restart_required": True, "automatic_host_change": False}
 
