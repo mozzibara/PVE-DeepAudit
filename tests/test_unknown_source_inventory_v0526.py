@@ -42,7 +42,7 @@ history privacy_projection direct_evidence checks cli coverage_assurance reports
 
 INFRASTRUCTURE = frozenset("""
 __init__ __main__ ai attest collect command evidence evidence_routes portable_persistence feature_gaps
-feature_priority heartbeat management_remote_tls safeio semantic_registry report_contract_v0534 ai_audit_tools autonomous_probes autonomous_runtime ssh_gateway privileged_broker tls_probe verify
+feature_priority heartbeat management_remote_tls safeio semantic_registry report_contract_v0534 ai_audit_tools autonomous_probes autonomous_runtime ssh_gateway privileged_broker release_management tls_probe verify
 """.split())
 
 
