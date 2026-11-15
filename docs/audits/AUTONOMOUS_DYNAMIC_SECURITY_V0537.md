@@ -15,6 +15,15 @@
 - Every accepted model decision (source-enumerated family, step number, attempted/successful/diagnosis counts) is stored via **`record_direct`→`EvidenceStore.record`**, linked to report evidence manifest. Rejected model output yields an error record with no attacker text; no host command executes in that turn.
 - Offline `verify_run`, `ai-tool` and `export_safe_bundle` are reused. Source report integrity is not external third-party authenticity.
 
+## Recovered PR #69 hardening (2026-11-15)
+
+- Added targeted RED/GREEN coverage for **Docker health finding signals**, per-family report coverage, PBS job failure findings/metrics, producer analyzer exceptions, and model decision EOF/timeouts.
+- A registered source rule/severity summary, without arbitrary free text or host identifiers, now feeds the next Work decision. All eight static families retain separate `autonomous-*` coverage in addition to the aggregate report.
+- PBS producer findings are not discarded; any unavailable authenticated source remains UNKNOWN, not healthy. Failing producer analysis yields a verifiable partial report instead of a raw exception.
+- Work final stdout now uses a strictly projected completion that omits local report paths; the operator must separately export verified minimized evidence.
+- Work stdio line reads now enforce a total deadline for the entire 256-byte request, even when the peer sends partial bytes and stalls, and reject malformed UTF-8.
+- CI tests remain **mock-based** with no actual miniPC or PBS connection; passing these tests does not prove SSH Work transport, Proxmox API permissions, USB SAT/UASP behavior or restore viability.
+
 ## Accuracy and safety gaps
 
 | Area | Proven in synthetic CI | Still UNKNOWN on real miniPC |
