@@ -140,17 +140,6 @@ def _sign(manifest: bytes, key: Path) -> bytes:
     return signed
 
 
-def _trusted(manifest: bytes, signature: bytes, signers: Path) -> None:
-    signers = Path(signers)
-    if not signers.is_absolute() or signers.is_symlink() or not signers.is_file():
-        raise ReleaseDenied("Allowed-signers trust anchor is not a regular absolute file")
-    if not 0 < signers.stat().st_size <= 32_768:
-        raise ReleaseDenied("Trust anchor exceeds size policy")
-    # ssh-keygen requires a detached signature path. The caller must pass the
-    # existing manifest.sig from the inspected artifact, never an AI path.
-    raise AssertionError("Verification requires the signature pathname")
-
-
 def _verify_sig(manifest: bytes, sigpath: Path, signers: Path) -> None:
     signers = Path(signers)
     if not signers.is_absolute() or signers.is_symlink() or not signers.is_file():
@@ -170,7 +159,6 @@ def build_bundle(source_root: Path, output: Path, commit: str,
         raise ReleaseDenied("Commit SHA/version must be immutable literal identifiers")
     source = Path(source_root)
     package = source / "src" / "pve_deepaudit"
-    files = _files(package, bundle=False) if False else None
     # Check all package content before writing any output; root source can have
     # unrelated project documentation but src/pve_deepaudit must be exact.
     if package.is_symlink() or (source / "src").is_symlink():
@@ -285,14 +273,18 @@ def verify_bundle(bundle: Path, trusted_signers: Path, *,
     _verify_sig(raw, found["manifest.sig"], trusted_signers)
     if require_root_owned:
         _root_tree(bundle)
-        for file in found.values():
-            meta = file.lstat()
-            if (meta.st_uid != 0 or (stat.S_IMODE(meta.st_mode) & 0o022) != 0):
-                raise ReleaseDenied("Release contains writable or non-root-owned files")
+        _root_files(found)
     return {"schema": RELEASE_SCHEMA, "release_id": manifest["release_id"],
             "version": manifest["version"], "commit": manifest["commit"],
             "files_checked": len(entries), "signature_valid": True,
             "root_owned_checked": require_root_owned}
+
+
+def _root_files(files: dict[str, Path]) -> None:
+    for file in files.values():
+        meta = file.lstat()
+        if meta.st_uid != 0 or stat.S_IMODE(meta.st_mode) & 0o022:
+            raise ReleaseDenied("Release contains writable or non-root-owned files")
 
 
 def _require_root() -> None:
@@ -318,18 +310,24 @@ def _root_tree(path: Path) -> None:
                 raise ReleaseDenied("Release file/directory writable by non-root")
 
 
+def _host_trust_anchor(path: Path) -> None:
+    if Path(path) != TRUST:
+        raise ReleaseDenied("Host trust anchor path is pinned")
+    _root_tree(TRUST.parent)
+    meta = TRUST.lstat()
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or
+            stat.S_IMODE(meta.st_mode) & 0o022):
+        raise ReleaseDenied("Host trust anchor is not root-protected")
+
+
 def stage_release(bundle: Path, trusted_signers: Path = TRUST, *,
                   base: Path = BASE) -> dict:
     """Operator-only, signed staging; never select/restart the running release."""
     _require_root()
     base = Path(base)
     _root_tree(base / "releases")
-    if base == BASE and Path(trusted_signers) != TRUST:
-        raise ReleaseDenied("Host trust anchor path is pinned")
     if base == BASE:
-        _root_tree(Path(trusted_signers).parent)
-        if Path(trusted_signers).stat().st_uid != 0:
-            raise ReleaseDenied("Host trust anchor is not root-owned")
+        _host_trust_anchor(trusted_signers)
     verified = verify_bundle(bundle, trusted_signers)
     dest = base / "releases" / verified["release_id"]
     if dest.exists() or dest.is_symlink():
@@ -397,8 +395,8 @@ def plan_switch(target: str, action: str, trusted_signers: Path = TRUST, *,
     _version_tuple(target)
     base = Path(base)
     _root_tree(base / "releases")
-    if base == BASE and Path(trusted_signers) != TRUST:
-        raise ReleaseDenied("Host trust anchor path is pinned")
+    if base == BASE:
+        _host_trust_anchor(trusted_signers)
     selected = verify_bundle(base / "releases" / target, trusted_signers,
                              require_root_owned=True)
     if selected["release_id"] != target:
@@ -452,7 +450,7 @@ def switch_release(target: str, *, expected_current: str, confirmation: str,
         raise ReleaseDenied("Root broker service must be stopped before switch")
     base = Path(base)
     _root_tree(base / "releases")
-    if _current(base) != expected_current if expected_current != "none" else _current(base) is not None:
+    if (_current(base) or "none") != expected_current:
         raise ReleaseDenied("Active release changed during transition")
     pointer = base / "active"
     temporary = base / (".active-switch-" + target)
