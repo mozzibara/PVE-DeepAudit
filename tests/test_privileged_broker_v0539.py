@@ -186,5 +186,110 @@ class BrokerBoundaryTests(unittest.TestCase):
                                      privileged_broker=Path("/run/pve-deepaudit/broker.sock"))
             self.assertTrue(client.called)
 
+
+class BrokerAdversarialTransportTests(unittest.TestCase):
+    def test_strict_json_rejects_duplicate_keys_nan_and_garbage(self):
+        from pve_deepaudit.privileged_broker import _json
+        for bad in (
+            b'{"schema":"x","schema":"x"}',
+            b'{"value":NaN}',
+            b'{"value":Infinity}',
+            b'\xff',
+            b'{"unterminated":',
+        ):
+            with self.subTest(data=bad), self.assertRaises(BrokerDenied):
+                _json(bad)
+
+    def test_verified_inventory_cannot_mix_pinned_whitelists(self):
+        with self.assertRaises(BrokerDenied):
+            _validate_policy(policy(scope_mode="verified-inventory", vmids=["100"]))
+
+    def test_storage_content_explicit_opt_in_and_name_binding(self):
+        argv = ("pvesh", "get", "/nodes/pve1/storage/local/content",
+                "--content", "backup", "--output-format", "json")
+        enabled = policy(allow_storage_content=True)
+        self.assertEqual(validate_request(enabled, request(argv, "backup-content-local")),
+                         argv)
+        with self.assertRaises(BrokerDenied):
+            validate_request(enabled, request(argv, "volume-content-images-local"))
+
+    def test_real_unix_socketpair_auth_and_one_request(self):
+        if os.getuid() == 0:
+            self.skipTest("SO_PEERCRED positive test requires a nonroot runner")
+        cfg = policy(client_uid=os.getuid())
+        argv = ("pvesh", "get", "/nodes", "--output-format", "json")
+        calls = []
+        def execute(args, timeout, cap):
+            calls.append(args)
+            return ('[{"node":"pve1"}]', "SECRET-IN-STDERR", 0, False, False)
+        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            a.sendall((json.dumps(request(argv, "nodes-list")) + "\n").encode())
+            handle_connection(cfg, b, execute=execute)
+            response = json.loads(a.recv(4096).decode())
+            self.assertEqual(response["returncode"], 0)
+            self.assertEqual(len(calls), 1)
+            self.assertNotIn("SECRET-IN-STDERR", json.dumps(response))
+        finally:
+            a.close()
+            b.close()
+
+    def test_peer_mismatch_denied_before_invoking_child(self):
+        cfg = policy(client_uid=os.getuid() + 10000)
+        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            a.sendall((json.dumps(request(
+                ("pvesh", "get", "/nodes", "--output-format", "json"),
+                "nodes-list")) + "\n").encode())
+            def no_execute(*_):
+                raise AssertionError("peer mismatch reached privileged child")
+            handle_connection(cfg, b, execute=no_execute)
+            response = json.loads(a.recv(4096).decode())
+            self.assertEqual(response["returncode"], 126)
+            self.assertEqual(response["stdout"], "")
+        finally:
+            a.close()
+            b.close()
+
+    def test_per_minute_rate_budget_is_independent_of_ssh_flock(self):
+        from collections import deque
+        import time
+        cfg = policy(client_uid=os.getuid(), max_requests_per_minute=1)
+        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            a.sendall((json.dumps(request(
+                ("pvesh", "get", "/nodes", "--output-format", "json"),
+                "nodes-list")) + "\n").encode())
+            def no_execute(*_):
+                raise AssertionError("rate-limited operation executed")
+            handle_connection(cfg, b, execute=no_execute,
+                              rate=deque([time.monotonic()]))
+            result = json.loads(a.recv(4096).decode())
+            self.assertEqual(result["returncode"], 126)
+        finally:
+            a.close()
+            b.close()
+
+    def test_smart_nonzero_status_retained_for_unknown_not_false_ok(self):
+        argv = ("smartctl", "-j", "-a", "-n", "standby", "/dev/sda")
+        result = handle_request(policy(), request(argv, "smart-sda"),
+             execute=lambda *_: ('{"smart_status":{"passed":false}}',
+                                  "private error", 8, False, False))
+        self.assertEqual(result["returncode"], 8)
+        self.assertEqual(result["stderr"], "")
+        self.assertIn("passed", result["stdout"])
+
+    def test_no_untrusted_socket_selection_or_symlink_parent(self):
+        from pve_deepaudit.privileged_broker import _trusted_socket
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "broker.sock"
+            target.touch()
+            alias = Path(td) / "alias.sock"
+            alias.symlink_to(target)
+            for p in (target, alias, Path("../broker.sock")):
+                with self.subTest(path=p), self.assertRaises(BrokerDenied):
+                    _trusted_socket(p)
+
+
 if __name__ == "__main__":
     unittest.main()
