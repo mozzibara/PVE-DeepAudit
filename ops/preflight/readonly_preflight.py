@@ -89,7 +89,7 @@ class HostReadOnly:
         allowed = {
             "python": ("-I", "-B", "-c",
                        "import sys; print('%d.%d' % sys.version_info[:2])"),
-            "pveversion": ("--version",),
+            "pveversion": (),
             "systemctl": ("show", "--no-pager", "--property=LoadState",
                           "--property=ActiveState", "--property=ExecStart",
                           "pve-deepaudit-broker.service"),
@@ -295,7 +295,9 @@ def check_host(probe=None, *, ssh_client_addr: str | None = None,
                             "PASS" if major == 3 and minor >= 11 else "BLOCK",
                             "System Python >=3.11 with isolated bytecode-free launcher"
                             if major == 3 and minor >= 11 else "System Python too old"))
-    pve = probe.run("pveversion", ("--version",))
+    # Proxmox's pveversion CLI accepts no --version flag.
+    # Invocation with no arguments produces pve-manager/X.Y... on PVE.
+    pve = probe.run("pveversion", ())
     match = re.search(r"pve-manager/([0-9]+)\.", pve or "")
     if match is None:
         checks.append(_item("pve_version", "UNKNOWN", "Unable to establish Proxmox VE version"))
