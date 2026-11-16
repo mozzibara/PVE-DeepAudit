@@ -100,6 +100,8 @@ class HostPreflightTests(unittest.TestCase):
         self.assertTrue(out["read_only_commands_only"])
         self.assertEqual({name for name, _ in p.invocations},
                          {"python", "pveversion", "systemctl"})
+        self.assertIn(("pveversion", ()), p.invocations)
+        self.assertNotIn(("pveversion", ("--version",)), p.invocations)
         self.assertEqual(results(out)["live_pve_readonly_probe"], "UNKNOWN")
 
     def test_preparation_not_misclassified_as_healthy(self):
@@ -115,6 +117,19 @@ class HostPreflightTests(unittest.TestCase):
         self.assertEqual(out["decision"], "NOT_READY", out["checks"])
         self.assertGreater(out["summary"]["PREPARE"], 0)
         self.assertEqual(results(out)["ssh_forced_command"], "UNKNOWN")
+
+    def test_real_runner_invokes_supported_no_argument_pveversion_only(self):
+        probe = host.HostReadOnly()
+        proc = types.SimpleNamespace(
+            returncode=0,
+            stdout=b"pve-manager/9.2.24/abcde (running kernel: 7.0)\n",
+        )
+        with (patch.object(probe, "stat", return_value=meta(mode=0o755)),
+              patch.object(host.subprocess, "run", return_value=proc) as command):
+            self.assertTrue(probe.run("pveversion", ()).startswith("pve-manager/9."))
+            self.assertIsNone(probe.run("pveversion", ("--version",)))
+        command.assert_called_once()
+        self.assertEqual(command.call_args.args[0], ["/usr/bin/pveversion"])
 
     def test_pve_8_is_blocked_as_eol_not_silently_supported(self):
         p = FakeHost()
