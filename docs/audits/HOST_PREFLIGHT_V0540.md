@@ -11,7 +11,7 @@ start/stop/reload services, install packages, change SSH, or modify Proxmox.
 
 It may read public executable metadata, protected operator policy files
 (if the invoking user already has permission), and short fixed-command output:
-\`/usr/bin/python3 -I -B -c ...\`, \`/usr/bin/pveversion --version\`,
+\`/usr/bin/python3 -I -B -c ...\`, \`/usr/bin/pveversion\`,
 \`/usr/bin/systemctl show ...\`, and **only with an explicit real client address**,
 \`/usr/sbin/sshd -T -C ...\`. No network requests or privilege escalation.
 
@@ -56,7 +56,7 @@ and don't invent a network address to turn SSH Match checks green.
 
 | Domain | Check | Failure meaning |
 |---|---|---|
-| PVE version | \`pveversion --version\` fixed informational query | Only PVE 9 approved; EOL PVE 8 is blocked |
+| PVE version | \`pveversion\` fixed informational query | Only PVE 9 approved; EOL PVE 8 is blocked |
 | System runtime | x86_64 and \`/usr/bin/python3\` 3.11+ | Impossible or unobserved launcher |
 | Broker binaries | exact pinned paths for pvesh/smartctl/nvme/mdadm/udevadm/nft/lsblk | pvesh required, optional diagnostic scope warns |
 | Release directory | root:root, nonwritable to others, no symlink | Missing means preparation, unsafe existing directory blocks |
