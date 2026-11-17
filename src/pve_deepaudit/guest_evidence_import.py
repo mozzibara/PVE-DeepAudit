@@ -18,7 +18,7 @@ from typing import Any, Mapping
 from . import __version__
 from .direct_evidence import _no_duplicate_keys
 from .evidence import EvidenceStore
-from .guest_readonly_collector import SCHEMA as GUEST_SCHEMA, NAME, VERSION
+from .guest_readonly_collector import SCHEMA as GUEST_SCHEMA, NAME, VERSION, UNIT, IMAGE
 from .guest_readonly_collector import MAX_PACKAGES, MAX_DIST, MAX_VENVS
 
 ENVELOPE_SCHEMA = "pve-deepaudit-guest-import-envelope-v1"
@@ -183,13 +183,28 @@ def _summarize(payload: Any, *, now: datetime) -> tuple[list[str], int]:
         count += _packages(env.get("packages"), MAX_DIST, seen)
     for field in ("installed", "runtime"):
         records = systemd.get(field)
-        if type(records) is not list or len(records) > 5000 or any(type(r) is not dict
-                                                                 for r in records):
+        if type(records) is not list or len(records) > 5000:
             raise ValueError("Invalid systemd unit inventory")
+        for record in records:
+            allowed = ({"unit", "state"} if field == "installed"
+                       else {"unit", "load", "active", "sub"})
+            _only(record, allowed)
+            unit = record.get("unit")
+            if type(unit) is not str or not UNIT.fullmatch(unit):
+                raise ValueError("Invalid systemd unit label")
+            if any(type(value) is not str or len(value) > 200
+                   for value in record.values()):
+                raise ValueError("Unbounded systemd values")
     images = docker.get("images")
-    if type(images) is not list or len(images) > 1000 or any(type(r) is not dict
-                                                            for r in images):
+    if type(images) is not list or len(images) > 1000:
         raise ValueError("Invalid Docker image inventory")
+    for image in images:
+        _only(image, {"image_id", "tags"})
+        digest, tags = image.get("image_id"), image.get("tags")
+        if (type(digest) is not str or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest) or
+                type(tags) is not list or len(tags) > 20 or
+                any(type(tag) is not str or not IMAGE.fullmatch(tag) for tag in tags)):
+            raise ValueError("Invalid Docker image metadata")
     return sources, count
 
 
@@ -264,9 +279,24 @@ def correlate_guest_evidence(
         state = guest.get("status")
         state = state if state in ("running", "stopped", "paused", "suspended") else "unknown"
         source = guest.get("inventory_source")
-        trusted_host = (type(source) is str and source in manifest and
-                        manifest[source].get("status") == "ok" and
-                        manifest[source].get("category") == "host")
+        trusted_host = False
+        if type(source) is str and re.fullmatch(r"[0-9]{4,8}", source):
+            evidence = manifest.get(source, {})
+            label = evidence.get("name")
+            if (evidence.get("status") == "ok" and
+                    evidence.get("category") == "host" and
+                    (label == "resources" or label == ("qm-list" if kind == "qemu"
+                                                      else "pct-list"))):
+                # The in-process Collector must supply host_scan, while this
+                # check ensures its linked inventory record still exists and
+                # matches its manifest digest. Do not parse/log raw details.
+                try:
+                    data = (store.path / "evidence" / (source + ".json")).read_bytes()
+                    trusted_host = (len(data) <= 2_000_000 and
+                                    hmac.compare_digest(hashlib.sha256(data).hexdigest(),
+                                                        evidence.get("sha256", "")))
+                except OSError:
+                    trusted_host = False
         issued = indexed.get((kind, vmid), [])
         status = "not-collected"
         source_status = "unverified"
