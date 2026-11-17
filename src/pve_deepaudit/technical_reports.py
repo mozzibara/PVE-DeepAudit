@@ -111,7 +111,8 @@ def _services(guest_id: str, payload: dict[str, Any]) -> dict[str, dict[str, Any
 
 def _guest_detail(key: str, kind: str, vmid: str, state: str,
                   payload: dict[str, Any] | None, now: datetime,
-                  inventory_source: str | None) -> dict[str, Any]:
+                  inventory_source: str | None,
+                  package_input: dict[str, Any] | None = None) -> dict[str, Any]:
     doc: dict[str, Any] = {
         "schema": DOCUMENT, "kind": "guest", "guest": key,
         "type": kind, "vmid": vmid, "state": state,
@@ -138,12 +139,36 @@ def _guest_detail(key: str, kind: str, vmid: str, state: str,
         ],
     }
     if payload is None:
+        if package_input is not None:
+            raise ValueError("Cannot attach package assessment without guest inventory")
         return doc
     if state != "running":
         raise ValueError("Cannot bind running guest details to non-running inventory")
     checks, _count = _summarize(payload, now=now)
-    package_input = build_guest_package_input(payload, now=now)
-    assessment = assess_guest_packages(package_input)
+    base_package_input = build_guest_package_input(payload, now=now)
+    if package_input is not None:
+        # External P0-3 declarations can augment graph/advisory claims only
+        # for the exact guest-local package identities and installed versions.
+        # A false complete/direct-install claim must never enter the report.
+        if (type(package_input) is not dict or
+                package_input.get("inventory_complete") is not False or
+                type(package_input.get("packages")) is not list):
+            raise ValueError("Untrusted package completeness or assessment input")
+        def identity(rows: list[dict[str, Any]]) -> dict[tuple[str, str, str], str]:
+            return {(r["ecosystem"], r["environment"], r["name"]): r["version"]
+                    for r in rows}
+        try:
+            declared = identity(package_input["packages"])
+            observed = identity(base_package_input["packages"])
+        except (TypeError, KeyError):
+            raise ValueError("Malformed package overlay identities") from None
+        if (len(declared) != len(package_input["packages"]) or
+                declared != observed or
+                any(row.get("direct") != "unknown"
+                    for row in package_input["packages"])):
+            raise ValueError("Cross-guest, version, or direct-use package claim")
+        base_package_input = package_input
+    assessment = assess_guest_packages(base_package_input)
     # P0-3 owns the package/usage/advisory semantics, including UNKNOWN.
     rows = assessment["packages"]
     for row in rows:
@@ -207,6 +232,17 @@ def _guest_detail(key: str, kind: str, vmid: str, state: str,
         if doc["coverage"]["docker_routes"][route] != "observed":
             doc["docker"][route] = None
     doc["services"] = _services(key, payload)
+    for package in assessment["packages"]:
+        for claim in package["services"]:
+            service = doc["services"].get(claim["name"])
+            if service is not None:
+                service.setdefault("reported_package_claims", []).append({
+                    "ecosystem": package["ecosystem"],
+                    "environment": package["environment"], "name": package["name"],
+                    "installed_version": package["installed_version"],
+                    "basis": claim["basis"], "trust": "external-unverified",
+                    "package_usage": package["usage"],
+                })
     return doc
 
 
@@ -214,14 +250,18 @@ def build_technical_bundle(
     host_report: dict[str, Any],
     guest_payloads: Mapping[tuple[str, str], dict[str, Any]], *,
     secret: bytes, now: datetime,
+    package_inputs: Mapping[tuple[str, str], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build private documents from in-process PVE report and P0-2 inventories.
 
     The payload map must come from an independently authorized transport; no
     HMAC or source verification is claimed by this offline report generator.
     """
+    if package_inputs is None:
+        package_inputs = {}
     if (type(host_report) is not dict or
             not isinstance(guest_payloads, Mapping) or
+            not isinstance(package_inputs, Mapping) or
             type(secret) is not bytes or len(secret) < 32 or
             not isinstance(now, datetime) or now.tzinfo is None):
         raise ValueError("Invalid technical report inputs")
@@ -229,7 +269,8 @@ def build_technical_bundle(
     if type(summary) is not dict or type(summary.get("guests")) is not list:
         raise ValueError("Host inventory is missing")
     raw = summary["guests"]
-    if len(raw) > MAX_GUESTS or len(guest_payloads) > MAX_GUESTS:
+    if (len(raw) > MAX_GUESTS or len(guest_payloads) > MAX_GUESTS or
+            len(package_inputs) > MAX_GUESTS):
         raise ValueError("Unbounded host/guest inventory")
     manifest = host_report.get("evidence_manifest", [])
     if type(manifest) is not list:
@@ -258,16 +299,23 @@ def build_technical_bundle(
         if state not in {"running", "stopped", "paused", "suspended"}:
             state = "unknown"
         source = row.get("inventory_source")
-        if source is not None and (type(source) is not str or source not in evidences):
-            raise ValueError("Unresolvable host inventory evidence ID")
+        for reference_name in ("inventory_source", "config_evidence",
+                               "snapshot_evidence", "pending_evidence",
+                               "runtime_evidence"):
+            reference = row.get(reference_name)
+            if reference is not None and (
+                    type(reference) is not str or reference not in evidences):
+                raise ValueError("Unresolvable host inventory evidence ID")
         key = kind + ":" + vmid
         payload = guest_payloads.get((kind, vmid))
-        doc = _guest_detail(key, kind, vmid, state, payload, now, source)
+        doc = _guest_detail(key, kind, vmid, state, payload, now, source,
+                            package_inputs.get((kind, vmid)))
+        projected = sanitized_host["summary"]["guests"][index]
+        doc["pve_inventory"] = projected  # existing portable allowlist/HMAC
         guests[key] = doc
         graph["nodes"].append({"id": key, "kind": "guest", "state": state})
         graph["edges"].append({"from": "host", "to": key,
-                               "relation": "inventory-observed"})
-        projected = sanitized_host["summary"]["guests"][index]
+                               "relation": "inventory-reported-unverified"})
         guest_refs.append({"type": kind, "ref": projected["vmid"],
                            "details": "observed-partial" if payload is not None
                                       else "not-collected"})
@@ -292,8 +340,9 @@ def build_technical_bundle(
                         (package["ecosystem"], package["environment"], dep))
                     graph["edges"].append({"from": pid, "to": did,
                                            "relation": "required-dependency-reported"})
-    if any(key not in identities for key in guest_payloads):
-        raise ValueError("Guest payload not in authoritative PVE inventory")
+    if (any(key not in identities for key in guest_payloads) or
+            any(key not in identities for key in package_inputs)):
+        raise ValueError("Guest detail not in authoritative PVE inventory")
     host_doc = {
         "schema": DOCUMENT, "kind": "host", "node": sanitized_host["summary"].get("node"),
         "created_at": sanitized_host.get("created_at"),
