@@ -379,72 +379,109 @@ def build_technical_bundle(
     })
 
 
+def _json_section(lines: list[str], title: str, data: Any) -> None:
+    """Preserve already validated/projection-safe structure in private Markdown."""
+    lines.extend(["", "## " + _markdown(title), "", "\`\`\`json",
+                  json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False),
+                  "\`\`\`", ""])
+
+
 def render_technical_markdown(doc: dict[str, Any]) -> str:
-    """Human-readable technical detail with an explicit no-inference contract."""
+    """Material technical reference, with provenance and uncertainty visible."""
     kind = doc.get("kind", "unknown")
     lines = ["# PVE DeepAudit — " + _markdown(kind) + " technical report", "",
              "**SOURCE_READY / SYNTHETIC_VERIFIED does not mean LIVE_VERIFIED.**", ""]
     if kind == "system":
         lines.extend(["## Whole-system topology", "",
-                      "Hosts, guests and reported services/packages; no inferred exposure.", "",
-                      "```mermaid", "flowchart TD"])
-        # Stable, synthetic diagram labels only: never render raw network IDs.
+                      "Reported host/guest/service/package edges only; no inferred exposure.", "",
+                      "\`\`\`mermaid", "flowchart TD"])
         indexes = {v["id"]: i for i, v in enumerate(doc["diagram"]["nodes"])}
         for edge in doc["diagram"]["edges"]:
             lines.append(f"  n{indexes[edge['from']]} --> n{indexes[edge['to']]}")
-        lines.extend(["```", "", "## Host", "",
-                      "See host.json / host.md for the detailed existing host metrics.", "",
-                      "## Guests", ""])
+        lines.extend(["\`\`\`", "", "## Guest inventory", ""])
         for ident, detail in doc["guests"].items():
             lines.append("- " + _markdown(ident) + ": " +
                          _markdown(detail["state"]) + " / " +
-                         _markdown(detail["coverage"]["guest_os"]))
-        lines.extend(["", "## Services", ""])
+                         _markdown(detail["coverage"]["guest_os"]) +
+                         "; technical detail in guests/*.json and *.md")
+        lines.extend(["", "## Service inventory", ""])
         for name, detail in doc["services"].items():
             lines.append("- " + _markdown(name) + ": " +
                          _markdown(detail["reported_state"]) +
-                         " (reported, not independent package-use proof)")
+                         " (reported; package usage unverified)")
+        _json_section(lines, "Reference graph and source semantics", doc["diagram"])
+        lines.extend(["Complete machine-readable host configuration and all guest "
+                      "details are in system.json; host and per-component files "
+                      "retain their separate evidence fields.", ""])
+    elif kind == "host":
+        _json_section(lines, "Host coverage and observation scope", doc["coverage"])
+        _json_section(lines, "Host configuration and measured diagnostic fields",
+                      doc["metrics"])
+        _json_section(lines, "Disk and volume topology", doc["topology"])
+        _json_section(lines, "Network topology", doc["network_topology"])
+        _json_section(lines, "Normal, risk and UNKNOWN findings", doc["findings"])
+        _json_section(lines, "Existing evidence manifest", doc["evidence_manifest"])
+        lines.extend(["Backup restore verified: NO (not tested)", ""])
     elif kind == "guest":
         lines.extend(["## Identity and coverage", "",
                       "Guest: " + _markdown(doc["guest"]) + "; state: " +
-                      _markdown(doc["state"]) + "; evaluation: UNKNOWN", "",
-                      "## Installed packages and dependencies", ""])
+                      _markdown(doc["state"]) + "; overall evaluation: UNKNOWN",
+                      "No independent live-guest identity attestation.", ""])
+        _json_section(lines, "PVE configuration, pending and runtime information",
+                      doc["pve_inventory"])
+        _json_section(lines, "Per-source coverage (missing is not zero)",
+                      doc["coverage"])
+        lines.extend(["", "## Exact installed package versions", ""])
         if doc["packages"] is None:
             lines.append("UNKNOWN / not-collected (not an empty inventory).")
         else:
-            lines.extend(["| Ecosystem | Environment | Name | Version | Usage |",
-                          "|---|---|---|---|---|"])
+            lines.extend(["| Ecosystem | Environment | Name | Version | Direct declaration | Use |",
+                          "|---|---|---|---|---|---|"])
             for item in doc["packages"]:
                 lines.append("| " + " | ".join(_markdown(item[k]) for k in
-                    ("ecosystem", "environment", "name", "installed_version", "usage")) + " |")
-        lines.extend(["", "## Service inventory", ""])
-        for name, value in doc["services"].items():
-            lines.append("- " + _markdown(name) + ": " +
-                         _markdown(value["reported_state"]) +
-                         "; package usage UNKNOWN unless independently verified")
+                    ("ecosystem", "environment", "name", "installed_version",
+                     "direct_declared", "usage")) + " |")
+            _json_section(lines, "Package dependencies, reverse links and source claims",
+                          doc["packages"])
+        _json_section(lines, "Python interpreters, venv/pipx/Conda observations",
+                      doc["python"])
+        _json_section(lines, "systemd installation, runtime and timers",
+                      doc["systemd"])
+        _json_section(lines, "Docker images, containers, Compose, networks, volumes",
+                      doc["docker"])
+        _json_section(lines, "Claim-limited package/advisory assessment",
+                      doc["package_assurance"])
+        _json_section(lines, "Cross-component storage, network and backup relations",
+                      doc["relations"])
+        lines.extend(["", "## Observed or reported services", ""])
         if not doc["services"]:
             lines.append("UNKNOWN / no verified service attribution.")
-        lines.extend(["", "## Advisory and backup interpretation", "",
-                      "Security assessment: " +
-                      _markdown(doc["package_assurance"]["vulnerability_status"]),
-                      "Backup restoration: UNKNOWN (not tested).",
-                      "Network reachability: UNKNOWN (listener alone is insufficient)."])
+        for name, service in doc["services"].items():
+            lines.append("- " + _markdown(name) + ": " +
+                         _markdown(service["reported_state"]) +
+                         "; package runtime use unverified")
+        _json_section(lines, "Available evidence IDs", doc["evidence_ids"])
     elif kind == "service":
-        lines.extend(["## Reported state", "",
+        lines.extend(["## Location and identity", "",
                       "Service: " + _markdown(doc["name"]) +
                       "; guest: " + _markdown(doc["guest"]),
-                      "Runtime: " + _markdown(doc["reported_state"]),
-                      "Package runtime use: " + _markdown(doc["package_usage"]),
+                      "Origin: " + _markdown(doc["origin"]),
+                      "Reported installation: " + _markdown(doc["installed_state"]),
+                      "Reported runtime: " + _markdown(doc["reported_state"]),
+                      "Package usage: " + _markdown(doc["package_usage"]),
                       "Internet reachability: UNKNOWN",
-                      "Restore success: UNKNOWN", ""])
+                      "Backup restore: UNKNOWN", ""])
+        _json_section(lines, "Related declared packages, versions and evidence basis",
+                      doc.get("reported_package_claims", []))
+        _json_section(lines, "Source fields and unknowns", doc)
     else:
         lines.extend(["Status: UNKNOWN", ""])
-    lines.extend(["", "## Structured evidence, uncertainties and limits", "",
-                  "Exact fields (including coverage, dependency uncertainty, "
-                  "evidence references and host metrics) are in the matching JSON.",
-                  "Unobserved facts cannot be treated as zero, confirmed normal, patched or unused.", ""])
+    lines.extend(["", "## Limitations", "",
+                  "- Source claims are not independent actual runtime verification.",
+                  "- Missing collections are not confirmed empty, patched, inactive or normal.",
+                  "- Package installation, process usage, listener reachability, security backports and successful restore are separate claims.",
+                  "- Evidence IDs are only retained when supplied by the host manifest.", ""])
     return "\n".join(lines)
-
 
 def _writer(path: Path, body: str) -> None:
     data = body.encode("utf-8")
