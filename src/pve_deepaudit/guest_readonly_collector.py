@@ -222,6 +222,65 @@ def _venv_sites(venv: Path) -> list[str]:
     return sites
 
 
+def _conda_packages(env: Path, label: str) -> dict[str, Any] | None:
+    """Read only bounded conda-meta manifests under an explicitly approved root.
+
+    Never run conda, resolve channels, read prefixes, or retain manifest URLs.
+    """
+    meta = env / "conda-meta"
+    if not meta.is_dir() or not _no_symlinks(meta):
+        return None
+    records: list[dict[str, Any]] = []
+    bad = 0
+    try:
+        entries = sorted(meta.iterdir(), key=lambda item: item.name)
+        if len(entries) > MAX_DIST:
+            return {"environment": label, "status": "partial:package-cap",
+                    "packages": [], "malformed": 0}
+        seen: set[str] = set()
+        for path in entries:
+            if path.suffix != ".json":
+                continue
+            if path.is_symlink():
+                bad += 1
+                continue
+            try:
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(path, flags)
+                try:
+                    st = os.fstat(fd)
+                    if not stat.S_ISREG(st.st_mode) or st.st_size > 16384:
+                        bad += 1
+                        continue
+                    with os.fdopen(os.dup(fd), "rb") as f:
+                        raw = f.read(16385)
+                finally:
+                    os.close(fd)
+                if len(raw) > 16384:
+                    bad += 1
+                    continue
+                value = json.loads(raw.decode("utf-8"))
+                if type(value) is not dict:
+                    bad += 1
+                    continue
+                name, version = value.get("name"), value.get("version")
+                if (not _clean(name, NAME) or not _clean(version, VERSION) or
+                        name in seen):
+                    bad += 1
+                    continue
+                seen.add(name)
+                records.append({"ecosystem": "conda", "environment": label,
+                                "name": name, "version": version,
+                                "dependencies": [], "direct_install": "unknown"})
+            except (OSError, UnicodeError, ValueError):
+                bad += 1
+    except OSError:
+        return {"environment": label, "status": "unavailable",
+                "packages": [], "malformed": 0}
+    return {"environment": label, "status": "partial" if bad else "observed",
+            "packages": records, "malformed": bad}
+
+
 def python_environments(roots: list[Path]) -> dict[str, Any]:
     results = [_package_dists(None, "interpreter-current")]
     result = {"status": "partial:unbounded-interpreter-discovery",
@@ -231,6 +290,10 @@ def python_environments(roots: list[Path]) -> dict[str, Any]:
     if len(roots) > 8 or any(not _approved_root(root) for root in roots):
         raise ValueError("Unapproved Python environment search root")
     found = 0
+    pipx_count = 0
+    conda_count = 0
+    result["pipx_observed"] = 0
+    result["conda_observed"] = 0
     for root in roots:
         if not root.is_dir():
             result["status"] = "partial:missing-root"
@@ -248,13 +311,32 @@ def python_environments(roots: list[Path]) -> dict[str, Any]:
         candidates.extend(item for item in children if item.is_dir() and not item.is_symlink())
         for candidate in candidates:
             sites = _venv_sites(candidate)
-            if not sites:
+            is_conda = candidate.is_dir() and (candidate / "conda-meta").is_dir()
+            if not sites and not is_conda:
                 continue
             found += 1
             if found > MAX_VENVS:
                 result["status"] = "partial:venv-cap"
+                result["venvs_observed"] = found - 1
                 return result
-            results.append(_package_dists(sites, f"venv-{found:02d}"))
+            if sites:
+                is_pipx = (candidate.parent.name == "venvs" and
+                           candidate.parent.parent.name == "pipx")
+                if is_pipx:
+                    pipx_count += 1
+                    label = f"pipx-{pipx_count:02d}"
+                else:
+                    label = f"venv-{found:02d}"
+                results.append(_package_dists(sites, label))
+            else:
+                conda_count += 1
+                entry = _conda_packages(candidate, f"conda-{conda_count:02d}")
+                if entry is not None:
+                    results.append(entry)
+                else:
+                    result["status"] = "partial:conda-unavailable"
+            result["pipx_observed"] = pipx_count
+            result["conda_observed"] = conda_count
     result["venvs_observed"] = found
     return result
 
