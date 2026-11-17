@@ -202,7 +202,7 @@ class OfflineP05P06Tests(unittest.TestCase):
                 calls.append((Path(argv[0]).name, *argv[1:]))
                 command = (Path(argv[0]).name, *argv[1:])
                 if command == ("hostname",):
-                    return "test-pve\\n", "", 0, False, False
+                    return "test-pve\n", "", 0, False, False
                 if command[:3] == ("pvesh", "get", "/nodes"):
                     return '[{"node":"test-pve"}]', "", 0, False, False
                 if command[:3] == ("pvesh", "get", "/cluster/resources"):
@@ -212,9 +212,9 @@ class OfflineP05P06Tests(unittest.TestCase):
                         {"type":"qemu", "vmid":103, "status":"stopped"}
                     ]), "", 0, False, False
                 if command == ("qm", "list"):
-                    return "VMID NAME STATUS\\n101 VM running\\n103 VM stopped", "", 0, False, False
+                    return "VMID NAME STATUS\n101 VM running\n103 VM stopped", "", 0, False, False
                 if command == ("pct", "list"):
-                    return "VMID Status Lock Name\\n102 running - CT", "", 0, False, False
+                    return "VMID Status Lock Name\n102 running - CT", "", 0, False, False
                 return "", "", 127, False, False
 
             with patch("pve_deepaudit.command.bounded_capture",
