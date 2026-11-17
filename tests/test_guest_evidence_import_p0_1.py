@@ -86,9 +86,14 @@ class P01GuestEvidenceTests(unittest.TestCase):
         result = self.go(self.signed(payload=payload))
         stored = (self.store.path / "metadata" / "guest-import.json").read_text()
         exposed = json.dumps(result)
-        for forbidden in ("PRIVATE-PACKAGE-NAME", "PRIVATE-SERVICE-NAME", "101",
+        for forbidden in ("PRIVATE-PACKAGE-NAME", "PRIVATE-SERVICE-NAME",
                           "guest local only", "synthetic"):
             self.assertNotIn(forbidden, stored + exposed)
+        for item in result["items"]:
+            # A random HMAC digest can contain "101" by chance. Check typed
+            # pseudonymization instead of matching arbitrary digest substrings.
+            self.assertRegex(item["vmid"], r"^id-hmac:[a-f0-9]{32}$")
+            self.assertNotIn(item["vmid"], ("101", "102", "103"))
         self.assertEqual(json.loads(stored), result)
 
     def test_03_wrong_guest_identity_is_not_reassigned_to_existing_guest(self):
