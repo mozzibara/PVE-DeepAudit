@@ -13,7 +13,7 @@
 | P0-1 | 1 | VM/LXC 발견→게스트별 비특권 데이터 수집→신뢰 가능한 출처·nonce·시간·버전 바인딩→중앙 EvidenceStore | **PR #87 SOURCE_READY·SYNTHETIC_VERIFIED** (오프라인 외부 키/nonce 계약만 구현, LIVE 미검증) |
 | P0-2 | 2 | OS 패키지·Python/venv·systemd·Docker/Compose/이미지/볼륨의 안전한 고정 조회 및 GET 전용 프록시, 부분 커버리지 | **PR #88 고정 수집기/GET 클라이언트 SOURCE_READY·SYNTHETIC_VERIFIED**, 실제 GET-only 프록시 강제·운영 검증은 P0-5/EVIDENCE_DEPENDENT |
 | P0-3 | 3 | 의존성·프로세스/서비스 관계·배포판별 CVE/OSV/백포트의 근거와 불확실성 판정 | **PR #90 + #92 SOURCE_READY / SYNTHETIC_VERIFIED (지원 문법 내 공식 비교·외부 SHA 고정 공지 주장)**; 미지원 비교·공식 발행자 실인증·실장비 적용은 UNKNOWN/EVIDENCE_DEPENDENT |
-| P0-4 | 4 | 전체 구성 및 분야·VM/LXC·서비스별 Markdown/JSON, 정상 항목·위험·UNKNOWN·증거 관계·다이어그램 | 독립 상세 보고서 미구현 |
+| P0-4 | 4 | 전체 구성 및 분야·VM/LXC·서비스별 Markdown/JSON, 정상 항목·위험·UNKNOWN·증거 관계·다이어그램 | **P0-4 전용 합성 Markdown/JSON 보고서 구현 및 CI 검증 중**; 운영자 전용 파일 0600/0700·실행별 HMAC 외부 집계·P0-1~3 UNKNOWN 계약 보전, [세부 계약](audits/P0_4_TECHNICAL_REPORT_CONTRACT.md); 최종 HEAD GREEN에서 SOURCE_READY 판정 |
 | P0-5 | 5 | 서명된 비특권 실행 경계, 브로커·SSH·수집기·전송·개인정보 사전 투영 검증, 실패 시 차단 | 오프라인 일부 구현, 운영 통합 미완료 |
 | P0-6 | 6 | 모의 다중 게스트 최종 E2E: 인벤토리→수집→출처확인→정규화→진단→보고서→무결성 검사, 전체 CI/보안 부정 테스트 | 미실행 |
 
@@ -40,6 +40,8 @@ PR #88은 기존 비특권 `guest_readonly_collector.py`를 확장하고 P0-1 �
 **테스트:** 모의 배포판 보안 공지, 백포트 수정, 동명이 패키지의 다른 환경, 오래된 advisory, 미관찰 패키지, 부정확한 서비스 연결.
 
 ## P0-4 상세 — 상세 기술 문서
+
+[구현·개인정보·근거 계약](audits/P0_4_TECHNICAL_REPORT_CONTRACT.md): 기존 portable 호스트 보고서와 게스트 로컬 P0-2 및 P0-3 오프라인 분석을 재사용하는 독립 실행·비특권 사전 문서 생성기. 출처가 확인되지 않은 분야는 UNKNOWN을 유지하며, 실제 소스/설치 검증과 배포는 P0-5/6 후속 작업이다.
 
 전체 구성도, 호스트·각 VM/LXC·주요 서비스별 설정/버전/런타임/네트워크/저장소/백업/의존 관계, 정상 항목, 문제·위험, 권고, 누락 및 증거 ID를 Markdown 및 기계 판독 가능한 JSON으로 작성한다. AI에 보이는 최소화 출력과 운영자 전용 비공개 상세 문서를 **별도로 보호**한다.
 

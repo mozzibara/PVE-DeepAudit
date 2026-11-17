@@ -13,9 +13,9 @@
 |---|---|
 | 기준 main 버전 | v0.5.43 |
 | 본 계획 시작 직전 main SHA | 9e5d5e5a2d505c758fe03422e68e10d3afc7c2b3 (PR #78, 역사적 기준) |
-| 최신 소스 main SHA | **87fb469a2bdfb3fb197bf8ca684d280857c88554** (P0-3 PR #92, 병합 후 CI 성공) |
+| 최신 소스 main SHA | **b733cc852fbc99cef64841c91e0a6908a8f1cb31** (P0-3 체크포인트 PR #93, 2026-11-17 최신 개발 시작 시 재확인) |
 | PROJECT_CHARTER.md SHA-256 | 9ce6d67db4882facd926b74b3884aa1b5a70998d8e222e51fdada64f3e0dc7d3 |
-| 최신 확인 CI | **P0-3 PR #92 병합 후 main** [Actions #44034250672](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44034250672) Python 3.11/3.13 **각 1,814 PASS**, AST persistence 85 modules/91 reviewed calls, unclassified 0 |
+| 최신 확인 CI | **P0-3 체크포인트 main** [Actions #44034612207](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44034612207) Python 3.11/3.13 **각 1,814 PASS**, AST persistence 85 modules/91 reviewed calls, unclassified 0 |
 | 미니PC 최초 설치 | 미실행 |
 | 실장비 VM/LXC 데이터 수집 | 미실행 |
 | SSH 게이트웨이/특권 브로커 | 소스·합성 테스트 구현, 미설치 |
@@ -108,3 +108,15 @@ SOURCE_READY·SYNTHETIC_VERIFIED를 LIVE_VERIFIED로 승격하려면 실제 VM/L
 - **추가 호환:** P0-2 Python PEP440 epoch `1!2.3`도 P0-3 설치 버전 문자열로 정확히 보전하며 OS 버전 비교의 허용 형식은 확장하지 않았다. 미지원 APK commit hash/leading-zero/릴리스 비대칭 입력은 `None`, 비정상 공지·잘못된 외부 SHA 핀은 거부한다.
 - **운영·신뢰 제한:** HMAC/해시 자체는 벤더 공식 서명/독립 issuer 신원을 보증하지 않으며 소스 테스트는 합성 수락이다. 공식 공지 출처 독립 승인/실제 게스트 OS·백포트, 서비스의 PID/파일 소유/노출은 EVIDENCE_DEPENDENT. P0-G Issue #79 Ruleset/독립 운영 계정은 BLOCKED_OPERATOR_SETUP, 최초 미니PC 설치 BLOCKED. P0-4 보고서는 지원 범위와 UNKNOWN 및 source claim을 별도 표현해야 한다.
 - **최종 수락 검증:** PR #92 정확 HEAD `8cdededb6f2e8cde56c4a21edb12dc830f251923`, [PR CI #44034089948](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44034089948) Python 3.11/3.13 **각 1,814 PASS**. `main` squash 병합 `87fb469a2bdfb3fb197bf8ca684d280857c88554`, [postmerge CI #44034250672](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44034250672) Python 3.11/3.13 **각 1,814 PASS**, AST 85/91 미분류 0. **P0-3 SOURCE_READY / SYNTHETIC_VERIFIED** (지원하는 bounded 문법만). 미지원 입력·실제 벤더 신원·실장비 취약/백포트 검증은 UNKNOWN/EVIDENCE_DEPENDENT. 상세: [P0-3 보수적 버전/신뢰 계약](audits/P0_3_PACKAGE_ASSURANCE_CONTRACT.md).
+
+
+## P0-4 호스트·게스트·서비스 독립 기술 보고서 — Issue #83 (2026-11-17)
+
+- **개발 적합성:** ACCEPT_PREDEVELOP. `PROJECT_CHARTER.md` §2~§4의 사전 Markdown/JSON/다이어그램, 개인정보 보호·UNKNOWN·증거 참조 요구에 직접 해당. 새 root/게스트 임의 명령·Docker root 소켓·실장비 설치·확장 프레임워크 없음.
+- **최신 확인 기준 main:** `b733cc852fbc99cef64841c91e0a6908a8f1cb31`; GitHub Rulesets `[]`, main `protected=false` 확인. P0-G #79 독립 관리자 보호는 **BLOCKED_OPERATOR_SETUP**, 최초 miniPC 설치는 **NOT_INSTALLED/BLOCKED**.
+- **RED:** 테스트 우선 커밋 `f85e954aae73d4b54d0f2a9156ca5bd7df452592`, [Actions #44036767949](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44036767949) 실패로 신규 기술 보고서 계약 누락 재현.
+- **최초 GREEN:** 커밋 `f2f57b167b3f3a3dc3421dab89cf0b7112d918b7`, [Actions #44037446270](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44037446270) 통과. 이후 호스트/게스트/서비스 상세 Markdown, P0-3 외부 보안 공지 주장/의존성 정체성, 추가 부정 테스트 보강. **최종 HEAD/PR CI가 모두 GREEN일 때만 SOURCE_READY / SYNTHETIC_VERIFIED** 판정한다.
+- **실제 구현:** `technical_reports.build_technical_bundle`는 한 노드와 모든 발견된 VM/LXC 인벤토리, P0-2 구조 검증, P0-3 의존성·reported-runtime-use·외부 취약점 주장, 시스템/호스트/게스트/서비스별 JSON+Markdown 및 Mermaid 관계도를 연결한다. 중지/접근 불가/미수집 게스트, 외부 스캐너 미검증/미지원 버전/인터넷 접근·복원 성공 여부는 UNKNOWN 유지. 상세 구성은 0700 운영자 전용 디렉터리/0600 파일에만 기록; 외부 `external_summary`는 HMAC guest ref+정수 집계만 보유.
+- **영속 저장 감사:** 신설 파일 쓰기 4개 `os.open/os.fdopen/output.write/dest.mkdir`를 AST 등록, 감사 기준 **86 modules / 95 sites**로 변경. 신규 테스트는 P0-1~3 정확성/비밀 필드/중복·변조/참조 무결성/세부 보고서 문법과 출력 권한에 대한 합성 부정 검증을 추가하며 기존 테스트 삭제·약화 없음.
+- **EVIDENCE_DEPENDENT:** 실제 PVE API·게스트 출처/서명/nonce 운송, 서비스 실사용·독립 PID/파일 소유, 공식 벤더 키/백포트·보안 공지 최신성, 실제 볼륨·인터넷 접근·백업 복원. P0-5/6 #84 운영자 독립 신뢰·최종 end-to-end 종합 수락 전에는 실장비 설치 금지.
+- **기술 계약:** [P0-4 상세 보고서](audits/P0_4_TECHNICAL_REPORT_CONTRACT.md).

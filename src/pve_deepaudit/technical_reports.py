@@ -1,0 +1,539 @@
+"""P0-4: bounded offline technical documents, not a host/guest collector.
+
+Input host reports remain within the existing portable HMAC projector. Guest
+details are validated P0-2 memory-only records and are restricted to 0700/0600
+operator-private output. Only integer aggregates and per-run HMAC references
+may be exported. The function cannot attest to any guest's live identity.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import stat
+from typing import Any, Mapping
+
+from .guest_evidence_import import _identity, _summarize
+from .guest_package_assurance import (
+    assess_guest_packages, build_guest_package_input, safe_guest_package_summary,
+)
+from .portable_persistence import project_report
+from .reports import _markdown
+
+SCHEMA = "pve-deepaudit-technical-bundle-v1"
+DOCUMENT = "pve-deepaudit-technical-document-v1"
+MAX_GUESTS = 4096
+MAX_OUTPUT = 32_000_000
+FORBIDDEN = re.compile(
+    r"password|passwd|secret|token|credential|private.?key|api.?key|authorization",
+    re.IGNORECASE,
+)
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+~:!@/-]{0,199}\Z")
+
+
+class _PrivateBundle(dict):
+    """Only the in-process validated builder may make persistable reports."""
+
+
+def _label(value: Any) -> str:
+    if (type(value) is not str or not LABEL.fullmatch(value) or
+            FORBIDDEN.search(value)):
+        raise ValueError("Disallowed or sensitive technical label")
+    return value
+
+
+def _entries(values: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Keep reviewed P0-2 semantic fields only, not arbitrary raw metadata."""
+    if type(values) is not list:
+        raise ValueError("Expected verified bounded inventory list")
+    rows = []
+    for record in values:
+        if type(record) is not dict:
+            raise ValueError("Malformed technical metadata record")
+        row = {}
+        for name in keys:
+            if name in record:
+                value = record[name]
+                if type(value) is not str:
+                    raise ValueError("Unreviewed technical value")
+                row[name] = _label(value)
+        rows.append(row)
+    return rows
+
+
+def _services(guest_id: str, payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    units = payload["systemd"]
+    found: dict[str, dict[str, Any]] = {}
+    for item in units.get("installed", []):
+        name = _label(item["unit"])
+        if name in found:
+            raise ValueError("Duplicate installed service identity")
+        found[name] = {"schema": DOCUMENT, "kind": "service",
+                       "guest": guest_id, "name": name, "origin": "systemd",
+                       "installed_state": _label(item.get("state", "unknown")),
+                       "reported_state": "unknown", "package_usage": "unknown",
+                       "listener_reachability": "UNKNOWN",
+                       "evidence_ids": [], "confidence": "guest-local-unverified"}
+    for item in units.get("runtime", []):
+        name = _label(item["unit"])
+        state = _label(item.get("active", "unknown"))
+        row = found.setdefault(name, {
+            "schema": DOCUMENT, "kind": "service", "guest": guest_id,
+            "name": name, "origin": "systemd", "installed_state": "unknown",
+            "reported_state": "unknown", "package_usage": "unknown",
+            "listener_reachability": "UNKNOWN", "evidence_ids": [],
+            "confidence": "guest-local-unverified"})
+        if row["reported_state"] != "unknown":
+            raise ValueError("Duplicate service runtime identity")
+        row["reported_state"] = state
+    for item in payload["docker"].get("containers", []):
+        compose = item.get("compose", {})
+        name = ("docker:" + _label(compose["project"]) + "/" +
+                _label(compose["service"]) if compose else
+                "docker:" + _label(item["id"][:16]))
+        if name in found:
+            raise ValueError("Duplicate Docker service identity")
+        found[name] = {
+            "schema": DOCUMENT, "kind": "service", "guest": guest_id,
+            "name": name, "origin": "docker", "installed_state": "unknown",
+            "reported_state": _label(item["state"]), "package_usage": "unknown",
+            "image_id": item["image_id"],
+            "volumes": [_label(v) for v in item.get("volumes", [])],
+            "networks": [_label(v) for v in item.get("networks", [])],
+            "listener_reachability": "UNKNOWN",
+            "backup_restored": "UNKNOWN",
+            "evidence_ids": [], "confidence": "guest-local-unverified",
+        }
+    return found
+
+
+def _guest_detail(key: str, kind: str, vmid: str, state: str,
+                  payload: dict[str, Any] | None, now: datetime,
+                  inventory_source: str | None,
+                  package_input: dict[str, Any] | None = None) -> dict[str, Any]:
+    doc: dict[str, Any] = {
+        "schema": DOCUMENT, "kind": "guest", "guest": key,
+        "type": kind, "vmid": vmid, "state": state,
+        "evaluation": "UNKNOWN", "collector_trust": "not-live-verified",
+        "evidence_ids": [inventory_source] if inventory_source is not None else [],
+        "packages": None, "inventory_complete": False,
+        "package_assurance": {"vulnerability_status": "unknown-not-evaluated"},
+        "coverage": {f"guest_{field}": "not-collected"
+                     for field in ("os", "python", "systemd", "docker")},
+        "python": {"status": "not-collected", "environments": None},
+        "systemd": {"status": "not-collected", "installed": None,
+                    "runtime": None, "timers": None, "timer_runtime": None},
+        "docker": {"status": "not-collected", "images": None,
+                   "containers": None, "volumes": None, "networks": None},
+        "services": {},
+        "relations": {name: {"status": "unknown", "references": []}
+                      for name in ("storage", "network", "backup")},
+        "limitations": [
+            "No independent live guest/source identity verification",
+            "Missing collection does not mean zero installed packages or services",
+            "Service runtime state does not prove package runtime use",
+            "Listener observation does not prove Internet reachability",
+            "Backup metadata does not prove successful restore",
+        ],
+    }
+    if payload is None:
+        if package_input is not None:
+            raise ValueError("Cannot attach package assessment without guest inventory")
+        return doc
+    if state != "running":
+        raise ValueError("Cannot bind running guest details to non-running inventory")
+    checks, _count = _summarize(payload, now=now)
+    base_package_input = build_guest_package_input(payload, now=now)
+    if package_input is not None:
+        # External P0-3 declarations can augment graph/advisory claims only
+        # for the exact guest-local package identities and installed versions.
+        # A false complete/direct-install claim must never enter the report.
+        if (type(package_input) is not dict or
+                package_input.get("inventory_complete") is not False or
+                type(package_input.get("packages")) is not list):
+            raise ValueError("Untrusted package completeness or assessment input")
+        def identity(rows: list[dict[str, Any]]) -> dict[tuple[str, str, str], str]:
+            return {(r["ecosystem"], r["environment"], r["name"]): r["version"]
+                    for r in rows}
+        try:
+            declared = identity(package_input["packages"])
+            observed = identity(base_package_input["packages"])
+        except (TypeError, KeyError):
+            raise ValueError("Malformed package overlay identities") from None
+        if (len(declared) != len(package_input["packages"]) or
+                declared != observed or
+                any(row.get("direct") != "unknown"
+                    for row in package_input["packages"])):
+            raise ValueError("Cross-guest, version, or direct-use package claim")
+        base_package_input = package_input
+    assessment = assess_guest_packages(base_package_input)
+    # P0-3 owns the package/usage/advisory semantics, including UNKNOWN.
+    rows = assessment["packages"]
+    for row in rows:
+        for field in ("ecosystem", "environment", "name", "installed_version"):
+            _label(row[field])
+    systemd = payload["systemd"]
+    docker = payload["docker"]
+    py = payload["python"]
+    doc["coverage"] = dict(zip(
+        ("guest_os", "guest_python", "guest_systemd", "guest_docker"), checks[:4]))
+    doc["coverage"]["docker_routes"] = dict(zip(
+        ("images", "containers", "volumes", "networks"), checks[4:]))
+    doc["packages"] = rows
+    doc["inventory_complete"] = False
+    doc["package_assurance"] = {
+        "vulnerability_status": assessment["vulnerability_status"],
+        "advisory_trust": assessment["advisory_trust"],
+        "inventory_status": assessment["inventory_status"],
+        "dependency_uncertainties": assessment["dependency_uncertainties"],
+        "missing_dependencies": assessment["missing_dependencies"],
+        "safe_counts": safe_guest_package_summary(assessment),
+    }
+    doc["python"] = {
+        "status": _label(py["status"]),
+        "python_version": _label(py["python_version"]) if "python_version" in py else None,
+        "environments": [
+            {"environment": _label(env["environment"]),
+             "status": _label(env["status"]),
+             "packages": _entries(env["packages"],
+                                  ("ecosystem", "environment", "name", "version"))}
+            for env in py["environments"]],
+    }
+    doc["systemd"] = {
+        "status": _label(systemd["status"]),
+        "installed": _entries(systemd.get("installed", []), ("unit", "state")),
+        "runtime": _entries(systemd.get("runtime", []),
+                            ("unit", "load", "active", "sub")),
+        "timers": _entries(systemd.get("timers", []), ("unit", "state")),
+        "timer_runtime": _entries(systemd.get("timer_runtime", []),
+                                  ("unit", "load", "active", "sub")),
+    }
+    doc["docker"] = {
+        "status": _label(docker["status"]),
+        "sources": doc["coverage"]["docker_routes"],
+        "images": [{"image_id": img["image_id"],
+                    "tags": [_label(tag) for tag in img["tags"]]}
+                   for img in docker["images"]],
+        "containers": [{
+            "id": row["id"], "image_id": row["image_id"],
+            "state": _label(row["state"]),
+            "volumes": [_label(v) for v in row.get("volumes", [])],
+            "networks": [_label(v) for v in row.get("networks", [])],
+            "compose": {k: _label(v)
+                        for k, v in row.get("compose", {}).items()},
+        } for row in docker.get("containers", [])],
+        "volumes": _entries(docker.get("volumes", []), ("name", "driver")),
+        "networks": _entries(docker.get("networks", []), ("name", "driver")),
+    }
+    # A route that was not observed is never represented as an empty inventory.
+    for route in ("images", "containers", "volumes", "networks"):
+        if doc["coverage"]["docker_routes"][route] != "observed":
+            doc["docker"][route] = None
+    doc["services"] = _services(key, payload)
+    for package in assessment["packages"]:
+        for claim in package["services"]:
+            service = doc["services"].get(claim["name"])
+            if service is not None:
+                service.setdefault("reported_package_claims", []).append({
+                    "ecosystem": package["ecosystem"],
+                    "environment": package["environment"], "name": package["name"],
+                    "installed_version": package["installed_version"],
+                    "basis": claim["basis"], "trust": "external-unverified",
+                    "package_usage": package["usage"],
+                })
+    return doc
+
+
+def build_technical_bundle(
+    host_report: dict[str, Any],
+    guest_payloads: Mapping[tuple[str, str], dict[str, Any]], *,
+    secret: bytes, now: datetime,
+    package_inputs: Mapping[tuple[str, str], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build private documents from in-process PVE report and P0-2 inventories.
+
+    The payload map must come from an independently authorized transport; no
+    HMAC or source verification is claimed by this offline report generator.
+    """
+    if package_inputs is None:
+        package_inputs = {}
+    if (type(host_report) is not dict or
+            not isinstance(guest_payloads, Mapping) or
+            not isinstance(package_inputs, Mapping) or
+            type(secret) is not bytes or len(secret) < 32 or
+            not isinstance(now, datetime) or now.tzinfo is None):
+        raise ValueError("Invalid technical report inputs")
+    summary = host_report.get("summary")
+    if type(summary) is not dict or type(summary.get("guests")) is not list:
+        raise ValueError("Host inventory is missing")
+    raw = summary["guests"]
+    if (len(raw) > MAX_GUESTS or len(guest_payloads) > MAX_GUESTS or
+            len(package_inputs) > MAX_GUESTS):
+        raise ValueError("Unbounded host/guest inventory")
+    manifest = host_report.get("evidence_manifest", [])
+    if type(manifest) is not list:
+        raise ValueError("Invalid manifest")
+    evidences = set()
+    for rec in manifest:
+        if (type(rec) is not dict or type(rec.get("id")) is not str or
+                re.fullmatch(r"[0-9]{4,8}", rec["id"]) is None or
+                rec["id"] in evidences):
+            raise ValueError("Duplicate or invalid host evidence reference")
+        evidences.add(rec["id"])
+    sanitized_host = project_report(host_report, secret)
+    guests: dict[str, Any] = {}
+    services: dict[str, Any] = {}
+    graph = {"nodes": [{"id": "host", "kind": "host"}], "edges": []}
+    identities: set[tuple[str, str]] = set()
+    guest_refs = []
+    for index, row in enumerate(raw):
+        if type(row) is not dict:
+            raise ValueError("Malformed authoritative host guest")
+        kind, vmid = _identity(row.get("type"), str(row.get("vmid")))
+        if (kind, vmid) in identities:
+            raise ValueError("Duplicate authoritative guest identity")
+        identities.add((kind, vmid))
+        state = row.get("status")
+        if state not in {"running", "stopped", "paused", "suspended"}:
+            state = "unknown"
+        source = row.get("inventory_source")
+        for reference_name in ("inventory_source", "config_evidence",
+                               "snapshot_evidence", "pending_evidence",
+                               "runtime_evidence"):
+            reference = row.get(reference_name)
+            if reference is not None and (
+                    type(reference) is not str or reference not in evidences):
+                raise ValueError("Unresolvable host inventory evidence ID")
+        key = kind + ":" + vmid
+        payload = guest_payloads.get((kind, vmid))
+        doc = _guest_detail(key, kind, vmid, state, payload, now, source,
+                            package_inputs.get((kind, vmid)))
+        projected = sanitized_host["summary"]["guests"][index]
+        doc["pve_inventory"] = projected  # existing portable allowlist/HMAC
+        guests[key] = doc
+        graph["nodes"].append({"id": key, "kind": "guest", "state": state})
+        graph["edges"].append({"from": "host", "to": key,
+                               "relation": "inventory-reported-unverified"})
+        guest_refs.append({"type": kind, "ref": projected["vmid"],
+                           "details": "observed-partial" if payload is not None
+                                      else "not-collected"})
+        for name, service in doc["services"].items():
+            sid = key + "/" + name
+            if sid in services:
+                raise ValueError("Duplicate service reference")
+            services[sid] = service
+            graph["nodes"].append({"id": sid, "kind": "service"})
+            graph["edges"].append({"from": key, "to": sid,
+                                   "relation": "guest-local-reported"})
+        if doc["packages"] is not None:
+            for package in doc["packages"]:
+                identity = "/".join((package["ecosystem"],
+                                      package["environment"], package["name"]))
+                pid = key + "/package/" + identity
+                graph["nodes"].append({"id": pid, "kind": "package"})
+                graph["edges"].append({"from": key, "to": pid,
+                                       "relation": "installed-reported"})
+                for dep in package["dependencies_in_inventory"]:
+                    did = key + "/package/" + "/".join(
+                        (package["ecosystem"], package["environment"], dep))
+                    graph["edges"].append({"from": pid, "to": did,
+                                           "relation": "required-dependency-reported"})
+    if (any(key not in identities for key in guest_payloads) or
+            any(key not in identities for key in package_inputs)):
+        raise ValueError("Guest detail not in authoritative PVE inventory")
+    host_doc = {
+        "schema": DOCUMENT, "kind": "host", "node": sanitized_host["summary"].get("node"),
+        "created_at": sanitized_host.get("created_at"),
+        "coverage": sanitized_host.get("coverage", {}),
+        "metrics": sanitized_host.get("metrics", {}),
+        "topology": sanitized_host.get("topology", {"status": "not-collected"}),
+        "network_topology": sanitized_host.get(
+            "network_topology", {"status": "not-collected"}),
+        "findings": sanitized_host.get("findings", []),
+        "evidence_manifest": sanitized_host.get("evidence_manifest", []),
+        "restore_verified": False,
+        "limitations": ["Only reported and discovered host scope; unknown is not healthy",
+                        "No offline report proves live guest identity, Internet exposure or restoreability"],
+    }
+    external = {
+        "schema": "pve-deepaudit-technical-safe-summary-v1",
+        "guest_count": len(guests), "service_count": len(services),
+        "guests_with_private_detail": sum(d["packages"] is not None
+                                          for d in guests.values()),
+        "guests_unknown": sum(d["evaluation"] == "UNKNOWN" for d in guests.values()),
+        "guest_refs": guest_refs,
+        "real_host_verified": False,
+        "restore_verified": False,
+    }
+    return _PrivateBundle({
+        "schema": SCHEMA, "kind": "system", "created_at": now.isoformat(),
+        "host": host_doc, "guests": guests, "services": services,
+        "diagram": graph, "external_summary": external,
+        "limitations": [
+            "No live guest source identity independently verified",
+            "Normal, risk and UNKNOWN states retain separate report fields",
+            "Missing inventories are UNKNOWN, not empty or healthy",
+        ],
+    })
+
+
+def _json_section(lines: list[str], title: str, data: Any) -> None:
+    """Preserve already validated/projection-safe structure in private Markdown."""
+    lines.extend(["", "## " + _markdown(title), "", "```json",
+                  json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False),
+                  "```", ""])
+
+
+def render_technical_markdown(doc: dict[str, Any]) -> str:
+    """Material technical reference, with provenance and uncertainty visible."""
+    kind = doc.get("kind", "unknown")
+    lines = ["# PVE DeepAudit — " + _markdown(kind) + " technical report", "",
+             "**SOURCE_READY / SYNTHETIC_VERIFIED does not mean LIVE_VERIFIED.**", ""]
+    if kind == "system":
+        lines.extend(["## Whole-system topology", "",
+                      "Reported host/guest/service/package edges only; no inferred exposure.", "",
+                      "```mermaid", "flowchart TD"])
+        indexes = {v["id"]: i for i, v in enumerate(doc["diagram"]["nodes"])}
+        for edge in doc["diagram"]["edges"]:
+            lines.append(f"  n{indexes[edge['from']]} --> n{indexes[edge['to']]}")
+        lines.extend(["```", "", "## Guest inventory", ""])
+        for ident, detail in doc["guests"].items():
+            lines.append("- " + _markdown(ident) + ": " +
+                         _markdown(detail["state"]) + " / " +
+                         _markdown(detail["coverage"]["guest_os"]) +
+                         "; technical detail in guests/*.json and *.md")
+        lines.extend(["", "## Service inventory", ""])
+        for name, detail in doc["services"].items():
+            lines.append("- " + _markdown(name) + ": " +
+                         _markdown(detail["reported_state"]) +
+                         " (reported; package usage unverified)")
+        _json_section(lines, "Reference graph and source semantics", doc["diagram"])
+        lines.extend(["Complete machine-readable host configuration and all guest "
+                      "details are in system.json; host and per-component files "
+                      "retain their separate evidence fields.", ""])
+    elif kind == "host":
+        _json_section(lines, "Host coverage and observation scope", doc["coverage"])
+        _json_section(lines, "Host configuration and measured diagnostic fields",
+                      doc["metrics"])
+        _json_section(lines, "Disk and volume topology", doc["topology"])
+        _json_section(lines, "Network topology", doc["network_topology"])
+        _json_section(lines, "Normal, risk and UNKNOWN findings", doc["findings"])
+        _json_section(lines, "Existing evidence manifest", doc["evidence_manifest"])
+        lines.extend(["Backup restore verified: NO (not tested)", ""])
+    elif kind == "guest":
+        lines.extend(["## Identity and coverage", "",
+                      "Guest: " + _markdown(doc["guest"]) + "; state: " +
+                      _markdown(doc["state"]) + "; overall evaluation: UNKNOWN",
+                      "No independent live-guest identity attestation.", ""])
+        _json_section(lines, "PVE configuration, pending and runtime information",
+                      doc["pve_inventory"])
+        _json_section(lines, "Per-source coverage (missing is not zero)",
+                      doc["coverage"])
+        lines.extend(["", "## Exact installed package versions", ""])
+        if doc["packages"] is None:
+            lines.append("UNKNOWN / not-collected (not an empty inventory).")
+        else:
+            lines.extend(["| Ecosystem | Environment | Name | Version | Direct declaration | Use |",
+                          "|---|---|---|---|---|---|"])
+            for item in doc["packages"]:
+                lines.append("| " + " | ".join(_markdown(item[k]) for k in
+                    ("ecosystem", "environment", "name", "installed_version",
+                     "direct_declared", "usage")) + " |")
+            _json_section(lines, "Package dependencies, reverse links and source claims",
+                          doc["packages"])
+        _json_section(lines, "Python interpreters, venv/pipx/Conda observations",
+                      doc["python"])
+        _json_section(lines, "systemd installation, runtime and timers",
+                      doc["systemd"])
+        _json_section(lines, "Docker images, containers, Compose, networks, volumes",
+                      doc["docker"])
+        _json_section(lines, "Claim-limited package/advisory assessment",
+                      doc["package_assurance"])
+        _json_section(lines, "Cross-component storage, network and backup relations",
+                      doc["relations"])
+        lines.extend(["", "## Observed or reported services", ""])
+        if not doc["services"]:
+            lines.append("UNKNOWN / no verified service attribution.")
+        for name, service in doc["services"].items():
+            lines.append("- " + _markdown(name) + ": " +
+                         _markdown(service["reported_state"]) +
+                         "; package runtime use unverified")
+        _json_section(lines, "Available evidence IDs", doc["evidence_ids"])
+    elif kind == "service":
+        lines.extend(["## Location and identity", "",
+                      "Service: " + _markdown(doc["name"]) +
+                      "; guest: " + _markdown(doc["guest"]),
+                      "Origin: " + _markdown(doc["origin"]),
+                      "Reported installation: " + _markdown(doc["installed_state"]),
+                      "Reported runtime: " + _markdown(doc["reported_state"]),
+                      "Package usage: " + _markdown(doc["package_usage"]),
+                      "Internet reachability: UNKNOWN",
+                      "Backup restore: UNKNOWN", ""])
+        _json_section(lines, "Related declared packages, versions and evidence basis",
+                      doc.get("reported_package_claims", []))
+        _json_section(lines, "Source fields and unknowns", doc)
+    else:
+        lines.extend(["Status: UNKNOWN", ""])
+    lines.extend(["", "## Limitations", "",
+                  "- Source claims are not independent actual runtime verification.",
+                  "- Missing collections are not confirmed empty, patched, inactive or normal.",
+                  "- Package installation, process usage, listener reachability, security backports and successful restore are separate claims.",
+                  "- Evidence IDs are only retained when supplied by the host manifest.", ""])
+    return "\n".join(lines)
+
+def _writer(path: Path, body: str) -> None:
+    data = body.encode("utf-8")
+    if len(data) > MAX_OUTPUT:
+        raise ValueError("Private technical artifact exceeds size cap")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                 getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "wb") as output:
+        output.write(data)
+
+
+def write_technical_bundle(folder: Path, bundle: dict[str, Any]) -> None:
+    """Only write validated in-process bundle to an existing owner-only root."""
+    if type(bundle) is not _PrivateBundle or bundle.get("schema") != SCHEMA:
+        raise ValueError("Unverified technical report bundle")
+    folder = Path(folder)
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("Existing owner-only report directory required")
+    info = folder.stat()
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise PermissionError("Technical reports require owner-only 0700 directory")
+    docs: list[tuple[str, str, dict[str, Any]]] = [
+        ("system", "system", bundle),
+        ("host", "host", bundle["host"]),
+    ]
+    docs.extend(("guests", key.replace(":", "-"), value)
+                for key, value in bundle["guests"].items())
+    names: set[str] = set()
+    for key, value in bundle["services"].items():
+        slug = re.sub(r"[^A-Za-z0-9-]+", "-", key).strip("-")
+        if not slug or slug in names:
+            raise ValueError("Ambiguous service report path")
+        names.add(slug)
+        docs.append(("services", slug, value))
+    prepared: list[tuple[Path, str]] = []
+    for section, name, doc in docs:
+        directory = folder if section in ("system", "host") else folder / section
+        for ext, body in (("json", json.dumps(doc, ensure_ascii=False,
+                                             indent=2, allow_nan=False)),
+                          ("md", render_technical_markdown(doc))):
+            path = directory / (name + "." + ext)
+            if path.exists() or path.is_symlink():
+                raise FileExistsError("Technical report would overwrite existing file")
+            prepared.append((path, body))
+    for sub in ("guests", "services"):
+        dest = folder / sub
+        if dest.is_symlink():
+            raise ValueError("Symlink report subdirectory")
+        if not dest.exists():
+            dest.mkdir(mode=0o700)
+        if (not dest.is_dir() or dest.stat().st_uid != os.geteuid() or
+                stat.S_IMODE(dest.stat().st_mode) != 0o700):
+            raise PermissionError("Private report subdirectory is not owner-only")
+    for path, body in prepared:
+        _writer(path, body)
