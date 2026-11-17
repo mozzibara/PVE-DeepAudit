@@ -183,7 +183,8 @@ class HostEvidenceP06Tests(unittest.TestCase):
         topology = build_topology(records, disks)
         smart_summary, smart_findings = smart_model_assurance(disks)
         pbs_source = self.store.record("pbs", "offline-synthetic-pbs-verify",
-                ["synthetic-approved-GET-summary"], "ok", '{"jobs":{"verify":1}}',
+                ["synthetic-approved-GET-summary"], "ok",
+                '{"jobs":{"verify":{"last_run_state_counts":{"ok":1}}}}',
                 "", 0, 0.01, 1024)
         pbs = {"status": "partial", "evidence_ids": [pbs_source["id"]],
                "jobs": {"verify": {"last_run_state_counts": {"ok": 1}}},
