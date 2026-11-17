@@ -67,6 +67,14 @@ PR #87은 main `20b60ab2`로 병합했고 병합 후 [CI #44027123043](https://g
 - [계약 및 한계](audits/P0_4_TECHNICAL_REPORT_CONTRACT.md): 설치≠실사용, reported-running≠패키지 독립 검증, CVE 주장≠실측 취약, 버전 비교 지원 밖 UNKNOWN, 리스너≠외부 노출, 백업≠복원. 미수집 영역은 NULL/UNKNOWN. 원본 stdout/stderr, 개인 파일, 임의 비밀/키를 자동 저장하지 않는다.
 - 사전 P0-4가 SOURCE_READY / SYNTHETIC_VERIFIED이면 다음 **P0-5/6 Issue #84**: 운영자 서명/실행자 경계와 모의 전체 호스트→VM/LXC→게스트→분석→기술 문서→무결성 차단 E2E 검증으로 인계한다. **P0-G #79는 독립 Ruleset/외부 검사/분리 계정 실제 적용 미완료**이며 최초 miniPC 설치를 금지한다.
 
+## P0-5/6 오프라인 통합 진행 (Issue #84)
+
+- 기준선 main `7498c0cfa3f6e787884a4fa005e3bd23f019697f`, #79 Rulesets `[]` / main 보호 `false`; 최초 miniPC 설치 차단.
+- 새 소스 `predeploy_integration.py`는 현재 Collector/Run의 호스트 manifest·파일 SHA256과 서명된 P0-1 게스트 payload를 교차검증한 후에만 P0-4 private 기술 문서로 전달한다. 실행별 HMAC key 공유, 중복 kind+VMID·장애/중지·미수집/위조·UNKNOWN 보전. 호스트 명령, 새 root, 임의 SSH, Docker root 소켓, 설치 실행 없음.
+- RED `14a5f74ca13902bd41d6312e26fa33ddeb6f97df`, [CI #44042165531](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44042165531). 중간 GREEN [#44042558395](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44042558395) Python 3.11/3.13. 추가 `Collector.scan`→보고서 전체 합성 E2E와 실제 `internal_evidence` orphan 참조 방지 회귀를 개발 중. **최종 HEAD, CI, 병합 SHA 및 main CI를 실시간 확인한 뒤 수락**한다.
+- 자세한 범위/미확인: [P0-5/6 offline trust+E2E 계약](audits/P0_5_6_SIGNED_OFFLINE_INTEGRATION_CONTRACT.md). 독립 Docker GET-only 프록시, 발행자/서명키/nonce, root-owned broker/SSHD/worker 운영은 EVIDENCE_DEPENDENT; P0-G #79 BLOCKED_OPERATOR_SETUP. source-green ≠ `PREDEPLOY_P0_COMPLETE`.
+- 남은 검증을 합성 완료했다면 실제 PVE/게스트 신뢰 검증 계획과 P0-G 운영자 보호 설정을 **별도** 인계하고, 실제 설치는 별도 명시적 승인 후에만 가능하다.
+
 ## 신규 기능 제안 시 과잉 개발 방지
 
 변경 전에 (1) 헌장상 감사 대상, (2) 최종 기술 보고서 기여 필드, (3) 재현 가능한 실제 누락 또는 명시 P0 계약, (4) 기존 코드 재사용 가능성, (5) 최소 권한과 PII/UNKNOWN 보전, (6) RED/전체 회귀/실장비 게이트, (7) 중단 조건을 명시한다. 목표 관련성이 없거나 단순 외부 저장소 기능 추가이면 REJECT_OUT_OF_SCOPE.

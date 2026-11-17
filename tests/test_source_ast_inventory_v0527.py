@@ -16,8 +16,8 @@ spec.loader.exec_module(audit)
 class StaticInventoryTests(unittest.TestCase):
     def test_all_current_source_modules_have_function_and_branch_inventory(self):
         result = audit.inventory()
-        self.assertEqual(result["totals"]["modules"], 86)
-        self.assertEqual(len(result["modules"]), 86)
+        self.assertEqual(result["totals"]["modules"], 87)
+        self.assertEqual(len(result["modules"]), 87)
         self.assertIn("technical_reports.py", {x["module"] for x in result["modules"]})
         self.assertGreater(result["totals"]["functions"], 71)
         self.assertGreater(result["totals"]["ast_decision_sites"], 100)

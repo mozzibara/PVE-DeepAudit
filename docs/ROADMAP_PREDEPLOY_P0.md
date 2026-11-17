@@ -14,8 +14,8 @@
 | P0-2 | 2 | OS 패키지·Python/venv·systemd·Docker/Compose/이미지/볼륨의 안전한 고정 조회 및 GET 전용 프록시, 부분 커버리지 | **PR #88 고정 수집기/GET 클라이언트 SOURCE_READY·SYNTHETIC_VERIFIED**, 실제 GET-only 프록시 강제·운영 검증은 P0-5/EVIDENCE_DEPENDENT |
 | P0-3 | 3 | 의존성·프로세스/서비스 관계·배포판별 CVE/OSV/백포트의 근거와 불확실성 판정 | **PR #90 + #92 SOURCE_READY / SYNTHETIC_VERIFIED (지원 문법 내 공식 비교·외부 SHA 고정 공지 주장)**; 미지원 비교·공식 발행자 실인증·실장비 적용은 UNKNOWN/EVIDENCE_DEPENDENT |
 | P0-4 | 4 | 전체 구성 및 분야·VM/LXC·서비스별 Markdown/JSON, 정상 항목·위험·UNKNOWN·증거 관계·다이어그램 | **PR #94 SOURCE_READY / SYNTHETIC_VERIFIED** — 운영자 전용 MD/JSON/관계도, HMAC 외부 집계, P0-1~3 UNKNOWN·증거 계약; final PR CI #44038137325 및 main #44038336349 Python 3.11/3.13 각 **1,827 PASS**, AST 86/95 미분류 0. [세부 계약](audits/P0_4_TECHNICAL_REPORT_CONTRACT.md). 실장비 EVIDENCE_DEPENDENT |
-| P0-5 | 5 | 서명된 비특권 실행 경계, 브로커·SSH·수집기·전송·개인정보 사전 투영 검증, 실패 시 차단 | 오프라인 일부 구현, 운영 통합 미완료 |
-| P0-6 | 6 | 모의 다중 게스트 최종 E2E: 인벤토리→수집→출처확인→정규화→진단→보고서→무결성 검사, 전체 CI/보안 부정 테스트 | 미실행 |
+| P0-5 | 5 | 서명된 비특권 실행 경계, 브로커·SSH·수집기·전송·개인정보 사전 투영 검증, 실패 시 차단 | 기존 서명 worker·독립 read-only 브로커·SSH는 source/합성 검사 구현. 새 P0-5/6 signed guest→report 합성 연결 개발·CI 진행 중. 실제 독립 신뢰/프록시·운영 설치는 EVIDENCE_DEPENDENT (P0-G 차단) |
+| P0-6 | 6 | 모의 다중 게스트 최종 E2E: 인벤토리→수집→출처확인→정규화→진단→보고서→무결성 검사, 전체 CI/보안 부정 테스트 | signed VM/LXC·stopped·미수집·모의 Collector.scan→EvidenceStore→private MD/JSON→verify/export 종합 합성 테스트 추가, 최종 CI 결과 대기; [계약](audits/P0_5_6_SIGNED_OFFLINE_INTEGRATION_CONTRACT.md) |
 
 P0-1~P0-6은 source/test 독립 작업이 가능하나 선행 계약 의존성을 확인한다. **완료 선언은 각 단계에 대한 테스트·정확성·개인정보·UNKNOWN 의미 보전 증거가 있어야 한다.**
 
@@ -48,6 +48,8 @@ PR #88은 기존 비특권 `guest_readonly_collector.py`를 확장하고 P0-1 �
 **테스트:** 2개 이상 VM/LXC, Docker 및 비도커 서비스, 실패한/미설치 수집기, 장애 네트워크, 권한 불명, JSON 스키마·참조 무결성, 보고서에 민감정보 없음, 실제 값을 추측하지 않음.
 
 ## P0-5~6 상세 — 안전한 자율 개발/배포 통합과 오프라인 최종 수락
+
+신규 [signed host+guest→report 오프라인 통합 계약](audits/P0_5_6_SIGNED_OFFLINE_INTEGRATION_CONTRACT.md)은 승인된 외부 키/nonce·기존 소스 투영과 운영자 비공개 문서의 관계를 합성 검증한다. 실제 root-owned 권한 경계, 독립 발행자·GitHub 보호, 운영자 GET-only 프록시 및 실장비 수집 검수까지 완료한 것으로 간주하지 않는다.
 
 고정 root 브로커·SSH 게이트웨이와 비특권 수집기의 권한 분리, 서명 검증, 배포자와 실행자 분리, 승인된 읽기 전용 관찰만 허용하는 스키마·부정 테스트를 구축한다. 서명/임의 명령/호스트 구성 변경/권한 확대 거부, private evidence 사전 투영, 동일 증거의 진단 의미 보전을 확인한다.
 
