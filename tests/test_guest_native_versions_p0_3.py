@@ -276,6 +276,27 @@ class PinnedVendorRangeContract(unittest.TestCase):
                             for p in result["packages"]))
         self.assertEqual(result["vulnerability_status"], "unknown-not-live-verified")
 
+    def test_16_valid_unmodeled_apk_hash_is_explicit_unknown_not_fixed(self):
+        distro = {"id": "alpine", "release": "3.22", "arch": "x86_64"}
+        record = {"id": "CVE-2026-12345", "ecosystem": "apk",
+                  "package": "web-app", "fixed_version": "1.0~deadbeef-r0",
+                  "status": "fixed", "basis": "vendor-package-release"}
+        raw = seal_distro_advisory(
+            distro=distro, issuer="alpine-security",
+            as_of="2026-11-17", records=[record], key=KEY)
+        sample = fixture()
+        sample["packages"][0].update({"ecosystem": "apk", "version": "1.0-r0"})
+        result = assess_guest_packages(
+            sample, advisory_bundle=raw, trusted_advisory_key=KEY,
+            expected_distro=distro, expected_issuer="alpine-security",
+            pinned_advisory_sha256=hashlib.sha256(raw).hexdigest(),
+            now=DAY)
+        web = next(p for p in result["packages"] if p["name"] == "web-app")
+        claim = web["distro_advisories"][0]
+        self.assertEqual(claim["state"], "authenticated-vendor-claim-unknown-version-order")
+        self.assertEqual(claim["version_relation"], "unknown")
+        self.assertEqual(result["vulnerability_status"], "unknown-not-live-verified")
+
     def test_12_no_pin_or_ambiguous_claim_never_emits_verified_fixed(self):
         exact = seal_distro_advisory(
             distro=DISTRO, issuer="debian-security",
