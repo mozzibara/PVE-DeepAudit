@@ -26,7 +26,9 @@ COVERAGE_SCHEMA = "pve-deepaudit-guest-import-coverage-v1"
 MAX_BYTES = 8_000_000
 GUEST_ID = re.compile(r"[1-9][0-9]{1,9}\Z")
 NONCE = re.compile(r"[a-f0-9]{32,64}\Z")
-SOURCES = ("guest-os", "guest-python", "guest-systemd", "guest-docker")
+SOURCES = ("guest-os", "guest-python", "guest-systemd", "guest-docker",
+           "guest-docker-images", "guest-docker-containers",
+           "guest-docker-volumes", "guest-docker-networks")
 
 
 def _identity(kind: Any, vmid: Any) -> tuple[str, str]:
@@ -268,6 +270,14 @@ def _summarize(payload: Any, *, now: datetime) -> tuple[list[str], int]:
                 type(tags) is not list or len(tags) > 20 or
                 any(type(tag) is not str or not IMAGE.fullmatch(tag) for tag in tags)):
             raise ValueError("Invalid Docker image metadata")
+    # The nested Docker routes must not be inferred as observed merely
+    # because some other route succeeded. Preserve explicit per-GET coverage.
+    route_state = docker.get("sources")
+    sources.extend([
+        _source_status({"status": route_state[name]}) if route_state is not None
+        else "not-collected"
+        for name in ("images", "containers", "volumes", "networks")
+    ])
     return sources, count
 
 
