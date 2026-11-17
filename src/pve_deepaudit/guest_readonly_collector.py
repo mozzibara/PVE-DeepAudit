@@ -51,7 +51,7 @@ def _fixed_run(argv: tuple[str, ...]) -> tuple[str | None, str]:
     # Do not expose this as a generic argv tool. Only exact hardcoded callers.
     if argv not in {
         ("/usr/bin/dpkg-query", "-W",
-         "-f=\${binary:Package}\t\${Version}\t\${Architecture}\t\${db:Status-Abbrev}\t\${Depends}\n"),
+         "-f=${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${Depends}\n"),
         ("/usr/bin/rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"),
         ("/bin/rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"),
         ("/sbin/apk", "info", "-v"), ("/usr/sbin/apk", "info", "-v"),
@@ -99,7 +99,7 @@ def _depends(raw: str) -> tuple[list[str], bool]:
 def os_packages() -> dict[str, Any]:
     sources = [
         ("deb", ("/usr/bin/dpkg-query", "-W",
-                 "-f=\${binary:Package}\t\${Version}\t\${Architecture}\t\${db:Status-Abbrev}\t\${Depends}\n")),
+                 "-f=${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${Depends}\n")),
         ("rpm", ((_binary("/usr/bin/rpm", "/bin/rpm") or "/usr/bin/rpm"),
                  "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n")),
         ("apk", ((_binary("/sbin/apk", "/usr/sbin/apk") or "/sbin/apk"), "info", "-v")),
