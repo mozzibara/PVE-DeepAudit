@@ -1,5 +1,13 @@
 # PVE DeepAudit
 
+## Final project objective and autonomous change boundaries
+
+**Canonical end-state specification:** [Final audit goal, report deliverables, PREDEVELOPABLE vs EVIDENCE_DEPENDENT work, feature admission and stop rules](docs/PROJECT_CHARTER.md).
+
+The goal is a **read-only, evidence-backed, detailed technical audit of the actual Proxmox host, every discovered VM/LXC and accessible in-guest OS packages, runtimes, Docker/services, dependencies, backup, security and storage**. AI code fixes and collector additions are subordinate to closing a demonstrated audit/coverage/reporting gap, not an independent race to implement upstream features. Per-host, per-guest and per-service detailed Markdown/JSON technical documentation, verified coverage, explicitly UNKNOWN findings and reproducible evidence form the final deliverable.
+
+Source-green or merge-success is not a live guest audit. The project is *not* an autonomous hypervisor repair or generalized monitoring/platform-management product. See the mission/acceptance gate **before** starting any new optional feature or broad refactor. Operator authorization for new privileges or modifying the mission remains separate.
+
 Evidence-first, **read-only by default** Proxmox VE single-host audit, written in Python 3.11+.
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
