@@ -355,6 +355,13 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
         budget[0] += 1
         if budget[0] > MAX_NODES or depth > MAX_DEPTH:
             raise ProjectionFailure("Report structure exceeds bounds")
+        # Verified guest internal_evidence is a LIST of manifest IDs, unlike
+        # scalar inventory_source/config_evidence/snapshot_evidence. Preserve
+        # only the actual summary.guests[*].internal_evidence path, not any
+        # identically named untrusted nested field or bogus integer.
+        if (source == "summary" and field == "internal_evidence" and
+                depth == 5 and type(value) is not str):
+            raise ProjectionFailure("Invalid guest internal evidence ID type")
         # Guest/principal IDs are identifiers even when their JSON type is
         # numeric. Bool and float must never bypass the identifier HMAC gate.
         if field in ID_FIELDS and value is not None and type(value) not in (str, int):
@@ -374,6 +381,11 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
                 raise ProjectionFailure("Invalid numeric report value")
             return value
         if isinstance(value, str):
+            if (source == "summary" and field == "internal_evidence"
+                    and depth == 5):
+                if not EVIDENCE_ID.fullmatch(value) or value not in manifest_ids:
+                    raise ProjectionFailure("Guest internal evidence ID not in manifest")
+                return value
             if source == "summary" and field in GUEST_EVIDENCE_FIELDS:
                 if not EVIDENCE_ID.fullmatch(value) or value not in manifest_ids:
                     raise ProjectionFailure("Guest evidence reference is not in manifest")
