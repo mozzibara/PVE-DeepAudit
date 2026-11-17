@@ -33,3 +33,24 @@
 - 사전 P0 전체 `PREDEPLOY_P0_COMPLETE=FALSE`, Issue #84 `OPEN/PARTIAL`, P0-G #79 관리자 독립 Rulesets `[]`/main 보호 미적용이면 최초 miniPC 설치 금지.
 
 현재 PR/CI/이슈 링크와 실제 GREEN 상태는 운영자가 GitHub 확인 후 현황 문서에 반영한다.
+
+
+## GitHub Actions 할당량 소진 시 소스 전용 대체 검증
+
+일시적으로 GitHub-hosted Actions의 할당량이 소진되어 job의 \`runner_name=""\`, \`steps=[]\`가 반복된다. 이는 소스 테스트 실패와 다르며, RED/GREEN 합격으로도 취급하지 않는다.
+
+- 기존 \`.github/workflows/tests.yml\`을 **변경하거나 우회 승인하지 않고**, \`tools/run_source_verification.sh\`를 격리된 **비root Ubuntu/WSL2 개발 Git clone**에서 직접 실행한다. 이 스크립트는 PVE가 감지되는 호스트에서 즉시 거부한다. \`main\`, dirty checkout에서도 거부한다.
+- 실행 환경에는 \`python3.11\`, \`python3.13\`, \`git\`, \`sha256sum\`, Python venv/pip 및 패키지 빌드 의존성을 사전에 제공한다. 기존 워크플로의 소스 컴파일, 패키지 의존성 검사, 6개 AST/소스/증거/보고서 검사 및 모든 \`unittest discover -s tests\`를 각 Python 버전별로 실행한다.
+- 실행 결과는 실행별 비공개 \`0700\` 디렉터리 안의 로그와 \`receipt.json\`으로만 기록한다. receipt에는 커밋 SHA, 브랜치, 테스트/감사명, 종료 코드, 로컬 로그 해시만 기록하고 개인 호스트 식별자, stdout/명령 원문, PVE 결과, 키를 업로드하지 않는다.
+- 이 증거의 등급은 **\`PASS_LOCAL_UNTRUSTED\`**로 한정한다. 로컬 결과는 **독립 GitHub CI 체크, 외부 서명, 제삼자 코드 리뷰, P0-G 브랜치 보호 활성화, 실제 장비 시험을 대신하지 않는다**. 기존 \`AGENTS.md\`의 *CI-green exact PR HEAD only merge* 규칙을 임의 변경하지 않는다. GREEN GitHub CI가 복구될 때까지 초안 PR을 유지한다.
+- 별도 환경의 검증 실행이 실제로 확인되지 않은 동안에는 \`1,850 PASS\`나 전체 회귀 성공을 주장하지 않는다. 현재 오프라인 격리 환경에서 실행한 것은 생산 리포지토리 전체가 아닌 **참조 검증 함수만 별도 추출한 Python 3.13 유닛 테스트 5개(PASS)**이다. 전체 소스 저장소 및 Python 3.11 실행은 현 도구 경계에서 접근되지 않았다.
+
+사용 예시(별도 개발 머신의 비공개 Git clone에서만):
+
+\`\`\`bash
+git switch feat/p0-6-host-evidence-relations
+git pull --ff-only origin feat/p0-6-host-evidence-relations
+bash tools/run_source_verification.sh
+\`\`\`
+
+생성된 영수증은 \`$HOME/pve-p0-check.*/receipt.json\`에 생성되며, raw 테스트 로그는 비공개로 유지한다. 운영자의 별도 승인 전에는 미니PC에서 실행하지 않는다.
