@@ -305,15 +305,24 @@ def seal_distro_advisory(*, distro: dict[str, str], issuer: str,
 def _verified_distro_claims(
     bundle: bytes, key: bytes, expected_distro: dict[str, str],
     expected_issuer: str, now: date,
+    pinned_advisory_sha256: str | None = None,
 ) -> list[dict[str, Any]]:
     """Authenticate only a bounded assertion and exact distribution scope.
 
     Even a valid MAC is not confirmation that the external supplier is an
     authoritative vendor, or that the actual guest runs the claimed release.
-    No generic upstream/dpkg/rpm/apk version ordering is inferred.
+    Only documented, explicitly bounded distro-native version forms are
+    compared. Source pinning is independent *input*, never self-provided
+    vendor proof or evidence of an actual installed guest.
     """
     if type(bundle) is not bytes or len(bundle) > ADVISORY_MAX_BYTES:
         raise ValueError("Unbounded source advisory")
+    if pinned_advisory_sha256 is not None:
+        if (type(pinned_advisory_sha256) is not str or
+                re.fullmatch(r"[0-9a-f]{64}", pinned_advisory_sha256) is None or
+                not hmac.compare_digest(
+                    hashlib.sha256(bundle).hexdigest(), pinned_advisory_sha256)):
+            raise ValueError("Independently pinned advisory bundle mismatch")
     if type(expected_distro) is not dict or set(expected_distro) != {
             "id", "release", "arch"}:
         raise ValueError("Missing verified-by-operator OS scope")
@@ -359,14 +368,21 @@ def _verified_distro_claims(
         raise ValueError("Unbounded vendor assertions")
     seen: set[tuple[str, str, str]] = set()
     for record in rows:
-        if type(record) is not dict or set(record) != {
-                "id", "ecosystem", "package", "version", "status", "basis"}:
-            raise ValueError("Malformed vendor assertion")
+        exact_keys = {"id", "ecosystem", "package", "version", "status", "basis"}
+        range_keys = {"id", "ecosystem", "package", "fixed_version", "status", "basis"}
+        if type(record) is not dict or set(record) not in (exact_keys, range_keys):
+            raise ValueError("Malformed or ambiguous vendor assertion")
+        is_range = "fixed_version" in record
+        if (is_range and (pinned_advisory_sha256 is None or
+                          record["status"] != "fixed" or
+                          record["basis"] not in {
+                              "vendor-package-release", "vendor-backport"})):
+            raise ValueError("Unpinned or ambiguous fixed-version assertion")
         if (not _text(record["id"], ADVISORY) or
                 type(record["ecosystem"]) is not str or
                 record["ecosystem"] != DISTRO_ECOSYSTEMS[distro_id] or
                 not _text(record["package"], IDENT) or
-                not _text(record["version"], IDENT) or
+                not _text(record["fixed_version" if is_range else "version"], IDENT) or
                 type(record["status"]) is not str or
                 record["status"] not in STATUS or
                 type(record["basis"]) is not str or
@@ -527,6 +543,7 @@ def assess_guest_packages(
     expected_distro: dict[str, str] | None = None,
     expected_issuer: str | None = None,
     now: date | None = None,
+    pinned_advisory_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Analyze private, externally supplied guest evidence without execution.
 
@@ -537,13 +554,15 @@ def assess_guest_packages(
     index = _validate(data)
     vendor_rows: list[dict[str, Any]] = []
     if advisory_bundle is not None or any(x is not None for x in (
-            trusted_advisory_key, expected_distro, expected_issuer)):
+            trusted_advisory_key, expected_distro, expected_issuer,
+            pinned_advisory_sha256)):
         if (advisory_bundle is None or trusted_advisory_key is None or
                 expected_distro is None or expected_issuer is None):
             raise ValueError("Incomplete out-of-band advisory trust context")
         vendor_rows = _verified_distro_claims(
             advisory_bundle, trusted_advisory_key, expected_distro,
-            expected_issuer, now if now is not None else date.today())
+            expected_issuer, now if now is not None else date.today(),
+            pinned_advisory_sha256=pinned_advisory_sha256)
     graph = defaultdict(set)
     reverse = defaultdict(set)
     missing = []
@@ -610,15 +629,38 @@ def assess_guest_packages(
     unmatched_distro = 0
     for record in vendor_rows:
         identity = (record["ecosystem"], "os", record["package"])
-        if identity not in index or index[identity]["version"] != record["version"]:
+        if identity not in index:
             unmatched_distro += 1
             continue
+        if "fixed_version" in record:
+            relation = compare_distribution_versions(
+                record["ecosystem"], index[identity]["version"],
+                record["fixed_version"])
+            if relation is None:
+                state, scope = ("authenticated-vendor-claim-unknown-version-order",
+                                "unknown")
+            elif relation < 0:
+                state, scope = ("authenticated-vendor-claim-below-fixed-threshold",
+                                "lt-fixed-version")
+            else:
+                state, scope = ("authenticated-vendor-claim-at-or-above-fixed-threshold",
+                                "gte-fixed-version")
+            trust = "pinned-source-claim-not-live-verified"
+        else:
+            if index[identity]["version"] != record["version"]:
+                unmatched_distro += 1
+                continue
+            state = "authenticated-vendor-claim-" + record["status"]
+            scope = "exact-installed-version"
+            trust = ("pinned-source-claim-not-live-verified" if
+                     pinned_advisory_sha256 is not None else
+                     "authenticated-source-not-live-verified")
         distro_advisories[identity].append({
             "id": record["id"],
-            "state": "authenticated-vendor-claim-" + record["status"],
+            "state": state,
             "basis": record["basis"],
-            "version_relation": "exact-installed-version",
-            "trust": "authenticated-source-not-live-verified"})
+            "version_relation": scope,
+            "trust": trust})
     roots = {key for key, value in index.items() if value["direct"] is True}
     reachable = set(roots)
     queue = deque(roots)
@@ -657,8 +699,11 @@ def assess_guest_packages(
         "unmatched_advisory_records": unmatched_advisories,
         "unmatched_distro_advisory_records": unmatched_distro,
         "dependency_uncertainties": uncertainties,
-        "advisory_trust": ("authenticated-source-not-live-verified" if
-                           advisory_bundle is not None else "external-unverified"),
+        "advisory_trust": (
+            "pinned-source-claim-not-live-verified" if
+            pinned_advisory_sha256 is not None else
+            "authenticated-source-not-live-verified" if
+            advisory_bundle is not None else "external-unverified"),
         "vulnerability_status": "unknown-not-live-verified",
         "packages": records,  # PRIVATE; MUST NOT go directly to AI/export.
         "limitations": [
