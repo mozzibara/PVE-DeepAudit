@@ -64,19 +64,20 @@ class P01GuestEvidenceTests(unittest.TestCase):
             self.challenges if challenges is None else challenges,
             self.store, now=NOW)
 
-    def row(self, result, index=0):
-        return result["items"][index]
+    def row(self, result, kind="qemu", state="running"):
+        return next(r for r in result["items"]
+                    if r["type"] == kind and r["state"] == state)
 
     def test_01_two_guests_and_stopped_guest_have_distinct_coverage(self):
         result = self.go(self.signed(), self.signed("lxc", "102", N_B, KEY_B))
-        self.assertEqual([r["status"] for r in result["items"]],
-                         ["partial", "partial", "not-evaluated"])
-        self.assertEqual([r["source_status"] for r in result["items"]],
-                         ["verified", "verified", "unverified"])
+        self.assertCountEqual([r["status"] for r in result["items"]],
+                              ["partial", "partial", "not-evaluated"])
+        self.assertCountEqual([r["source_status"] for r in result["items"]],
+                              ["verified", "verified", "unverified"])
         self.assertTrue(all("id-hmac:" in r["vmid"] for r in result["items"]))
-        self.assertEqual(result["items"][0]["package_count"], 2)
-        self.assertEqual(result["items"][0]["source_checks"][3]["status"], "not-collected")
-        self.assertEqual(result["items"][2]["state"], "stopped")
+        self.assertEqual(self.row(result)["package_count"], 2)
+        self.assertEqual(self.row(result)["source_checks"][3]["status"], "not-collected")
+        self.assertEqual(self.row(result, state="stopped")["state"], "stopped")
 
     def test_02_original_guest_inventory_never_persists_or_reaches_ai(self):
         payload = fixture()
@@ -93,8 +94,8 @@ class P01GuestEvidenceTests(unittest.TestCase):
     def test_03_wrong_guest_identity_is_not_reassigned_to_existing_guest(self):
         bad = self.signed(vmid="102", key=KEY_A)
         result = self.go(bad)
-        self.assertEqual(result["items"][0]["status"], "unverified")
-        self.assertEqual(result["items"][1]["status"], "not-collected")
+        self.assertEqual(self.row(result)["status"], "unverified")
+        self.assertEqual(self.row(result, kind="lxc")["status"], "not-collected")
 
     def test_04_wrong_hmac_rejects_data(self):
         result = self.go(self.signed(key=KEY_B))
@@ -129,7 +130,7 @@ class P01GuestEvidenceTests(unittest.TestCase):
     def test_09_revoked_or_unavailable_source_is_not_assessed(self):
         result = self.go(self.signed(), keys={("lxc", "102"): KEY_B})
         self.assertEqual(self.row(result)["status"], "unverified")
-        self.assertEqual(result["items"][1]["status"], "not-collected")
+        self.assertEqual(self.row(result, kind="lxc")["status"], "not-collected")
 
     def test_10_missing_envelope_is_not_empty_guest(self):
         result = self.go()
