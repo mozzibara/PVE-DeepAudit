@@ -140,7 +140,7 @@ def os_packages() -> dict[str, Any]:
                 deps = []
                 complex_dependencies = True
             else:
-                match = re.match(r"^([A-Za-z0-9][A-Za-z0-9+_.-]*)-([0-9][A-Za-z0-9_.+~:-]*)$", line)
+                match = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9+_.-]*)-([0-9][A-Za-z0-9_.+~:-]*-r[0-9]+)", line)
                 if match is None:
                     bad += 1
                     continue
@@ -616,7 +616,7 @@ def collect_guest(roots: list[Path], *, docker: bool = False) -> dict[str, Any]:
         "os": os_packages(),
         "python": python_environments(roots),
         "systemd": systemd_services(),
-        "docker": docker_images(enabled=docker),
+        "docker": docker_inventory(enabled=docker),
         "limitations": [
             "Package versions and service metadata are locally observed, not independently attested",
             "Python only current interpreter and configured bounded venv roots",
