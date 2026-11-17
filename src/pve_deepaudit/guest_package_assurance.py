@@ -21,6 +21,7 @@ MAX_EDGES = 60000
 MAX_SERVICES = 5000
 MAX_ADVISORIES = 5000
 IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+~:-]{0,199}\Z")
+VERSION_IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+~:!-]{0,199}\Z")
 ENV = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")
 ADVISORY = re.compile(r"(?:CVE-[0-9]{4}-[0-9]{4,}|GHSA-[A-Za-z0-9-]+|OSV-[A-Za-z0-9-]+)\Z")
 ECOSYSTEMS = frozenset({"deb", "rpm", "apk", "pypi", "conda", "npm"})
@@ -421,7 +422,7 @@ def build_guest_package_input(guest_payload: dict[str, Any], *,
             name, version = item["name"], item["version"]
             if (ecosystem not in ECOSYSTEMS or
                     not _text(environment, ENV) or not _text(name, IDENT) or
-                    not _text(version, IDENT)):
+                    not _text(version, VERSION_IDENT)):
                 raise ValueError("Unsupported guest package semantic identity")
             dependencies = item.get("dependencies", [])
             if (type(dependencies) is not list or
@@ -467,7 +468,7 @@ def _validate(data: Any) -> dict[tuple[str, str, str], dict]:
                                       "dependencies", "direct", "dependency_groups"}) or
                 type(row["ecosystem"]) is not str or row["ecosystem"] not in ECOSYSTEMS or
                 not _text(row["environment"], ENV) or
-                not _text(row["name"], IDENT) or not _text(row["version"], IDENT) or
+                not _text(row["name"], IDENT) or not _text(row["version"], VERSION_IDENT) or
                 not (type(row["direct"]) is bool or row["direct"] == "unknown") or
                 type(row["dependencies"]) is not list or
                 len(row["dependencies"]) > 250 or
