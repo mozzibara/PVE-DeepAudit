@@ -239,5 +239,121 @@ class DockerProxySourceContractTests(unittest.TestCase):
                              for n in ast.walk(tree)))
 
 
+    def test_10_proxy_minimized_docker_passes_signed_guest_into_private_docs(self):
+        """P0-6 synthetic: guarded Docker->guest->source receipt->technical MD/JSON."""
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from pve_deepaudit.collect import Collector
+        from pve_deepaudit.command import SafeRunner
+        from pve_deepaudit.evidence import EvidenceStore
+        from pve_deepaudit.guest_readonly_collector import docker_inventory
+        from pve_deepaudit.guest_evidence_import import seal_guest_inventory
+        from pve_deepaudit.predeploy_integration import assemble_signed_reports
+        from pve_deepaudit.technical_reports import write_technical_bundle
+        from pve_deepaudit.reports import write_reports
+        from pve_deepaudit.verify import verify_run
+        from pve_deepaudit.ai_audit_tools import export_safe_bundle
+        from test_guest_evidence_import_p0_1 import fixture, NOW
+        from test_predeploy_p0_5_6 import host_document, KEY_Q, NONCE_Q
+
+        sanitized = {p: json.loads(minimize_docker_response(p, daemon_fixture(p)))
+                     for p in ALLOWED_PATHS}
+        with patch("pve_deepaudit.guest_readonly_collector._docker_get",
+                   side_effect=lambda p: (sanitized[p], "observed")) as getter:
+            inventory = docker_inventory(enabled=True)
+        self.assertEqual(getter.call_count, 4)
+        self.assertEqual(inventory["status"], "observed")
+        guest = fixture()
+        guest["docker"] = inventory
+        envelope = seal_guest_inventory(guest, kind="qemu", vmid="101",
+                                         key=KEY_Q, nonce=NONCE_Q)
+
+        with TemporaryDirectory() as td:
+            store = EvidenceStore(Path(td))
+            host = host_document(store)
+            collector = Collector(SafeRunner(store))
+            collector.guests = host["summary"]["guests"]
+            bundle, receipt = assemble_signed_reports(
+                collector, host, [envelope],
+                {("qemu", "101"): KEY_Q}, {("qemu", "101"): NONCE_Q}, now=NOW)
+            guest_doc = bundle["guests"]["qemu:101"]
+            self.assertEqual(guest_doc["coverage"]["docker_routes"],
+                             dict.fromkeys(("images", "containers", "volumes",
+                                            "networks"), "observed"))
+            self.assertEqual(guest_doc["services"]["docker:app/db"]["volumes"],
+                             ["db-data"])
+            self.assertEqual(guest_doc["services"]["docker:app/db"]["networks"],
+                             ["internal"])
+            self.assertEqual(guest_doc["services"]["docker:app/db"]["backup_restored"],
+                             "UNKNOWN")
+            self.assertEqual(guest_doc["services"]["docker:app/db"]["package_usage"],
+                             "unknown")
+            self.assertEqual(guest_doc["relations"]["backup"]["status"], "unknown")
+            for key in ("qemu:103", "lxc:104", "lxc:102"):
+                self.assertEqual(bundle["guests"][key]["evaluation"], "UNKNOWN")
+            private = store.path / "technical"
+            private.mkdir(mode=0o700)
+            write_technical_bundle(private, bundle)
+            write_reports(store.path, host, secret=collector.runner._volume_join_key,
+                          trusted_manifest=store.manifest())
+            self.assertTrue(verify_run(store.path)["ok"])
+            export = Path(td) / "safe"
+            export.mkdir(mode=0o700)
+            safe = export_safe_bundle(store.path, export).read_text()
+            self.assertIn("docker:app/db",
+                          (private / "guests" / "qemu-101.md").read_text())
+            for forbidden in ("docker:app/db", "private-registry",
+                              "db-data", "internal", "/home/operator/private",
+                              "PASSWORD-EXPOSED", "app.service", "test-pve"):
+                self.assertNotIn(forbidden, safe)
+                self.assertNotIn(forbidden, json.dumps(bundle["external_summary"]))
+            self.assertTrue(all(x["vmid"].startswith("id-hmac:")
+                                for x in receipt["items"]))
+
+    def test_11_denied_container_route_stays_unknown_not_zero_services(self):
+        """A blocked Docker GET must not imply zero containers or no risk."""
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from pve_deepaudit.collect import Collector
+        from pve_deepaudit.command import SafeRunner
+        from pve_deepaudit.evidence import EvidenceStore
+        from pve_deepaudit.guest_readonly_collector import docker_inventory
+        from pve_deepaudit.guest_evidence_import import seal_guest_inventory
+        from pve_deepaudit.predeploy_integration import assemble_signed_reports
+        from test_guest_evidence_import_p0_1 import fixture, NOW
+        from test_predeploy_p0_5_6 import host_document, KEY_Q, NONCE_Q
+
+        sanitized = {p: json.loads(minimize_docker_response(p, daemon_fixture(p)))
+                     for p in ALLOWED_PATHS}
+        def _get(path):
+            if path == "/containers/json?all=1":
+                return None, "unavailable"
+            return sanitized[path], "observed"
+        with patch("pve_deepaudit.guest_readonly_collector._docker_get",
+                   side_effect=_get):
+            inventory = docker_inventory(enabled=True)
+        self.assertEqual(inventory["status"], "partial")
+        guest = fixture()
+        guest["docker"] = inventory
+        envelope = seal_guest_inventory(guest, kind="qemu", vmid="101",
+                                         key=KEY_Q, nonce=NONCE_Q)
+        with TemporaryDirectory() as td:
+            store = EvidenceStore(Path(td))
+            host = host_document(store)
+            collector = Collector(SafeRunner(store))
+            collector.guests = host["summary"]["guests"]
+            bundle, receipt = assemble_signed_reports(
+                collector, host, [envelope],
+                {("qemu", "101"): KEY_Q}, {("qemu", "101"): NONCE_Q}, now=NOW)
+            doc = bundle["guests"]["qemu:101"]
+            self.assertIsNone(doc["docker"]["containers"])
+            self.assertEqual(doc["coverage"]["docker_routes"]["containers"],
+                             "not-collected")
+            self.assertNotIn("docker:app/db", doc["services"])
+            self.assertEqual(doc["evaluation"], "UNKNOWN")
+            self.assertEqual(receipt["items"][-2]["status"], "partial")
+
 if __name__ == "__main__":
     unittest.main()
