@@ -5,7 +5,7 @@
 ## 프로젝트와 안전 목표
 
 - 비공개 GitHub 저장소: https://github.com/mozzibara/PVE-DeepAudit
-- 기준 버전(문서 갱신 시): v0.5.43 / **P0-4 소스 PR #94 main `74a241fe7ed257953fb2301d92fa5b9b391144ed`**, [postmerge CI #44038336349](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44038336349) Python 3.11/3.13 **각 1,827 PASS**, AST 86/95 미분류 0. P0-4 SOURCE_READY / SYNTHETIC_VERIFIED, LIVE NOT_ASSESSED; 이후 main은 실시간 재확인
+- 기준 버전(문서 갱신 시): v0.5.43 / **P0-5/6 오프라인 통합 소스 PR #96 main `d589eaf5e377439cb6dfcf6eb683321695f188e9`**, [postmerge CI #44043854728](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44043854728) Python 3.11/3.13 **각 1,837 PASS**, AST 87/95 미분류 0. 특정 오프라인 연결 SOURCE_READY/SYNTHETIC_VERIFIED, Issue #84 전체 PARTIAL; 이후 main 실시간 재확인
 - 최종 구현 목표: [PROJECT_CHARTER.md](PROJECT_CHARTER.md)
 - **첫 미니PC 설치 전 사전 P0 완성**: [ROADMAP_PREDEPLOY_P0.md](ROADMAP_PREDEPLOY_P0.md)
 - 현재 상태: [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)
@@ -71,9 +71,9 @@ PR #87은 main `20b60ab2`로 병합했고 병합 후 [CI #44027123043](https://g
 
 - 기준선 main `7498c0cfa3f6e787884a4fa005e3bd23f019697f`, #79 Rulesets `[]` / main 보호 `false`; 최초 miniPC 설치 차단.
 - 새 소스 `predeploy_integration.py`는 현재 Collector/Run의 호스트 manifest·파일 SHA256과 서명된 P0-1 게스트 payload를 교차검증한 후에만 P0-4 private 기술 문서로 전달한다. 실행별 HMAC key 공유, 중복 kind+VMID·장애/중지·미수집/위조·UNKNOWN 보전. 호스트 명령, 새 root, 임의 SSH, Docker root 소켓, 설치 실행 없음.
-- RED `14a5f74ca13902bd41d6312e26fa33ddeb6f97df`, [CI #44042165531](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44042165531). 중간 GREEN [#44042558395](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44042558395) Python 3.11/3.13. 추가 `Collector.scan`→보고서 전체 합성 E2E와 실제 `internal_evidence` orphan 참조 방지 회귀를 개발 중. **최종 HEAD, CI, 병합 SHA 및 main CI를 실시간 확인한 뒤 수락**한다.
+- RED `14a5f74ca13902bd41d6312e26fa33ddeb6f97df`, [CI #44042165531](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44042165531). **최종 소스 PR #96 HEAD `54970032bb4363f2033c7ef55386aa2d8b7d4448` [push CI #44043559163](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44043559163) / [PR CI #44043640615](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44043640615) GREEN; main squash `d589eaf5e377439cb6dfcf6eb683321695f188e9`, [postmerge #44043854728](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44043854728) GREEN**. Python 3.11/3.13 각 1,837 PASS, AST 87/95 미분류 0. `Collector.scan` 합성 E2E와 `internal_evidence` orphan 참조 거부 회귀 포함.
 - 자세한 범위/미확인: [P0-5/6 offline trust+E2E 계약](audits/P0_5_6_SIGNED_OFFLINE_INTEGRATION_CONTRACT.md). 독립 Docker GET-only 프록시, 발행자/서명키/nonce, root-owned broker/SSHD/worker 운영은 EVIDENCE_DEPENDENT; P0-G #79 BLOCKED_OPERATOR_SETUP. source-green ≠ `PREDEPLOY_P0_COMPLETE`.
-- 남은 검증을 합성 완료했다면 실제 PVE/게스트 신뢰 검증 계획과 P0-G 운영자 보호 설정을 **별도** 인계하고, 실제 설치는 별도 명시적 승인 후에만 가능하다.
+- 다음 최우선: Issue #84의 **P0-5 독립 GET-only Docker 프록시 자체 거부 계약**, 운영자 서명/SSH/worker 신뢰 경계 EVIDENCE_DEPENDENT 분리, 저장소·네트워크·백업 관계를 포함하는 P0-6 최종 대표 합성 E2E 공백 확인. P0-G #79 보호 실제 활성화는 운영자 별도 실행. 최초 미니PC 설치와 PVE/VM/LXC/스토리지 변경 금지.
 
 ## 신규 기능 제안 시 과잉 개발 방지
 
