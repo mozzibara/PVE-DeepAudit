@@ -161,7 +161,8 @@ def assemble_signed_reports(
             continue
 
     detailed = build_technical_bundle(host_report, payloads, secret=secret, now=now)
-    by_ref = {(item["type"], item["ref"]): item\n              for item in detailed["external_summary"]["guest_refs"]}
+    by_ref = {(item["type"], item["ref"]): item
+              for item in detailed["external_summary"]["guest_refs"]}
     if len(by_ref) != len(keys):
         raise ValueError("Guest graph ref duplicated during report projection")
     for identity, item in statuses.items():
