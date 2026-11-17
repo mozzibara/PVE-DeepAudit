@@ -4,6 +4,20 @@ Evidence-first, **read-only by default** Proxmox VE single-host audit, written i
 
 The scanner inventories the host and every discovered QEMU VM/LXC and records individual probe outcomes. It does not start, stop, reset, migrate, remove, or configure guests. Full internal inspection is **not** claimed when no safe access is available. Findings cite evidence IDs; missing or failed checks remain explicit.
 
+## Standing read-only audit and independent non-root worker deployment (v0.5.41)
+
+The independent operator-owned gate in `ops/worker/autodeploy.py` classifies
+source changes L0–L4 and verifies separately signed CI/approval statements
+against actual before/after signed release manifests. It can atomically
+select a **non-root worker version only** when change level ≤L2 and every
+gate passes; changes to the root broker, SSH gateway, policy or host are
+never automatically deployed. This is source/CI implementation, **not**
+an installed miniPC service or continuously running AI workflow.
+The approval issuer, trusted worker runner and OS sandbox require separate
+operator bootstrap.
+
+[Formal standing authorization, signed attestation and rollout contract](docs/audits/STANDING_AUTHORIZATION_AUTODEPLOY_V0541.md).
+
 ## Pre-installation compatibility check (no Proxmox changes)
 
 The standalone `ops/preflight/readonly_preflight.py` can be streamed over an
