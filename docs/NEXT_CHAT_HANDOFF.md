@@ -54,7 +54,7 @@ PR #87은 main `20b60ab2`로 병합했고 병합 후 [CI #44027123043](https://g
 ## P0-3 변경 상태 — PR #90 (합성 소스/CI 후 병합 확인 필요)
 
 - 오프라인 `guest_package_assurance.py`에서 대체/optional/marker 의존성 UNKNOWN, `reported-runtime-use`/listener의 출처 주장 수준, 배포판·릴리스·아키텍처·정확한 OS 패키지 버전 한정 HMAC 인증 공지 *claim*을 도입했다. [상세 계약](audits/P0_3_PACKAGE_ASSURANCE_CONTRACT.md).
-- RED 커밋 `4cce077`/Actions #44030993990. 코드·합성 테스트 `f8c4e132`/Actions [#44031253812](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031253812): Python 3.11/3.13 **1,794 PASS**. 최종 PR HEAD/병합 후 main은 다음 채팅에서 반드시 재검증할 것.
+- RED 커밋 `4cce077`/Actions #44030993990. **두 번째 RED**는 P0-2 실제 메타데이터와 P0-3 스키마의 부조화(`direct_install="unknown"`, Conda 미허용): `d96c9b1`/Actions #44031605940. 순수 비공개 `build_guest_package_input()` 어댑터가 P0-1 구조/시간 검증을 재사용하며 `direct="unknown"`, `inventory_complete=False`, 서비스-패키지 사용 UNKNOWN을 유지한다. 코드·합성 테스트 `f8c4e132`/Actions [#44031253812](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031253812): Python 3.11/3.13 **1,794 PASS**. 최종 PR HEAD/병합 후 main은 다음 채팅에서 반드시 재검증할 것.
 - 인증 키와 issuer는 **운영자가 별도로 신뢰를 설정하는 외부 계약**이다. HMAC/자체 생성 test fixture로 실제 벤더 공지나 게스트 신원·패키지 취약/백포트 여부가 독립 검증되지는 않는다. 일반 Debian/RPM/APK 버전 비교는 보수적으로 **정확한 설치 버전 일치만** 판정하고, unsupported 비교는 UNKNOWN이다. 공식 공지·실제 게스트 릴리스·서비스 파일 소유·노출 검증 모두 EVIDENCE_DEPENDENT.
 - P0-3 #82의 최종 source CI/병합/이슈 상태를 확인 후 다음은 P0-4 #83의 **호스트·각 VM/LXC·주요 서비스별 독립 기술 보고서** Markdown/JSON·프라이버시/증거 참조/UNKNOWN부터 개발한다. P0-5/6 #84 운영 신뢰 경계·최종 E2E는 계속 미완료.
 - P0-G #79 독립 Ruleset 미적용. 미니PC 최초 설치 **BLOCKED** 유지.
