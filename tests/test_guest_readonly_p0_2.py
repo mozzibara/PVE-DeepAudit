@@ -49,8 +49,8 @@ class P02GuestCollectorTests(unittest.TestCase):
             with patch.object(c, "_approved_root", return_value=True), \
                  patch.object(c, "_venv_sites", side_effect=lambda p: ["/allowed/site"]
                               if p == child else []), \
-                 patch.object(c, "_package_dists", return_value={
-                     "environment": "current", "status": "observed", "packages": [],
+                 patch.object(c, "_package_dists", side_effect=lambda paths, label: {
+                     "environment": label, "status": "observed", "packages": [],
                      "malformed": 0}) as dists:
                 got = c.python_environments([root])
             self.assertEqual(got["pipx_observed"], 1)
