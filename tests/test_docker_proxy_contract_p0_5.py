@@ -233,6 +233,10 @@ class DockerProxySourceContractTests(unittest.TestCase):
         imported = {n.module for n in tree.body if isinstance(n, ast.ImportFrom)}
         self.assertNotIn("subprocess", imported)
         self.assertNotIn("docker", imported)
+        from ops.worker import autodeploy as gate
+        classification = gate.classify_changes([{"path": "src/pve_deepaudit/docker_proxy_guard.py", "status": "A"}])
+        self.assertEqual(classification["level"], "L3")
+        self.assertFalse(classification["automatic"])
         self.assertFalse(any(isinstance(n, ast.Call) and
                              isinstance(n.func, ast.Attribute) and
                              n.func.attr in {"Popen", "system", "exec", "connect"}
