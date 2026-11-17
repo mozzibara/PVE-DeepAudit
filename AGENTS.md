@@ -99,3 +99,20 @@ An updated GitHub repository is not an updated running PVE host. CI-green
 Python tests are not real-hardware acceptance. Autonomous Git writes exist
 only when an actual AI worker and GitHub connector are running; this policy
 file does not spawn a background agent.
+
+## v0.5.41 standing authorization: independent worker deployment exception
+
+Autonomous L0-L2 non-root worker deployments are permitted **only** through
+the separately operator-bootstrapped, independently signed gate described in
+docs/audits/STANDING_AUTHORIZATION_AUTODEPLOY_V0541.md.
+This is not host deployment authority: the root-owned broker, SSH gateway,
+host configuration, signing/trust roots and deployed controller remain under
+operator control. The AI may not mint or access the approval signer, alter the
+controller/policy, elevate its privileges, assume CI green means a working
+live PVE audit, or use the manually gated release-switch to bypass policy.
+
+New collector code must be source-verified, independently attested against
+the complete diff, and installed to a non-root worker directory only.
+Deployment eligibility remains UNKNOWN/BLOCKED until the independent
+attestor, host OS sandbox, trusted controller, immutable base and worker
+execution trigger have actually been provisioned and verified.
