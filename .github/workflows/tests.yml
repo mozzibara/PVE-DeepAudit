@@ -37,6 +37,8 @@ jobs:
         run: python tools/audit_report_contract_v0534.py --format summary
       - name: Signed worker deployment gate tests
         run: python -m unittest discover -s tests -p 'test_worker_autodeploy_v0541.py' -v
+      - name: Guest-local collector scoped security tests
+        run: python -m unittest discover -s tests -p 'test_guest_readonly_collector_v0543.py' -v
       - name: Run tests
         run: python -m unittest discover -s tests -v
       - name: Signed immutable bundle provenance and tamper smoke (CI only)
@@ -46,7 +48,7 @@ jobs:
           COMMIT="$(git rev-parse HEAD)"
           pve-deepaudit release-build --source "$GITHUB_WORKSPACE" \
             --output "$RUNNER_TEMP/ci-release" --commit "$COMMIT" \
-            --version 0.5.42 --signing-key "$RUNNER_TEMP/ci-release-signing"
+            --version 0.5.43 --signing-key "$RUNNER_TEMP/ci-release-signing"
           pve-deepaudit release-verify --bundle "$RUNNER_TEMP/ci-release" \
             --trusted-signers "$RUNNER_TEMP/ci-release-signers"
           python -I -B "$RUNNER_TEMP/ci-release/entrypoint.py" --version

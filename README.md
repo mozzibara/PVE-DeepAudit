@@ -813,6 +813,14 @@ Proxmox version/ACL behavior of the added endpoints still requires real
 on-device read-only verification.
 
 
+## v0.5.43 — Guest-local minimum-privilege package, Python, systemd and Docker image inventory
+
+The optional `pve_deepaudit.guest_readonly_collector` executes **inside one authorized Linux VM/LXC as an existing non-root user**. It queries installed dpkg/RPM/APK package metadata, current Python interpreter and bounded explicitly authorized venv directories, installed/running systemd service lists, and (only with a separate operator-provisioned root-owned GET-only Unix proxy) Docker image metadata. It does not start or stop guests, call arbitrary QGA/pct exec, install packages, touch Docker's privileged daemon socket, or send detailed data to an AI.
+
+Run `python3 -I -B -m pve_deepaudit.guest_readonly_collector --private-output /ABSOLUTE/OWNER-ONLY-0700-OUTPUT/guest-run.json` from inside an already provisioned guest. It writes **normalized private 0600 JSON**, returns aggregate-only CLI stdout, and explicitly marks inventory incompleteness. Current code has **no automated guest deployment, complete VM Python discovery, Docker image SBOM, advisory matching, verified package-service linkage, trusted EvidenceStore import or domain report integration**. This is source+CI, not miniPC acceptance.
+
+[Full v0.5.43 guest-local read-only collection security contract](docs/audits/GUEST_READONLY_COLLECTOR_V0543.md).
+
 ## v0.4.8: Docker service inventory (host and opted-in LXC)
 
 Single-shot Docker ps -a metadata is included in metrics.docker and in

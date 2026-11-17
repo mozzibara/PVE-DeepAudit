@@ -17,11 +17,24 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 83
+EXPECTED_CALLSITES = 88
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
 REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
+    # v0.5.43 guest-local only: normalized package/systemd/image metadata,
+    # operator-only path whose existing parent is owned by caller and mode 0700.
+    # Never model-facing; report/persistence integration is explicitly separate.
+    ("guest_readonly_collector", "_save_private", "os.open"):
+        ("operator-private-allowlisted-guest-metadata", "explicit owner-only output", "0600/O_EXCL/O_NOFOLLOW", "one-guest-run"),
+    ("guest_readonly_collector", "_save_private", "os.fdopen"):
+        ("operator-private-guest-descriptor", "new exclusive owner-only file", "0600", "one-guest-run"),
+    ("guest_readonly_collector", "_save_private", "stream.write"):
+        ("operator-private-normalized-inventory", "not exported to AI or host EvidenceStore", "0600", "one-guest-run"),
+    ("guest_readonly_collector", "_save_private", "os.fsync"):
+        ("operator-private-output-sync", "exclusive guest inventory descriptor", "0600", "one-guest-run"),
+    ("guest_readonly_collector", "_save_private", "path.unlink"):
+        ("guest-private-failure-cleanup", "exclusive new output only", "0600", "failed-guest-write"),
     ("evidence", "__init__", "output.mkdir"):
         ("static-directory", "random-run-parent", "0700", "run-lifetime"),
     ("evidence", "__init__", "self.path.mkdir"):
