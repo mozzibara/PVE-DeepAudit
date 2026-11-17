@@ -42,6 +42,30 @@ An AI may stop developing and deliver a COMPLETE_WITH_LIMITATIONS report
 rather than inventing further checks to eliminate inherently unknowable
 hardware/guest/backup facts. Do not run unbounded audit/development loops.
 
+## Pre-installation development order and next-chat continuity
+
+The required order is **finish the common predevelopable P0 source, evidence,
+privacy, analysis, technical reporting and synthetic acceptance gates before
+ANY first installation on the operator's miniPC**.
+Read [docs/ROADMAP_PREDEPLOY_P0.md](docs/ROADMAP_PREDEPLOY_P0.md),
+[docs/DEVELOPMENT_STATUS.md](docs/DEVELOPMENT_STATUS.md) and
+[docs/NEXT_CHAT_HANDOFF.md](docs/NEXT_CHAT_HANDOFF.md) at the start of every
+new work session. Re-query live GitHub main/CI/PRs; these files are snapshots.
+
+Track each P0 issue and update DEVELOPMENT_STATUS.md after every validated
+source merge. Do not advance the first-install gate while P0-G independent
+GitHub governance activation or any P0-1..P0-6 synthetic acceptance is
+missing. Guest identity/privileges and hardware state are EVIDENCE_DEPENDENT:
+source-green cannot be claimed as real-device verification.
+
+The trusted charter/CODEOWNERS/broker/deployer/workflow source paths are
+operator-owned. Do not attempt to bypass GitHub required reviews, independent
+external status checks, or root-owned trust policy. The code sample in
+tools/verify_project_governance.py is *not* an independently enforced
+validator until installed and pinned outside this AI-editable repository.
+See docs/governance/OPERATOR_SETUP.md. Never auto-edit the charter's mission
+or its protection policy to make an unauthorized change appear in scope.
+
 ## Two independent authority scopes
 
 **A. Source repository — autonomous edits allowed.**
