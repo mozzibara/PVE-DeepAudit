@@ -1,0 +1,16 @@
+# Project mission and permission boundary owner.
+# CODEOWNERS alone does not block changes; an admin-enforced rule requiring
+# owner reviews and non-bypassable pull requests is mandatory.
+#
+# The GitHub-connected AI currently authenticates as the repository owner's
+# account. Real human/AI separation REQUIRES a separately scoped developer
+# GitHub App/account and a distinct operator approval authority.
+
+/docs/PROJECT_CHARTER.md                     @mozzibara
+/AGENTS.md                                   @mozzibara
+/.github/                                    @mozzibara
+/tools/verify_project_governance.py          @mozzibara
+/ops/worker/                                 @mozzibara
+/ops/broker/                                 @mozzibara
+/ops/ssh/                                    @mozzibara
+/docs/audits/STANDING_AUTHORIZATION_AUTODEPLOY_V0541.md @mozzibara
