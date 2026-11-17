@@ -129,7 +129,7 @@ class PinnedVendorRangeContract(unittest.TestCase):
 
         sample["packages"][0]["version"] = "1.0-1+deb13u3"
         later = assess_with_pin(sample, raw)
-        self.assertEqual(later["packages"][0]["distro_advisories"][0]["state"],
+        self.assertEqual(next(x for x in later["packages"] if x["name"] == "web-app")["distro_advisories"][0]["state"],
                          "authenticated-vendor-claim-at-or-above-fixed-threshold")
         self.assertEqual(later["vulnerability_status"], "unknown-not-live-verified")
         safe = safe_guest_package_summary(later)
