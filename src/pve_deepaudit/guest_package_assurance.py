@@ -244,16 +244,34 @@ def _validate(data: Any) -> dict[tuple[str, str, str], dict]:
     return index
 
 
-def assess_guest_packages(data: dict[str, Any]) -> dict[str, Any]:
-    """Analyze externally supplied evidence without executing or resolving packages.
+def assess_guest_packages(
+    data: dict[str, Any], *,
+    advisory_bundle: bytes | None = None,
+    trusted_advisory_key: bytes | None = None,
+    expected_distro: dict[str, str] | None = None,
+    expected_issuer: str | None = None,
+    now: date | None = None,
+) -> dict[str, Any]:
+    """Analyze private, externally supplied guest evidence without execution.
 
-    This assessment does NOT independently attest the guest or verify scanner
-    database freshness/backported distro security fixes.
+    Optional authenticated vendor assertions are scope- and exact-version-bound.
+    Authentication does not independently establish vendor authority, the
+    guest OS identity, live package state, or vulnerability exploitability.
     """
     index = _validate(data)
+    vendor_rows: list[dict[str, Any]] = []
+    if advisory_bundle is not None or any(x is not None for x in (
+            trusted_advisory_key, expected_distro, expected_issuer)):
+        if (advisory_bundle is None or trusted_advisory_key is None or
+                expected_distro is None or expected_issuer is None):
+            raise ValueError("Incomplete out-of-band advisory trust context")
+        vendor_rows = _verified_distro_claims(
+            advisory_bundle, trusted_advisory_key, expected_distro,
+            expected_issuer, now if now is not None else date.today())
     graph = defaultdict(set)
     reverse = defaultdict(set)
     missing = []
+    uncertainties: list[dict[str, Any]] = []
     for identity, item in index.items():
         for dep in item["dependencies"]:
             target = (identity[0], identity[1], dep)
@@ -264,6 +282,28 @@ def assess_guest_packages(data: dict[str, Any]) -> dict[str, Any]:
                 missing.append({"package": identity[2], "dependency": dep,
                                 "state": "missing-in-observed-inventory" if
                                 data["inventory_complete"] else "unknown-partial-inventory"})
+        for group in item.get("dependency_groups", []):
+            alternatives = group["alternatives"]
+            condition = group["condition"]
+            if condition == "extra-unselected":
+                state = "extra-not-observed"
+            elif condition == "platform-unknown":
+                state = "platform-marker-unknown"
+            elif len(alternatives) > 1:
+                # Exactly one installed alternative still does not prove the
+                # package manager's chosen provider or feature-marker result.
+                state = "alternative-unresolved"
+            else:
+                target = (identity[0], identity[1], alternatives[0])
+                if target in index:
+                    graph[identity].add(target)
+                    reverse[target].add(identity)
+                    continue
+                state = ("unknown-partial-inventory" if not data["inventory_complete"]
+                         else "missing-in-observed-inventory")
+            uncertainties.append({
+                "package": identity[2], "condition": condition,
+                "alternatives": alternatives, "state": state})
     service_map = defaultdict(list)
     unmatched_services = 0
     for record in data["services"]:
@@ -271,8 +311,13 @@ def assess_guest_packages(data: dict[str, Any]) -> dict[str, Any]:
         if key not in index:
             unmatched_services += 1
         else:
+            listener = record.get("listener")
+            exposure = ("reported-non-loopback-listener" if
+                        listener is not None and listener["scope"] == "non-loopback"
+                        else "reported-loopback-listener" if listener is not None and
+                        listener["scope"] == "loopback" else "unknown")
             service_map[key].append({"name": record["service"], "state": record["state"],
-                                     "basis": record["basis"],
+                                     "basis": record["basis"], "exposure": exposure,
                                      "trust": "external-unverified"})
     advisories = defaultdict(list)
     unmatched_advisories = 0
@@ -285,6 +330,19 @@ def assess_guest_packages(data: dict[str, Any]) -> dict[str, Any]:
                                     "state": "reported-" + record["status"] + "-unverified",
                                     "source": record["source"],
                                     "database_as_of": record["database_as_of"]})
+    distro_advisories: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    unmatched_distro = 0
+    for record in vendor_rows:
+        identity = (record["ecosystem"], "os", record["package"])
+        if identity not in index or index[identity]["version"] != record["version"]:
+            unmatched_distro += 1
+            continue
+        distro_advisories[identity].append({
+            "id": record["id"],
+            "state": "authenticated-vendor-claim-" + record["status"],
+            "basis": record["basis"],
+            "version_relation": "exact-installed-version",
+            "trust": "authenticated-source-not-live-verified"})
     roots = {key for key, value in index.items() if value["direct"]}
     reachable = set(roots)
     queue = deque(roots)
@@ -309,6 +367,7 @@ def assess_guest_packages(data: dict[str, Any]) -> dict[str, Any]:
             "usage": "reported-runtime-use" if running else
                      "service-linked-unverified" if attached else "unknown",
             "services": attached, "advisories": advisories[key],
+            "distro_advisories": distro_advisories[key],
         })
     return {
         "schema": OUTPUT_SCHEMA, "scope": "single externally supplied guest",
@@ -320,6 +379,11 @@ def assess_guest_packages(data: dict[str, Any]) -> dict[str, Any]:
         "missing_dependencies": missing,
         "unmatched_service_records": unmatched_services,
         "unmatched_advisory_records": unmatched_advisories,
+        "unmatched_distro_advisory_records": unmatched_distro,
+        "dependency_uncertainties": uncertainties,
+        "advisory_trust": ("authenticated-source-not-live-verified" if
+                           advisory_bundle is not None else "external-unverified"),
+        "vulnerability_status": "unknown-not-live-verified",
         "packages": records,  # PRIVATE; MUST NOT go directly to AI/export.
         "limitations": [
             "No live guest collection or authenticity attestation",
@@ -327,6 +391,9 @@ def assess_guest_packages(data: dict[str, Any]) -> dict[str, Any]:
             "No service absence interpreted as package unused",
             "Advisory source claims externally supplied and unverified",
             "Unknown package environments and incomplete inventory cannot be ruled out",
+            "Alternative/optional/conditional dependency groups remain unresolved without observed selection",
+            "An authenticated offline advisory is a source claim, not proof of vendor authority, guest release, or live CVE applicability",
+            "A non-loopback listener claim is not proof of Internet reachability",
         ],
     }
 
@@ -345,6 +412,13 @@ def safe_guest_package_summary(result: dict[str, Any]) -> dict[str, Any]:
         "external_affected_claims": sum(a["state"] == "reported-affected-unverified"
                                         for x in rows for a in x["advisories"]),
         "inventory_coverage": result["inventory_status"],
-        "vulnerability_verification": "external-unverified",
+        "vulnerability_verification": result.get(
+            "advisory_trust", "external-unverified"),
+        "authenticated_distro_claims": sum(
+            len(x.get("distro_advisories", [])) for x in rows),
+        "ambiguous_dependency_groups": len(result.get("dependency_uncertainties", [])),
+        "reported_nonloopback_listeners": sum(
+            s.get("exposure") == "reported-non-loopback-listener"
+            for x in rows for s in x["services"]),
         "guest_internal_coverage_complete": False,
     }
