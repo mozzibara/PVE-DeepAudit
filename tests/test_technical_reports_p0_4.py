@@ -147,6 +147,84 @@ class TechnicalReportsP04Tests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 write_technical_bundle(world, bundle)
 
+    def test_p03_unverified_advisory_and_optional_dependency_are_not_upgraded(self):
+        from pve_deepaudit.guest_package_assurance import build_guest_package_input
+        overlay = build_guest_package_input(inputs()[("qemu", "101")], now=NOW)
+        app = next(p for p in overlay["packages"] if p["name"] == "app")
+        app["dependency_groups"] = [
+            {"alternatives": ["missing-a", "missing-b"], "condition": "required"},
+            {"alternatives": ["opt-lib"], "condition": "extra-unselected"}]
+        overlay["advisories"] = [{
+            "id": "CVE-2026-12345", "ecosystem": "deb", "environment": "os",
+            "package": "app", "version": "1", "status": "affected",
+            "source": "osv", "database_as_of": "2026-11-17"}]
+        overlay["services"] = [{
+            "service": "app.service", "ecosystem": "deb", "environment": "os",
+            "package": "app", "state": "running", "basis": "verified-file-owner"}]
+        bundle = build_technical_bundle(host(), inputs(), secret=b"P"*32,
+                                        now=NOW, package_inputs={("qemu", "101"): overlay})
+        doc = bundle["guests"]["qemu:101"]
+        app_report = next(p for p in doc["packages"] if p["name"] == "app")
+        self.assertEqual(app_report["advisories"][0]["state"],
+                         "reported-affected-unverified")
+        self.assertEqual(app_report["usage"], "reported-runtime-use")
+        self.assertEqual(doc["package_assurance"]["vulnerability_status"],
+                         "unknown-not-live-verified")
+        self.assertEqual(len(doc["package_assurance"]["dependency_uncertainties"]), 2)
+        self.assertEqual(doc["services"]["app.service"]["package_usage"], "unknown")
+        self.assertEqual(doc["services"]["app.service"]["reported_package_claims"][0]["trust"],
+                         "external-unverified")
+        self.assertIn("reported-affected-unverified", render_technical_markdown(doc))
+        self.assertNotIn("CVE-2026-12345", json.dumps(bundle["external_summary"]))
+
+    def test_p03_package_overlay_must_have_same_guest_and_version(self):
+        from pve_deepaudit.guest_package_assurance import build_guest_package_input
+        base = build_guest_package_input(inputs()[("qemu", "101")], now=NOW)
+        wrong = copy.deepcopy(base)
+        wrong["packages"][0]["version"] = "99"
+        for override in (wrong, {**base, "inventory_complete": True},
+                         {**base, "packages": [dict(base["packages"][0],
+                                                  direct=True), *base["packages"][1:]]}):
+            with self.subTest(overlay=override), self.assertRaises(ValueError):
+                build_technical_bundle(host(), inputs(), secret=b"P"*32,
+                                       now=NOW,
+                                       package_inputs={("qemu", "101"): override})
+
+    def test_pve_projected_config_and_evidence_are_not_fabricated(self):
+        r = host()
+        r["summary"]["guests"][0]["config_status"] = "unknown"
+        r["summary"]["guests"][0]["pending_status"] = "not-collected:limit"
+        bundle = self.build(report=r)
+        doc = bundle["guests"]["qemu:101"]
+        self.assertIn("pve_inventory", doc)
+        self.assertEqual(doc["evidence_ids"], [])
+        md = render_technical_markdown(doc)
+        self.assertIn("pending", md)
+        self.assertIn("not-collected", md)
+
+    def test_private_markdown_has_material_fields_and_unverified_names_never_export(self):
+        bundle = self.build()
+        host_md = render_technical_markdown(bundle["host"])
+        guest_md = render_technical_markdown(bundle["guests"]["lxc:102"])
+        service_md = render_technical_markdown(bundle["services"]["lxc:102/docker:demo/api"])
+        system_md = render_technical_markdown(bundle)
+        for expected in ("Host configuration", "Network topology", "Existing evidence"):
+            self.assertIn(expected, host_md)
+        for expected in ("Python", "systemd", "Docker", "installed package", "Package dependencies"):
+            self.assertIn(expected.lower(), guest_md.lower())
+        self.assertIn("Package usage", service_md)
+        self.assertIn("flowchart TD", system_md)
+        self.assertNotIn("app.service", json.dumps(bundle["external_summary"]))
+
+    def test_python_epoch_versions_preserved_in_private_document(self):
+        observed = inputs()
+        observed[("qemu", "101")]["python"]["environments"][0]["packages"][0]["version"] = "1!2.3"
+        bundle = self.build(payloads=observed)
+        package = next(p for p in bundle["guests"]["qemu:101"]["packages"]
+                       if p["ecosystem"] == "pypi")
+        self.assertEqual(package["installed_version"], "1!2.3")
+        self.assertEqual(package["usage"], "unknown")
+
 
 if __name__ == "__main__":
     unittest.main()
