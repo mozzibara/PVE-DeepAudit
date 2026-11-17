@@ -112,6 +112,8 @@ read-only manual operator external
 inventory guests smart-raid docker storage backup network pbs rejected no-command-executed
 archived unarchived
 not-established
+pve-deepaudit-guest-import-coverage-v1
+guest-os guest-python guest-systemd guest-docker
 """ .split())
 FIXED_SCOPE_STRINGS = frozenset({
     "package name/version rows only; no SQL/process/network arguments saved",
