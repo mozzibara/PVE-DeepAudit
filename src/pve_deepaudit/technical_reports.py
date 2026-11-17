@@ -393,7 +393,7 @@ def render_technical_markdown(doc: dict[str, Any]) -> str:
     lines.extend(["", "## Structured evidence, uncertainties and limits", "",
                   "Exact fields (including coverage, dependency uncertainty, "
                   "evidence references and host metrics) are in the matching JSON.",
-                  "Unobserved facts cannot be treated as zero, healthy, patched or unused.", ""])
+                  "Unobserved facts cannot be treated as zero, confirmed normal, patched or unused.", ""])
     return "\n".join(lines)
 
 
