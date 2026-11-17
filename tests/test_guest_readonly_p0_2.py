@@ -239,5 +239,81 @@ class P02GuestCollectorTests(unittest.TestCase):
             _summarize(raw, now=NOW)
 
 
+    def test_14_docker_http_parser_rejects_header_json_and_output_abuse(self):
+        import stat
+        from types import SimpleNamespace
+
+        class FakeSocket:
+            def __init__(self, payload):
+                self.payload = payload
+                self.requests = []
+            def __enter__(self):
+                return self
+            def __exit__(self, *_unused):
+                return None
+            def settimeout(self, timeout):
+                self.timeout = timeout
+            def connect(self, address):
+                self.address = address
+            def sendall(self, request):
+                self.requests.append(request)
+            def recv(self, count):
+                raw, self.payload = self.payload[:count], self.payload[count:]
+                return raw
+
+        def lstat(path):
+            if path == c.IMAGE_SOCKET:
+                return SimpleNamespace(st_mode=stat.S_IFSOCK | 0o660, st_uid=0)
+            if path == c.IMAGE_SOCKET.parent:
+                return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+            raise FileNotFoundError
+
+        bodies = [
+            (b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n'
+             b'Content-Length: 2\r\n\r\n[]', "unavailable"),
+            (b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n',
+             "unavailable"),
+            (b'HTTP/1.1 200 OK\r\nContent-Length: 28\r\n\r\n'
+             b'{"Volumes":[],"Volumes":[]}', "unavailable"),
+            (b'z' * 2_000_010, "partial:response-cap"),
+        ]
+        for raw, expected in bodies:
+            with self.subTest(expected=expected, length=len(raw)):
+                sock = FakeSocket(raw)
+                with patch.object(c.Path, "lstat", lstat), \
+                     patch.object(c.socket, "socket", return_value=sock):
+                    value, state = c._docker_get("/volumes")
+                self.assertIsNone(value)
+                self.assertEqual(state, expected)
+                self.assertEqual(len(sock.requests), 1)
+                self.assertEqual(sock.requests[0],
+                                 b"GET /volumes HTTP/1.1\r\nHost: localhost\r\n"
+                                 b"Connection: close\r\n\r\n")
+                self.assertEqual(sock.timeout, 5.0)
+
+    def test_15_docker_proxy_wrong_owner_never_connects(self):
+        import stat
+        from types import SimpleNamespace
+        with patch.object(c.Path, "lstat", side_effect=lambda p: (
+                SimpleNamespace(st_mode=stat.S_IFSOCK | 0o666, st_uid=1000)
+                if p == c.IMAGE_SOCKET else
+                SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0))), \
+             patch.object(c.socket, "socket", side_effect=AssertionError("must not connect")):
+            value, state = c._docker_get("/containers/json?all=1")
+        self.assertIsNone(value)
+        self.assertEqual(state, "unavailable")
+
+    def test_16_import_preserves_unknown_route_when_other_docker_gets_pass(self):
+        raw = fixture()
+        raw["docker"].update({"status": "partial",
+                              "sources": {"images": "observed",
+                                          "containers": "timeout",
+                                          "volumes": "observed",
+                                          "networks": "unavailable"}})
+        states, count = _summarize(raw, now=NOW)
+        self.assertEqual(states[3:], ["partial", "observed", "not-collected",
+                                      "observed", "not-collected"])
+        self.assertEqual(count, 2)
+
 if __name__ == "__main__":
     unittest.main()
