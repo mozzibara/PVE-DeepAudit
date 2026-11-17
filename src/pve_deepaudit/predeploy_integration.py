@@ -11,6 +11,7 @@ from datetime import datetime
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -46,7 +47,7 @@ def _validate_host_snapshot(collector: Collector, host: dict[str, Any]) -> Evide
             not manifest or len(manifest) > 100_000):
         raise ValueError("Untrusted host manifest")
     if (store.path.is_symlink() or not store.path.is_dir() or
-            store.path.stat().st_uid != __import__("os").geteuid() or
+            store.path.stat().st_uid != os.geteuid() or
             stat.S_IMODE(store.path.stat().st_mode) != 0o700):
         raise ValueError("Untrusted private evidence directory")
     base = store.path / "evidence"
@@ -160,14 +161,14 @@ def assemble_signed_reports(
             continue
 
     detailed = build_technical_bundle(host_report, payloads, secret=secret, now=now)
-    by_ref = {item["ref"]: item for item in detailed["external_summary"]["guest_refs"]}
+    by_ref = {(item["type"], item["ref"]): item\n              for item in detailed["external_summary"]["guest_refs"]}
     if len(by_ref) != len(keys):
         raise ValueError("Guest graph ref duplicated during report projection")
     for identity, item in statuses.items():
         expected = item["vmid"]
-        if expected not in by_ref or by_ref[expected]["type"] != identity[0]:
+        if (identity[0], expected) not in by_ref:
             raise ValueError("Private and minimized guest references diverged")
-        if (by_ref[expected]["details"] == "observed-partial") != (
+        if (by_ref[(identity[0], expected)]["details"] == "observed-partial") != (
                 identity in payloads):
             raise ValueError("Guest coverage and document completeness disagree")
     return detailed, minimized
