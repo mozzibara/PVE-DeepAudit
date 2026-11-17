@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from datetime import date
+import hashlib
+import hmac
+import json
 import re
 from typing import Any
 
@@ -24,6 +27,17 @@ ECOSYSTEMS = frozenset({"deb", "rpm", "apk", "pypi", "npm"})
 STATES = frozenset({"running", "stopped", "failed", "unknown"})
 BASIS = frozenset({"verified-file-owner", "verified-runtime-import", "declared-dependency"})
 STATUS = frozenset({"affected", "fixed", "not_affected", "unknown"})
+DEPENDENCY_CONDITIONS = frozenset({"required", "extra-unselected", "platform-unknown"})
+ADVISORY_SCHEMA = "pve-deepaudit-distro-advisory-bundle-v1"
+ADVISORY_MAX_BYTES = 1_000_000
+ADVISORY_MAX_AGE_DAYS = 30
+DISTRO_ECOSYSTEMS = {
+    "debian": "deb", "ubuntu": "deb", "alpine": "apk",
+    "rhel": "rpm", "rocky": "rpm", "almalinux": "rpm", "fedora": "rpm",
+}
+VENDOR_BASIS = frozenset({"vendor-backport", "vendor-package-release",
+                          "vendor-applicability"})
+
 
 
 def _text(value: Any, regex: re.Pattern[str]) -> bool:
@@ -32,6 +46,116 @@ def _text(value: Any, regex: re.Pattern[str]) -> bool:
 
 def _key(item: dict) -> tuple[str, str, str]:
     return item["ecosystem"], item["environment"], item["name"]
+
+
+def _advisory_bytes(value: Any) -> bytes:
+    try:
+        result = json.dumps(value, sort_keys=True, separators=(",", ":"),
+                            ensure_ascii=True, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        raise ValueError("Invalid offline advisory bundle") from None
+    if len(result) > ADVISORY_MAX_BYTES:
+        raise ValueError("Unbounded offline advisory bundle")
+    return result
+
+
+def _advisory_key(key: Any) -> bytes:
+    if type(key) is not bytes or len(key) < 32:
+        raise ValueError("No out-of-band advisory verification key")
+    return key
+
+
+def _advisory_mac(key: bytes, body: dict[str, Any]) -> str:
+    return hmac.new(_advisory_key(key),
+                    b"pve-deepaudit-p0-3-vendor-fixture-v1\\0" + _advisory_bytes(body),
+                    hashlib.sha256).hexdigest()
+
+
+def seal_distro_advisory(*, distro: dict[str, str], issuer: str,
+                         as_of: str, records: list[dict[str, Any]],
+                         key: bytes) -> bytes:
+    """Offline data-only fixture builder, NOT vendor authenticity or guest proof.
+
+    Real acceptance requires an independently pinned issuer key and separately
+    verified OS identity. This source code does not provision that trust.
+    """
+    body = {"schema": ADVISORY_SCHEMA, "distro": distro, "issuer": issuer,
+            "as_of": as_of, "records": records}
+    return _advisory_bytes({**body, "mac": _advisory_mac(key, body)})
+
+
+def _verified_distro_claims(
+    bundle: bytes, key: bytes, expected_distro: dict[str, str],
+    expected_issuer: str, now: date,
+) -> list[dict[str, Any]]:
+    """Authenticate only a bounded assertion and exact distribution scope.
+
+    Even a valid MAC is not confirmation that the external supplier is an
+    authoritative vendor, or that the actual guest runs the claimed release.
+    No generic upstream/dpkg/rpm/apk version ordering is inferred.
+    """
+    if type(bundle) is not bytes or len(bundle) > ADVISORY_MAX_BYTES:
+        raise ValueError("Unbounded source advisory")
+    if type(expected_distro) is not dict or set(expected_distro) != {
+            "id", "release", "arch"}:
+        raise ValueError("Missing verified-by-operator OS scope")
+    distro_id = expected_distro["id"]
+    if (type(distro_id) is not str or distro_id not in DISTRO_ECOSYSTEMS or
+            not _text(expected_distro["release"], IDENT) or
+            not _text(expected_distro["arch"], IDENT) or
+            not _text(expected_issuer, IDENT) or type(now) is not date):
+        raise ValueError("Invalid advisory scope")
+    try:
+        def unique_pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for name, value in items:
+                if name in result:
+                    raise ValueError("Duplicate advisory JSON key")
+                result[name] = value
+            return result
+
+        obj = json.loads(bundle.decode("utf-8"), object_pairs_hook=unique_pairs,
+                         parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+    except (UnicodeError, ValueError, RecursionError):
+        raise ValueError("Invalid advisory JSON") from None
+    if type(obj) is not dict or set(obj) != {
+            "schema", "distro", "issuer", "as_of", "records", "mac"}:
+        raise ValueError("Invalid advisory envelope")
+    if (obj["schema"] != ADVISORY_SCHEMA or
+            obj["distro"] != expected_distro or obj["issuer"] != expected_issuer or
+            type(obj["mac"]) is not str or
+            re.fullmatch(r"[a-f0-9]{64}", obj["mac"]) is None):
+        raise ValueError("Cross-distribution advisory or missing trust")
+    body = {k: v for k, v in obj.items() if k != "mac"}
+    if not hmac.compare_digest(_advisory_mac(key, body), obj["mac"]):
+        raise ValueError("Advisory fixture authenticity mismatch")
+    try:
+        timestamp = date.fromisoformat(obj["as_of"])
+        age = (now - timestamp).days
+        if not 0 <= age <= ADVISORY_MAX_AGE_DAYS:
+            raise ValueError()
+    except (TypeError, ValueError):
+        raise ValueError("Future, stale, or invalid advisory date") from None
+    rows = obj["records"]
+    if type(rows) is not list or len(rows) > MAX_ADVISORIES:
+        raise ValueError("Unbounded vendor assertions")
+    seen: set[tuple[str, str, str]] = set()
+    for record in rows:
+        if type(record) is not dict or set(record) != {
+                "id", "ecosystem", "package", "version", "status", "basis"}:
+            raise ValueError("Malformed vendor assertion")
+        if (not _text(record["id"], ADVISORY) or
+                record["ecosystem"] != DISTRO_ECOSYSTEMS[distro_id] or
+                not _text(record["package"], IDENT) or
+                not _text(record["version"], IDENT) or
+                record["status"] not in STATUS or
+                record["basis"] not in VENDOR_BASIS):
+            raise ValueError("Out-of-scope vendor assertion")
+        identity = (record["id"], record["ecosystem"], record["package"])
+        if identity in seen:
+            raise ValueError("Duplicate vendor assertion")
+        seen.add(identity)
+    return rows
 
 
 def _validate(data: Any) -> dict[tuple[str, str, str], dict]:
@@ -47,7 +171,10 @@ def _validate(data: Any) -> dict[tuple[str, str, str], dict]:
     edges = 0
     for row in data["packages"]:
         if (type(row) is not dict or
-                set(row) != {"ecosystem", "environment", "name", "version", "dependencies", "direct"} or
+                not {"ecosystem", "environment", "name", "version",
+                     "dependencies", "direct"}.issubset(row) or
+                not set(row).issubset({"ecosystem", "environment", "name", "version",
+                                      "dependencies", "direct", "dependency_groups"}) or
                 type(row["ecosystem"]) is not str or row["ecosystem"] not in ECOSYSTEMS or
                 not _text(row["environment"], ENV) or
                 not _text(row["name"], IDENT) or not _text(row["version"], IDENT) or
@@ -55,6 +182,19 @@ def _validate(data: Any) -> dict[tuple[str, str, str], dict]:
                 len(row["dependencies"]) > 250 or
                 any(not _text(x, IDENT) for x in row["dependencies"])):
             raise ValueError("Invalid package record")
+        groups = row.get("dependency_groups", [])
+        if type(groups) is not list or len(groups) > 250:
+            raise ValueError("Unbounded optional dependency groups")
+        for group in groups:
+            if (type(group) is not dict or set(group) != {
+                    "alternatives", "condition"} or
+                    group["condition"] not in DEPENDENCY_CONDITIONS or
+                    type(group["alternatives"]) is not list or
+                    not 1 <= len(group["alternatives"]) <= 250 or
+                    any(not _text(choice, IDENT) for choice in group["alternatives"]) or
+                    len(set(group["alternatives"])) != len(group["alternatives"])):
+                raise ValueError("Invalid dependency ambiguity contract")
+            edges += len(group["alternatives"])
         edges += len(row["dependencies"])
         if edges > MAX_EDGES:
             raise ValueError("Dependency edge limit exceeded")
@@ -64,13 +204,26 @@ def _validate(data: Any) -> dict[tuple[str, str, str], dict]:
         index[ident] = row
     for row in data["services"]:
         if (type(row) is not dict or
-                set(row) != {"service", "ecosystem", "environment", "package", "state", "basis"} or
+                not {"service", "ecosystem", "environment", "package",
+                     "state", "basis"}.issubset(row) or
+                not set(row).issubset({"service", "ecosystem", "environment",
+                                      "package", "state", "basis", "listener"}) or
                 not _text(row["service"], IDENT) or
                 type(row["ecosystem"]) is not str or row["ecosystem"] not in ECOSYSTEMS or
                 not _text(row["environment"], ENV) or not _text(row["package"], IDENT) or
                 type(row["state"]) is not str or row["state"] not in STATES or
                 type(row["basis"]) is not str or row["basis"] not in BASIS):
             raise ValueError("Invalid service observation")
+        if "listener" in row:
+            listener = row["listener"]
+            if (type(listener) is not dict or
+                    set(listener) != {"scope", "protocol", "port"} or
+                    listener["scope"] not in {
+                        "loopback", "non-loopback", "unknown"} or
+                    listener["protocol"] not in {"tcp", "udp"} or
+                    type(listener["port"]) is not int or
+                    not 1 <= listener["port"] <= 65535):
+                raise ValueError("Invalid network listener assertion")
     for row in data["advisories"]:
         if (type(row) is not dict or
                 set(row) != {"id", "ecosystem", "environment", "package", "version",
