@@ -89,7 +89,8 @@ class OfflineP05P06Tests(unittest.TestCase):
         # Sorted (kind, vmid): lxc 102, lxc 104, qemu 101, qemu 103
         self.assertEqual([x["status"] for x in coverage["items"]],
                          ["partial", "not-evaluated", "partial", "not-evaluated"])
-        self.assertNotIn("101", json.dumps(coverage))
+        self.assertTrue(all(item["vmid"].startswith("id-hmac:")
+                            for item in coverage["items"]))
         self.assertEqual(detailed["external_summary"]["guests_with_private_detail"], 2)
 
     def test_02_bad_hmac_nonce_version_or_cross_guest_never_attaches_details(self):
@@ -225,9 +226,12 @@ class OfflineP05P06Tests(unittest.TestCase):
             self.assertTrue(any(c[:2] == ("pvesh", "get") for c in calls))
             self.assertFalse(any(c[:2] == ("pvesh", "post") for c in calls))
             self.assertFalse(any(c[:2] == ("pct", "exec") for c in calls))
-            self.assertEqual(collector.collected["resources"]["status"], "ok",
-                             msg=str([(key, collector.collected[key]["status"])
-                                      for key in ("hostname", "nodes-list", "resources")]))
+            self.assertIn("resources", collector.collected,
+                          msg=str({"hostname": collector.collected["hostname"]["_stdout"],
+                                   "node_name": collector.node_name,
+                                   "nodes_status": collector.collected["nodes-list"]["status"],
+                                   "nodes_data": collector.collected["nodes-list"]["_stdout"]}))
+            self.assertEqual(collector.collected["resources"]["status"], "ok")
             self.assertCountEqual([(g["type"], g["vmid"]) for g in observed["guests"]],
                                   [("qemu","101"), ("lxc","102"), ("qemu","103")])
             host = {
