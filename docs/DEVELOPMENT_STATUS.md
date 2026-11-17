@@ -13,9 +13,9 @@
 |---|---|
 | 기준 main 버전 | v0.5.43 |
 | 본 계획 시작 직전 main SHA | 9e5d5e5a2d505c758fe03422e68e10d3afc7c2b3 (PR #78, 역사적 기준) |
-| 최신 소스 main SHA | **9cc171e3d00d2e188b2ecb2c6a5c35156f502446** (P0-3 PR #90, 병합 후 CI 성공) |
+| 최신 소스 main SHA | **87fb469a2bdfb3fb197bf8ca684d280857c88554** (P0-3 PR #92, 병합 후 CI 성공) |
 | PROJECT_CHARTER.md SHA-256 | 9ce6d67db4882facd926b74b3884aa1b5a70998d8e222e51fdada64f3e0dc7d3 |
-| 최신 확인 CI | **P0-3 PR #90 병합 후 main** [Actions #44031948625](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031948625) Python 3.11/3.13 **각 1,798 PASS**, AST persistence 85 modules/91 reviewed calls, unclassified 0 |
+| 최신 확인 CI | **P0-3 PR #92 병합 후 main** [Actions #44034250672](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44034250672) Python 3.11/3.13 **각 1,814 PASS**, AST persistence 85 modules/91 reviewed calls, unclassified 0 |
 | 미니PC 최초 설치 | 미실행 |
 | 실장비 VM/LXC 데이터 수집 | 미실행 |
 | SSH 게이트웨이/특권 브로커 | 소스·합성 테스트 구현, 미설치 |
@@ -61,7 +61,7 @@ PR #85를 main에 병합함: 커밋 bb1c7ab22992f15d89dadcdf20b0db908bc4d3e6. Py
 2. GitHub Ruleset은 외부 관리자 단계가 남으므로 **P0-1 #80의 소스/테스트는 진행 가능**. 미니PC 설치는 금지 유지.
 3. P0-1: PR #87에서 기존 Collector VM/LXC 인벤토리와 게스트 로컬 수집 결과를 오프라인으로 연결, HMAC/nonce/시간/신원/스키마 검증과 개인정보 사전 저장 투영 및 합성 거부 테스트를 구현. 실제 키 배포·게스트 접속은 미실행·EVIDENCE_DEPENDENT.
 4. 신규 분석기/명령을 추가하기 전에 ROADMAP_PREDEPLOY_P0.md의 명시된 근거, RED/GREEN, 전체 CI, 보고서 가치 확인.
-5. **P0-3 PR #90 병합·postmerge CI GREEN, 후속 PR #92에서 보수적 배포판별 버전 비교/독립 공지 SHA 핀의 사전 소스 계약을 구현.** 최종 HEAD·병합 후 CI 성공 검증 후 P0-3 source-ready를 확정하고 P0-4(#83) → P0-5(독립 Docker GET-only proxy) → P0-6 순서. 미지원 비교/공식 발행자 실인증·실장비 적용은 UNKNOWN/EVIDENCE_DEPENDENT. P0-G 운영자 적용과 모든 합성 E2E 완료 전 미니PC 최초 설치 금지.
+5. **P0-3 PR #90 및 #92 source-ready, 병합 후 main 1,814 PASS 검증 완료.** 다음 미완료 소스 개발은 P0-4(#83) → P0-5(독립 Docker GET-only proxy) → P0-6 순서. 미지원 비교/공식 발행자 실인증·실장비 적용은 UNKNOWN/EVIDENCE_DEPENDENT. P0-G 운영자 Ruleset 적용과 모든 합성 E2E 완료 전 미니PC 최초 설치 금지.
 
 ## 완료 상태 표기
 
@@ -97,7 +97,7 @@ SOURCE_READY·SYNTHETIC_VERIFIED를 LIVE_VERIFIED로 승격하려면 실제 VM/L
 - **검사 범위:** 직접/전이/역의존성 기존 모델 유지, 대체 후보·extras·플랫폼 marker의 의미를 불확실성 집합으로 분리; 실행·포트 외부 보고와 독립 증명의 차이를 유지. HMAC 인증된 배포판·릴리스·아키텍처·정확한 설치 패키지 버전의 공급자 주장만 연결하며 잘못된 대상/만료/위조/중복·비밀 필드 거부.
 - **필수 제한:** 단순 upstream 버전·발행자 문자열/HMAC만으로 취약함·백포트 적용·취약점 해결을 확인하지 않는다. 정확한 버전이 불일치하거나 출처가 없으면 **UNKNOWN**, 외부 scanner 주장은 계속 `reported-*-unverified`. 일반 `dpkg/rpm/apk` 비교·실제 공급자 신뢰 앵커·OS identity·CVE 최신성·PID/파일 소유 및 인터넷 노출 독립 검수는 **EVIDENCE_DEPENDENT/NOT_ASSESSED**. 기존 `safe_guest_package_summary`에는 정수 통계만 전달.
 - **P0-G/설치:** Rulesets GET `[]`, Issue #79 **BLOCKED_OPERATOR_SETUP**. 실제 미니PC 최초 설치 **NOT_INSTALLED/BLOCKED**. 다음 P0-4 상세 보고서에서 실사용/취약점 UNKNOWN과 서비스 근거 출처를 보전해야 한다.
-- **최종 PR #90 병합:** HEAD `e9af5faac4ccbafd485293a6247e96d5b819f295`, [PR CI #44031827706](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031827706) Python 3.11/3.13 성공. `main` squash SHA `9cc171e3d00d2e188b2ecb2c6a5c35156f502446`, [병합 후 CI #44031948625](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031948625) Python 3.11/3.13 **각 1,798 PASS**. **Issue #82는 아직 OPEN/PARTIAL** (독립 비교기·출처 신뢰계약 미완료).
+- **최종 PR #90 병합:** HEAD `e9af5faac4ccbafd485293a6247e96d5b819f295`, [PR CI #44031827706](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031827706) Python 3.11/3.13 성공. `main` squash SHA `9cc171e3d00d2e188b2ecb2c6a5c35156f502446`, [병합 후 CI #44031948625](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031948625) Python 3.11/3.13 **각 1,798 PASS**. **PR #90 시점에는 Issue #82 PARTIAL**이었으며 후속 PR #92로 bounded 비교기·외부 SHA 핀을 구현하여 source-ready 수락. 실제 발행자 신원/게스트 검증은 별도 운영 게이트.
 - 자세한 계약: [P0-3 오프라인 근거/판정](audits/P0_3_PACKAGE_ASSURANCE_CONTRACT.md).
 
 ## P0-3 공식 버전 비교/공급자 주장 SHA 핀 — Issue #82, PR #92 (2026-11-17)
@@ -107,4 +107,4 @@ SOURCE_READY·SYNTHETIC_VERIFIED를 LIVE_VERIFIED로 승격하려면 실제 VM/L
 - **구현:** 순수 Python `compare_distribution_versions(deb/rpm/apk, installed, reference)` (-1/0/+1/None), unsupported syntax UNKNOWN. Debian은 CI 전용 native `dpkg --compare-versions` fixture와 교차 비교 (운영 게스트 호출 금지), RPM/Alpine은 공식 문서 기반 고정 예제와 경계 테스트. `pinned_advisory_sha256`는 제공자가 **별도 신뢰 경로에서 고정해야 하는 값**으로, 이 값과 실제 전체 JSON 바이트의 SHA-256, 기존 HMAC·issuer·distro/arch/시간·패키지 버전을 모두 대조. `fixed_version` 범위는 **외부 출처의 주장**으로만 분류; 실제 `vulnerability_status=unknown-not-live-verified` 보존.
 - **추가 호환:** P0-2 Python PEP440 epoch `1!2.3`도 P0-3 설치 버전 문자열로 정확히 보전하며 OS 버전 비교의 허용 형식은 확장하지 않았다. 미지원 APK commit hash/leading-zero/릴리스 비대칭 입력은 `None`, 비정상 공지·잘못된 외부 SHA 핀은 거부한다.
 - **운영·신뢰 제한:** HMAC/해시 자체는 벤더 공식 서명/독립 issuer 신원을 보증하지 않으며 소스 테스트는 합성 수락이다. 공식 공지 출처 독립 승인/실제 게스트 OS·백포트, 서비스의 PID/파일 소유/노출은 EVIDENCE_DEPENDENT. P0-G Issue #79 Ruleset/독립 운영 계정은 BLOCKED_OPERATOR_SETUP, 최초 미니PC 설치 BLOCKED. P0-4 보고서는 지원 범위와 UNKNOWN 및 source claim을 별도 표현해야 한다.
-- **최종 상태:** PR #92 정확 HEAD CI/병합 후 main CI 확인 전에는 확정하지 않는다. 상세: [P0-3 보수적 버전/신뢰 계약](audits/P0_3_PACKAGE_ASSURANCE_CONTRACT.md).
+- **최종 수락 검증:** PR #92 정확 HEAD `8cdededb6f2e8cde56c4a21edb12dc830f251923`, [PR CI #44034089948](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44034089948) Python 3.11/3.13 **각 1,814 PASS**. `main` squash 병합 `87fb469a2bdfb3fb197bf8ca684d280857c88554`, [postmerge CI #44034250672](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44034250672) Python 3.11/3.13 **각 1,814 PASS**, AST 85/91 미분류 0. **P0-3 SOURCE_READY / SYNTHETIC_VERIFIED** (지원하는 bounded 문법만). 미지원 입력·실제 벤더 신원·실장비 취약/백포트 검증은 UNKNOWN/EVIDENCE_DEPENDENT. 상세: [P0-3 보수적 버전/신뢰 계약](audits/P0_3_PACKAGE_ASSURANCE_CONTRACT.md).
