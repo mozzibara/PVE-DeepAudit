@@ -1,5 +1,24 @@
 # PVE DeepAudit
 
+## Current development stage and first-install decision
+
+**Current stage: PREDEPLOY_P0_IN_PROGRESS; miniPC not installed.**
+All `P0-G` and `P0-1` through `P0-6` offline source/CI acceptance criteria must pass
+**before** the initial operator-approved miniPC installation. This intentionally
+moves the first-install milestone after full predevelopment of the common
+collector/evidence/reporting safety contracts, without claiming actual host
+configuration or vulnerability results before inspection.
+
+[Fixed predeployment P0 roadmap](docs/ROADMAP_PREDEPLOY_P0.md) ·
+[Latest development status and P0 issues](docs/DEVELOPMENT_STATUS.md) ·
+[Next-chat handoff instructions](docs/NEXT_CHAT_HANDOFF.md) ·
+[Operator charter-protection setup](docs/governance/OPERATOR_SETUP.md).
+
+**Security note:** CODEOWNERS and an in-repository verification script alone do
+not enforce branch protection. The independent verifier must be installed
+outside AI control, with a separately administered GitHub App check and actual
+admin-configured Ruleset. Until then P0-G is BLOCKED_OPERATOR_SETUP.
+
 ## Final project objective and autonomous change boundaries
 
 **Canonical end-state specification:** [Final audit goal, report deliverables, PREDEVELOPABLE vs EVIDENCE_DEPENDENT work, feature admission and stop rules](docs/PROJECT_CHARTER.md).
