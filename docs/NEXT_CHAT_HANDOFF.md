@@ -1,0 +1,52 @@
+# 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
+
+이 문서는 AI가 새 채팅에서 이전 작업을 추측하지 않고, GitHub 소스를 직접 읽어 현재 개발 단계를 복원하기 위한 안내다.
+
+## 프로젝트와 안전 목표
+
+- 비공개 GitHub 저장소: https://github.com/mozzibara/PVE-DeepAudit
+- 기준 버전(문서 작성 시): v0.5.43 / main 9e5d5e5a2d505c758fe03422e68e10d3afc7c2b3
+- 최종 구현 목표: [PROJECT_CHARTER.md](PROJECT_CHARTER.md)
+- **첫 미니PC 설치 전 사전 P0 완성**: [ROADMAP_PREDEPLOY_P0.md](ROADMAP_PREDEPLOY_P0.md)
+- 현재 상태: [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)
+- AI 개발·보안 권한: [../AGENTS.md](../AGENTS.md)
+- 거버넌스 운영: [governance/OPERATOR_SETUP.md](governance/OPERATOR_SETUP.md)
+
+**최종 목표:** PVE 전체, 모든 발견된 VM/LXC, 그 안의 OS 패키지/Python/venv/Docker/systemd/서비스·DB·스토리지/네트워크/백업에 대한 가능한 범위의 읽기 전용 정밀 감사와 상세 기술 Markdown/JSON 보고서. 감사 기능 개발은 실제 목적을 달성하기 위한 보조 수단. Proxmox 운영 상태 자동 변경 금지.
+
+## 새 채팅 첫 순서 (반드시 실제 GitHub 확인)
+
+1. GitHub main 최신 SHA/버전/최근 PR/CI를 확인한다. 이전 답변·문서의 시각은 스냅샷일 뿐이다.
+2. AGENTS.md, docs/PROJECT_CHARTER.md, docs/ROADMAP_PREDEPLOY_P0.md, docs/DEVELOPMENT_STATUS.md와 이 문서를 **실제 소스에서 열어 읽는다**.
+3. P0-G 이슈 #79, P0-1 #80, P0-2 #81, P0-3 #82, P0-4 #83, P0-5/6 #84를 확인한다.
+4. GitHub Ruleset/CODEOWNERS/독립 검증기 상태를 분리한다. 소스 파일 존재가 관리 규칙·독립 서명 서비스 활성화를 뜻하지 않는다.
+5. *가장 앞선 미완료 source P0*부터 RED 테스트→최소 구현→부정 보안/PII/UNKNOWN 테스트→전체 Python 3.11/3.13 CI→PR→main 병합→병합 후 CI 확인으로 진행한다.
+6. 코드/검증 결과를 관련 이슈와 DEVELOPMENT_STATUS.md에 반영하여 재시작 가능성을 유지한다.
+7. **P0-G 관리자 보호 및 P0-1~P0-6 오프라인 통합 검증이 완료되기 전에는 미니PC 최초 설치를 실행하지 않는다.**
+
+## 현재 작업: 거버넌스 기준 고정
+
+개발 브랜치: governance/predeploy-p0-and-trusted-charter-guard.
+
+구현:
+- .github/CODEOWNERS에서 운영자 소유 보호 파일 지정.
+- tools/verify_project_governance.py에서 operator-owned 보호 파일 변경·독립 헌장 SHA-256 위반 감지. tests/test_independent_governance.py에 실제 임시 Git 저장소 기반 정상·거부 테스트.
+- docs/governance/trusted-governance-policy.example.json: 헌장 SHA-256 9ce6d67db4882facd926b74b3884aa1b5a70998d8e222e51fdada64f3e0dc7d3, 기준 커밋 9e5d5e5a2d505c758fe03422e68e10d3afc7c2b3.
+- docs/governance/OPERATOR_SETUP.md: 외부 검증기 설치, GitHub Ruleset/브랜치 보호, 독립 계정·GitHub App 분리.
+- 사전 P0 로드맵·상태/인계 문서.
+
+**별도 미완료:** GitHub 관리자 API에 쓰기 권한이 없어 Ruleset 적용과 실제 독립 GitHub App/외부 상태 검증이 필요. 작성자가 현재 저장소 소유자 인증으로 작업 중이므로 운영자와 AI 계정 분리가 아직 없다. 이 작업은 코드 소스 GREEN만으로 보호 완료가 아니다.
+
+## 다음 source 구현: P0-1 (#80)
+
+v0.5.43 게스트 수집기는 **개별 게스트 내부 전용**이다. 중앙 호스트의 모든 게스트 인벤토리와 비식별 증거를 자동 결합하지 않는다. 다음 작업은 비특권 게스트 자료를 출처/시간/중복/버전/VMID 바꿔치기·개인정보 보호와 함께 가져오는 안전한 evidence import 계약이다.
+
+**필수 검증:** 2개 이상의 합성 VM/LXC, 중지된 게스트, 접속 불가, 위조 VMID, 과거 기록, 잘못된 JSON/해시, 공격적 경로/원본 명령 출력의 영속 저장 시도, 원본/AI-facing 분리, HMAC 증거 참조, 정상/미수집 상태 의미 회귀. 기존 DataStore/프로젝터/기존 커맨드 허용목록을 먼저 재사용한다. 새 root 권한, 일반 guest exec, Docker root 소켓, 실장비 변경 없이 synthetic test로 입증.
+
+작업 완료 후 P0-2(#81) → P0-3(#82) → P0-4(#83) → P0-5/6(#84) 순서로 진행한다. 실장비 결과가 필요한 항목은 DEFER_UNPROVEN으로 표시하되 사전 P0 계약의 검증과 분리한다.
+
+## 신규 기능 제안 시 과잉 개발 방지
+
+변경 전에 (1) 헌장상 감사 대상, (2) 최종 기술 보고서 기여 필드, (3) 재현 가능한 실제 누락 또는 명시 P0 계약, (4) 기존 코드 재사용 가능성, (5) 최소 권한과 PII/UNKNOWN 보전, (6) RED/전체 회귀/실장비 게이트, (7) 중단 조건을 명시한다. 목표 관련성이 없거나 단순 외부 저장소 기능 추가이면 REJECT_OUT_OF_SCOPE.
+
+실장비 실행 기록이 존재하지 않는 동안 절대 실제 게스트 수집 성공·완전한 보안 진단·자동 배포 가동을 주장하지 않는다.
