@@ -54,9 +54,8 @@ class GuestPackageAssessmentTests(unittest.TestCase):
         self.assertNotIn("web-app", str(summary))
         self.assertNotIn("1.0-1+deb13u1", str(summary))
         self.assertNotIn("web.service", str(summary))
-        self.assertEqual(report["packages"][0]["installed_version"], "1.0-1+deb13u1"
-                         if report["packages"][0]["name"] == "web-app" else
-                         report["packages"][0]["installed_version"])
+        web = next(p for p in report["packages"] if p["name"] == "web-app")
+        self.assertEqual(web["installed_version"], "1.0-1+deb13u1")
 
     def test_02_no_observed_use_is_not_unused(self):
         report = assess_guest_packages(fixture())
