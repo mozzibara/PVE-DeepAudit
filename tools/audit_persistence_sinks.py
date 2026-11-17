@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 88
+EXPECTED_CALLSITES = 89
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -55,6 +55,10 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("strict-json-projected", "metadata/static-name.json", "0600", "run-lifetime"),
     ("evidence", "json", "self.write"):
         ("strict-json-projected", "metadata/static-name.json", "0600", "run-lifetime"),
+    # P0-1: only structural guest counts/statuses reach the pre-write projector.
+    # The guest-local raw inventory and source credential never enter this call.
+    ("guest_evidence_import", "correlate_guest_evidence", "store.json"):
+        ("strict-json-projected", "metadata/guest-import.json", "0600", "run-lifetime"),
     ("reports", "write_reports", "os.open"):
         ("report-semantic-projected", "report.json/md/html", "0600", "run-lifetime"),
     ("reports", "write_reports", "os.fdopen"):

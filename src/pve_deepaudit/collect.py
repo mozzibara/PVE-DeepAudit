@@ -180,6 +180,21 @@ class Collector:
         self._qga_disk_count = 0
         self._lxc_interface_count = 0
 
+    def import_guest_local_evidence(
+        self, envelopes: list[bytes], trusted_keys: dict[tuple[str, str], bytes],
+        challenges: dict[tuple[str, str], str], *, now: Any = None,
+    ) -> dict[str, Any]:
+        """Offline, out-of-band import against the current PVE guest inventory.
+
+        Never invokes guest commands. The independent operator-provisioned
+        key and nonce must be bound to the same guest outside this component.
+        Only verified/minimized source coverage is persisted.
+        """
+        from .guest_evidence_import import correlate_guest_evidence
+        return correlate_guest_evidence(
+            {"guests": self.guests}, envelopes, trusted_keys, challenges,
+            self.runner.store, now=now)
+
     def take(self, key: str, args: tuple[str, ...], category: str = "host") -> dict[str, Any]:
         rec = self.runner.run(category, key, args)
         self.collected[key] = rec

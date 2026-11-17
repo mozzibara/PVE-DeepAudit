@@ -21,7 +21,7 @@
 | v0.5.41 비특권 자동 배포 | 서명 검증 코드 일부 구현, 독립 검증/실행/실배포 미연결 |
 | v0.5.42 패키지 분석 | 오프라인 기초 분석 구현 |
 | v0.5.43 게스트 수집 | 게스트 로컬 비특권 OS/Python/systemd 메타데이터, 선택적 Docker GET 조회 코드 일부 구현 |
-| 게스트 전체 통합/보고서 | 중앙 EvidenceStore 통합·게스트별 기술 보고서 미구현 |
+| 게스트 전체 통합/보고서 | **P0-1 오프라인 증거/호스트 인벤토리 결합·중앙 HMAC 최소화 구현** (PR #87); 게스트별 상세 기술 보고서는 P0-4 미구현 |
 | 거버넌스 보호 | PR #85 main 병합 완료: CODEOWNERS/검증기/12개 테스트. **실제 GitHub 관리 Ruleset·독립 App 미설정** |
 | 설치 가능 여부 | BLOCKED: P0 전체 통합 검수 및 독립 관리 보호 미완료 |
 
@@ -32,7 +32,7 @@
 | 단계 | 작업 이슈 | 사전 개발 상태 | 남은 완료 조건 |
 |---|---|---|---|
 | P0-G | [#79](https://github.com/mozzibara/PVE-DeepAudit/issues/79) | **SOURCE_READY·SYNTHETIC_VERIFIED** (PR #85, 12 신규 테스트) | **BLOCKED_OPERATOR_SETUP:** 관리자 Ruleset/별도 App/실제 부정 PR 차단 |
-| P0-1 | [#80](https://github.com/mozzibara/PVE-DeepAudit/issues/80) | NOT_STARTED | 게스트 신원·nonce·출처/버전·위조/만료/중복 거부·EvidenceStore PII/HMAC 연동 |
+| P0-1 | [#80](https://github.com/mozzibara/PVE-DeepAudit/issues/80) | **SOURCE_READY / SYNTHETIC_VERIFIED** (PR #87, 합성 테스트 21개) | **EVIDENCE_DEPENDENT:** 실제 게스트 독립 신원·키/nonce 전달, 권한·실장비 검증은 미완료 |
 | P0-2 | [#81](https://github.com/mozzibara/PVE-DeepAudit/issues/81) | PARTIAL (v0.5.43) | Python 생태계·Docker GET 전용 프록시/서비스/볼륨·실패 케이스 |
 | P0-3 | [#82](https://github.com/mozzibara/PVE-DeepAudit/issues/82) | PARTIAL (v0.5.42) | 의존성·서비스 실제 사용 근거·배포판 CVE/backport 의미론 |
 | P0-4 | [#83](https://github.com/mozzibara/PVE-DeepAudit/issues/83) | NOT_STARTED | 호스트·각 VM/LXC·서비스별 상세 Markdown/JSON 생성·증거/UNKNOWN/개인정보 검증 |
@@ -58,12 +58,21 @@ PR #85를 main에 병합함: 커밋 bb1c7ab22992f15d89dadcdf20b0db908bc4d3e6. Py
 
 1. PR #85는 병합됐으나 독립 브랜치 보호 적용은 아직 없다. P0-G 소스 검증 완료와 BLOCKED_OPERATOR_SETUP(관리자 설정)을 분리 유지. 병합 후 CI/실제 Ruleset을 재확인.
 2. GitHub Ruleset은 외부 관리자 단계가 남으므로 **P0-1 #80의 소스/테스트는 진행 가능**. 미니PC 설치는 금지 유지.
-3. P0-1: 실제 게스트/호스트 연결 없이 합성 VM/LXC 인벤토리와 비특권 수집 결과의 위조·손상·과거 값·민감정보를 차단하고 중앙 사전 저장 투영을 구현.
+3. P0-1: PR #87에서 기존 Collector VM/LXC 인벤토리와 게스트 로컬 수집 결과를 오프라인으로 연결, HMAC/nonce/시간/신원/스키마 검증과 개인정보 사전 저장 투영 및 합성 거부 테스트를 구현. 실제 키 배포·게스트 접속은 미실행·EVIDENCE_DEPENDENT.
 4. 신규 분석기/명령을 추가하기 전에 ROADMAP_PREDEPLOY_P0.md의 명시된 근거, RED/GREEN, 전체 CI, 보고서 가치 확인.
-5. P0-1 후 P0-2 → P0-3 → P0-4 → P0-5 → P0-6 순으로 진행. P0-G 운영자 적용과 모든 오프라인 E2E가 검증된 뒤 최초 미니PC 설치.
+5. P0-1 소스 CI/PR #87 확인 후 P0-2(#81) → P0-3 → P0-4 → P0-5 → P0-6 순서. P0-G 운영자 적용과 모든 오프라인 E2E가 검증된 뒤 최초 미니PC 설치.
 
 ## 완료 상태 표기
 
 NOT_STARTED / PARTIAL / SOURCE_READY / SYNTHETIC_VERIFIED / LIVE_VERIFIED / BLOCKED_OPERATOR_SETUP / UNKNOWN / NOT_ASSESSED.
 
 SOURCE_READY·SYNTHETIC_VERIFIED를 LIVE_VERIFIED로 승격하려면 실제 VM/LXC 독립 관찰과 권한 차단 검증이 필요하다.
+
+## P0-1 증거 계약 구현 기록 — PR #87 (2026-11-17)
+
+- **범위 결정:** ACCEPT_PREDEVELOP. 헌장 §2~§4와 Issue #80에 지정된 최소 소스 작업. 기존 `Collector.scan()`, `guest_readonly_collector`, `EvidenceStore.json()`을 재사용했으며 새로운 PVE root 명령, guest exec, 자동 설치, Docker root 소켓 접근은 추가하지 않았다.
+- **RED:** 테스트 우선 커밋 `1309f7d`, Actions [44026105817](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44026105817)에서 신규 모듈 부재로 실패. 저장 경로 AST 미등록도 후속 RED로 감지하여 보안 감사 목록에 명시 등록.
+- **GREEN:** 구현 중간 커밋 `2080879d`에 대해 [Actions 44026575725](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44026575725) Python 3.11·3.13 전체 테스트 성공. 최종 PR HEAD의 성공 여부는 병합 직전 GitHub에서 재확인할 것.
+- **수락 범위:** 모의 가동 VM/LXC 2개, 중지 게스트, 누락·만료·미래·위조·VMID 바꿔치기·중복·비밀 필드·중복 패키지·변조된 호스트 증거·구 버전 수집기·기존 Collector 호출 등을 포함한 합성 테스트. 완료 지위는 **SOURCE_READY / SYNTHETIC_VERIFIED**이며 실제 출처 신원/키·nonce 배포는 별도 운영 수락, 실제 VM/LXC는 **NOT_ASSESSED**이다.
+- **개인정보:** 원본 상세/키/nonce 저장 없이 출처별 상태/집계와 실행별 HMAC 게스트 참조만 중앙 `metadata/guest-import.json`로 투영. 상세 계약: [P0_1_GUEST_EVIDENCE_CONTRACT.md](audits/P0_1_GUEST_EVIDENCE_CONTRACT.md).
+- **P0-G:** GitHub Ruleset/독립 승인/외부 정책 검증은 **BLOCKED_OPERATOR_SETUP** 그대로. 최초 미니PC 설치는 **BLOCKED**.

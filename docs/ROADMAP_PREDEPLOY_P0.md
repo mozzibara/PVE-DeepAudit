@@ -10,7 +10,7 @@
 | Gate | 순서 | 개발·완료 항목 | 현재(계획 생성 시) |
 |---|---:|---|---|
 | P0-G | 0 | CODEOWNERS, 헌장 불변 검증, 별도 관리자 Ruleset, 분리된 AI/운영자 권한, 검증 상태 필수화 | PR #85 코드/합성 테스트 통과·main 병합, **실제 관리자 설정 미완료** |
-| P0-1 | 1 | VM/LXC 발견→게스트별 비특권 데이터 수집→신뢰 가능한 출처·nonce·시간·버전 바인딩→중앙 EvidenceStore | 미구현 |
+| P0-1 | 1 | VM/LXC 발견→게스트별 비특권 데이터 수집→신뢰 가능한 출처·nonce·시간·버전 바인딩→중앙 EvidenceStore | **PR #87 SOURCE_READY·SYNTHETIC_VERIFIED** (오프라인 외부 키/nonce 계약만 구현, LIVE 미검증) |
 | P0-2 | 2 | OS 패키지·Python/venv·systemd·Docker/Compose/이미지/볼륨의 안전한 고정 조회 및 GET 전용 프록시, 부분 커버리지 | v0.5.43 일부 구현 |
 | P0-3 | 3 | 의존성·프로세스/서비스 관계·배포판별 CVE/OSV/백포트의 근거와 불확실성 판정 | v0.5.42 일부 구현 |
 | P0-4 | 4 | 전체 구성 및 분야·VM/LXC·서비스별 Markdown/JSON, 정상 항목·위험·UNKNOWN·증거 관계·다이어그램 | 독립 상세 보고서 미구현 |
@@ -21,7 +21,7 @@ P0-1~P0-6은 source/test 독립 작업이 가능하나 선행 계약 의존성�
 
 ## P0-1 상세 — 게스트별 증거 파이프라인
 
-이미 존재하는 PVE VM/LXC 발견 기능을 재사용한다. 비특권 게스트 수집 결과를 호스트 감사 인벤토리와 결합하는 계약, guest identity binding, 시간/중복/재생/변조 감지, per-run HMAC 매핑, EvidenceStore 사전 투영, AI-safe 요약, 에러/미수집을 구현한다. 임의 pct exec/QGA 셸 권한 확대는 불허한다. 자동 설치가 불가능한 게스트는 NOT_ASSESSED로 남긴다.
+이미 존재하는 PVE VM/LXC 발견 기능을 재사용한다. **PR #87:** 기존 Collector와 중앙 EvidenceStore에 합성 오프라인 인증된 게스트 메타데이터를 연결하며, 키 배포·실장비 신원 확인·최초 설치는 수행하지 않는다. 상세 참조: [P0-1 증거 계약](audits/P0_1_GUEST_EVIDENCE_CONTRACT.md). 비특권 게스트 수집 결과를 호스트 감사 인벤토리와 결합하는 계약, guest identity binding, 시간/중복/재생/변조 감지, per-run HMAC 매핑, EvidenceStore 사전 투영, AI-safe 요약, 에러/미수집을 구현한다. 임의 pct exec/QGA 셸 권한 확대는 불허한다. 자동 설치가 불가능한 게스트는 NOT_ASSESSED로 남긴다.
 
 **테스트:** VMID 변조, 잘못된 게스트 서명/식별, 중복 패키지, 누락/오래된 데이터, 권한 거부, 비밀값이 포함된 입력, 잘못된 JSON, 과도한 응답량, 중지된 게스트.
 
