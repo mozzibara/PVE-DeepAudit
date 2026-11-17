@@ -366,8 +366,10 @@ def deploy_candidate(bundle: Path, receipt: Path, signature: Path,
                         stream.flush()
                         os.fsync(stream.fileno())
             verified = verify_bundle(stage, RELEASE_SIGNERS)
-            if verified["release_id"] != release_id:
-                raise DeploymentDenied("Staged release identity changed")
+            if (verified["release_id"] != release_id or
+                    hashlib.sha256(_regular_bytes(stage / "manifest.json", 262144)).hexdigest() !=
+                    _strict_json(_regular_bytes(receipt, MAX_RECEIPT), MAX_RECEIPT)["manifest_sha256"]):
+                raise DeploymentDenied("Staged release identity or approval digest changed")
             for directory, dirs, files in os.walk(stage, topdown=False):
                 for file in files:
                     (Path(directory) / file).chmod(0o444)
