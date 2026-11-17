@@ -5,6 +5,13 @@
 - **전제:** 분석은 `guest_package_assurance.py`의 **오프라인 입력**만 사용한다. 실제 VM/LXC 실행, root 명령, 패키지 설치, 취약점 DB 다운로드, 서비스 조회 권한, GitHub에 개인정보/패키지 저장은 추가하지 않는다.
 - **최초 설치:** `PREDEPLOY_P0_IN_PROGRESS / NOT_INSTALLED`. 본 합성 테스트로 실장비 상태를 증명하지 않는다.
 
+## P0-2 → P0-3 비공개 수집기 호환 어댑터
+
+- `build_guest_package_input(guest_payload, now=...)`는 **메모리에서만** P0-1의 `_summarize` 구조/시간/비밀 필드 검증을 재사용한 뒤 P0-2의 OS 및 승인된 Python env 패키지를 P0-3의 데이터 전용 입력으로 변환한다. 외부 보안 공지나 실제 프로세스 명령은 호출하지 않는다.
+- OS·pypi·Conda 생태계를 분리해 `(ecosystem, environment, name)` 정체성 및 이름/버전/허용된 의존 이름만 전달한다. 중복, 비정상 의존 이름, 패키지 수 초과, 공격적 필드는 거부한다.
+- `direct_install="unknown"`이거나 직접 설치에 대한 독립 근거가 없으므로 `direct="unknown"`으로 유지한다. `inventory_complete=False`는 제한된 venv 검색/권한/패키지 관리자를 전체 인벤토리로 오인하지 않게 한다. systemd 단위명만으로 서비스→패키지를 결합하거나, 원격 보안 DB 없이 CVE를 생성하지 않는다.
+- P0-3 분석 그래프는 `direct is True`인 경우에만 직접 선언 루트로 간주한다. **문자열 `"unknown"`은 True로 취급하지 않는다.** 모든 상세 행은 운영자 전용/private이며 중앙 EvidenceStore로 임의 저장되지 않는다.
+
 ## 기존 의미론을 유지한 최소 개선
 
 1. 패키지는 `(ecosystem, environment, name)`으로 구분하고 설치 버전을 정확한 원문 식별자로 남긴다. `direct`는 외부 입력의 **선언값**이지 검증된 사용 이력은 아니다. 직접/전이/역의존성 그래프는 명확한 이름 간 연결에만 사용한다. 기존 `dependencies` 목록은 호환 유지.
@@ -24,5 +31,5 @@
 
 - `assess_guest_packages`의 상세 `packages`, `services`, `advisories`, `distro_advisories` 및 `dependency_uncertainties`는 **운영자 전용 비공개 데이터**로만 간주한다. 이를 `EvidenceStore`, GitHub 또는 클라우드에 직접 저장·전송하지 않는다.
 - `safe_guest_package_summary`만 패키지·의존성 불확실성·인증된 출처 주장·reported listener의 **정수 집계**와 고정된 상태/스키마를 전달한다. 이름·버전·IP·원본 CVE·발행자·키는 전달하지 않는다.
-- `tests/test_guest_assurance_p0_3.py`에서 대안/extra/marker, 서비스·포트 증거, 합성 배포판 백포트 및 서로 다른 릴리스/아키텍처, 잘못된·만료된·변조된 공지, 중복 JSON, 환경 간 충돌, 기존 스캐너와의 상충, 빈 수집의 UNKNOWN 및 안전 요약을 검증한다. `tests/test_guest_package_assurance.py`의 v0.5.42 하위 호환도 유지한다.
+- `tests/test_guest_assurance_p0_3.py`에서 P0-2→P0-3 검증된 구조 어댑터/Conda/UNKNOWN, 대안/extra/marker, 서비스·포트 증거, 합성 배포판 백포트 및 서로 다른 릴리스/아키텍처, 잘못된·만료된·변조된 공지, 중복 JSON, 환경 간 충돌, 기존 스캐너와의 상충, 빈 수집의 UNKNOWN 및 안전 요약을 검증한다. `tests/test_guest_package_assurance.py`의 v0.5.42 하위 호환도 유지한다.
 - **실장비 검수에서 남는 것:** 실제 운영체제 ID/릴리스/아키텍처 독립 검증, 공식 배포판 신뢰 앵커와 취약점 공지 최신성·패키지 버전/백포트 비교, PID/파일 소유 및 소켓 관측과 독립 재현, 비공개 상세 기술 보고서·실장비 PII 검수. 모두 `EVIDENCE_DEPENDENT / NOT_ASSESSED`이며 P0-G와 P0-4/5/6 전에 미니PC 최초 설치 승인 불가.
