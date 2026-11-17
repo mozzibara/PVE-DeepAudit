@@ -13,9 +13,9 @@
 |---|---|
 | 기준 main 버전 | v0.5.43 |
 | 본 계획 시작 직전 main SHA | 9e5d5e5a2d505c758fe03422e68e10d3afc7c2b3 (PR #78, 역사적 기준) |
-| 최신 소스 main SHA | **b733cc852fbc99cef64841c91e0a6908a8f1cb31** (P0-3 체크포인트 PR #93, 2026-11-17 최신 개발 시작 시 재확인) |
+| 최신 소스 main SHA | **74a241fe7ed257953fb2301d92fa5b9b391144ed** (P0-4 소스 PR #94 squash main 병합, 병합 후 CI 성공) |
 | PROJECT_CHARTER.md SHA-256 | 9ce6d67db4882facd926b74b3884aa1b5a70998d8e222e51fdada64f3e0dc7d3 |
-| 최신 확인 CI | **P0-3 체크포인트 main** [Actions #44034612207](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44034612207) Python 3.11/3.13 **각 1,814 PASS**, AST persistence 85 modules/91 reviewed calls, unclassified 0 |
+| 최신 확인 CI | **P0-4 소스 병합 main** [Actions #44038336349](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44038336349) Python 3.11/3.13 **각 1,827 PASS**, AST persistence **86 modules/95 reviewed calls, unclassified 0** |
 | 미니PC 최초 설치 | 미실행 |
 | 실장비 VM/LXC 데이터 수집 | 미실행 |
 | SSH 게이트웨이/특권 브로커 | 소스·합성 테스트 구현, 미설치 |
@@ -115,8 +115,9 @@ SOURCE_READY·SYNTHETIC_VERIFIED를 LIVE_VERIFIED로 승격하려면 실제 VM/L
 - **개발 적합성:** ACCEPT_PREDEVELOP. `PROJECT_CHARTER.md` §2~§4의 사전 Markdown/JSON/다이어그램, 개인정보 보호·UNKNOWN·증거 참조 요구에 직접 해당. 새 root/게스트 임의 명령·Docker root 소켓·실장비 설치·확장 프레임워크 없음.
 - **최신 확인 기준 main:** `b733cc852fbc99cef64841c91e0a6908a8f1cb31`; GitHub Rulesets `[]`, main `protected=false` 확인. P0-G #79 독립 관리자 보호는 **BLOCKED_OPERATOR_SETUP**, 최초 miniPC 설치는 **NOT_INSTALLED/BLOCKED**.
 - **RED:** 테스트 우선 커밋 `f85e954aae73d4b54d0f2a9156ca5bd7df452592`, [Actions #44036767949](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44036767949) 실패로 신규 기술 보고서 계약 누락 재현.
-- **최초 GREEN:** 커밋 `f2f57b167b3f3a3dc3421dab89cf0b7112d918b7`, [Actions #44037446270](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44037446270) 통과. 이후 호스트/게스트/서비스 상세 Markdown, P0-3 외부 보안 공지 주장/의존성 정체성, 추가 부정 테스트 보강. **최종 HEAD/PR CI가 모두 GREEN일 때만 SOURCE_READY / SYNTHETIC_VERIFIED** 판정한다.
+- **RED→GREEN 및 최종 병합:** RED 커밋 `f85e954a`, Actions #44036767949 실패. 첫 GREEN `f2f57b167b3f3a3dc3421dab89cf0b7112d918b7` / Actions #44037446270 성공. **최종 PR #94 HEAD `a4d5f0fbc3b4d2176a45e3212e8303c918978ad9`, [push CI #44038091589](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44038091589) 및 [PR CI #44038137325](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44038137325) Python 3.11·3.13 각 1,827 PASS; squash main `74a241fe7ed257953fb2301d92fa5b9b391144ed`, [병합 후 main CI #44038336349](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44038336349) 각 1,827 PASS. SOURCE_READY / SYNTHETIC_VERIFIED 수락**. 전체 P0 완료/실장비 수락과는 구분한다.
 - **실제 구현:** `technical_reports.build_technical_bundle`는 한 노드와 모든 발견된 VM/LXC 인벤토리, P0-2 구조 검증, P0-3 의존성·reported-runtime-use·외부 취약점 주장, 시스템/호스트/게스트/서비스별 JSON+Markdown 및 Mermaid 관계도를 연결한다. 중지/접근 불가/미수집 게스트, 외부 스캐너 미검증/미지원 버전/인터넷 접근·복원 성공 여부는 UNKNOWN 유지. 상세 구성은 0700 운영자 전용 디렉터리/0600 파일에만 기록; 외부 `external_summary`는 HMAC guest ref+정수 집계만 보유.
+- **최종 회귀 검증:** 13개 P0-4 표적 테스트를 포함하여 Python 3.11/3.13 **각 1,827 PASS**, GitHub PR/main CI 및 AST 분류 86/95·미분류 0. 합성 호스트+VM/LXC·보고서 파일 생성·외부 요약·비밀 필드/교차 게스트·advisory UNKNOWN 부정 검증. 실제 하드웨어 시나리오 **0건**.
 - **영속 저장 감사:** 신설 파일 쓰기 4개 `os.open/os.fdopen/output.write/dest.mkdir`를 AST 등록, 감사 기준 **86 modules / 95 sites**로 변경. 신규 테스트는 P0-1~3 정확성/비밀 필드/중복·변조/참조 무결성/세부 보고서 문법과 출력 권한에 대한 합성 부정 검증을 추가하며 기존 테스트 삭제·약화 없음.
 - **EVIDENCE_DEPENDENT:** 실제 PVE API·게스트 출처/서명/nonce 운송, 서비스 실사용·독립 PID/파일 소유, 공식 벤더 키/백포트·보안 공지 최신성, 실제 볼륨·인터넷 접근·백업 복원. P0-5/6 #84 운영자 독립 신뢰·최종 end-to-end 종합 수락 전에는 실장비 설치 금지.
 - **기술 계약:** [P0-4 상세 보고서](audits/P0_4_TECHNICAL_REPORT_CONTRACT.md).
