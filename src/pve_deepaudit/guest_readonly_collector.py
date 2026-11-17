@@ -59,6 +59,10 @@ def _fixed_run(argv: tuple[str, ...]) -> tuple[str | None, str]:
          "--no-legend", "--no-pager", "--plain"),
         ("/usr/bin/systemctl", "list-units", "--type=service", "--all",
          "--no-legend", "--no-pager", "--plain"),
+        ("/usr/bin/systemctl", "list-unit-files", "--type=timer", "--all",
+         "--no-legend", "--no-pager", "--plain"),
+        ("/usr/bin/systemctl", "list-units", "--type=timer", "--all",
+         "--no-legend", "--no-pager", "--plain"),
     }:
         raise ValueError("Unregistered guest command")
     try:
@@ -342,50 +346,70 @@ def python_environments(roots: list[Path]) -> dict[str, Any]:
 
 
 def systemd_services() -> dict[str, Any]:
+    """Bounded service and timer metadata, without transient daemon mutation."""
     if not Path("/usr/bin/systemctl").is_file():
         return {"status": "unavailable", "installed": [], "runtime": [],
-                "malformed": 0}
-    defined, source1 = _fixed_run(("/usr/bin/systemctl", "list-unit-files",
-                                   "--type=service", "--all", "--no-legend",
-                                   "--no-pager", "--plain"))
-    live, source2 = _fixed_run(("/usr/bin/systemctl", "list-units",
-                                "--type=service", "--all", "--no-legend",
-                                "--no-pager", "--plain"))
-    result = {"status": "observed" if source1 == source2 == "observed" else "partial",
-              "unit_files_status": source1, "runtime_status": source2,
-              "installed": [], "runtime": [], "malformed": 0}
-    if defined is not None:
-        for line in defined.splitlines()[:5000]:
-            parts = line.split()
-            if len(parts) < 2 or not _clean(parts[0], UNIT):
-                result["malformed"] += 1
-                continue
-            result["installed"].append({"unit": parts[0], "state": (
-                parts[1] if parts[1] in {"enabled", "disabled", "static", "masked",
-                                         "generated", "indirect", "linked", "transient",
-                                         "alias", "enabled-runtime", "disabled-runtime",
-                                         "linked-runtime", "bad"} else "unknown")})
-        if len(defined.splitlines()) > 5000:
-            result["status"] = "partial:unit-cap"
-    if live is not None:
-        for line in live.splitlines()[:5000]:
-            parts = line.lstrip("● ").split(maxsplit=4)
-            if len(parts) < 4 or not _clean(parts[0], UNIT):
-                result["malformed"] += 1
-                continue
-            result["runtime"].append({"unit": parts[0], "load": parts[1]
-                                       if parts[1] in {"loaded", "not-found", "masked", "error"}
-                                       else "unknown", "active": parts[2]
-                                       if parts[2] in {"active", "inactive", "failed", "activating",
-                                                       "deactivating", "reloading"}
-                                       else "unknown", "sub": _clean(parts[3], NAME)
-                                       or "unknown"})
-        if len(live.splitlines()) > 5000:
-            result["status"] = "partial:unit-cap"
-    if result["malformed"]:
+                "timers": [], "timer_runtime": [], "failed": [],
+                "unit_files_status": "unavailable", "runtime_status": "unavailable",
+                "timer_files_status": "unavailable",
+                "timer_runtime_status": "unavailable", "malformed": 0}
+    result: dict[str, Any] = {
+        "status": "observed", "installed": [], "runtime": [],
+        "timers": [], "timer_runtime": [], "failed": [], "malformed": 0,
+    }
+    requests = (("service", "installed", "runtime",
+                 "unit_files_status", "runtime_status"),
+                ("timer", "timers", "timer_runtime",
+                 "timer_files_status", "timer_runtime_status"))
+    capped = False
+    for kind, installed_key, runtime_key, installed_status, runtime_status in requests:
+        defined, state1 = _fixed_run((
+            "/usr/bin/systemctl", "list-unit-files", f"--type={kind}",
+            "--all", "--no-legend", "--no-pager", "--plain"))
+        live, state2 = _fixed_run((
+            "/usr/bin/systemctl", "list-units", f"--type={kind}",
+            "--all", "--no-legend", "--no-pager", "--plain"))
+        result[installed_status] = state1
+        result[runtime_status] = state2
+        if state1 != "observed" or state2 != "observed":
+            result["status"] = "partial"
+        if defined is not None:
+            lines = defined.splitlines()
+            capped |= len(lines) > 5000
+            for line in lines[:5000]:
+                parts = line.split()
+                if len(parts) < 2 or not _clean(parts[0], UNIT) or not parts[0].endswith(f".{kind}"):
+                    result["malformed"] += 1
+                    continue
+                result[installed_key].append({"unit": parts[0], "state": (
+                    parts[1] if parts[1] in {"enabled", "disabled", "static", "masked",
+                                            "generated", "indirect", "linked", "transient",
+                                            "alias", "enabled-runtime", "disabled-runtime",
+                                            "linked-runtime", "bad"} else "unknown")})
+        if live is not None:
+            lines = live.splitlines()
+            capped |= len(lines) > 5000
+            for line in lines[:5000]:
+                parts = line.lstrip("● ").split(maxsplit=4)
+                if len(parts) < 4 or not _clean(parts[0], UNIT) or not parts[0].endswith(f".{kind}"):
+                    result["malformed"] += 1
+                    continue
+                item = {"unit": parts[0],
+                        "load": parts[1] if parts[1] in {
+                            "loaded", "not-found", "masked", "error"} else "unknown",
+                        "active": parts[2] if parts[2] in {
+                            "active", "inactive", "failed", "activating",
+                            "deactivating", "reloading"} else "unknown",
+                        "sub": _clean(parts[3], NAME) or "unknown"}
+                result[runtime_key].append(item)
+                if item["active"] == "failed":
+                    result["failed"].append(item["unit"])
+    result["failed"] = sorted(set(result["failed"]))
+    if capped:
+        result["status"] = "partial:unit-cap"
+    elif result["malformed"]:
         result["status"] = "partial"
     return result
-
 
 def docker_images(*, enabled: bool) -> dict[str, Any]:
     """Fixed HTTP GET against OPERATOR-provisioned Docker GET-only proxy.
