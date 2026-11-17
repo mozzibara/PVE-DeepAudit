@@ -11,7 +11,6 @@ guest_readonly_collector already understands BEFORE it can reach the client.
 from __future__ import annotations
 
 import json
-import os
 import re
 import socket
 import struct
@@ -177,7 +176,7 @@ def serve_one(conn: socket.socket, query: Callable[[str], bytes], *,
     This module cannot and does not open /var/run/docker.sock, create a
     root-owned listener, grant daemon access or bootstrap an OS sandbox.
     """
-    permitted = False
+    request_allowed = False
     try:
         if (type(authorized_uid) is not int or authorized_uid <= 0 or
                 conn.family != socket.AF_UNIX or
@@ -188,7 +187,6 @@ def serve_one(conn: socket.socket, query: Callable[[str], bytes], *,
         _pid, uid, _gid = struct.unpack("3i", raw_peer)
         if uid != authorized_uid or uid == 0:
             raise ProxyDenied("Untrusted Docker proxy local peer")
-        permitted = True
         conn.settimeout(3.0)
         raw = bytearray()
         while len(raw) <= REQUEST_LIMIT and b"\r\n\r\n" not in raw:
@@ -197,12 +195,13 @@ def serve_one(conn: socket.socket, query: Callable[[str], bytes], *,
                 break
             raw.extend(chunk)
         path = authorize_docker_request(bytes(raw))
+        request_allowed = True
         output = query(path)
         projected = minimize_docker_response(path, output)
         reply = _http("200 OK", projected)
     except (ProxyDenied, OSError, ValueError, TypeError, RuntimeError,
             TimeoutError, struct.error):
-        reply = _http("503 Service Unavailable" if permitted else "403 Forbidden")
+        reply = _http("503 Service Unavailable" if request_allowed else "403 Forbidden")
     try:
         conn.sendall(reply)
     except (OSError, TimeoutError):
