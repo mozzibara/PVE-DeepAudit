@@ -13,7 +13,7 @@
 | P0-1 | 1 | VM/LXC 발견→게스트별 비특권 데이터 수집→신뢰 가능한 출처·nonce·시간·버전 바인딩→중앙 EvidenceStore | **PR #87 SOURCE_READY·SYNTHETIC_VERIFIED** (오프라인 외부 키/nonce 계약만 구현, LIVE 미검증) |
 | P0-2 | 2 | OS 패키지·Python/venv·systemd·Docker/Compose/이미지/볼륨의 안전한 고정 조회 및 GET 전용 프록시, 부분 커버리지 | **PR #88 고정 수집기/GET 클라이언트 SOURCE_READY·SYNTHETIC_VERIFIED**, 실제 GET-only 프록시 강제·운영 검증은 P0-5/EVIDENCE_DEPENDENT |
 | P0-3 | 3 | 의존성·프로세스/서비스 관계·배포판별 CVE/OSV/백포트의 근거와 불확실성 판정 | **PR #90 + #92 SOURCE_READY / SYNTHETIC_VERIFIED (지원 문법 내 공식 비교·외부 SHA 고정 공지 주장)**; 미지원 비교·공식 발행자 실인증·실장비 적용은 UNKNOWN/EVIDENCE_DEPENDENT |
-| P0-4 | 4 | 전체 구성 및 분야·VM/LXC·서비스별 Markdown/JSON, 정상 항목·위험·UNKNOWN·증거 관계·다이어그램 | **P0-4 전용 합성 Markdown/JSON 보고서 구현 및 CI 검증 중**; 운영자 전용 파일 0600/0700·실행별 HMAC 외부 집계·P0-1~3 UNKNOWN 계약 보전, [세부 계약](audits/P0_4_TECHNICAL_REPORT_CONTRACT.md); 최종 HEAD GREEN에서 SOURCE_READY 판정 |
+| P0-4 | 4 | 전체 구성 및 분야·VM/LXC·서비스별 Markdown/JSON, 정상 항목·위험·UNKNOWN·증거 관계·다이어그램 | **PR #94 SOURCE_READY / SYNTHETIC_VERIFIED** — 운영자 전용 MD/JSON/관계도, HMAC 외부 집계, P0-1~3 UNKNOWN·증거 계약; final PR CI #44038137325 및 main #44038336349 Python 3.11/3.13 각 **1,827 PASS**, AST 86/95 미분류 0. [세부 계약](audits/P0_4_TECHNICAL_REPORT_CONTRACT.md). 실장비 EVIDENCE_DEPENDENT |
 | P0-5 | 5 | 서명된 비특권 실행 경계, 브로커·SSH·수집기·전송·개인정보 사전 투영 검증, 실패 시 차단 | 오프라인 일부 구현, 운영 통합 미완료 |
 | P0-6 | 6 | 모의 다중 게스트 최종 E2E: 인벤토리→수집→출처확인→정규화→진단→보고서→무결성 검사, 전체 CI/보안 부정 테스트 | 미실행 |
 
