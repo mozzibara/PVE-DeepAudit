@@ -107,6 +107,29 @@ class ClassificationTests(unittest.TestCase):
             self.assertFalse((Path(temp) / "active").exists())
 
 
+    def test_11_same_public_key_different_comments_is_not_independent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            p = directory / "policy.json"
+            a = directory / "approval_signers"
+            r = directory / "release_signers"
+            a.write_text("pve-deepaudit-worker-approval ssh-ed25519 QUJD comment-A\\n")
+            r.write_text("pve-deepaudit-release ssh-ed25519 QUJD comment-B\\n")
+            data = {"schema": gate.POLICY_SCHEMA, "enabled": True,
+                    "worker_root": str(gate.WORKER_ROOT),
+                    "release_signers": str(r), "approval_signers": str(a),
+                    "max_level": "L2", "auto_activate": True}
+            p.write_text(json.dumps(data))
+            with (patch.object(gate, "POLICY_PATH", p),
+                  patch.object(gate, "RELEASE_SIGNERS", r),
+                  patch.object(gate, "APPROVAL_SIGNERS", a),
+                  patch.object(gate, "_trusted_root_file")):
+                with self.assertRaises(gate.DeploymentDenied):
+                    gate.load_policy()
+                a.write_text("pve-deepaudit-worker-approval ssh-ed25519 REVG comment\\n")
+                self.assertEqual(gate.load_policy()["max_level"], "L2")
+
+
 @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH required")
 class SignedWorkerTests(unittest.TestCase):
     def setUp(self):
