@@ -1,0 +1,35 @@
+# P0-6 — 호스트 스토리지·SMART·RAID·PBS·백업 증거 참조의 사전 저장 검증
+
+적용 대상: [Issue #84](https://github.com/mozzibara/PVE-DeepAudit/issues/84) · `PROJECT_CHARTER.md` §2(1,2,5), §3(호스트·게스트·백업 기술 문서와 근거 무결성), §4-A(합성 최종 수락) · 변경 심사: **ACCEPT_PREDEVELOP**.
+
+## 확인한 구체적 공백
+
+기존 `predeploy_integration._validate_host_snapshot`은 동일한 실행의 `Collector`·`EvidenceStore`, 호스트 매니페스트 항목 및 디스크에 영속 저장된 개별 증거 파일의 SHA256을 검증했다. 그러나 `host_report.metrics`, `topology`, `network_topology`, `coverage`, `findings` 안에 저장되는 **중첩 `evidence_id`·`evidence_ids` 참조가 실제 그 실행의 매니페스트 ID인지**는 게스트 반입 전에 확인하지 않았다. 기존 `verify_run`이 일부를 보고서 파일 생성 후 확인하므로, 호스트→서명 게스트→운영자 전용 기술 보고서의 오프라인 연결 단계에서 고아 참조를 즉시 차단한다는 보장이 부족했다.
+
+## 최소 소스 수정 및 정확성 경계
+
+- 기존 `predeploy_integration.py`의 `_validate_host_snapshot`에 호출 한 곳만 추가하고, 그 앞의 검사 함수 `_validate_host_evidence_links`가 신뢰 매니페스트에서 유래한 ID 집합과 호스트 보고서의 의미 있는 증거 필드를 대조한다.
+- 범위는 `summary`, `findings`, `metrics`, `topology`, `network_topology`, `coverage`, `adapters`로 한정한다. `evidence_id` 및 호스트/게스트 `inventory_source`, `config_evidence`, `snapshot_evidence`, `pending_evidence`, `runtime_evidence`는 단일 참조, `evidence_ids`, `internal_evidence`는 배열 참조다. 실재하지 않는 ID/위조 타입/배열 상한 초과는 **P0-1 게스트 서명 증거 반입 이전에 거부**한다. `None`/빈 값의 미수집 허용은 기존 계약대로 유지한다.
+- `id`, `vmid`, `device`, `volume`, `network`, `storage` 등은 **증거 ID로 오인하지 않는다**. 장치·게스트 관계를 근거 없이 생성하지 않으며, 방문 수 50,000·깊이 28·배열 상한 4,000·객체 키 상한 2,500을 사용한다.
+- `verify_run`은 기존 영속 파일 감사 경계에서 계속 실행한다. 이 사전 검증은 SHA/manifest 경계 또는 `verify_run`을 대체하거나 약화하지 않는다.
+
+## 합성 P0-6 수락 범위
+
+신규 `tests/test_predeploy_host_sources_p0_6.py`:
+
+1. 불일치 `evidence_id(s)`를 호스트 디스크/SMART/RAID/PBS/백업·디스크 토폴로지/네트워크·finding/coverage에 각기 삽입하고, 서명 게스트 P0-1 반입과 기술 보고서 영속 저장 **이전 거부**를 검증한다. 문자열 대신 int/bool/비배열/초과 길이도 거부한다.
+2. 기존 `SafeRunner`의 명령/증거 투영 경계에서 외부 subprocess를 **전부 mock**한다. 합성 USB 3TB 디스크 2개/SMART/MD RAID1 불완전 member bitmap, PVE 백업 목록과 PBS verify-job metadata(단지 마지막 작업 상태)를 `disk_metrics`, `mdraid_metrics`, `smart_model_assurance`, `build_topology`, `build_backup_proof_chain`의 실제 생산 분석기에 전달한다.
+3. 이 호스트 보고서와 기존 서명된 VM/LXC, stopped/unknown 게스트를 `assemble_signed_reports`로 결합하여 스토리지/SMART/RAID/PBS/백업 자료와 근거 manifest가 Private Markdown·JSON에 존재하는지 대조한다. 그런 다음 `write_reports`, `write_technical_bundle`, `verify_run`, `export_safe_bundle`의 동일 실행 참조/PII 경계와 외부 집계만 확인한다.
+4. UPS/USB 하드웨어가 실제 정상이라고 판정하지 않는다. `SMART passed`는 그 시점의 장치 보고이며 상태 전반의 보증이 아니다. `RAID degraded`, `backup artifact listed`, `PBS verify last run ok`는 각각 다른 관측 사실이다. `restore_verified`는 **false**, 개별 게스트의 물리 디스크 귀속·백업 복원 관계는 **UNKNOWN**을 유지하고, 누락된 호스트 네트워크 설정은 `partial`로 남긴다.
+5. `SYNTHETIC-PRIVATE-USB-DISK-A/B`, 호스트 개인 디렉터리, PBS 저장소 식별자/백업 파일명은 GitHub/외부 safe export에 포함하지 않는다. 기록은 명시된 허용 스키마와 실행별 HMAC을 따른다.
+
+**비포함:** 신규 root 명령, SMART self-test/디스크 깨우기, PBS verify/backup/restore 실행, guest exec/SSH, root Docker socket, RAID 복구, 운영자 소유 trust 정책 변경, 실제 PVE·미니PC 설치. 실장비 검수는 **EVIDENCE_DEPENDENT**이다.
+
+## 검증 상태 기록 규칙
+
+- RED: 호스트 nested orphan-reference 검증 부재를 먼저 재현한다. GitHub Actions 러너가 실제 실행되고 해당 단언이 실패한 로그가 확보되지 않은 상태라면, 단순 CI failure만으로 **RED 코드 실패를 확인했다고 주장하지 않는다**.
+- GREEN: Python 3.11/3.13 **실제 job steps/test logs**, 전체 회귀, AST command/persistence/PII, 정확한 PR HEAD 및 병합 후 main CI가 모두 성공해야 수락한다. 특히 러너 이름이 비고 steps 0개인 workflow failure는 **CI_EXECUTION_BLOCKED**이며 테스트 실패/성공으로 판정하지 않는다.
+- 새 코드의 출처 증명은 동일 실행 내부 참조 무결성만 의미하며, 운영자 PBS API 자격·실장비 디스크/게스트/스토리지 진실성, 완전한 백업 범위나 복원 성공을 입증하지 않는다.
+- 사전 P0 전체 `PREDEPLOY_P0_COMPLETE=FALSE`, Issue #84 `OPEN/PARTIAL`, P0-G #79 관리자 독립 Rulesets `[]`/main 보호 미적용이면 최초 miniPC 설치 금지.
+
+현재 PR/CI/이슈 링크와 실제 GREEN 상태는 운영자가 GitHub 확인 후 현황 문서에 반영한다.
