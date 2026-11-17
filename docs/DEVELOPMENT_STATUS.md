@@ -12,9 +12,9 @@
 | 정보 | 확인 결과 |
 |---|---|
 | 기준 main 버전 | v0.5.43 |
-| 본 계획 시작 직전 main SHA | 9e5d5e5a2d505c758fe03422e68e10d3afc7c2b3 (PR #78) |
+| 본 계획 시작 직전 main SHA | 9e5d5e5a2d505c758fe03422e68e10d3afc7c2b3 (PR #78, 역사적 기준) |\n| 최신 소스 main SHA | **a43dd024eb47f69b50e13073655b9f9a1b2e0290** (PR #88, 병합 후 CI 성공) |
 | PROJECT_CHARTER.md SHA-256 | 9ce6d67db4882facd926b74b3884aa1b5a70998d8e222e51fdada64f3e0dc7d3 |
-| 최신 확인 CI | P0-1 PR #87 병합 후 main [Actions #44027123043](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44027123043) Python 3.11/3.13 각 1,760 PASS. P0-2 PR #88 CI는 병합 직전 다시 확인 |
+| 최신 확인 CI | **P0-2 PR #88 병합 후 main** [Actions #44028952991](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44028952991) Python 3.11/3.13 **각 1,778 PASS** |
 | 미니PC 최초 설치 | 미실행 |
 | 실장비 VM/LXC 데이터 수집 | 미실행 |
 | SSH 게이트웨이/특권 브로커 | 소스·합성 테스트 구현, 미설치 |
@@ -60,7 +60,7 @@ PR #85를 main에 병합함: 커밋 bb1c7ab22992f15d89dadcdf20b0db908bc4d3e6. Py
 2. GitHub Ruleset은 외부 관리자 단계가 남으므로 **P0-1 #80의 소스/테스트는 진행 가능**. 미니PC 설치는 금지 유지.
 3. P0-1: PR #87에서 기존 Collector VM/LXC 인벤토리와 게스트 로컬 수집 결과를 오프라인으로 연결, HMAC/nonce/시간/신원/스키마 검증과 개인정보 사전 저장 투영 및 합성 거부 테스트를 구현. 실제 키 배포·게스트 접속은 미실행·EVIDENCE_DEPENDENT.
 4. 신규 분석기/명령을 추가하기 전에 ROADMAP_PREDEPLOY_P0.md의 명시된 근거, RED/GREEN, 전체 CI, 보고서 가치 확인.
-5. P0-2 PR #88의 최종 Python 3.11/3.13 CI·병합 후 main 검증 후 P0-3(#82) → P0-4 → P0-5(독립 Docker GET-only proxy 강제 포함) → P0-6 순서. P0-G 운영자 적용과 모든 오프라인 E2E가 검증된 뒤 최초 미니PC 설치.
+5. **P0-2 PR #88 main 병합 및 postmerge GREEN 확인 완료**. 다음은 P0-3(#82) → P0-4 → P0-5(독립 Docker GET-only proxy 강제 포함) → P0-6 순서. P0-G 운영자 적용과 모든 오프라인 E2E가 검증된 뒤 최초 미니PC 설치.
 
 ## 완료 상태 표기
 
@@ -81,7 +81,7 @@ SOURCE_READY·SYNTHETIC_VERIFIED를 LIVE_VERIFIED로 승격하려면 실제 VM/L
 
 - **적합성:** ACCEPT_PREDEVELOP. 헌장 §2(3), §3의 개별 게스트 OS/패키지/실행 환경/systemd/Docker 구성 및 상태 보고서에 직접 필요. 기존 `guest_readonly_collector.py`의 비특권·읽기 전용 경계만 확장, 신규 Proxmox root·임의 guest exec/패키지 변경 없음.
 - **RED:** 신규 `tests/test_guest_readonly_p0_2.py` 테스트 우선 커밋 `c625b75d`, [Actions 44027781403](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44027781403) 실패로 누락 재현.
-- **중간 GREEN:** 수정한 코드 커밋 `a5a867768`, [Actions 44028540107](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44028540107) 전체 3.11/3.13 CI 성공. PR 최종 HEAD·병합 후 `main`은 별도 확인 후 기록.
+- **최종 GREEN/병합:** PR #88 최종 head `9785f9bbbf68e274bb33da649db4c13d50266a8b`, [Actions 44028819300](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44028819300) 및 [44028826249](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44028826249) Python 3.11/3.13 **각 1,778 PASS**. main squash 병합 SHA `a43dd024eb47f69b50e13073655b9f9a1b2e0290`, [postmerge CI 44028952991](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44028952991) **GREEN**.
 - **OS/Python:** dpkg/RPM/APK 메타데이터, APK 리비전 분리; 승인·깊이 제한된 경로의 pipx·Conda 패키지 이름/버전, 민감 URL/채널·임의 파일 탐색 금지.
 - **systemd/Docker:** 서비스·타이머 고정 조회와 실패/부분 관찰, root-owned 운영자 프록시 소켓의 네 개 GET 경로로 이미지·컨테이너·볼륨·네트워크·Compose 관계의 제한된 메타데이터만 관찰. P0-1 중앙 EvidenceStore는 Docker 4개 경로별 UNKNOWN/부분 커버리지를 별도 보전하고 비식별화된 구조만 저장.
 - **운영 차단:** 실제 Docker GET-only 프록시의 독립 차단 검증과 운영 배포는 P0-5로 연계. 수집기/권한/프록시/실장비 검수는 `EVIDENCE_DEPENDENT / NOT_ASSESSED`. P0-G #79 독립 관리자 Ruleset·외부 App은 `BLOCKED_OPERATOR_SETUP`. 미니PC는 `NOT_INSTALLED` 유지.
