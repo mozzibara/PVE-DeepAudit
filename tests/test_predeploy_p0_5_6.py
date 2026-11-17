@@ -254,7 +254,8 @@ class OfflineP05P06Tests(unittest.TestCase):
             private = store.path / "technical"
             private.mkdir(mode=0o700)
             write_technical_bundle(private, docs)
-            self.assertTrue(verify_run(store.path)["ok"])
+            verified = verify_run(store.path)
+            self.assertTrue(verified["ok"], msg=verified["problems"][:8])
             self.assertEqual(receipt["items"][0]["type"], "lxc")
 
 if __name__ == "__main__":
