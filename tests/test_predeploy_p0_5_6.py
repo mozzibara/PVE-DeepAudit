@@ -225,6 +225,9 @@ class OfflineP05P06Tests(unittest.TestCase):
             self.assertTrue(any(c[:2] == ("pvesh", "get") for c in calls))
             self.assertFalse(any(c[:2] == ("pvesh", "post") for c in calls))
             self.assertFalse(any(c[:2] == ("pct", "exec") for c in calls))
+            self.assertEqual(collector.collected["resources"]["status"], "ok",
+                             msg=str([(key, collector.collected[key]["status"])
+                                      for key in ("hostname", "nodes-list", "resources")]))
             self.assertCountEqual([(g["type"], g["vmid"]) for g in observed["guests"]],
                                   [("qemu","101"), ("lxc","102"), ("qemu","103")])
             host = {
