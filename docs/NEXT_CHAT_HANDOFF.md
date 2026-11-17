@@ -5,7 +5,7 @@
 ## 프로젝트와 안전 목표
 
 - 비공개 GitHub 저장소: https://github.com/mozzibara/PVE-DeepAudit
-- 기준 버전(문서 갱신 시): v0.5.43 / **P0-3 PR #92 main `87fb469a2bdfb3fb197bf8ca684d280857c88554`**, [postmerge CI #44034250672](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44034250672) Python 3.11/3.13 **각 1,814 PASS**. source-only P0-3 SOURCE_READY / SYNTHETIC_VERIFIED; 이후 main은 실시간 재확인
+- 기준 버전(문서 갱신 시): v0.5.43 / **P0-4 소스 PR #94 main `74a241fe7ed257953fb2301d92fa5b9b391144ed`**, [postmerge CI #44038336349](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44038336349) Python 3.11/3.13 **각 1,827 PASS**, AST 86/95 미분류 0. P0-4 SOURCE_READY / SYNTHETIC_VERIFIED, LIVE NOT_ASSESSED; 이후 main은 실시간 재확인
 - 최종 구현 목표: [PROJECT_CHARTER.md](PROJECT_CHARTER.md)
 - **첫 미니PC 설치 전 사전 P0 완성**: [ROADMAP_PREDEPLOY_P0.md](ROADMAP_PREDEPLOY_P0.md)
 - 현재 상태: [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)
