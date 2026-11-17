@@ -130,9 +130,16 @@ def load_policy() -> dict:
         raise DeploymentDenied("Worker policy not approved")
     _trusted_root_file(RELEASE_SIGNERS)
     _trusted_root_file(APPROVAL_SIGNERS)
-    if (_regular_bytes(RELEASE_SIGNERS, 32768) ==
-            _regular_bytes(APPROVAL_SIGNERS, 32768)):
-        raise DeploymentDenied("Release and approval trust roots must differ")
+    def public_keys(data: bytes) -> set[str]:
+        try:
+            source = data.decode("ascii")
+        except UnicodeError:
+            raise DeploymentDenied("Invalid signer encoding") from None
+        return set(re.findall(r"\\bssh-ed25519\\s+([A-Za-z0-9+/=]+)", source))
+    release_keys = public_keys(_regular_bytes(RELEASE_SIGNERS, 32768))
+    approval_keys = public_keys(_regular_bytes(APPROVAL_SIGNERS, 32768))
+    if not release_keys or not approval_keys or release_keys & approval_keys:
+        raise DeploymentDenied("Release and approval signer keys must differ")
     return policy
 
 
@@ -166,7 +173,7 @@ def path_level(path: str) -> int:
         return 1
     if (path.startswith("docs/reports/") or
             path.startswith("docs/audits/") or
-            path.startswith("tests/test_") or path == "README.md" or
+            re.fullmatch(r"tests/test_[A-Za-z0-9_]+\\.py", path) or\n            path == "README.md" or
             path == "pyproject.toml"):
         return 0
     return 3  # New/unknown executable or policy path is not automatically safe.
