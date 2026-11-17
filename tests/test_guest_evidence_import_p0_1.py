@@ -200,6 +200,20 @@ class P01GuestEvidenceTests(unittest.TestCase):
         self.assertNotIn("SECRET-NEVER-SAVED",
                          (self.store.path / "metadata" / "guest-import.json").read_text())
 
+    def test_21_existing_collector_inventory_binding_integration(self):
+        from types import SimpleNamespace
+        from pve_deepaudit.collect import Collector
+
+        collector = Collector.__new__(Collector)
+        collector.guests = self.scan["guests"]
+        collector.runner = SimpleNamespace(store=self.store)
+        result = collector.import_guest_local_evidence(
+            [self.signed(), self.signed("lxc", "102", N_B, KEY_B)],
+            self.keys, self.challenges, now=NOW)
+        self.assertCountEqual([r["status"] for r in result["items"]],
+                              ["partial", "partial", "not-evaluated"])
+        self.assertTrue((self.store.path / "metadata" / "guest-import.json").exists())
+
     def test_20_signed_incompatible_collector_version_rejected(self):
         envelope = json.loads(self.signed())
         envelope["collector_version"] = "0.0.1"
