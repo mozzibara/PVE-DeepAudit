@@ -97,6 +97,46 @@ class NativePackageVersions(unittest.TestCase):
                 self.assertEqual(compare_distribution_versions("apk", left, right), expected)
                 self.assertEqual(compare_distribution_versions("apk", right, left), -expected)
 
+    def test_15_debian_native_dpkg_differential_ci_only(self):
+        """Oracle comparison runs ONLY inside isolated GitHub/Linux CI runners.
+
+        Never part of the guest collector, PVE broker, or deployed audit.
+        The test is optional on non-Debian test environments.
+        """
+        import shutil
+        import subprocess
+        dpkg = shutil.which("dpkg")
+        if dpkg is None:
+            self.skipTest("CI dpkg oracle unavailable")
+        pairs = [
+            ("1.0~rc1-1", "1.0-1"),
+            ("1:1.0-1", "2.0-1"),
+            ("1.0-1+deb13u2", "1.0-1+deb13u1"),
+            ("1.0", "1.0-0"),
+            ("1.00-1", "1.0-1"),
+            ("1.0~~", "1.0~"),
+            ("1.0+deb13u1", "1.0"),
+            ("1.0-2", "1.0-10"),
+            ("0:1.0-1", "1.0-1"),
+            ("1.0-1", "1.0~beta-1"),
+            ("1.0a", "1.0+"),
+            ("1.0~beta1", "1.0~beta2"),
+        ]
+        for left, right in pairs:
+            with self.subTest(left=left, right=right):
+                expected = compare_distribution_versions("deb", left, right)
+                self.assertIsNotNone(expected)
+                for relation, accepted in (
+                    ("lt", expected < 0), ("eq", expected == 0),
+                    ("gt", expected > 0)):
+                    check = subprocess.run(
+                        [dpkg, "--compare-versions", left, relation, right],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE, timeout=3, check=False)
+                    self.assertIn(check.returncode, (0, 1))
+                    self.assertEqual(check.returncode == 0, accepted,
+                                     f"dpkg differs for {left!r} {relation} {right!r}")
+
     def test_04_unsupported_or_hostile_version_returns_unknown_not_wrong_order(self):
         for eco, left, right in [
             ("npm", "1.0", "2.0"),
