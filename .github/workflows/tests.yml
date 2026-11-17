@@ -46,7 +46,7 @@ jobs:
           COMMIT="$(git rev-parse HEAD)"
           pve-deepaudit release-build --source "$GITHUB_WORKSPACE" \
             --output "$RUNNER_TEMP/ci-release" --commit "$COMMIT" \
-            --version 0.5.41 --signing-key "$RUNNER_TEMP/ci-release-signing"
+            --version 0.5.42 --signing-key "$RUNNER_TEMP/ci-release-signing"
           pve-deepaudit release-verify --bundle "$RUNNER_TEMP/ci-release" \
             --trusted-signers "$RUNNER_TEMP/ci-release-signers"
           python -I -B "$RUNNER_TEMP/ci-release/entrypoint.py" --version

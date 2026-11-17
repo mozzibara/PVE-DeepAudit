@@ -46,12 +46,15 @@ feature_priority heartbeat management_remote_tls safeio semantic_registry report
 """.split())
 
 
+OFFLINE_GUEST_ANALYZERS = frozenset({"guest_package_assurance"})
+# Separate from production collectors: data-only, explicitly unverified imports.
+
 class UnknownScopeInventory(unittest.TestCase):
     def test_every_pve_python_source_has_explicit_audit_classification(self):
         src = Path(__file__).resolve().parents[1] / "src" / "pve_deepaudit"
         actual = {p.stem for p in src.glob("*.py")}
-        groups = (DIRECT, UNTRUSTED_IMPORTS, CROSS_LAYER, INFRASTRUCTURE)
-        self.assertEqual(len(actual), 82)
+        groups = (DIRECT, UNTRUSTED_IMPORTS, CROSS_LAYER, INFRASTRUCTURE, OFFLINE_GUEST_ANALYZERS)
+        self.assertEqual(len(actual), 83)
         self.assertEqual(actual, set().union(*groups))
         for i, group in enumerate(groups):
             for other in groups[i + 1:]:
