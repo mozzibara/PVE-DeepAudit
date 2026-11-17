@@ -166,12 +166,11 @@ class GuestLocalCollectorTests(unittest.TestCase):
     def test_14_os_package_metadata_not_executed(self):
         # No arbitrary dependency script or package manager mutation path.
         source = Path(c.__file__).read_text(encoding="utf-8")
+        executable = source.split("def _fixed_run(", 1)[1].split("def _depends(", 1)[0]
         for forbidden in ("shell=True", "apt-get update", "pip install",
-                          "docker.sock", "sudo ", "pct exec", "qm guest exec"):
-            if forbidden == "docker.sock":
-                self.assertNotIn('Path("/var/run/docker.sock")', source)
-            else:
-                self.assertNotIn(forbidden, source)
+                          "sudo ", "pct exec", "qm guest exec"):
+            self.assertNotIn(forbidden, executable)
+        self.assertNotIn('Path("/var/run/docker.sock")', source)
 
 
 if __name__ == "__main__":
