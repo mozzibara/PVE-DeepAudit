@@ -121,3 +121,15 @@ SOURCE_READY·SYNTHETIC_VERIFIED를 LIVE_VERIFIED로 승격하려면 실제 VM/L
 - **영속 저장 감사:** 신설 파일 쓰기 4개 `os.open/os.fdopen/output.write/dest.mkdir`를 AST 등록, 감사 기준 **86 modules / 95 sites**로 변경. 신규 테스트는 P0-1~3 정확성/비밀 필드/중복·변조/참조 무결성/세부 보고서 문법과 출력 권한에 대한 합성 부정 검증을 추가하며 기존 테스트 삭제·약화 없음.
 - **EVIDENCE_DEPENDENT:** 실제 PVE API·게스트 출처/서명/nonce 운송, 서비스 실사용·독립 PID/파일 소유, 공식 벤더 키/백포트·보안 공지 최신성, 실제 볼륨·인터넷 접근·백업 복원. P0-5/6 #84 운영자 독립 신뢰·최종 end-to-end 종합 수락 전에는 실장비 설치 금지.
 - **기술 계약:** [P0-4 상세 보고서](audits/P0_4_TECHNICAL_REPORT_CONTRACT.md).
+
+
+## P0-5/6 signed evidence→technical reports 오프라인 통합 (Issue #84, 2026-11-17)
+
+- **변경 분류:** ACCEPT_PREDEVELOP / 헌장 §2·§3·§4-A. 기존 `Collector.scan`과 P0-1 인증/HMAC 출처·P0-2 상세 메타데이터·P0-3 의존성/UNKNOWN·P0-4 운영자 비공개 문서 결과를 동일 실행에서 증거 기반으로 연결하는 검증 가능한 합성 공백만 보완.
+- **RED:** 테스트 선행 커밋 `14a5f74ca13902bd41d6312e26fa33ddeb6f97df`, [Actions #44042165531](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44042165531) 미구현 통합 모듈로 실패. 새 `tests/test_predeploy_p0_5_6.py`는 위조 서명·nonce, 중복/교차 VMID, 중지/미수집, host manifest/증거 바꿔치기, 개인정보·외부 export, 브로커/SSH·승인 등급 차단, 실제 `Collector.scan` 합성 호출을 포함.
+- **GREEN 중간 검증:** `257f647f3b611b8e9110dae8d9af9146b4551224`, [CI #44042558395](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44042558395) Python 3.11/3.13 성공. 이후 전체 `Collector.scan` 경로의 합성 API 응답·증거 매니페스트를 추가 교차 검증.
+- **발견·수정 중인 의미론 결함:** QEMU 내부 `internal_evidence` 리스트의 실제 증거 ID가 `portable_persistence.project_report`에서 일반 문자열로 HMAC 치환되어 `verify_run`이 orphan 참조로 거부. 목록 내 각 ID를 실제 manifest와 연결하여 보전하고 누락 ID는 저장 전에 거부하는 최소 수정 + RED 추가. 이 변경은 검사 완화가 아닌 참조 무결성 강화.
+- **소스 범위:** 신규 `predeploy_integration.assemble_signed_reports`에서 기존 Collector/Store와 호스트 매니페스트·해시를 검증하고, P0-1 `correlate_guest_evidence`가 ACCEPT한 guest payload만 P0-4 private bundle에 연결. EvidenceStore와 portable report는 동일 실행별 HMAC을 사용. 외부 출력은 집계/상태/HMAC으로만 제한; 원본 stdout/stderr·게스트 암호·서명키·개인 경로 저장 금지.
+- **기존 운영 통제 유지:** 브로커, SSH, guest collector, 서명 배포기, GitHub workflow/charter 정책 소스는 변경하지 않음. 신규 통합 소스의 자동 배포 등급은 L3 (자동 불허). 실제 root-owned broker, Docker GET-only 프록시·독립 서명 발행자/nonce 운송·OS sandbox·SSH 강제 명령·소켓 권한은 **EVIDENCE_DEPENDENT / OPERATOR_SETUP**으로 유지.
+- **최종 결과 수락 조건:** 신규 P0-5/6 표적 테스트와 전체 Python 3.11/3.13, AST persistence·명령/증거/PII/보고서, 최종 PR HEAD CI, main 병합 후 CI 모두 성공한 경우에만 해당 소스 범위를 SOURCE_READY / SYNTHETIC_VERIFIED로 변경. 실장비 0건이며 `PREDEPLOY_P0_COMPLETE`는 금지. P0-G #79 Rulesets `[]` 및 main `protected=false` 확인, 미니PC 최초 설치 **BLOCKED**.
+- **상세:** [P0-5/6 오프라인 통합 계약](audits/P0_5_6_SIGNED_OFFLINE_INTEGRATION_CONTRACT.md).
