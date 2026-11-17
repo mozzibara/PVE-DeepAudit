@@ -141,7 +141,7 @@ class HostEvidenceP06Tests(unittest.TestCase):
                 {"storage": "pbs-test", "type": "pbs", "content": "backup", "active": 1}]),
             "backup-content-pbs-test": json.dumps([
                 {"vmid": 101, "volid": "pbs-test:backup/vzdump-qemu-101.vma.zst",
-                 "ctime": 1784342400, "size": 2048, "verification_state": "ok"}]),
+                 "ctime": 1784342400, "size": 2048, "verification": {"state": "ok"}}]),
             "backup-jobs": json.dumps([{
                 "id": "daily", "enabled": 1, "schedule": "daily",
                 "storage": "pbs-test", "vmid": "101"}]),
