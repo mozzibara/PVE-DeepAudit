@@ -114,6 +114,7 @@ archived unarchived
 not-established
 pve-deepaudit-guest-import-coverage-v1
 guest-os guest-python guest-systemd guest-docker
+guest-docker-images guest-docker-containers guest-docker-volumes guest-docker-networks
 """ .split())
 FIXED_SCOPE_STRINGS = frozenset({
     "package name/version rows only; no SQL/process/network arguments saved",

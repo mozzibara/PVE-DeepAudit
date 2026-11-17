@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 89
+EXPECTED_CALLSITES = 91
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -25,6 +25,12 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
     # v0.5.43 guest-local only: normalized package/systemd/image metadata,
     # operator-only path whose existing parent is owned by caller and mode 0700.
     # Never model-facing; report/persistence integration is explicitly separate.
+    # P0-2 conda: bounded manifests are opened read-only with O_NOFOLLOW,
+    # regular-file/size checks, and name/version-only transient projection.
+    ("guest_readonly_collector", "_conda_packages", "os.open"):
+        ("read-only", "approved conda-meta JSON", "O_RDONLY/O_NOFOLLOW", "process-lifetime"),
+    ("guest_readonly_collector", "_conda_packages", "os.fdopen"):
+        ("read-only", "bounded duplicate read descriptor", "rb", "process-lifetime"),
     ("guest_readonly_collector", "_save_private", "os.open"):
         ("operator-private-allowlisted-guest-metadata", "explicit owner-only output", "0600/O_EXCL/O_NOFOLLOW", "one-guest-run"),
     ("guest_readonly_collector", "_save_private", "os.fdopen"):

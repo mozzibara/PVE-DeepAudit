@@ -11,7 +11,7 @@
 |---|---:|---|---|
 | P0-G | 0 | CODEOWNERS, 헌장 불변 검증, 별도 관리자 Ruleset, 분리된 AI/운영자 권한, 검증 상태 필수화 | PR #85 코드/합성 테스트 통과·main 병합, **실제 관리자 설정 미완료** |
 | P0-1 | 1 | VM/LXC 발견→게스트별 비특권 데이터 수집→신뢰 가능한 출처·nonce·시간·버전 바인딩→중앙 EvidenceStore | **PR #87 SOURCE_READY·SYNTHETIC_VERIFIED** (오프라인 외부 키/nonce 계약만 구현, LIVE 미검증) |
-| P0-2 | 2 | OS 패키지·Python/venv·systemd·Docker/Compose/이미지/볼륨의 안전한 고정 조회 및 GET 전용 프록시, 부분 커버리지 | v0.5.43 일부 구현 |
+| P0-2 | 2 | OS 패키지·Python/venv·systemd·Docker/Compose/이미지/볼륨의 안전한 고정 조회 및 GET 전용 프록시, 부분 커버리지 | **PR #88 고정 수집기/GET 클라이언트 SOURCE_READY·SYNTHETIC_VERIFIED**, 실제 GET-only 프록시 강제·운영 검증은 P0-5/EVIDENCE_DEPENDENT |
 | P0-3 | 3 | 의존성·프로세스/서비스 관계·배포판별 CVE/OSV/백포트의 근거와 불확실성 판정 | v0.5.42 일부 구현 |
 | P0-4 | 4 | 전체 구성 및 분야·VM/LXC·서비스별 Markdown/JSON, 정상 항목·위험·UNKNOWN·증거 관계·다이어그램 | 독립 상세 보고서 미구현 |
 | P0-5 | 5 | 서명된 비특권 실행 경계, 브로커·SSH·수집기·전송·개인정보 사전 투영 검증, 실패 시 차단 | 오프라인 일부 구현, 운영 통합 미완료 |
@@ -27,7 +27,7 @@ P0-1~P0-6은 source/test 독립 작업이 가능하나 선행 계약 의존성�
 
 ## P0-2 상세 — 게스트 내부 읽기 전용 수집기
 
-dpkg/RPM/APK 설치 상태·패키지/버전/아키텍처 및 인수 제한, Python 인터프리터·venv/pipx/Conda의 승인된 경로 내 인벤토리, systemd 설치/실행·실패 유닛, Docker GET-only proxy의 이미지/컨테이너/Compose/볼륨/네트워크에 대한 정규화 관찰을 구현한다. Docker root 소켓을 AI에게 노출하지 않는다. package manager 변경·업데이트, 사용자 개인파일 탐색, 프로젝트 코드/설치 스크립트 실행, 서비스 재시작 금지.
+PR #88은 기존 비특권 `guest_readonly_collector.py`를 확장하고 P0-1 가져오기 경계에서 Docker 네 GET 경로별 UNKNOWN/부분 커버리지를 보전한다([계약](audits/P0_2_GUEST_READONLY_CONTRACT.md)). **프록시 자체의 GET-only 독립 강제·운영자 설치는 미완료**이며 P0-5 선행조건이다. dpkg/RPM/APK 설치 상태·패키지/버전/아키텍처 및 인수 제한, Python 인터프리터·venv/pipx/Conda의 승인된 경로 내 인벤토리, systemd 설치/실행·실패 유닛, Docker GET-only proxy의 이미지/컨테이너/Compose/볼륨/네트워크에 대한 정규화 관찰을 구현한다. Docker root 소켓을 AI에게 노출하지 않는다. package manager 변경·업데이트, 사용자 개인파일 탐색, 프로젝트 코드/설치 스크립트 실행, 서비스 재시작 금지.
 
 **테스트:** OS별 모의 출력, systemd 불일치, symlink·탐색 범위, 제한시간/출력캡, Docker GET 허용 및 POST/DELETE/exec 거부, 중지된 컨테이너, 이미지/볼륨 관계와 개인정보 보호.
 

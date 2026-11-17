@@ -26,7 +26,9 @@ COVERAGE_SCHEMA = "pve-deepaudit-guest-import-coverage-v1"
 MAX_BYTES = 8_000_000
 GUEST_ID = re.compile(r"[1-9][0-9]{1,9}\Z")
 NONCE = re.compile(r"[a-f0-9]{32,64}\Z")
-SOURCES = ("guest-os", "guest-python", "guest-systemd", "guest-docker")
+SOURCES = ("guest-os", "guest-python", "guest-systemd", "guest-docker",
+           "guest-docker-images", "guest-docker-containers",
+           "guest-docker-volumes", "guest-docker-networks")
 
 
 def _identity(kind: Any, vmid: Any) -> tuple[str, str]:
@@ -161,11 +163,13 @@ def _summarize(payload: Any, *, now: datetime) -> tuple[list[str], int]:
     _only(os_data, {"status", "manager", "packages", "malformed",
                     "dependency_constraints_partial"})
     _only(py_data, {"status", "python_version", "environments",
-                    "roots_attempted", "venv_search_limited", "venvs_observed"})
+                    "roots_attempted", "venv_search_limited", "venvs_observed",
+                    "pipx_observed", "conda_observed"})
     _only(systemd, {"status", "unit_files_status", "runtime_status", "installed",
-                    "runtime", "malformed"})
+                    "runtime", "malformed", "timers", "timer_runtime", "failed",
+                    "timer_files_status", "timer_runtime_status"})
     _only(docker, {"status", "images", "proxy_required", "malformed",
-                   "image_packages"})
+                   "image_packages", "containers", "volumes", "networks", "sources"})
     sources = [_source_status(v) for v in (os_data, py_data, systemd, docker)]
     seen: set[tuple[str, str, str]] = set()
     count = _packages(os_data.get("packages"), MAX_PACKAGES, seen)
@@ -181,12 +185,12 @@ def _summarize(payload: Any, *, now: datetime) -> tuple[list[str], int]:
         env_names.add(label)
         _source_status(env)
         count += _packages(env.get("packages"), MAX_DIST, seen)
-    for field in ("installed", "runtime"):
-        records = systemd.get(field)
+    for field in ("installed", "runtime", "timers", "timer_runtime"):
+        records = systemd.get(field, [])
         if type(records) is not list or len(records) > 5000:
             raise ValueError("Invalid systemd unit inventory")
         for record in records:
-            allowed = ({"unit", "state"} if field == "installed"
+            allowed = ({"unit", "state"} if field in ("installed", "timers")
                        else {"unit", "load", "active", "sub"})
             _only(record, allowed)
             unit = record.get("unit")
@@ -195,6 +199,67 @@ def _summarize(payload: Any, *, now: datetime) -> tuple[list[str], int]:
             if any(type(value) is not str or len(value) > 200
                    for value in record.values()):
                 raise ValueError("Unbounded systemd values")
+    for name in ("pipx_observed", "conda_observed"):
+        value = py_data.get(name)
+        if value is not None and (type(value) is not int or not 0 <= value <= MAX_VENVS):
+            raise ValueError("Invalid bounded Python runtime count")
+    failed = systemd.get("failed", [])
+    if (type(failed) is not list or len(failed) > 10000 or
+            any(type(v) is not str or not UNIT.fullmatch(v) for v in failed)):
+        raise ValueError("Invalid failed systemd units")
+    for label in ("timer_files_status", "timer_runtime_status"):
+        if label in systemd:
+            value = systemd[label]
+            if type(value) is not str or value not in {
+                "observed", "unavailable", "timeout", "truncated"}:
+                raise ValueError("Unrecognized timer collection status")
+    route_names = {"images", "containers", "volumes", "networks"}
+    route_state = docker.get("sources")
+    if route_state is not None:
+        if (type(route_state) is not dict or set(route_state) != route_names or
+                any(type(v) is not str or v not in {
+                    "observed", "not-enabled", "unavailable", "timeout",
+                    "partial", "partial:image-cap", "partial:response-cap"}
+                    for v in route_state.values())):
+            raise ValueError("Invalid Docker source coverage contract")
+        if docker.get("status") == "not-enabled" and any(
+                v != "not-enabled" for v in route_state.values()):
+            raise ValueError("Disabled Docker cannot have observed sources")
+    for field in ("containers", "volumes", "networks"):
+        if field not in docker:
+            continue  # Compatible with the previous guest-local schema.
+        entries = docker[field]
+        if type(entries) is not list or len(entries) > 1000:
+            raise ValueError("Unbounded Docker inventory section")
+        for item in entries:
+            if field == "containers":
+                _only(item, {"id", "image_id", "state", "volumes", "networks", "compose"})
+                if (type(item.get("id")) is not str or
+                        re.fullmatch(r"[a-f0-9]{64}", item["id"]) is None or
+                        type(item.get("image_id")) is not str or
+                        re.fullmatch(r"sha256:[a-f0-9]{64}", item["image_id"]) is None or
+                        item.get("state") not in {
+                            "created", "restarting", "running", "removing",
+                            "paused", "exited", "dead", "unknown"}):
+                    raise ValueError("Invalid Docker container reference")
+                for name in ("volumes", "networks"):
+                    values = item.get(name)
+                    if (type(values) is not list or len(values) > 64 or
+                            any(type(v) is not str or not NAME.fullmatch(v)
+                                for v in values)):
+                        raise ValueError("Invalid Docker container topology")
+                compose = item.get("compose")
+                _only(compose, {"project", "service"})
+                if any(type(v) is not str or not NAME.fullmatch(v)
+                       for v in compose.values()):
+                    raise ValueError("Invalid fixed Compose labels")
+            else:
+                _only(item, {"name", "driver"})
+                if (type(item.get("name")) is not str or
+                        not NAME.fullmatch(item["name"]) or
+                        type(item.get("driver")) is not str or
+                        not NAME.fullmatch(item["driver"])):
+                    raise ValueError("Invalid Docker volume/network metadata")
     images = docker.get("images")
     if type(images) is not list or len(images) > 1000:
         raise ValueError("Invalid Docker image inventory")
@@ -205,6 +270,14 @@ def _summarize(payload: Any, *, now: datetime) -> tuple[list[str], int]:
                 type(tags) is not list or len(tags) > 20 or
                 any(type(tag) is not str or not IMAGE.fullmatch(tag) for tag in tags)):
             raise ValueError("Invalid Docker image metadata")
+    # The nested Docker routes must not be inferred as observed merely
+    # because some other route succeeded. Preserve explicit per-GET coverage.
+    route_state = docker.get("sources")
+    sources.extend([
+        _source_status({"status": route_state[name]}) if route_state is not None
+        else "not-collected"
+        for name in ("images", "containers", "volumes", "networks")
+    ])
     return sources, count
 
 

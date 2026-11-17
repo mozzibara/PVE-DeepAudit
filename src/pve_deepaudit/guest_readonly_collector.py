@@ -59,6 +59,10 @@ def _fixed_run(argv: tuple[str, ...]) -> tuple[str | None, str]:
          "--no-legend", "--no-pager", "--plain"),
         ("/usr/bin/systemctl", "list-units", "--type=service", "--all",
          "--no-legend", "--no-pager", "--plain"),
+        ("/usr/bin/systemctl", "list-unit-files", "--type=timer", "--all",
+         "--no-legend", "--no-pager", "--plain"),
+        ("/usr/bin/systemctl", "list-units", "--type=timer", "--all",
+         "--no-legend", "--no-pager", "--plain"),
     }:
         raise ValueError("Unregistered guest command")
     try:
@@ -136,7 +140,7 @@ def os_packages() -> dict[str, Any]:
                 deps = []
                 complex_dependencies = True
             else:
-                match = re.match(r"^([A-Za-z0-9][A-Za-z0-9+_.-]*)-([0-9][A-Za-z0-9_.+~:-]*)$", line)
+                match = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9+_.-]*)-([0-9][A-Za-z0-9_.+~:-]*-r[0-9]+)", line)
                 if match is None:
                     bad += 1
                     continue
@@ -222,6 +226,65 @@ def _venv_sites(venv: Path) -> list[str]:
     return sites
 
 
+def _conda_packages(env: Path, label: str) -> dict[str, Any] | None:
+    """Read only bounded conda-meta manifests under an explicitly approved root.
+
+    Never run conda, resolve channels, read prefixes, or retain manifest URLs.
+    """
+    meta = env / "conda-meta"
+    if not meta.is_dir() or not _no_symlinks(meta):
+        return None
+    records: list[dict[str, Any]] = []
+    bad = 0
+    try:
+        entries = sorted(meta.iterdir(), key=lambda item: item.name)
+        if len(entries) > MAX_DIST:
+            return {"environment": label, "status": "partial:package-cap",
+                    "packages": [], "malformed": 0}
+        seen: set[str] = set()
+        for path in entries:
+            if path.suffix != ".json":
+                continue
+            if path.is_symlink():
+                bad += 1
+                continue
+            try:
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(path, flags)
+                try:
+                    st = os.fstat(fd)
+                    if not stat.S_ISREG(st.st_mode) or st.st_size > 16384:
+                        bad += 1
+                        continue
+                    with os.fdopen(os.dup(fd), "rb") as f:
+                        raw = f.read(16385)
+                finally:
+                    os.close(fd)
+                if len(raw) > 16384:
+                    bad += 1
+                    continue
+                value = json.loads(raw.decode("utf-8"))
+                if type(value) is not dict:
+                    bad += 1
+                    continue
+                name, version = value.get("name"), value.get("version")
+                if (not _clean(name, NAME) or not _clean(version, VERSION) or
+                        name in seen):
+                    bad += 1
+                    continue
+                seen.add(name)
+                records.append({"ecosystem": "conda", "environment": label,
+                                "name": name, "version": version,
+                                "dependencies": [], "direct_install": "unknown"})
+            except (OSError, UnicodeError, ValueError):
+                bad += 1
+    except OSError:
+        return {"environment": label, "status": "unavailable",
+                "packages": [], "malformed": 0}
+    return {"environment": label, "status": "partial" if bad else "observed",
+            "packages": records, "malformed": bad}
+
+
 def python_environments(roots: list[Path]) -> dict[str, Any]:
     results = [_package_dists(None, "interpreter-current")]
     result = {"status": "partial:unbounded-interpreter-discovery",
@@ -231,6 +294,10 @@ def python_environments(roots: list[Path]) -> dict[str, Any]:
     if len(roots) > 8 or any(not _approved_root(root) for root in roots):
         raise ValueError("Unapproved Python environment search root")
     found = 0
+    pipx_count = 0
+    conda_count = 0
+    result["pipx_observed"] = 0
+    result["conda_observed"] = 0
     for root in roots:
         if not root.is_dir():
             result["status"] = "partial:missing-root"
@@ -248,134 +315,294 @@ def python_environments(roots: list[Path]) -> dict[str, Any]:
         candidates.extend(item for item in children if item.is_dir() and not item.is_symlink())
         for candidate in candidates:
             sites = _venv_sites(candidate)
-            if not sites:
+            is_conda = candidate.is_dir() and (candidate / "conda-meta").is_dir()
+            if not sites and not is_conda:
                 continue
             found += 1
             if found > MAX_VENVS:
                 result["status"] = "partial:venv-cap"
+                result["venvs_observed"] = found - 1
                 return result
-            results.append(_package_dists(sites, f"venv-{found:02d}"))
+            if sites:
+                is_pipx = (candidate.parent.name == "venvs" and
+                           candidate.parent.parent.name == "pipx")
+                if is_pipx:
+                    pipx_count += 1
+                    label = f"pipx-{pipx_count:02d}"
+                else:
+                    label = f"venv-{found:02d}"
+                results.append(_package_dists(sites, label))
+            else:
+                conda_count += 1
+                entry = _conda_packages(candidate, f"conda-{conda_count:02d}")
+                if entry is not None:
+                    results.append(entry)
+                else:
+                    result["status"] = "partial:conda-unavailable"
+            result["pipx_observed"] = pipx_count
+            result["conda_observed"] = conda_count
     result["venvs_observed"] = found
     return result
 
 
 def systemd_services() -> dict[str, Any]:
+    """Bounded service and timer metadata, without transient daemon mutation."""
     if not Path("/usr/bin/systemctl").is_file():
         return {"status": "unavailable", "installed": [], "runtime": [],
-                "malformed": 0}
-    defined, source1 = _fixed_run(("/usr/bin/systemctl", "list-unit-files",
-                                   "--type=service", "--all", "--no-legend",
-                                   "--no-pager", "--plain"))
-    live, source2 = _fixed_run(("/usr/bin/systemctl", "list-units",
-                                "--type=service", "--all", "--no-legend",
-                                "--no-pager", "--plain"))
-    result = {"status": "observed" if source1 == source2 == "observed" else "partial",
-              "unit_files_status": source1, "runtime_status": source2,
-              "installed": [], "runtime": [], "malformed": 0}
-    if defined is not None:
-        for line in defined.splitlines()[:5000]:
-            parts = line.split()
-            if len(parts) < 2 or not _clean(parts[0], UNIT):
-                result["malformed"] += 1
-                continue
-            result["installed"].append({"unit": parts[0], "state": (
-                parts[1] if parts[1] in {"enabled", "disabled", "static", "masked",
-                                         "generated", "indirect", "linked", "transient",
-                                         "alias", "enabled-runtime", "disabled-runtime",
-                                         "linked-runtime", "bad"} else "unknown")})
-        if len(defined.splitlines()) > 5000:
-            result["status"] = "partial:unit-cap"
-    if live is not None:
-        for line in live.splitlines()[:5000]:
-            parts = line.lstrip("● ").split(maxsplit=4)
-            if len(parts) < 4 or not _clean(parts[0], UNIT):
-                result["malformed"] += 1
-                continue
-            result["runtime"].append({"unit": parts[0], "load": parts[1]
-                                       if parts[1] in {"loaded", "not-found", "masked", "error"}
-                                       else "unknown", "active": parts[2]
-                                       if parts[2] in {"active", "inactive", "failed", "activating",
-                                                       "deactivating", "reloading"}
-                                       else "unknown", "sub": _clean(parts[3], NAME)
-                                       or "unknown"})
-        if len(live.splitlines()) > 5000:
-            result["status"] = "partial:unit-cap"
-    if result["malformed"]:
+                "timers": [], "timer_runtime": [], "failed": [],
+                "unit_files_status": "unavailable", "runtime_status": "unavailable",
+                "timer_files_status": "unavailable",
+                "timer_runtime_status": "unavailable", "malformed": 0}
+    result: dict[str, Any] = {
+        "status": "observed", "installed": [], "runtime": [],
+        "timers": [], "timer_runtime": [], "failed": [], "malformed": 0,
+    }
+    requests = (("service", "installed", "runtime",
+                 "unit_files_status", "runtime_status"),
+                ("timer", "timers", "timer_runtime",
+                 "timer_files_status", "timer_runtime_status"))
+    capped = False
+    for kind, installed_key, runtime_key, installed_status, runtime_status in requests:
+        defined, state1 = _fixed_run((
+            "/usr/bin/systemctl", "list-unit-files", f"--type={kind}",
+            "--all", "--no-legend", "--no-pager", "--plain"))
+        live, state2 = _fixed_run((
+            "/usr/bin/systemctl", "list-units", f"--type={kind}",
+            "--all", "--no-legend", "--no-pager", "--plain"))
+        result[installed_status] = state1
+        result[runtime_status] = state2
+        if state1 != "observed" or state2 != "observed":
+            result["status"] = "partial"
+        if defined is not None:
+            lines = defined.splitlines()
+            capped |= len(lines) > 5000
+            for line in lines[:5000]:
+                parts = line.split()
+                if len(parts) < 2 or not _clean(parts[0], UNIT) or not parts[0].endswith(f".{kind}"):
+                    result["malformed"] += 1
+                    continue
+                result[installed_key].append({"unit": parts[0], "state": (
+                    parts[1] if parts[1] in {"enabled", "disabled", "static", "masked",
+                                            "generated", "indirect", "linked", "transient",
+                                            "alias", "enabled-runtime", "disabled-runtime",
+                                            "linked-runtime", "bad"} else "unknown")})
+        if live is not None:
+            lines = live.splitlines()
+            capped |= len(lines) > 5000
+            for line in lines[:5000]:
+                parts = line.lstrip("● ").split(maxsplit=4)
+                if len(parts) < 4 or not _clean(parts[0], UNIT) or not parts[0].endswith(f".{kind}"):
+                    result["malformed"] += 1
+                    continue
+                item = {"unit": parts[0],
+                        "load": parts[1] if parts[1] in {
+                            "loaded", "not-found", "masked", "error"} else "unknown",
+                        "active": parts[2] if parts[2] in {
+                            "active", "inactive", "failed", "activating",
+                            "deactivating", "reloading"} else "unknown",
+                        "sub": _clean(parts[3], NAME) or "unknown"}
+                result[runtime_key].append(item)
+                if item["active"] == "failed":
+                    result["failed"].append(item["unit"])
+    result["failed"] = sorted(set(result["failed"]))
+    if capped:
+        result["status"] = "partial:unit-cap"
+    elif result["malformed"]:
         result["status"] = "partial"
     return result
 
+# Only the four specific list endpoints below may ever reach the operator-
+# provisioned, root-owned GET-only proxy. No container inspect/env/exec, API
+# mutation, Docker CLI, root socket, arbitrary URL, or dynamic selector.
+_DOCKER_GET_PATHS = frozenset({
+    "/images/json?all=1", "/containers/json?all=1", "/volumes", "/networks",
+})
 
-def docker_images(*, enabled: bool) -> dict[str, Any]:
-    """Fixed HTTP GET against OPERATOR-provisioned Docker GET-only proxy.
 
-    Never connect to /var/run/docker.sock or grant the audit account docker group.
-    A proxy which forwards POST/EXEC is NOT an acceptable deployment.
-    """
-    result: dict[str, Any] = {"status": "not-enabled" if not enabled else "unavailable",
-                              "images": [], "proxy_required": True}
-    if not enabled:
-        return result
+def _docker_get(path: str) -> tuple[Any | None, str]:
+    if path not in _DOCKER_GET_PATHS:
+        raise ValueError("Unregistered Docker GET endpoint")
     try:
         mode = IMAGE_SOCKET.lstat()
         parent = IMAGE_SOCKET.parent.lstat()
         if (not stat.S_ISSOCK(mode.st_mode) or mode.st_uid != 0 or
+                stat.S_IMODE(mode.st_mode) & 0o007 or
                 not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or
                 stat.S_IMODE(parent.st_mode) & 0o022 or
                 IMAGE_SOCKET.is_symlink()):
-            return result
+            return None, "unavailable"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(5.0)
             conn.connect(str(IMAGE_SOCKET))
-            conn.sendall(b"GET /images/json?all=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            data = bytearray()
+            conn.sendall(("GET " + path +
+                          " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").encode("ascii"))
+            received = bytearray()
             while True:
-                block = conn.recv(8192)
-                if not block:
+                chunk = conn.recv(8192)
+                if not chunk:
                     break
-                data.extend(block)
-                if len(data) > 2_000_000:
-                    return {**result, "status": "partial:response-cap"}
-        head, marker, body = bytes(data).partition(b"\r\n\r\n")
-        if not marker or not head.startswith(b"HTTP/1.1 200 "):
-            return result
-        # Require bounded, nonchunked response with explicit Content-Length.
-        headers = {}
+                received.extend(chunk)
+                if len(received) > 2_000_000:
+                    return None, "partial:response-cap"
+        head, sep, body = bytes(received).partition(b"\r\n\r\n")
+        if (not sep or len(head) > 16384 or
+                not head.startswith(b"HTTP/1.1 200 ")):
+            return None, "unavailable"
+        headers: dict[str, str] = {}
         for line in head.split(b"\r\n")[1:]:
-            k, sep, v = line.partition(b":")
-            if not sep:
-                return result
-            key = k.decode("ascii", "strict").lower()
-            if key in headers:
-                return result
-            headers[key] = v.decode("ascii", "strict").strip()
+            field, colon, value = line.partition(b":")
+            if not colon:
+                return None, "unavailable"
+            name = field.decode("ascii", "strict").lower()
+            if name in headers:
+                return None, "unavailable"
+            headers[name] = value.decode("ascii", "strict").strip()
         if (headers.get("transfer-encoding") or
                 not headers.get("content-length", "").isdigit() or
                 int(headers["content-length"]) != len(body)):
+            return None, "unavailable"
+
+        def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for field, value in items:
+                if field in result:
+                    raise ValueError("Duplicate JSON field")
+                result[field] = value
             return result
-        images = json.loads(body.decode("utf-8"))
-        if type(images) is not list:
-            return result
-        if len(images) > 1000:
-            return {**result, "status": "partial:image-cap"}
-        entries, bad = [], 0
-        for image in images:
-            if type(image) is not dict or type(image.get("RepoTags")) not in (list, type(None)):
+
+        return json.loads(body.decode("utf-8"), object_pairs_hook=pairs), "observed"
+    except (OSError, ValueError, UnicodeError, TimeoutError, RecursionError):
+        return None, "unavailable"
+
+
+def docker_images(*, enabled: bool) -> dict[str, Any]:
+    """Preserve the v0.5.43 image-only compatibility contract."""
+    result: dict[str, Any] = {"status": "not-enabled" if not enabled else "unavailable",
+                              "images": [], "proxy_required": True}
+    if not enabled:
+        return result
+    images, state = _docker_get("/images/json?all=1")
+    if state != "observed":
+        return {**result, "status": state}
+    if type(images) is not list:
+        return result
+    if len(images) > 1000:
+        return {**result, "status": "partial:image-cap"}
+    entries, bad = [], 0
+    for image in images:
+        if type(image) is not dict or type(image.get("RepoTags")) not in (list, type(None)):
+            bad += 1
+            continue
+        tags = image.get("RepoTags") or []
+        safe = [t for t in tags[:20] if _clean(t, IMAGE)]
+        if len(tags) > 20 or len(safe) != len(tags):
+            bad += 1
+        ident = image.get("Id")
+        if not isinstance(ident, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", ident):
+            bad += 1
+            continue
+        entries.append({"image_id": ident, "tags": safe})
+    result.update({"status": "partial" if bad else "observed", "images": entries,
+                   "malformed": bad, "image_packages": "not-assessed"})
+    return result
+
+
+def _docker_list(value: Any, field: str) -> tuple[list[dict[str, Any]], int]:
+    """Minimize only structural Docker list metadata; discard all free-form data."""
+    if field == "volumes":
+        if type(value) is not dict:
+            return [], 1
+        value = value.get("Volumes")
+        if value is None:
+            value = []
+    if type(value) is not list or len(value) > 1000:
+        return [], 1
+    rows: list[dict[str, Any]] = []
+    bad = 0
+    for item in value:
+        if type(item) is not dict:
+            bad += 1
+            continue
+        if field == "containers":
+            ident = item.get("Id")
+            image_id = item.get("ImageID")
+            if (type(ident) is not str or not re.fullmatch(r"[a-f0-9]{64}", ident)
+                    or type(image_id) is not str or
+                    not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id)):
                 bad += 1
                 continue
-            tags = image.get("RepoTags") or []
-            safe = [t for t in tags[:20] if _clean(t, IMAGE)]
-            if len(tags) > 20 or len(safe) != len(tags):
-                bad += 1
-            ident = image.get("Id")
-            if not isinstance(ident, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", ident):
+            state = item.get("State")
+            if state not in {"created", "restarting", "running", "removing",
+                             "paused", "exited", "dead"}:
+                state = "unknown"
+            mounts = item.get("Mounts")
+            network = item.get("NetworkSettings")
+            labels = item.get("Labels")
+            if (type(mounts) is not list or len(mounts) > 64 or
+                    type(network) is not dict or type(network.get("Networks")) is not dict or
+                    len(network["Networks"]) > 64 or type(labels) not in (dict, type(None))):
                 bad += 1
                 continue
-            entries.append({"image_id": ident, "tags": safe})
-        result.update({"status": "partial" if bad else "observed", "images": entries,
-                       "malformed": bad, "image_packages": "not-assessed"})
+            volumes = sorted({m["Name"] for m in mounts
+                              if type(m) is dict and m.get("Type") == "volume"
+                              and _clean(m.get("Name"), NAME)})
+            networks = sorted(n for n in network["Networks"] if _clean(n, NAME))
+            compose: dict[str, str] = {}
+            for source, label in (("com.docker.compose.project", "project"),
+                                  ("com.docker.compose.service", "service")):
+                name = (labels or {}).get(source)
+                if _clean(name, NAME):
+                    compose[label] = name
+            rows.append({"id": ident, "image_id": image_id, "state": state,
+                         "volumes": volumes, "networks": networks, "compose": compose})
+        else:
+            name = item.get("Name")
+            driver = item.get("Driver")
+            if not _clean(name, NAME):
+                bad += 1
+                continue
+            rows.append({"name": name,
+                         "driver": driver if _clean(driver, NAME) else "unknown"})
+    return rows, bad
+
+
+def docker_inventory(*, enabled: bool) -> dict[str, Any]:
+    """Fixed guest-local Docker GET-only inventory; never query user paths.
+
+    Only names/IDs and links needed for private technical reports survive;
+    no labels other than fixed Compose project/service, env, IP, mountpoint,
+    container command, bind source path, or token enters the output.
+    """
+    result: dict[str, Any] = {
+        "status": "not-enabled" if not enabled else "unavailable",
+        "images": [], "containers": [], "volumes": [], "networks": [],
+        "sources": {source: "not-enabled" if not enabled else "unavailable"
+                    for source in ("images", "containers", "volumes", "networks")},
+        "proxy_required": True,
+    }
+    if not enabled:
         return result
-    except (OSError, ValueError, UnicodeError, TimeoutError, json.JSONDecodeError):
-        return result
+    images = docker_images(enabled=True)
+    result["images"] = images["images"]
+    result["sources"]["images"] = images["status"]
+    result["image_packages"] = "not-assessed"
+    malformed = images.get("malformed", 0)
+    for key, route in (("containers", "/containers/json?all=1"),
+                       ("volumes", "/volumes"), ("networks", "/networks")):
+        data, state = _docker_get(route)
+        if state == "observed":
+            rows, invalid = _docker_list(data, key)
+            result[key] = rows
+            malformed += invalid
+            if invalid:
+                state = "partial"
+        result["sources"][key] = state
+    result["malformed"] = malformed
+    result["status"] = ("observed" if all(
+        x == "observed" for x in result["sources"].values()) else "partial")
+    if malformed:
+        result["status"] = "partial"
+    return result
 
 
 def collect_guest(roots: list[Path], *, docker: bool = False) -> dict[str, Any]:
@@ -389,7 +616,7 @@ def collect_guest(roots: list[Path], *, docker: bool = False) -> dict[str, Any]:
         "os": os_packages(),
         "python": python_environments(roots),
         "systemd": systemd_services(),
-        "docker": docker_images(enabled=docker),
+        "docker": docker_inventory(enabled=docker),
         "limitations": [
             "Package versions and service metadata are locally observed, not independently attested",
             "Python only current interpreter and configured bounded venv roots",

@@ -50,6 +50,8 @@ class GuestLocalCollectorTests(unittest.TestCase):
             ("db.service enabled\nbackup.service disabled\n", "observed"),
             ("db.service loaded active running Database daemon\n"
              "backup.service loaded inactive dead Backup timer service\n", "observed"),
+            ("weekly.timer enabled\n", "observed"),
+            ("weekly.timer loaded active waiting\n", "observed"),
         ]
         with patch.object(c.Path, "is_file", lambda p: str(p) == "/usr/bin/systemctl"), \
              patch.object(c, "_fixed_run", side_effect=samples):
