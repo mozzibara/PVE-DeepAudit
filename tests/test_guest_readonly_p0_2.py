@@ -273,7 +273,7 @@ class P02GuestCollectorTests(unittest.TestCase):
              b'Content-Length: 2\r\n\r\n[]', "unavailable"),
             (b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n',
              "unavailable"),
-            (b'HTTP/1.1 200 OK\r\nContent-Length: 28\r\n\r\n'
+            (b'HTTP/1.1 200 OK\r\nContent-Length: 27\r\n\r\n'
              b'{"Volumes":[],"Volumes":[]}', "unavailable"),
             (b'z' * 2_000_010, "partial:response-cap"),
         ]
