@@ -227,7 +227,8 @@ class P02GuestCollectorTests(unittest.TestCase):
             "volumes": [{"name": "safevolume", "driver": "local"}],
             "networks": [{"name": "safenet", "driver": "bridge"}]})
         sources, count = _summarize(raw, now=NOW)
-        self.assertEqual(sources, ["observed", "partial", "observed", "observed"])
+        self.assertEqual(sources, ["observed", "partial", "observed", "observed",
+                                   "observed", "observed", "observed", "observed"])
         self.assertEqual(count, 3)
 
     def test_13_import_validator_rejects_nested_secret_in_new_sections(self):
