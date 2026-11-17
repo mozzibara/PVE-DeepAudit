@@ -294,7 +294,7 @@ class P02GuestCollectorTests(unittest.TestCase):
     def test_15_docker_proxy_wrong_owner_never_connects(self):
         import stat
         from types import SimpleNamespace
-        with patch.object(c.Path, "lstat", side_effect=lambda p: (
+        with patch.object(c.Path, "lstat", lambda p: (
                 SimpleNamespace(st_mode=stat.S_IFSOCK | 0o666, st_uid=1000)
                 if p == c.IMAGE_SOCKET else
                 SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0))), \
