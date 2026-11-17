@@ -121,11 +121,16 @@ class P01GuestEvidenceTests(unittest.TestCase):
         for delta in (timedelta(hours=-2), timedelta(minutes=6)):
             with self.subTest(delta=str(delta)):
                 store = EvidenceStore(Path(self.tmp.name))
+                record = store.record("host", "resources",
+                                      ["pvesh", "get", "/cluster/resources"],
+                                      "ok", "[]", "", 0, 0.01, 100)
+                scan = {"guests": [{**g, "inventory_source": record["id"]}
+                                   for g in self.scan["guests"]]}
                 bad = seal_guest_inventory(fixture(when=NOW + delta),
                                            kind="qemu", vmid="101", nonce=N_A, key=KEY_A)
-                result = correlate_guest_evidence(self.scan, [bad], self.keys,
+                result = correlate_guest_evidence(scan, [bad], self.keys,
                                                   self.challenges, store, now=NOW)
-                self.assertEqual(result["items"][0]["status"], "unverified")
+                self.assertEqual(self.row(result)["status"], "unverified")
 
     def test_09_revoked_or_unavailable_source_is_not_assessed(self):
         result = self.go(self.signed(), keys={("lxc", "102"): KEY_B})
@@ -157,7 +162,7 @@ class P01GuestEvidenceTests(unittest.TestCase):
                 store = EvidenceStore(Path(self.tmp.name))
                 result = correlate_guest_evidence(self.scan, [bad], self.keys,
                                                   self.challenges, store, now=NOW)
-                self.assertEqual(result["items"][0]["status"], "unverified")
+                self.assertEqual(self.row(result)["status"], "unverified")
 
     def test_14_missing_host_inventory_provenance_not_trusted(self):
         scan = {"guests": [{"type": "qemu", "vmid": "101",
@@ -169,8 +174,8 @@ class P01GuestEvidenceTests(unittest.TestCase):
         scan = {"guests": [{"type": "qemu", "vmid": "101",
                             "status": "unknown", "inventory_source": self.eid}]}
         result = self.go(self.signed(), scan=scan)
-        self.assertNotEqual(self.row(result)["status"], "ok")
-        self.assertEqual(self.row(result)["status"], "not-evaluated")
+        self.assertNotEqual(result["items"][0]["status"], "ok")
+        self.assertEqual(result["items"][0]["status"], "not-evaluated")
 
     def test_16_duplicate_inventory_identity_is_rejected(self):
         scan = {"guests": [self.scan["guests"][0], dict(self.scan["guests"][0])]}
@@ -182,6 +187,23 @@ class P01GuestEvidenceTests(unittest.TestCase):
         data["python"]["environments"] = {"home": "/home/private"}
         self.assertEqual(self.row(self.go(self.signed(payload=data)))["status"], "unverified")
 
+
+    def test_18_tampered_host_inventory_evidence_rejected(self):
+        path = self.store.path / "evidence" / (self.eid + ".json")
+        path.write_text('{"changed": true}', encoding="utf-8")
+        self.assertEqual(self.row(self.go(self.signed()))["status"], "unverified")
+
+    def test_19_nested_service_secret_and_image_data_rejected(self):
+        data = fixture()
+        data["systemd"]["installed"][0]["api_token"] = "SECRET-NEVER-SAVED"
+        self.assertEqual(self.row(self.go(self.signed(payload=data)))["status"], "unverified")
+        self.assertNotIn("SECRET-NEVER-SAVED",
+                         (self.store.path / "metadata" / "guest-import.json").read_text())
+
+    def test_20_signed_incompatible_collector_version_rejected(self):
+        envelope = json.loads(self.signed())
+        envelope["collector_version"] = "0.0.1"
+        self.assertEqual(self.row(self.go(json.dumps(envelope).encode()))["status"], "unverified")
 
 if __name__ == "__main__":
     unittest.main()
