@@ -30,7 +30,7 @@ FORBIDDEN = re.compile(
     r"password|passwd|secret|token|credential|private.?key|api.?key|authorization",
     re.IGNORECASE,
 )
-LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+~:@/-]{0,199}\Z")
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+~:!@/-]{0,199}\Z")
 
 
 class _PrivateBundle(dict):
