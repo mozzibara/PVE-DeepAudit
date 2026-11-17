@@ -75,7 +75,7 @@ class OfflineP05P06Tests(unittest.TestCase):
             self.host if host is None else host,
             list(envelopes), self.keys if keys is None else keys,
             self.nonces if nonces is None else nonces,
-            now=NOW, secret=SECRET)
+            now=NOW)
 
     def test_01_signed_vm_lxc_stopped_and_missing_retain_distinct_coverage(self):
         detailed, coverage = self.build(
@@ -106,7 +106,7 @@ class OfflineP05P06Tests(unittest.TestCase):
                 c.guests = h["summary"]["guests"]
                 detailed, minimal = assemble_signed_reports(
                     c, h, [forged, good_lxc], self.keys, self.nonces,
-                    now=NOW, secret=SECRET)
+                    now=NOW)
                 self.assertIsNone(detailed["guests"]["qemu:101"]["packages"])
                 self.assertNotIn("DO-NOT-PERSIST", json.dumps(minimal))
                 self.assertNotIn("DO-NOT-PERSIST", json.dumps(detailed["external_summary"]))
@@ -131,17 +131,17 @@ class OfflineP05P06Tests(unittest.TestCase):
         record = self.host["evidence_manifest"][0]["id"]
         file = self.store.path / "evidence" / (record + ".json")
         file.write_text('{"tampered":true}')
-        detailed, coverage = self.build(signed_payload("qemu", "101"))
-        self.assertIsNone(detailed["guests"]["qemu:101"]["packages"])
-        self.assertTrue(any(x["status"] == "unverified" for x in coverage["items"]))
-        self.assertFalse(detailed["host"]["restore_verified"])
+        with self.assertRaises(ValueError):
+            self.build(signed_payload("qemu", "101"))
+        self.assertFalse((self.store.path / "report.json").exists())
 
     def test_06_full_host_guest_assessment_private_docs_and_safe_export(self):
         guest = guest_fixture()
         guest["os"]["packages"][0]["name"] = "internal-only-package"
         signed = signed_payload("qemu", "101", data=guest)
         detailed, coverage = self.build(signed, signed_payload("lxc", "102"))
-        write_reports(self.store.path, self.host, secret=SECRET,
+        write_reports(self.store.path, self.host,
+                      secret=self.collector.runner._volume_join_key,
                       trusted_manifest=self.store.manifest())
         docdir = self.store.path / "technical"
         docdir.mkdir(mode=0o700)
