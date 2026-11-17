@@ -198,5 +198,31 @@ class P03GuestAssuranceTests(unittest.TestCase):
                 trusted_advisory_key=KEY, expected_distro=DEBIAN, now=NOW)
 
 
+    def test_15_non_string_security_enums_raise_value_error_not_unhandled_type_error(self):
+        for record in (dict(vendor_record(), status=["fixed"]),
+                       dict(vendor_record(), basis={"value": "vendor-backport"}),
+                       dict(vendor_record(), ecosystem=["deb"])):
+            with self.subTest(record=record), self.assertRaises(ValueError):
+                verify(fixture(), sealed(records=[record]))
+        sample = fixture()
+        sample["packages"][0]["dependency_groups"] = [
+            {"alternatives": ["libalpha"], "condition": ["required"]}]
+        with self.assertRaises(ValueError):
+            assess_guest_packages(sample)
+        sample = fixture()
+        sample["services"][0]["listener"] = {
+            "scope": ["non-loopback"], "protocol": "tcp", "port": 80}
+        with self.assertRaises(ValueError):
+            assess_guest_packages(sample)
+
+    def test_16_vendor_ambiguity_and_assertion_scope_denied(self):
+        items = [vendor_record(), vendor_record()]
+        with self.assertRaises(ValueError):
+            verify(fixture(), sealed(records=items))
+        bad = vendor_record()
+        bad["ecosystem"] = "rpm"
+        with self.assertRaises(ValueError):
+            verify(fixture(), sealed(records=[bad]))
+
 if __name__ == "__main__":
     unittest.main()
