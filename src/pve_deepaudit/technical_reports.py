@@ -381,9 +381,9 @@ def build_technical_bundle(
 
 def _json_section(lines: list[str], title: str, data: Any) -> None:
     """Preserve already validated/projection-safe structure in private Markdown."""
-    lines.extend(["", "## " + _markdown(title), "", "\`\`\`json",
+    lines.extend(["", "## " + _markdown(title), "", "```json",
                   json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False),
-                  "\`\`\`", ""])
+                  "```", ""])
 
 
 def render_technical_markdown(doc: dict[str, Any]) -> str:
@@ -394,11 +394,11 @@ def render_technical_markdown(doc: dict[str, Any]) -> str:
     if kind == "system":
         lines.extend(["## Whole-system topology", "",
                       "Reported host/guest/service/package edges only; no inferred exposure.", "",
-                      "\`\`\`mermaid", "flowchart TD"])
+                      "```mermaid", "flowchart TD"])
         indexes = {v["id"]: i for i, v in enumerate(doc["diagram"]["nodes"])}
         for edge in doc["diagram"]["edges"]:
             lines.append(f"  n{indexes[edge['from']]} --> n{indexes[edge['to']]}")
-        lines.extend(["\`\`\`", "", "## Guest inventory", ""])
+        lines.extend(["```", "", "## Guest inventory", ""])
         for ident, detail in doc["guests"].items():
             lines.append("- " + _markdown(ident) + ": " +
                          _markdown(detail["state"]) + " / " +
