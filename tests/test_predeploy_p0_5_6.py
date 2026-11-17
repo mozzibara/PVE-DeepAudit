@@ -258,5 +258,14 @@ class OfflineP05P06Tests(unittest.TestCase):
             self.assertTrue(verified["ok"], msg=verified["problems"][:8])
             self.assertEqual(receipt["items"][0]["type"], "lxc")
 
+    def test_10_unregistered_guest_internal_evidence_ref_fails_before_report_write(self):
+        fake = copy.deepcopy(self.host)
+        fake["summary"]["guests"][0]["internal_evidence"] = ["9999"]
+        with self.assertRaises(ValueError):
+            write_reports(self.store.path, fake,
+                          secret=self.collector.runner._volume_join_key,
+                          trusted_manifest=self.store.manifest())
+        self.assertFalse((self.store.path / "report.json").exists())
+
 if __name__ == "__main__":
     unittest.main()
