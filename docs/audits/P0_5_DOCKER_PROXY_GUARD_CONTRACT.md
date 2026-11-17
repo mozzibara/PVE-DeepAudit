@@ -27,3 +27,11 @@
 - `AGENTS.md`, `PROJECT_CHARTER.md`, `ops/worker`, `ops/broker`, `ops/ssh`, `.github/workflows`, 운영자 서명/배포/권한 경계는 변경하지 않는다.
 - 새 통합 코드는 기존 worker auto-classifier 기준 **L3 / 자동 배포 금지**, root service/미니PC 운영 자동 적용 불가.
 - **Issue #84는 PARTIAL/OPEN**, GitHub 독립 보호 **P0-G #79 BLOCKED_OPERATOR_SETUP**, `PREDEPLOY_P0_COMPLETE = FALSE`, 최초 미니PC 설치 **BLOCKED**. 실장비 최초 접근은 별도 신뢰 기반·사용자 승인 이후 단계다.
+
+
+## Source PR #98 최종 CI 증거 및 부분 수락
+
+- **RED:** `d75be49908d93b6a9d3a44cf1c3ead7a81bfa4c1`, [CI #44049317453](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44049317453) ImportError/미구현 출처.
+- **GREEN:** PR [#98](https://github.com/mozzibara/PVE-DeepAudit/pull/98) 정확 HEAD `be13503a92bc11bb6379eb18842d123d8a273268`, [push CI #44050161260](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44050161260) 및 [PR CI #44050170155](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44050170155) Python 3.11/3.13 각 **1,848 PASS**, AST 88 modules / 95 reviewed persistence sites / unclassified 0. root/PVE/guest/real Docker calls **0**.
+- **main:** squash `de0a4d01866709e1bbbaf9e0ff191abd83d15373`, [postmerge CI #44050320426](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44050320426) Python 3.11/3.13 GREEN.
+- **판정:** strict request+safe response guard **SOURCE_READY/SYNTHETIC_VERIFIED**. Operator-owned upstream, real root socket/UID isolation, signer/nonce transport, GitHub P0-G ruleset and full P0-6 storage/PBS runtime scenarios remain **EVIDENCE_DEPENDENT/OPEN**. No `PREDEPLOY_P0_COMPLETE`, no miniPC installation.
