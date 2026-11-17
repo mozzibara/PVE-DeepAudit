@@ -7,7 +7,7 @@ names or advisory sources to model-facing summaries.
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from datetime import date
+from datetime import date, datetime
 import hashlib
 import hmac
 import json
@@ -23,7 +23,7 @@ MAX_ADVISORIES = 5000
 IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+~:-]{0,199}\Z")
 ENV = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")
 ADVISORY = re.compile(r"(?:CVE-[0-9]{4}-[0-9]{4,}|GHSA-[A-Za-z0-9-]+|OSV-[A-Za-z0-9-]+)\Z")
-ECOSYSTEMS = frozenset({"deb", "rpm", "apk", "pypi", "npm"})
+ECOSYSTEMS = frozenset({"deb", "rpm", "apk", "pypi", "conda", "npm"})
 STATES = frozenset({"running", "stopped", "failed", "unknown"})
 BASIS = frozenset({"verified-file-owner", "verified-runtime-import", "declared-dependency"})
 STATUS = frozenset({"affected", "fixed", "not_affected", "unknown"})
@@ -161,6 +161,57 @@ def _verified_distro_claims(
     return rows
 
 
+def build_guest_package_input(guest_payload: dict[str, Any], *,
+                              now: datetime) -> dict[str, Any]:
+    """Private, data-only adapter from P0-2 verified structural guest payload.
+
+    P0-1's strict guest envelope payload validator is used before reading
+    fields. Even a validated envelope has unverified local completeness,
+    package-manager direct-install reason and systemd package attribution.
+    Do not infer those fields or persist the original payload.
+    """
+    from .guest_evidence_import import _summarize
+    _summarize(guest_payload, now=now)
+
+    source_rows = [guest_payload["os"]["packages"]]
+    source_rows.extend(env["packages"]
+                       for env in guest_payload["python"]["environments"])
+    normalized: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for rows in source_rows:
+        for item in rows:
+            ecosystem = item["ecosystem"]
+            environment = item["environment"]
+            name, version = item["name"], item["version"]
+            if (ecosystem not in ECOSYSTEMS or
+                    not _text(environment, ENV) or not _text(name, IDENT) or
+                    not _text(version, IDENT)):
+                raise ValueError("Unsupported guest package semantic identity")
+            dependencies = item.get("dependencies", [])
+            if (type(dependencies) is not list or
+                    any(not _text(dep, IDENT) for dep in dependencies)):
+                raise ValueError("Ambiguous package dependency is not a graph edge")
+            identity = (ecosystem, environment, name)
+            if identity in seen:
+                raise ValueError("Duplicate cross-source guest package")
+            seen.add(identity)
+            if len(normalized) >= MAX_PACKAGES:
+                raise ValueError("Cannot prove full bounded guest package conversion")
+            normalized.append({
+                "ecosystem": ecosystem, "environment": environment,
+                "name": name, "version": version,
+                "dependencies": dependencies,
+                "direct": "unknown",  # direct_install from P0-2 is not attested
+            })
+    return {
+        "schema": INPUT_SCHEMA,
+        "inventory_complete": False,  # bounded venv search never proves totality
+        "packages": normalized,
+        "services": [],  # unit name != independently proved package ownership
+        "advisories": [],  # no official advisories fetched in guest collector
+    }
+
+
 def _validate(data: Any) -> dict[tuple[str, str, str], dict]:
     if (type(data) is not dict or
             set(data) != {"schema", "inventory_complete", "packages", "services", "advisories"} or
@@ -181,7 +232,8 @@ def _validate(data: Any) -> dict[tuple[str, str, str], dict]:
                 type(row["ecosystem"]) is not str or row["ecosystem"] not in ECOSYSTEMS or
                 not _text(row["environment"], ENV) or
                 not _text(row["name"], IDENT) or not _text(row["version"], IDENT) or
-                type(row["direct"]) is not bool or type(row["dependencies"]) is not list or
+                not (type(row["direct"]) is bool or row["direct"] == "unknown") or
+                type(row["dependencies"]) is not list or
                 len(row["dependencies"]) > 250 or
                 any(not _text(x, IDENT) for x in row["dependencies"])):
             raise ValueError("Invalid package record")
@@ -349,7 +401,7 @@ def assess_guest_packages(
             "basis": record["basis"],
             "version_relation": "exact-installed-version",
             "trust": "authenticated-source-not-live-verified"})
-    roots = {key for key, value in index.items() if value["direct"]}
+    roots = {key for key, value in index.items() if value["direct"] is True}
     reachable = set(roots)
     queue = deque(roots)
     while queue:
