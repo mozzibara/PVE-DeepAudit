@@ -1,0 +1,456 @@
+"""Opt-in, guest-LOCAL, non-root metadata collector for Linux VM/LXC.
+
+Run *inside* each authorized guest; never invoked by the PVE root broker,
+QEMU guest exec, unrestricted pct exec, or an AI-generated command.
+Private records are written only to an operator-owned 0700 directory.
+stdout contains aggregate numeric coverage only. No install, network,
+Docker root socket, package upgrade, sudo, shell or privileged action.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import importlib.metadata as metadata
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import stat
+import sys
+from typing import Any
+
+from .command import bounded_capture
+
+SCHEMA = "pve-deepaudit-guest-readonly-inventory-v1"
+IMAGE_SOCKET = Path("/run/pve-deepaudit/docker-readonly.sock")
+MAX_OUTPUT = 4_000_000
+MAX_PACKAGES = 10000
+MAX_DIST = 5000
+MAX_VENVS = 16
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+~:-]{0,199}\Z")
+VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+~:!-]{0,199}\Z")
+UNIT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@:-]{0,199}\Z")
+IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,199}\Z")
+PYDIR = re.compile(r"python[0-9]+\.[0-9]+\Z")
+ALLOWED_ROOTS = (Path("/opt"), Path("/srv"), Path("/var/lib"))
+
+
+def _clean(value: Any, pattern: re.Pattern[str]) -> str | None:
+    return value if type(value) is str and pattern.fullmatch(value) else None
+
+
+def _binary(*paths: str) -> str | None:
+    for path in paths:
+        if Path(path).is_file() and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def _fixed_run(argv: tuple[str, ...]) -> tuple[str | None, str]:
+    # Do not expose this as a generic argv tool. Only exact hardcoded callers.
+    if argv not in {
+        ("/usr/bin/dpkg-query", "-W",
+         "-f=\${binary:Package}\t\${Version}\t\${Architecture}\t\${db:Status-Abbrev}\t\${Depends}\n"),
+        ("/usr/bin/rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"),
+        ("/bin/rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"),
+        ("/sbin/apk", "info", "-v"), ("/usr/sbin/apk", "info", "-v"),
+        ("/usr/bin/systemctl", "list-unit-files", "--type=service", "--all",
+         "--no-legend", "--no-pager", "--plain"),
+        ("/usr/bin/systemctl", "list-units", "--type=service", "--all",
+         "--no-legend", "--no-pager", "--plain"),
+    }:
+        raise ValueError("Unregistered guest command")
+    try:
+        stdout, _stderr, code, truncated, timed_out = bounded_capture(
+            list(argv), timeout=8, cap=MAX_OUTPUT)
+    except OSError:
+        return None, "unavailable"
+    if timed_out:
+        return None, "timeout"
+    if truncated:
+        return None, "truncated"
+    if code != 0:
+        return None, "unavailable"
+    return stdout, "observed"
+
+
+def _depends(raw: str) -> tuple[list[str], bool]:
+    """Only single unambiguous dpkg dependency names; alternative/virtual
+    constraints remain unknown instead of false missing dependencies.
+    """
+    results: list[str] = []
+    partial = False
+    for group in raw.split(","):
+        item = group.strip()
+        if not item:
+            continue
+        if "|" in item or "[" in item or "<" in item:
+            partial = True
+            continue
+        match = re.match(r"^([A-Za-z0-9][A-Za-z0-9+_.:-]*)", item)
+        if match and NAME.fullmatch(match.group(1)):
+            results.append(match.group(1))
+        else:
+            partial = True
+    return sorted(set(results)), partial
+
+
+def os_packages() -> dict[str, Any]:
+    sources = [
+        ("deb", ("/usr/bin/dpkg-query", "-W",
+                 "-f=\${binary:Package}\t\${Version}\t\${Architecture}\t\${db:Status-Abbrev}\t\${Depends}\n")),
+        ("rpm", ((_binary("/usr/bin/rpm", "/bin/rpm") or "/usr/bin/rpm"),
+                 "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n")),
+        ("apk", ((_binary("/sbin/apk", "/usr/sbin/apk") or "/sbin/apk"), "info", "-v")),
+    ]
+    for manager, argv in sources:
+        if not Path(argv[0]).is_file():
+            continue
+        output, state = _fixed_run(argv)
+        if output is None:
+            return {"status": state, "manager": manager, "packages": [],
+                    "malformed": 0, "dependency_constraints_partial": True}
+        entries, bad, complex_dependencies = [], 0, False
+        for line in output.splitlines():
+            if len(entries) >= MAX_PACKAGES:
+                return {"status": "partial:package-cap", "manager": manager,
+                        "packages": entries, "malformed": bad,
+                        "dependency_constraints_partial": True}
+            if manager == "deb":
+                fields = line.split("\t", 4)
+                if len(fields) != 5:
+                    bad += 1
+                    continue
+                name, version, arch, installed, raw_depends = fields
+                if not installed.startswith("ii"):
+                    continue
+                deps, partial = _depends(raw_depends)
+                complex_dependencies |= partial
+            elif manager == "rpm":
+                fields = line.split("\t")
+                if len(fields) != 3:
+                    bad += 1
+                    continue
+                name, version, arch = fields
+                deps = []
+                complex_dependencies = True
+            else:
+                match = re.match(r"^([A-Za-z0-9][A-Za-z0-9+_.-]*)-([0-9][A-Za-z0-9_.+~:-]*)$", line)
+                if match is None:
+                    bad += 1
+                    continue
+                name, version = match.groups()
+                arch, deps = "unknown", []
+                complex_dependencies = True
+            if not (_clean(name, NAME) and _clean(version, VERSION) and
+                    _clean(arch, NAME)):
+                bad += 1
+                continue
+            entries.append({"ecosystem": manager, "environment": "os",
+                            "name": name, "version": version,
+                            "architecture": arch, "dependencies": deps,
+                            "direct_install": "unknown"})
+        return {"status": "partial" if bad else "observed",
+                "manager": manager, "packages": entries, "malformed": bad,
+                "dependency_constraints_partial": complex_dependencies}
+    return {"status": "unavailable", "manager": "none", "packages": [],
+            "malformed": 0, "dependency_constraints_partial": True}
+
+
+def _package_dists(paths: list[str] | None, label: str) -> dict[str, Any]:
+    packages, malformed = [], 0
+    try:
+        distributions = metadata.distributions(path=paths) if paths is not None else metadata.distributions()
+        for dist in distributions:
+            if len(packages) >= MAX_DIST:
+                return {"environment": label, "status": "partial:package-cap",
+                        "packages": packages, "malformed": malformed}
+            try:
+                name, version = dist.metadata.get("Name"), dist.version
+            except (OSError, ValueError, UnicodeError, KeyError):
+                malformed += 1
+                continue
+            if not (_clean(name, NAME) and _clean(version, VERSION)):
+                malformed += 1
+                continue
+            # Requirement extras/markers/constraints are not resolved here.
+            packages.append({"ecosystem": "pypi", "environment": label,
+                             "name": name, "version": version,
+                             "dependencies": [], "direct_install": "unknown"})
+    except (OSError, ValueError, UnicodeError):
+        return {"environment": label, "status": "unavailable",
+                "packages": packages, "malformed": malformed}
+    return {"environment": label, "status": "partial" if malformed else "observed",
+            "packages": packages, "malformed": malformed}
+
+
+def _no_symlinks(path: Path) -> bool:
+    try:
+        return all(not part.is_symlink() for part in (path, *path.parents))
+    except OSError:
+        return False
+
+
+def _approved_root(path: Path) -> bool:
+    if (not path.is_absolute() or ".." in path.parts or
+            not _no_symlinks(path)):
+        return False
+    home = Path.home()
+    anchors = (*ALLOWED_ROOTS, home)
+    return any(path != root and path.is_relative_to(root)
+               for root in anchors if root.is_absolute() and _no_symlinks(root))
+
+
+def _venv_sites(venv: Path) -> list[str]:
+    if not (venv.is_dir() and _no_symlinks(venv) and
+            (venv / "pyvenv.cfg").is_file() and
+            not (venv / "pyvenv.cfg").is_symlink()):
+        return []
+    sites = []
+    for top in ("lib", "lib64"):
+        directory = venv / top
+        if not directory.is_dir() or not _no_symlinks(directory):
+            continue
+        for item in sorted(directory.iterdir()):
+            folder = item / "site-packages"
+            if (PYDIR.fullmatch(item.name) and folder.is_dir() and
+                    _no_symlinks(folder)):
+                sites.append(str(folder))
+                if len(sites) >= 4:
+                    return sites
+    return sites
+
+
+def python_environments(roots: list[Path]) -> dict[str, Any]:
+    results = [_package_dists(None, "interpreter-current")]
+    result = {"status": "partial:unbounded-interpreter-discovery",
+              "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+              "environments": results, "roots_attempted": len(roots),
+              "venv_search_limited": True}
+    if len(roots) > 8 or any(not _approved_root(root) for root in roots):
+        raise ValueError("Unapproved Python environment search root")
+    found = 0
+    for root in roots:
+        if not root.is_dir():
+            result["status"] = "partial:missing-root"
+            continue
+        candidates = [root]
+        # One level only. No unbounded traversal across guest filesystems.
+        try:
+            children = sorted(root.iterdir(), key=lambda p: p.name)
+        except OSError:
+            result["status"] = "partial:unreadable-root"
+            continue
+        if len(children) > 100:
+            result["status"] = "partial:venv-directory-cap"
+            children = children[:100]
+        candidates.extend(item for item in children if item.is_dir() and not item.is_symlink())
+        for candidate in candidates:
+            sites = _venv_sites(candidate)
+            if not sites:
+                continue
+            found += 1
+            if found > MAX_VENVS:
+                result["status"] = "partial:venv-cap"
+                return result
+            results.append(_package_dists(sites, f"venv-{found:02d}"))
+    result["venvs_observed"] = found
+    return result
+
+
+def systemd_services() -> dict[str, Any]:
+    if not Path("/usr/bin/systemctl").is_file():
+        return {"status": "unavailable", "installed": [], "runtime": [],
+                "malformed": 0}
+    defined, source1 = _fixed_run(("/usr/bin/systemctl", "list-unit-files",
+                                   "--type=service", "--all", "--no-legend",
+                                   "--no-pager", "--plain"))
+    live, source2 = _fixed_run(("/usr/bin/systemctl", "list-units",
+                                "--type=service", "--all", "--no-legend",
+                                "--no-pager", "--plain"))
+    result = {"status": "observed" if source1 == source2 == "observed" else "partial",
+              "unit_files_status": source1, "runtime_status": source2,
+              "installed": [], "runtime": [], "malformed": 0}
+    if defined is not None:
+        for line in defined.splitlines()[:5000]:
+            parts = line.split()
+            if len(parts) < 2 or not _clean(parts[0], UNIT):
+                result["malformed"] += 1
+                continue
+            result["installed"].append({"unit": parts[0], "state": (
+                parts[1] if parts[1] in {"enabled", "disabled", "static", "masked",
+                                         "generated", "indirect", "linked", "transient",
+                                         "alias", "enabled-runtime", "disabled-runtime",
+                                         "linked-runtime", "bad"} else "unknown")})
+        if len(defined.splitlines()) > 5000:
+            result["status"] = "partial:unit-cap"
+    if live is not None:
+        for line in live.splitlines()[:5000]:
+            parts = line.lstrip("● ").split(maxsplit=4)
+            if len(parts) < 4 or not _clean(parts[0], UNIT):
+                result["malformed"] += 1
+                continue
+            result["runtime"].append({"unit": parts[0], "load": parts[1]
+                                       if parts[1] in {"loaded", "not-found", "masked", "error"}
+                                       else "unknown", "active": parts[2]
+                                       if parts[2] in {"active", "inactive", "failed", "activating",
+                                                       "deactivating", "reloading"}
+                                       else "unknown", "sub": _clean(parts[3], NAME)
+                                       or "unknown"})
+        if len(live.splitlines()) > 5000:
+            result["status"] = "partial:unit-cap"
+    if result["malformed"]:
+        result["status"] = "partial"
+    return result
+
+
+def docker_images(*, enabled: bool) -> dict[str, Any]:
+    """Fixed HTTP GET against OPERATOR-provisioned Docker GET-only proxy.
+
+    Never connect to /var/run/docker.sock or grant the audit account docker group.
+    A proxy which forwards POST/EXEC is NOT an acceptable deployment.
+    """
+    result: dict[str, Any] = {"status": "not-enabled" if not enabled else "unavailable",
+                              "images": [], "proxy_required": True}
+    if not enabled:
+        return result
+    try:
+        mode = IMAGE_SOCKET.lstat()
+        parent = IMAGE_SOCKET.parent.lstat()
+        if (not stat.S_ISSOCK(mode.st_mode) or mode.st_uid != 0 or
+                not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or
+                stat.S_IMODE(parent.st_mode) & 0o022 or
+                IMAGE_SOCKET.is_symlink()):
+            return result
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(5.0)
+            conn.connect(str(IMAGE_SOCKET))
+            conn.sendall(b"GET /images/json?all=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            data = bytearray()
+            while True:
+                block = conn.recv(8192)
+                if not block:
+                    break
+                data.extend(block)
+                if len(data) > 2_000_000:
+                    return {**result, "status": "partial:response-cap"}
+        head, marker, body = bytes(data).partition(b"\r\n\r\n")
+        if not marker or not head.startswith(b"HTTP/1.1 200 "):
+            return result
+        # Require bounded, nonchunked response with explicit Content-Length.
+        headers = {}
+        for line in head.split(b"\r\n")[1:]:
+            k, sep, v = line.partition(b":")
+            if not sep:
+                return result
+            key = k.decode("ascii", "strict").lower()
+            if key in headers:
+                return result
+            headers[key] = v.decode("ascii", "strict").strip()
+        if (headers.get("transfer-encoding") or
+                not headers.get("content-length", "").isdigit() or
+                int(headers["content-length"]) != len(body)):
+            return result
+        images = json.loads(body.decode("utf-8"))
+        if type(images) is not list:
+            return result
+        if len(images) > 1000:
+            return {**result, "status": "partial:image-cap"}
+        entries, bad = [], 0
+        for image in images:
+            if type(image) is not dict or type(image.get("RepoTags")) not in (list, type(None)):
+                bad += 1
+                continue
+            tags = image.get("RepoTags") or []
+            safe = [t for t in tags[:20] if _clean(t, IMAGE)]
+            if len(tags) > 20 or len(safe) != len(tags):
+                bad += 1
+            ident = image.get("Id")
+            if not isinstance(ident, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", ident):
+                bad += 1
+                continue
+            entries.append({"image_id": ident, "tags": safe})
+        result.update({"status": "partial" if bad else "observed", "images": entries,
+                       "malformed": bad, "image_packages": "not-assessed"})
+        return result
+    except (OSError, ValueError, UnicodeError, TimeoutError, json.JSONDecodeError):
+        return result
+
+
+def collect_guest(roots: list[Path], *, docker: bool = False) -> dict[str, Any]:
+    if os.geteuid() == 0 or "SSH_ORIGINAL_COMMAND" in os.environ:
+        raise PermissionError("Guest collector must be non-root local process")
+    result = {
+        "schema": SCHEMA,
+        "collection_scope": "one-guest-nonroot-local",
+        "collection_time_utc": datetime.now(timezone.utc).isoformat(),
+        "identity": {"kind": "guest-unspecified", "external_binding_required": True},
+        "os": os_packages(),
+        "python": python_environments(roots),
+        "systemd": systemd_services(),
+        "docker": docker_images(enabled=docker),
+        "limitations": [
+            "Package versions and service metadata are locally observed, not independently attested",
+            "Python only current interpreter and configured bounded venv roots",
+            "No dependency constraint resolution or CVE database validation",
+            "No Docker image SBOM or image filesystem package scan",
+            "No package-to-running-process attribution",
+            "Guest connection provenance must be verified by the operator",
+        ],
+    }
+    return result
+
+
+def _save_private(path: Path, result: dict[str, Any]) -> None:
+    if (not path.is_absolute() or path.name in {"", ".", ".."} or
+            ".." in path.parts or path.is_symlink() or
+            not _no_symlinks(path.parent)):
+        raise ValueError("Invalid private inventory destination")
+    parent = path.parent
+    meta = parent.lstat()
+    if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid() or
+            stat.S_IMODE(meta.st_mode) != 0o700):
+        raise PermissionError("Inventory parent must be owner-only 0700")
+    data = (json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    if len(data) > 8_000_000:
+        raise ValueError("Inventory exceeds private output cap")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                 getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        # Do not replace/overwrite an existing audit artifact.
+        raise
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Guest-local non-root read-only audit")
+    parser.add_argument("--private-output", required=True, type=Path)
+    parser.add_argument("--venv-root", action="append", type=Path, default=[])
+    parser.add_argument("--docker-images", action="store_true",
+                        help="Only operator-installed, root-owned GET-only proxy")
+    args = parser.parse_args(argv)
+    try:
+        data = collect_guest(args.venv_root, docker=args.docker_images)
+        _save_private(args.private_output, data)
+    except (ValueError, PermissionError, OSError, RuntimeError):
+        print(json.dumps({"status": "DENIED_OR_INCOMPLETE", "private_data_exposed": False}))
+        return 2
+    print(json.dumps({
+        "status": "COLLECTED_PARTIAL_SCOPE",
+        "os_package_count": len(data["os"]["packages"]),
+        "python_environment_count": len(data["python"]["environments"]),
+        "service_unit_count": len(data["systemd"]["installed"]),
+        "docker_image_count": len(data["docker"]["images"]),
+        "private_data_exposed": False, "host_mutated": False,
+        "complete_guest_inventory": False,
+    }, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
