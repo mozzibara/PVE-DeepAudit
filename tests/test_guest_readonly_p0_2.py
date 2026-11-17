@@ -315,5 +315,29 @@ class P02GuestCollectorTests(unittest.TestCase):
                                       "observed", "not-collected"])
         self.assertEqual(count, 2)
 
+    def test_17_rpm_fixed_query_preserves_version_release_architecture(self):
+        with patch.object(c.Path, "is_file", lambda p: str(p) == "/usr/bin/rpm"), \
+             patch.object(c, "_binary", return_value="/usr/bin/rpm"), \
+             patch.object(c, "_fixed_run", return_value=(
+                 "openssl-libs\t3.0.2-12.el9\tx86_64\n"
+                 "bad/../../token\t1.2\tx86_64\n", "observed")):
+            got = c.os_packages()
+        self.assertEqual(got["manager"], "rpm")
+        self.assertEqual(got["status"], "partial")
+        self.assertEqual(len(got["packages"]), 1)
+        self.assertEqual(got["packages"][0]["version"], "3.0.2-12.el9")
+        self.assertEqual(got["packages"][0]["architecture"], "x86_64")
+        self.assertEqual(got["packages"][0]["direct_install"], "unknown")
+
+    def test_18_docker_endpoint_partial_scope_is_not_empty_success(self):
+        data = {"sources": {"images": "observed", "containers": "timeout",
+                            "volumes": "observed", "networks": "observed"},
+                "status": "partial"}
+        raw = fixture()
+        raw["docker"].update(data)
+        checks, _count = _summarize(raw, now=NOW)
+        self.assertEqual(checks[-3], "not-collected")
+        self.assertNotEqual(checks[3], "observed")
+
 if __name__ == "__main__":
     unittest.main()
