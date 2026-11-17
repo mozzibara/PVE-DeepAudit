@@ -12,7 +12,7 @@
 | P0-G | 0 | CODEOWNERS, 헌장 불변 검증, 별도 관리자 Ruleset, 분리된 AI/운영자 권한, 검증 상태 필수화 | PR #85 코드/합성 테스트 통과·main 병합, **실제 관리자 설정 미완료** |
 | P0-1 | 1 | VM/LXC 발견→게스트별 비특권 데이터 수집→신뢰 가능한 출처·nonce·시간·버전 바인딩→중앙 EvidenceStore | **PR #87 SOURCE_READY·SYNTHETIC_VERIFIED** (오프라인 외부 키/nonce 계약만 구현, LIVE 미검증) |
 | P0-2 | 2 | OS 패키지·Python/venv·systemd·Docker/Compose/이미지/볼륨의 안전한 고정 조회 및 GET 전용 프록시, 부분 커버리지 | **PR #88 고정 수집기/GET 클라이언트 SOURCE_READY·SYNTHETIC_VERIFIED**, 실제 GET-only 프록시 강제·운영 검증은 P0-5/EVIDENCE_DEPENDENT |
-| P0-3 | 3 | 의존성·프로세스/서비스 관계·배포판별 CVE/OSV/백포트의 근거와 불확실성 판정 | **PR #90 오프라인 그래프/인증된 exact-version 공지 CLAIM/UNKNOWN SOURCE_READY·SYNTHETIC_VERIFIED 후보**; 공식 비교기·실제 출처/게스트 적용은 EVIDENCE_DEPENDENT |
+| P0-3 | 3 | 의존성·프로세스/서비스 관계·배포판별 CVE/OSV/백포트의 근거와 불확실성 판정 | **PR #90 오프라인 그래프/인증된 exact-version 공지 CLAIM/UNKNOWN 합성 GREEN (PARTIAL)**; **PREDEVELOPABLE 남음:** 공식 배포판별 버전 범위 비교/독립 issuer 신뢰 계약. 실장비 적용은 EVIDENCE_DEPENDENT |
 | P0-4 | 4 | 전체 구성 및 분야·VM/LXC·서비스별 Markdown/JSON, 정상 항목·위험·UNKNOWN·증거 관계·다이어그램 | 독립 상세 보고서 미구현 |
 | P0-5 | 5 | 서명된 비특권 실행 경계, 브로커·SSH·수집기·전송·개인정보 사전 투영 검증, 실패 시 차단 | 오프라인 일부 구현, 운영 통합 미완료 |
 | P0-6 | 6 | 모의 다중 게스트 최종 E2E: 인벤토리→수집→출처확인→정규화→진단→보고서→무결성 검사, 전체 CI/보안 부정 테스트 | 미실행 |
@@ -33,7 +33,7 @@ PR #88은 기존 비특권 `guest_readonly_collector.py`를 확장하고 P0-1 �
 
 ## P0-3 상세 — 의미론·취약점 판정
 
-**PR #90:** 기존 오프라인 `guest_package_assurance.py`에서 대체/extra/조건부 의존성의 UNKNOWN, 서비스/리스너의 외부 보고 수준, 배포판·릴리스·아키텍처·정확한 OS 패키지 버전과 인증된 공급자 *주장*만 연결하도록 확장한다. `HMAC`은 합성 입력의 키 보유만 입증하며 **공식 벤더 서명/독립 신원 증명은 아니다**. [P0-3 상세 계약](audits/P0_3_PACKAGE_ASSURANCE_CONTRACT.md) 참조. **실제 취약·안전/백포트 확정, 일반 버전 비교, 권한 검증 및 공식 보안 DB 최신성**은 EVIDENCE_DEPENDENT로 남긴다. 안전한 fallback은 UNKNOWN이며, P0-4 보고서에서 이 구분을 반드시 보전한다.
+**PR #90:** 기존 오프라인 `guest_package_assurance.py`에서 대체/extra/조건부 의존성의 UNKNOWN, 서비스/리스너의 외부 보고 수준, 배포판·릴리스·아키텍처·정확한 OS 패키지 버전과 인증된 공급자 *주장*만 연결하도록 확장한다. `HMAC`은 합성 입력의 키 보유만 입증하며 **공식 벤더 서명/독립 신원 증명은 아니다**. [P0-3 상세 계약](audits/P0_3_PACKAGE_ASSURANCE_CONTRACT.md) 참조. **일반 Debian/RPM/APK 버전 범위 비교와 공급자 출처 신뢰 계약**은 아직 사전 개발 가능한 소스 누락으로 Issue #82를 `PARTIAL/OPEN` 유지한다. **실제 취약·안전/백포트 확정, 권한 검증 및 공식 보안 DB 최신성**은 EVIDENCE_DEPENDENT로 남긴다. 안전한 fallback은 UNKNOWN이며, P0-4 보고서에서 이 구분을 반드시 보전한다.
 
 패키지 및 언어 환경별 직접·전이·역의존성, 버전 비교/alternatives·extras, Debian/Ubuntu 백포트 및 다른 배포판 보안 상태, CVE/OSV 출처 시각·검증 수준, 서비스 실행 파일·로드 모듈·선언 의존성의 증거 수준을 구현한다. 미관찰=미사용, upstream 버전 낮음=취약, CVE 데이터 없음=안전 등의 잘못된 판정은 금지한다.
 
