@@ -145,10 +145,13 @@ def _verified_distro_claims(
                 "id", "ecosystem", "package", "version", "status", "basis"}:
             raise ValueError("Malformed vendor assertion")
         if (not _text(record["id"], ADVISORY) or
+                type(record["ecosystem"]) is not str or
                 record["ecosystem"] != DISTRO_ECOSYSTEMS[distro_id] or
                 not _text(record["package"], IDENT) or
                 not _text(record["version"], IDENT) or
+                type(record["status"]) is not str or
                 record["status"] not in STATUS or
+                type(record["basis"]) is not str or
                 record["basis"] not in VENDOR_BASIS):
             raise ValueError("Out-of-scope vendor assertion")
         identity = (record["id"], record["ecosystem"], record["package"])
@@ -188,6 +191,7 @@ def _validate(data: Any) -> dict[tuple[str, str, str], dict]:
         for group in groups:
             if (type(group) is not dict or set(group) != {
                     "alternatives", "condition"} or
+                    type(group["condition"]) is not str or
                     group["condition"] not in DEPENDENCY_CONDITIONS or
                     type(group["alternatives"]) is not list or
                     not 1 <= len(group["alternatives"]) <= 250 or
@@ -218,8 +222,10 @@ def _validate(data: Any) -> dict[tuple[str, str, str], dict]:
             listener = row["listener"]
             if (type(listener) is not dict or
                     set(listener) != {"scope", "protocol", "port"} or
+                    type(listener["scope"]) is not str or
                     listener["scope"] not in {
                         "loopback", "non-loopback", "unknown"} or
+                    type(listener["protocol"]) is not str or
                     listener["protocol"] not in {"tcp", "udp"} or
                     type(listener["port"]) is not int or
                     not 1 <= listener["port"] <= 65535):
