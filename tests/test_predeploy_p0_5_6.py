@@ -198,8 +198,8 @@ class OfflineP05P06Tests(unittest.TestCase):
             calls = []
 
             def offline_capture(argv, timeout, cap):
-                calls.append(tuple(argv))
-                command = tuple(argv)
+                calls.append((Path(argv[0]).name, *argv[1:]))
+                command = (Path(argv[0]).name, *argv[1:])
                 if command == ("hostname",):
                     return "test-pve\\n", "", 0, False, False
                 if command[:3] == ("pvesh", "get", "/nodes"):
@@ -217,7 +217,9 @@ class OfflineP05P06Tests(unittest.TestCase):
                 return "", "", 127, False, False
 
             with patch("pve_deepaudit.command.bounded_capture",
-                       side_effect=offline_capture):
+                       side_effect=offline_capture), patch(
+                           "pve_deepaudit.command.shutil.which",
+                           side_effect=lambda binary, **kwargs: "/usr/bin/" + binary):
                 collector = Collector(runner)
                 observed = collector.scan()
             self.assertTrue(any(c[:2] == ("pvesh", "get") for c in calls))
