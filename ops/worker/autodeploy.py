@@ -135,7 +135,7 @@ def load_policy() -> dict:
             source = data.decode("ascii")
         except UnicodeError:
             raise DeploymentDenied("Invalid signer encoding") from None
-        return set(re.findall(r"\\bssh-ed25519\\s+([A-Za-z0-9+/=]+)", source))
+        return set(re.findall(r"\bssh-ed25519\s+([A-Za-z0-9+/=]+)", source))
     release_keys = public_keys(_regular_bytes(RELEASE_SIGNERS, 32768))
     approval_keys = public_keys(_regular_bytes(APPROVAL_SIGNERS, 32768))
     if not release_keys or not approval_keys or release_keys & approval_keys:
@@ -173,7 +173,8 @@ def path_level(path: str) -> int:
         return 1
     if (path.startswith("docs/reports/") or
             path.startswith("docs/audits/") or
-            re.fullmatch(r"tests/test_[A-Za-z0-9_]+\\.py", path) or\n            path == "README.md" or
+            re.fullmatch(r"tests/test_[A-Za-z0-9_]+\.py", path) or
+            path == "README.md" or
             path == "pyproject.toml"):
         return 0
     return 3  # New/unknown executable or policy path is not automatically safe.
