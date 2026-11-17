@@ -411,77 +411,198 @@ def systemd_services() -> dict[str, Any]:
         result["status"] = "partial"
     return result
 
-def docker_images(*, enabled: bool) -> dict[str, Any]:
-    """Fixed HTTP GET against OPERATOR-provisioned Docker GET-only proxy.
+# Only the four specific list endpoints below may ever reach the operator-
+# provisioned, root-owned GET-only proxy. No container inspect/env/exec, API
+# mutation, Docker CLI, root socket, arbitrary URL, or dynamic selector.
+_DOCKER_GET_PATHS = frozenset({
+    "/images/json?all=1", "/containers/json?all=1", "/volumes", "/networks",
+})
 
-    Never connect to /var/run/docker.sock or grant the audit account docker group.
-    A proxy which forwards POST/EXEC is NOT an acceptable deployment.
-    """
-    result: dict[str, Any] = {"status": "not-enabled" if not enabled else "unavailable",
-                              "images": [], "proxy_required": True}
-    if not enabled:
-        return result
+
+def _docker_get(path: str) -> tuple[Any | None, str]:
+    if path not in _DOCKER_GET_PATHS:
+        raise ValueError("Unregistered Docker GET endpoint")
     try:
         mode = IMAGE_SOCKET.lstat()
         parent = IMAGE_SOCKET.parent.lstat()
         if (not stat.S_ISSOCK(mode.st_mode) or mode.st_uid != 0 or
+                stat.S_IMODE(mode.st_mode) & 0o007 or
                 not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or
                 stat.S_IMODE(parent.st_mode) & 0o022 or
                 IMAGE_SOCKET.is_symlink()):
-            return result
+            return None, "unavailable"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(5.0)
             conn.connect(str(IMAGE_SOCKET))
-            conn.sendall(b"GET /images/json?all=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            data = bytearray()
+            conn.sendall(("GET " + path +
+                          " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").encode("ascii"))
+            received = bytearray()
             while True:
-                block = conn.recv(8192)
-                if not block:
+                chunk = conn.recv(8192)
+                if not chunk:
                     break
-                data.extend(block)
-                if len(data) > 2_000_000:
-                    return {**result, "status": "partial:response-cap"}
-        head, marker, body = bytes(data).partition(b"\r\n\r\n")
-        if not marker or not head.startswith(b"HTTP/1.1 200 "):
-            return result
-        # Require bounded, nonchunked response with explicit Content-Length.
-        headers = {}
+                received.extend(chunk)
+                if len(received) > 2_000_000:
+                    return None, "partial:response-cap"
+        head, sep, body = bytes(received).partition(b"\r\n\r\n")
+        if (not sep or len(head) > 16384 or
+                not head.startswith(b"HTTP/1.1 200 ")):
+            return None, "unavailable"
+        headers: dict[str, str] = {}
         for line in head.split(b"\r\n")[1:]:
-            k, sep, v = line.partition(b":")
-            if not sep:
-                return result
-            key = k.decode("ascii", "strict").lower()
-            if key in headers:
-                return result
-            headers[key] = v.decode("ascii", "strict").strip()
+            field, colon, value = line.partition(b":")
+            if not colon:
+                return None, "unavailable"
+            name = field.decode("ascii", "strict").lower()
+            if name in headers:
+                return None, "unavailable"
+            headers[name] = value.decode("ascii", "strict").strip()
         if (headers.get("transfer-encoding") or
                 not headers.get("content-length", "").isdigit() or
                 int(headers["content-length"]) != len(body)):
+            return None, "unavailable"
+
+        def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for field, value in items:
+                if field in result:
+                    raise ValueError("Duplicate JSON field")
+                result[field] = value
             return result
-        images = json.loads(body.decode("utf-8"))
-        if type(images) is not list:
-            return result
-        if len(images) > 1000:
-            return {**result, "status": "partial:image-cap"}
-        entries, bad = [], 0
-        for image in images:
-            if type(image) is not dict or type(image.get("RepoTags")) not in (list, type(None)):
+
+        return json.loads(body.decode("utf-8"), object_pairs_hook=pairs), "observed"
+    except (OSError, ValueError, UnicodeError, TimeoutError, RecursionError):
+        return None, "unavailable"
+
+
+def docker_images(*, enabled: bool) -> dict[str, Any]:
+    """Preserve the v0.5.43 image-only compatibility contract."""
+    result: dict[str, Any] = {"status": "not-enabled" if not enabled else "unavailable",
+                              "images": [], "proxy_required": True}
+    if not enabled:
+        return result
+    images, state = _docker_get("/images/json?all=1")
+    if state != "observed":
+        return {**result, "status": state}
+    if type(images) is not list:
+        return result
+    if len(images) > 1000:
+        return {**result, "status": "partial:image-cap"}
+    entries, bad = [], 0
+    for image in images:
+        if type(image) is not dict or type(image.get("RepoTags")) not in (list, type(None)):
+            bad += 1
+            continue
+        tags = image.get("RepoTags") or []
+        safe = [t for t in tags[:20] if _clean(t, IMAGE)]
+        if len(tags) > 20 or len(safe) != len(tags):
+            bad += 1
+        ident = image.get("Id")
+        if not isinstance(ident, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", ident):
+            bad += 1
+            continue
+        entries.append({"image_id": ident, "tags": safe})
+    result.update({"status": "partial" if bad else "observed", "images": entries,
+                   "malformed": bad, "image_packages": "not-assessed"})
+    return result
+
+
+def _docker_list(value: Any, field: str) -> tuple[list[dict[str, Any]], int]:
+    """Minimize only structural Docker list metadata; discard all free-form data."""
+    if field == "volumes":
+        if type(value) is not dict:
+            return [], 1
+        value = value.get("Volumes")
+        if value is None:
+            value = []
+    if type(value) is not list or len(value) > 1000:
+        return [], 1
+    rows: list[dict[str, Any]] = []
+    bad = 0
+    for item in value:
+        if type(item) is not dict:
+            bad += 1
+            continue
+        if field == "containers":
+            ident = item.get("Id")
+            image_id = item.get("ImageID")
+            if (type(ident) is not str or not re.fullmatch(r"[a-f0-9]{64}", ident)
+                    or type(image_id) is not str or
+                    not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id)):
                 bad += 1
                 continue
-            tags = image.get("RepoTags") or []
-            safe = [t for t in tags[:20] if _clean(t, IMAGE)]
-            if len(tags) > 20 or len(safe) != len(tags):
-                bad += 1
-            ident = image.get("Id")
-            if not isinstance(ident, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", ident):
+            state = item.get("State")
+            if state not in {"created", "restarting", "running", "removing",
+                             "paused", "exited", "dead"}:
+                state = "unknown"
+            mounts = item.get("Mounts")
+            network = item.get("NetworkSettings")
+            labels = item.get("Labels")
+            if (type(mounts) is not list or len(mounts) > 64 or
+                    type(network) is not dict or type(network.get("Networks")) is not dict or
+                    len(network["Networks"]) > 64 or type(labels) not in (dict, type(None))):
                 bad += 1
                 continue
-            entries.append({"image_id": ident, "tags": safe})
-        result.update({"status": "partial" if bad else "observed", "images": entries,
-                       "malformed": bad, "image_packages": "not-assessed"})
+            volumes = sorted({m["Name"] for m in mounts
+                              if type(m) is dict and m.get("Type") == "volume"
+                              and _clean(m.get("Name"), NAME)})
+            networks = sorted(n for n in network["Networks"] if _clean(n, NAME))
+            compose: dict[str, str] = {}
+            for source, label in (("com.docker.compose.project", "project"),
+                                  ("com.docker.compose.service", "service")):
+                name = (labels or {}).get(source)
+                if _clean(name, NAME):
+                    compose[label] = name
+            rows.append({"id": ident, "image_id": image_id, "state": state,
+                         "volumes": volumes, "networks": networks, "compose": compose})
+        else:
+            name = item.get("Name")
+            driver = item.get("Driver")
+            if not _clean(name, NAME):
+                bad += 1
+                continue
+            rows.append({"name": name,
+                         "driver": driver if _clean(driver, NAME) else "unknown"})
+    return rows, bad
+
+
+def docker_inventory(*, enabled: bool) -> dict[str, Any]:
+    """Fixed guest-local Docker GET-only inventory; never query user paths.
+
+    Only names/IDs and links needed for private technical reports survive;
+    no labels other than fixed Compose project/service, env, IP, mountpoint,
+    container command, bind source path, or token enters the output.
+    """
+    result: dict[str, Any] = {
+        "status": "not-enabled" if not enabled else "unavailable",
+        "images": [], "containers": [], "volumes": [], "networks": [],
+        "sources": {source: "not-enabled" if not enabled else "unavailable"
+                    for source in ("images", "containers", "volumes", "networks")},
+        "proxy_required": True,
+    }
+    if not enabled:
         return result
-    except (OSError, ValueError, UnicodeError, TimeoutError, json.JSONDecodeError):
-        return result
+    images = docker_images(enabled=True)
+    result["images"] = images["images"]
+    result["sources"]["images"] = images["status"]
+    result["image_packages"] = "not-assessed"
+    malformed = images.get("malformed", 0)
+    for key, route in (("containers", "/containers/json?all=1"),
+                       ("volumes", "/volumes"), ("networks", "/networks")):
+        data, state = _docker_get(route)
+        if state == "observed":
+            rows, invalid = _docker_list(data, key)
+            result[key] = rows
+            malformed += invalid
+            if invalid:
+                state = "partial"
+        result["sources"][key] = state
+    result["malformed"] = malformed
+    result["status"] = ("observed" if all(
+        x == "observed" for x in result["sources"].values()) else "partial")
+    if malformed:
+        result["status"] = "partial"
+    return result
 
 
 def collect_guest(roots: list[Path], *, docker: bool = False) -> dict[str, Any]:
