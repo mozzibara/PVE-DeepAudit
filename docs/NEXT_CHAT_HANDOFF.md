@@ -5,7 +5,7 @@
 ## 프로젝트와 안전 목표
 
 - 비공개 GitHub 저장소: https://github.com/mozzibara/PVE-DeepAudit
-- 기준 버전(문서 갱신 시): v0.5.43 / PR #85 병합 main bb1c7ab22992f15d89dadcdf20b0db908bc4d3e6 (이후 변경 여부 확인 필수)
+- 기준 버전(문서 갱신 시): v0.5.43 / 마지막 확인 main PR #87 병합 `20b60ab2fb1c1b17932a81e7d624d89e123ca00d`; PR #88 P0-2 개발 진행 (실시간 main 재검증 필수)
 - 최종 구현 목표: [PROJECT_CHARTER.md](PROJECT_CHARTER.md)
 - **첫 미니PC 설치 전 사전 P0 완성**: [ROADMAP_PREDEPLOY_P0.md](ROADMAP_PREDEPLOY_P0.md)
 - 현재 상태: [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)
@@ -43,7 +43,13 @@ v0.5.43 게스트 수집기는 **개별 게스트 내부 전용**이다. PR #87�
 
 **필수 검증:** 2개 이상의 합성 VM/LXC, 중지된 게스트, 접속 불가, 위조 VMID, 과거 기록, 잘못된 JSON/해시, 공격적 경로/원본 명령 출력의 영속 저장 시도, 원본/AI-facing 분리, HMAC 증거 참조, 정상/미수집 상태 의미 회귀. 기존 DataStore/프로젝터/기존 커맨드 허용목록을 먼저 재사용한다. 새 root 권한, 일반 guest exec, Docker root 소켓, 실장비 변경 없이 synthetic test로 입증.
 
-PR #87의 최종 Python 3.11/3.13 CI와 병합 후 main CI를 확인한 다음 P0-2(#81) → P0-3(#82) → P0-4(#83) → P0-5/6(#84) 순서로 진행한다. P0-G #79의 관리자 보호 설치는 별도 BLOCKED_OPERATOR_SETUP으로 유지한다. P0-1 자세한 경계는 [guest evidence 계약](audits/P0_1_GUEST_EVIDENCE_CONTRACT.md)에 기록했다. 실장비 결과가 필요한 항목은 DEFER_UNPROVEN으로 표시하되 사전 P0 계약의 검증과 분리한다.
+PR #87은 main `20b60ab2`로 병합했고 병합 후 [CI #44027123043](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44027123043) Python 3.11/3.13 각 1,760 PASS를 확인했다. PR #88 P0-2의 최종 CI 및 병합 상태를 확인한 다음 P0-3(#82) → P0-4(#83) → P0-5/6(#84) 순서로 진행한다. P0-G #79의 관리자 보호 설치는 별도 BLOCKED_OPERATOR_SETUP으로 유지한다. P0-1 자세한 경계는 [guest evidence 계약](audits/P0_1_GUEST_EVIDENCE_CONTRACT.md)에 기록했다. 실장비 결과가 필요한 항목은 DEFER_UNPROVEN으로 표시하되 사전 P0 계약의 검증과 분리한다.
+
+## P0-2 변경 상태 — PR #88
+
+- 기존 게스트 로컬 수집기 범위 내 RPM/dpkg/APK, 승인된 venv/pipx/Conda, service/timer, Docker 이미지·컨테이너·볼륨·네트워크/Compose의 **고정 GET**과 UNKNOWN/PII 계약을 합성 확장했다. [상세 계약](audits/P0_2_GUEST_READONLY_CONTRACT.md).
+- 외부 운영자 제공 Docker 프록시의 실제 root-owned 정책, GET-only 자체 강제·POST/DELETE/exec 부정 검증, 실제 미니PC/게스트 수집은 **미연결·NOT_ASSESSED**다. 이는 P0-5 운영 신뢰경계 조건으로 반드시 검증하고, 자동 설치는 금지한다.
+- 소스/CI/PR #88가 확인되면 Issue #82(P0-3)의 의미론·CVE/백포트 후보만 PROJECT_CHARTER 범위 내 RED/GREEN으로 진행한다. P0-G #79는 독립 관리 보호가 미활성 상태다.
 
 ## 신규 기능 제안 시 과잉 개발 방지
 
