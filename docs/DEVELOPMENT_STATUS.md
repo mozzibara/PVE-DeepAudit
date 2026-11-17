@@ -91,8 +91,9 @@ SOURCE_READY·SYNTHETIC_VERIFIED를 LIVE_VERIFIED로 승격하려면 실제 VM/L
 ## P0-3 의존성·보안 공지·서비스 근거 모델 — PR #90 (2026-11-17)
 
 - **범위 결정:** ACCEPT_PREDEVELOP. PROJECT_CHARTER §2(4)·§3의 게스트별 패키지/의존성·실사용 증거·보안 공지 정확성. 기존 오프라인 `guest_package_assurance.py`만 확장. 새 호스트 root 명령, guest exec, 다운로드/네트워크, 서명키 배포, 시스템 변경 없음.
-- **RED:** 테스트 우선 커밋 `4cce077360e7b1649286f6c12378ee1ada260f5e`, [Actions 44030993990](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44030993990) 실패. 신규 합성 거부·의존성·서명/시각·서비스/PII 테스트 16개.
-- **GREEN 기준:** 커밋 `f8c4e1327c26508c9fa08f47d96157d1c94a2e87`, [Actions 44031253812](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031253812) Python 3.11/3.13 **각 1,794 PASS**, persistence AST 85 모듈/91 site, 미분류 0. 문서 추가 후 최종 PR HEAD·병합 후 main CI 별도 확인.
+- **RED:** 테스트 우선 커밋 `4cce077360e7b1649286f6c12378ee1ada260f5e`, [Actions 44030993990](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44030993990) 실패. 신규 합성 거부·의존성·서명/시각·서비스/PII 테스트 **20개**(P0-2→P0-3 비공개 어댑터·Conda/UNKNOWN 4개 포함).
+- **첫 GREEN:** 커밋 `f8c4e1327c26508c9fa08f47d96157d1c94a2e87`, [Actions 44031253812](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031253812) Python 3.11/3.13 **각 1,794 PASS**, persistence AST 85 모듈/91 site, 미분류 0. 추가 RED는 P0-2→P0-3 호환 어댑터 커밋 `d96c9b1`, [Actions 44031605940](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031605940) 실패로 누락 재현. 구현 커밋 `2a92470`; 문서 추가 후 최종 PR HEAD·병합 후 main CI는 별도 확인.
+- **P0-2 연결:** `build_guest_package_input()`은 P0-1의 구조/시간 검증을 재사용해 승인된 OS/pypi/Conda 패키지를 비공개 데이터로 정규화한다. `direct="unknown"`, `inventory_complete=False`, service/package 연결 미관찰을 유지해 가짜 직접 설치/실사용 확정을 차단한다.
 - **검사 범위:** 직접/전이/역의존성 기존 모델 유지, 대체 후보·extras·플랫폼 marker의 의미를 불확실성 집합으로 분리; 실행·포트 외부 보고와 독립 증명의 차이를 유지. HMAC 인증된 배포판·릴리스·아키텍처·정확한 설치 패키지 버전의 공급자 주장만 연결하며 잘못된 대상/만료/위조/중복·비밀 필드 거부.
 - **필수 제한:** 단순 upstream 버전·발행자 문자열/HMAC만으로 취약함·백포트 적용·취약점 해결을 확인하지 않는다. 정확한 버전이 불일치하거나 출처가 없으면 **UNKNOWN**, 외부 scanner 주장은 계속 `reported-*-unverified`. 일반 `dpkg/rpm/apk` 비교·실제 공급자 신뢰 앵커·OS identity·CVE 최신성·PID/파일 소유 및 인터넷 노출 독립 검수는 **EVIDENCE_DEPENDENT/NOT_ASSESSED**. 기존 `safe_guest_package_summary`에는 정수 통계만 전달.
 - **P0-G/설치:** Rulesets GET `[]`, Issue #79 **BLOCKED_OPERATOR_SETUP**. 실제 미니PC 최초 설치 **NOT_INSTALLED/BLOCKED**. 다음 P0-4 상세 보고서에서 실사용/취약점 UNKNOWN과 서비스 근거 출처를 보전해야 한다.
