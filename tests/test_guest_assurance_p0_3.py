@@ -8,8 +8,10 @@ import unittest
 
 from pve_deepaudit.guest_package_assurance import (
     assess_guest_packages, safe_guest_package_summary, seal_distro_advisory,
+    build_guest_package_input,
 )
 from test_guest_package_assurance import fixture
+from test_guest_evidence_import_p0_1 import fixture as guest_fixture, NOW as GUEST_NOW
 
 NOW = date(2026, 11, 17)
 KEY = b"fixture-only-not-a-production-advisory-key-00000000"
@@ -223,6 +225,47 @@ class P03GuestAssuranceTests(unittest.TestCase):
         bad["ecosystem"] = "rpm"
         with self.assertRaises(ValueError):
             verify(fixture(), sealed(records=[bad]))
+
+    def test_17_p02_to_p03_adapter_does_not_infer_direct_install_or_usage(self):
+        guest = guest_fixture()
+        result = build_guest_package_input(guest, now=GUEST_NOW)
+        self.assertEqual(result["inventory_complete"], False)
+        self.assertEqual(len(result["packages"]), 2)
+        self.assertTrue(all(p["direct"] == "unknown" for p in result["packages"]))
+        self.assertEqual(result["services"], [])
+        self.assertEqual(result["advisories"], [])
+        assessed = assess_guest_packages(result)
+        self.assertTrue(all(p["direct_declared"] == "unknown" for p in assessed["packages"]))
+        self.assertTrue(all(p["usage"] == "unknown" for p in assessed["packages"]))
+        self.assertFalse(any(p["transitively_reachable"] for p in assessed["packages"]))
+
+    def test_18_conda_local_packages_remain_separate_without_scanner_assertions(self):
+        guest = guest_fixture()
+        guest["python"]["environments"].append({
+            "environment": "conda-01", "status": "observed",
+            "malformed": 0, "packages": [
+                {"ecosystem": "conda", "environment": "conda-01",
+                 "name": "openssl", "version": "3.0", "dependencies": [],
+                 "direct_install": "unknown"}]})
+        result = build_guest_package_input(guest, now=GUEST_NOW)
+        assessed = assess_guest_packages(result)
+        self.assertEqual(assessed["packages_count"], 3)
+        self.assertEqual([p["ecosystem"] for p in assessed["packages"]],
+                         ["conda", "deb", "pypi"])
+        self.assertEqual(safe_guest_package_summary(assessed)["authenticated_distro_claims"], 0)
+
+    def test_19_guest_raw_service_secret_rejected_before_private_adapter(self):
+        guest = guest_fixture()
+        guest["os"]["packages"][0]["command_output"] = "PASSWORD-SECRET"
+        with self.assertRaises(ValueError):
+            build_guest_package_input(guest, now=GUEST_NOW)
+
+    def test_20_guest_partial_python_never_promotes_package_inventory_complete(self):
+        guest = guest_fixture()
+        guest["python"]["environments"] = []
+        result = build_guest_package_input(guest, now=GUEST_NOW)
+        self.assertFalse(result["inventory_complete"])
+        self.assertEqual(len(result["packages"]), 1)
 
 if __name__ == "__main__":
     unittest.main()
