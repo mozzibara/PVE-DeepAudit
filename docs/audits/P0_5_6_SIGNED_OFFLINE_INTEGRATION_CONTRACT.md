@@ -30,3 +30,11 @@
 - 실패·중지·수집 누락은 `NOT_ASSESSED/UNKNOWN` 또는 null을 유지하며, 패키지 0건/취약점 미발견/백업 복원 성공을 확정하지 않는다.
 - 전체 Python 3.11/3.13, AST command/evidence/PII/persistence/source/semantic, 기존 P0-1~P0-4 계약 모두 필수. 실장비 샘플 0개. CI 실패 시 병합 금지.
 - **설치 게이트:** 현재 P0-G #79 Rulesets 조회 `[]`, main `protected=false`로 독립 관리자 보호 미완료다. P0-5 남은 운영 신뢰 기반과 실제 독립 검증이 충족되기 전 `PREDEPLOY_P0_COMPLETE` 또는 미니PC 설치 허용을 선언하지 않는다. 별도 운영자 설치 승인 전 실제 VM/LXC/스토리지 변경 금지.
+
+
+## 소스 PR #96 최종 결과 및 한계
+
+- RED commit `14a5f74ca13902bd41d6312e26fa33ddeb6f97df`, CI [#44042165531](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44042165531) 실패.
+- 최종 PR HEAD `54970032bb4363f2033c7ef55386aa2d8b7d4448`; [push CI #44043559163](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44043559163), [PR CI #44043640615](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44043640615) Python 3.11/3.13 각 **1,837 PASS**, AST persistence 87 modules / 95 callsites / 0 unclassified.
+- Source squash merge `d589eaf5e377439cb6dfcf6eb683321695f188e9`, [postmerge main CI #44043854728](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44043854728) 두 Python 버전 GREEN. `portable_persistence.project_report`의 기존 QEMU `internal_evidence` 참조 손상도 실증 재현해 원본 manifest-bound ID만 허용하도록 강화했다.
+- **판정:** 확인한 서명 게스트→보고서 **오프라인 소스 연결만 SOURCE_READY / SYNTHETIC_VERIFIED**. 독립 운영 승인·root-owned GET-only Docker proxy 자체 강제·PVE host/multi-guest 실측, 전체 스토리지/백업 상세 E2E는 미완료. Issue #84는 PARTIAL/OPEN, P0-G #79 BLOCKED_OPERATOR_SETUP, `PREDEPLOY_P0_COMPLETE`는 FALSE, 미니PC 설치 NOT_INSTALLED/BLOCKED.

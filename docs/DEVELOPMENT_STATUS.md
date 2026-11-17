@@ -13,9 +13,9 @@
 |---|---|
 | 기준 main 버전 | v0.5.43 |
 | 본 계획 시작 직전 main SHA | 9e5d5e5a2d505c758fe03422e68e10d3afc7c2b3 (PR #78, 역사적 기준) |
-| 최신 소스 main SHA | **74a241fe7ed257953fb2301d92fa5b9b391144ed** (P0-4 소스 PR #94 squash main 병합, 병합 후 CI 성공) |
+| 최신 소스 main SHA | **d589eaf5e377439cb6dfcf6eb683321695f188e9** (P0-5/6 오프라인 소스 PR #96 squash main 병합, 병합 후 CI 성공) |
 | PROJECT_CHARTER.md SHA-256 | 9ce6d67db4882facd926b74b3884aa1b5a70998d8e222e51fdada64f3e0dc7d3 |
-| 최신 확인 CI | **P0-4 소스 병합 main** [Actions #44038336349](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44038336349) Python 3.11/3.13 **각 1,827 PASS**, AST persistence **86 modules/95 reviewed calls, unclassified 0** |
+| 최신 확인 CI | **P0-5/6 오프라인 통합 소스 병합 main** [Actions #44043854728](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44043854728) Python 3.11/3.13 **각 1,837 PASS**, AST persistence **87 modules/95 reviewed calls, unclassified 0** |
 | 미니PC 최초 설치 | 미실행 |
 | 실장비 VM/LXC 데이터 수집 | 미실행 |
 | SSH 게이트웨이/특권 브로커 | 소스·합성 테스트 구현, 미설치 |
@@ -37,7 +37,7 @@
 | P0-2 | [#81](https://github.com/mozzibara/PVE-DeepAudit/issues/81) | **SOURCE_READY / SYNTHETIC_VERIFIED (고정 GET 클라이언트·수집기, PR #88)** | **EVIDENCE_DEPENDENT / P0-5 연계:** 실제 독립 강제 GET-only Docker 프록시 설치·검증 및 게스트별 런타임 검수는 미완료 |
 | P0-3 | [#82](https://github.com/mozzibara/PVE-DeepAudit/issues/82) | **SOURCE_READY / SYNTHETIC_VERIFIED (PR #90 + #92, 제한 비교기/외부 pinned claim)** | **EVIDENCE_DEPENDENT:** 실제 게스트 릴리스/백포트, 공식 issuer 신원·공지 검수·서비스 실사용 검증. 미지원 버전은 UNKNOWN |
 | P0-4 | [#83](https://github.com/mozzibara/PVE-DeepAudit/issues/83) | SOURCE_READY / SYNTHETIC_VERIFIED | PR #94 main 병합·Python 3.11/3.13 1,827 PASS; 세부 보고서·증거·UNKNOWN·비식별화 합성 검증. 실장비 NOT_ASSESSED |
-| P0-5/6 | [#84](https://github.com/mozzibara/PVE-DeepAudit/issues/84) | PARTIAL | 실행 계정/배포 계정 분리, 브로커/서명/권한 부정 테스트 및 전체 합성 E2E |
+| P0-5/6 | [#84](https://github.com/mozzibara/PVE-DeepAudit/issues/84) | **PARTIAL — signed guest→report 통합 SOURCE_READY/SYNTHETIC_VERIFIED (PR #96)** | Python 3.11/3.13 1,837 PASS, 실제 Collector.scan 합성 E2E 포함. 독립 Docker GET-only 프록시/운영 신뢰·대상별 실제 검수·저장소/백업 풍부한 E2E는 OPEN/EVIDENCE_DEPENDENT |
 
 ## 최근 완료된 거버넌스 소스 작업
 
@@ -61,7 +61,7 @@ PR #85를 main에 병합함: 커밋 bb1c7ab22992f15d89dadcdf20b0db908bc4d3e6. Py
 2. GitHub Ruleset은 외부 관리자 단계가 남으므로 **P0-1 #80의 소스/테스트는 진행 가능**. 미니PC 설치는 금지 유지.
 3. P0-1: PR #87에서 기존 Collector VM/LXC 인벤토리와 게스트 로컬 수집 결과를 오프라인으로 연결, HMAC/nonce/시간/신원/스키마 검증과 개인정보 사전 저장 투영 및 합성 거부 테스트를 구현. 실제 키 배포·게스트 접속은 미실행·EVIDENCE_DEPENDENT.
 4. 신규 분석기/명령을 추가하기 전에 ROADMAP_PREDEPLOY_P0.md의 명시된 근거, RED/GREEN, 전체 CI, 보고서 가치 확인.
-5. **P0-3 PR #90 및 #92 source-ready, 병합 후 main 1,814 PASS 검증 완료.** 다음 미완료 소스 개발은 P0-5(독립 Docker GET-only proxy) → P0-6 순서 (P0-4 PR #94 이후 상태). 미지원 비교/공식 발행자 실인증·실장비 적용은 UNKNOWN/EVIDENCE_DEPENDENT. P0-G 운영자 Ruleset 적용과 모든 합성 E2E 완료 전 미니PC 최초 설치 금지.
+5. **P0-3 PR #90 및 #92 source-ready, 병합 후 main 1,814 PASS 검증 완료.** P0-5/6 오프라인 서명 증거→보고서 연결 PR #96 검증 완료. 다음 소스 후보는 P0-5 독립 GET-only 프록시 계약과 미검증 범위의 최소 합성 E2E이며, 기존 운영 신뢰 설정은 EVIDENCE_DEPENDENT. 미지원 비교/공식 발행자 실인증·실장비 적용은 UNKNOWN/EVIDENCE_DEPENDENT. P0-G 운영자 Ruleset 적용과 모든 합성 E2E 완료 전 미니PC 최초 설치 금지.
 
 ## 완료 상태 표기
 
@@ -131,5 +131,5 @@ SOURCE_READY·SYNTHETIC_VERIFIED를 LIVE_VERIFIED로 승격하려면 실제 VM/L
 - **발견·수정 중인 의미론 결함:** QEMU 내부 `internal_evidence` 리스트의 실제 증거 ID가 `portable_persistence.project_report`에서 일반 문자열로 HMAC 치환되어 `verify_run`이 orphan 참조로 거부. 목록 내 각 ID를 실제 manifest와 연결하여 보전하고 누락 ID는 저장 전에 거부하는 최소 수정 + RED 추가. 이 변경은 검사 완화가 아닌 참조 무결성 강화.
 - **소스 범위:** 신규 `predeploy_integration.assemble_signed_reports`에서 기존 Collector/Store와 호스트 매니페스트·해시를 검증하고, P0-1 `correlate_guest_evidence`가 ACCEPT한 guest payload만 P0-4 private bundle에 연결. EvidenceStore와 portable report는 동일 실행별 HMAC을 사용. 외부 출력은 집계/상태/HMAC으로만 제한; 원본 stdout/stderr·게스트 암호·서명키·개인 경로 저장 금지.
 - **기존 운영 통제 유지:** 브로커, SSH, guest collector, 서명 배포기, GitHub workflow/charter 정책 소스는 변경하지 않음. 신규 통합 소스의 자동 배포 등급은 L3 (자동 불허). 실제 root-owned broker, Docker GET-only 프록시·독립 서명 발행자/nonce 운송·OS sandbox·SSH 강제 명령·소켓 권한은 **EVIDENCE_DEPENDENT / OPERATOR_SETUP**으로 유지.
-- **최종 결과 수락 조건:** 신규 P0-5/6 표적 테스트와 전체 Python 3.11/3.13, AST persistence·명령/증거/PII/보고서, 최종 PR HEAD CI, main 병합 후 CI 모두 성공한 경우에만 해당 소스 범위를 SOURCE_READY / SYNTHETIC_VERIFIED로 변경. 실장비 0건이며 `PREDEPLOY_P0_COMPLETE`는 금지. P0-G #79 Rulesets `[]` 및 main `protected=false` 확인, 미니PC 최초 설치 **BLOCKED**.
+- **검증된 소스 변경 수락:** PR #96 정확 HEAD `54970032bb4363f2033c7ef55386aa2d8b7d4448`, [push CI #44043559163](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44043559163) / [PR CI #44043640615](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44043640615) Python 3.11/3.13 각 **1,837 PASS**, AST **87 modules/95 sites/0 unclassified**. `main` squash `d589eaf5e377439cb6dfcf6eb683321695f188e9`, [postmerge CI #44043854728](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44043854728) 두 버전 **GREEN**. 새 통합/내부 증거 참조 수정 부분은 **SOURCE_READY / SYNTHETIC_VERIFIED**, P0-5/6 이슈 전체는 **PARTIAL / OPEN**. 실장비 시험 0건, `PREDEPLOY_P0_COMPLETE` 금지. P0-G #79 Rulesets `[]`, main `protected=false`, 최초 미니PC 설치 BLOCKED.
 - **상세:** [P0-5/6 오프라인 통합 계약](audits/P0_5_6_SIGNED_OFFLINE_INTEGRATION_CONTRACT.md).
