@@ -5,7 +5,7 @@
 ## 프로젝트와 안전 목표
 
 - 비공개 GitHub 저장소: https://github.com/mozzibara/PVE-DeepAudit
-- 기준 버전(문서 작성 시): v0.5.43 / main 9e5d5e5a2d505c758fe03422e68e10d3afc7c2b3
+- 기준 버전(문서 갱신 시): v0.5.43 / PR #85 병합 main bb1c7ab22992f15d89dadcdf20b0db908bc4d3e6 (이후 변경 여부 확인 필수)
 - 최종 구현 목표: [PROJECT_CHARTER.md](PROJECT_CHARTER.md)
 - **첫 미니PC 설치 전 사전 P0 완성**: [ROADMAP_PREDEPLOY_P0.md](ROADMAP_PREDEPLOY_P0.md)
 - 현재 상태: [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)
@@ -24,9 +24,9 @@
 6. 코드/검증 결과를 관련 이슈와 DEVELOPMENT_STATUS.md에 반영하여 재시작 가능성을 유지한다.
 7. **P0-G 관리자 보호 및 P0-1~P0-6 오프라인 통합 검증이 완료되기 전에는 미니PC 최초 설치를 실행하지 않는다.**
 
-## 현재 작업: 거버넌스 기준 고정
+## 현재 상태: 거버넌스 소스 구현 완료, 운영 독립 보호 미완료
 
-개발 브랜치: governance/predeploy-p0-and-trusted-charter-guard.
+PR #85 main 병합 완료. Python 3.11/3.13 각각 1,739 PASS; 신규 독립 검증기 부정 테스트 12개 포함. post-merge CI 별도 확인 필요.
 
 구현:
 - .github/CODEOWNERS에서 운영자 소유 보호 파일 지정.
@@ -35,7 +35,7 @@
 - docs/governance/OPERATOR_SETUP.md: 외부 검증기 설치, GitHub Ruleset/브랜치 보호, 독립 계정·GitHub App 분리.
 - 사전 P0 로드맵·상태/인계 문서.
 
-**별도 미완료:** GitHub 관리자 API에 쓰기 권한이 없어 Ruleset 적용과 실제 독립 GitHub App/외부 상태 검증이 필요. 작성자가 현재 저장소 소유자 인증으로 작업 중이므로 운영자와 AI 계정 분리가 아직 없다. 이 작업은 코드 소스 GREEN만으로 보호 완료가 아니다.
+**별도 미완료 (P0-G #79):** GitHub 관리자 API에 쓰기 권한이 없어 Ruleset 적용과 실제 독립 GitHub App/외부 상태 검증이 필요. GitHub Rulesets GET 결과 []이며 branch protection GET은 403. 작성자가 현재 저장소 소유자 인증으로 작업 중이므로 운영자와 AI 계정 분리가 아직 없다. 이 작업은 코드 소스 GREEN만으로 보호 완료가 아니다.
 
 ## 다음 source 구현: P0-1 (#80)
 
