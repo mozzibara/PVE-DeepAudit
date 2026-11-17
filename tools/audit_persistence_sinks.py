@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 91
+EXPECTED_CALLSITES = 95
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -65,6 +65,17 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
     # The guest-local raw inventory and source credential never enter this call.
     ("guest_evidence_import", "correlate_guest_evidence", "store.json"):
         ("strict-json-projected", "metadata/guest-import.json", "0600", "run-lifetime"),
+    # P0-4: only in-process validated technical bundles are persisted beneath
+    # an existing owner-only 0700 root; no raw collector stdout/stderr or
+    # AI-facing detailed guest package/service names are written.
+    ("technical_reports", "_writer", "os.open"):
+        ("operator-private-prevalidated-report", "private/*.json|md", "0600/O_EXCL/O_NOFOLLOW", "one-offline-report"),
+    ("technical_reports", "_writer", "os.fdopen"):
+        ("operator-private-descriptor", "new exclusive technical report file", "0600", "one-offline-report"),
+    ("technical_reports", "_writer", "output.write"):
+        ("operator-private-projected-technical-report", "private/*.json|md", "0600", "one-offline-report"),
+    ("technical_reports", "write_technical_bundle", "dest.mkdir"):
+        ("operator-private-report-subdir", "private/guests|services", "0700", "one-offline-report"),
     ("reports", "write_reports", "os.open"):
         ("report-semantic-projected", "report.json/md/html", "0600", "run-lifetime"),
     ("reports", "write_reports", "os.fdopen"):
