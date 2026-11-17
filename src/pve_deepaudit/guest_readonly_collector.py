@@ -423,7 +423,9 @@ def _save_private(path: Path, result: dict[str, Any]) -> None:
             stream.flush()
             os.fsync(stream.fileno())
     except BaseException:
-        # Do not replace/overwrite an existing audit artifact.
+        # Exclusive new file belongs to this invocation: discard incomplete
+        # content instead of leaving a misleading partially written inventory.
+        path.unlink(missing_ok=True)
         raise
 
 
