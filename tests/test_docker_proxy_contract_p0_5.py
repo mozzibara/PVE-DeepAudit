@@ -169,7 +169,8 @@ class DockerProxySourceContractTests(unittest.TestCase):
                                          json.dumps([row]).encode())
 
     def test_06_wrong_unix_peer_denied_before_upstream(self):
-        with socket.socketpair() as (server, client):
+        server, client = socket.socketpair()
+        with server, client:
             client.sendall(get("/volumes"))
             called = []
             serve_one(server, lambda path: called.append(path) or b"[]",
@@ -182,7 +183,8 @@ class DockerProxySourceContractTests(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0 or not hasattr(socket, "SO_PEERCRED"),
                      "UNIX nonroot peer credential required")
     def test_07_unix_peer_get_one_minimized_http200_and_no_raw_data(self):
-        with socket.socketpair() as (server, client):
+        server, client = socket.socketpair()
+        with server, client:
             client.sendall(get("/containers/json?all=1"))
             calls = []
             def upstream(path):
@@ -203,14 +205,16 @@ class DockerProxySourceContractTests(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0 or not hasattr(socket, "SO_PEERCRED"),
                      "UNIX nonroot peer credential required")
     def test_08_mutation_and_daemon_error_never_touch_upstream_or_leak(self):
-        with socket.socketpair() as (server, client):
+        server, client = socket.socketpair()
+        with server, client:
             client.sendall(get("/containers/abc/exec"))
             calls = []
             serve_one(server, lambda path: calls.append(path) or daemon_fixture(path),
                       authorized_uid=os.geteuid())
             self.assertEqual(calls, [])
             self.assertTrue(client.recv(512).startswith(b"HTTP/1.1 403 "))
-        with socket.socketpair() as (server, client):
+        server, client = socket.socketpair()
+        with server, client:
             client.sendall(get("/volumes"))
             def reject(path):
                 raise RuntimeError("/private/docker-token")
