@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 87
+EXPECTED_CALLSITES = 88
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -33,6 +33,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("operator-private-normalized-inventory", "not exported to AI or host EvidenceStore", "0600", "one-guest-run"),
     ("guest_readonly_collector", "_save_private", "os.fsync"):
         ("operator-private-output-sync", "exclusive guest inventory descriptor", "0600", "one-guest-run"),
+    ("guest_readonly_collector", "_save_private", "path.unlink"):
+        ("guest-private-failure-cleanup", "exclusive new output only", "0600", "failed-guest-write"),
     ("evidence", "__init__", "output.mkdir"):
         ("static-directory", "random-run-parent", "0700", "run-lifetime"),
     ("evidence", "__init__", "self.path.mkdir"):
