@@ -212,6 +212,30 @@ class PinnedVendorRangeContract(unittest.TestCase):
                 web = next(x for x in got["packages"] if x["name"] == "web-app")
                 self.assertEqual(web["distro_advisories"][0]["state"], expected_state)
 
+    def test_13_range_malformed_enum_and_digest_are_fail_closed(self):
+        for record in (
+            dict(threshold(), status={"fixed": True}),
+            dict(threshold(), basis=["vendor-package-release"]),
+            dict(threshold(), status="affected"),
+        ):
+            with self.subTest(item=record), self.assertRaises(ValueError):
+                assess_with_pin(fixture(), bundle(records=[record]))
+        for invalid in ("invalid-digest", "A"*64, 123, []):
+            with self.subTest(digest=invalid), self.assertRaises(ValueError):
+                assess_with_pin(fixture(), bundle(), digest=invalid)
+
+    def test_14_pep440_python_epoch_survives_offline_guest_adapter(self):
+        from pve_deepaudit.guest_package_assurance import build_guest_package_input
+        from test_guest_evidence_import_p0_1 import fixture as guest_payload, NOW
+        guest = guest_payload()
+        guest["python"]["environments"][0]["packages"][0]["version"] = "1!2.3"
+        private = build_guest_package_input(guest, now=NOW)
+        result = assess_guest_packages(private)
+        self.assertEqual(result["packages_count"], 2)
+        self.assertTrue(any(p["installed_version"] == "1!2.3"
+                            for p in result["packages"]))
+        self.assertEqual(result["vulnerability_status"], "unknown-not-live-verified")
+
     def test_12_no_pin_or_ambiguous_claim_never_emits_verified_fixed(self):
         exact = seal_distro_advisory(
             distro=DISTRO, issuer="debian-security",
