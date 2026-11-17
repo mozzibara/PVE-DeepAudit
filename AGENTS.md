@@ -2,6 +2,46 @@
 
 This file records the operator's standing authorization for autonomous AI work.
 
+## Mandatory objective and scope-creep gate
+
+The operator's final implementation goal, domain coverage, output artifacts,
+PREDEVELOPABLE vs EVIDENCE_DEPENDENT distinction, Definition of Done, and
+automatic improvement stop rules are defined in
+[docs/PROJECT_CHARTER.md](docs/PROJECT_CHARTER.md). **Read this charter
+before each source change, upstream feature comparison, autonomous audit
+improvement loop, or new adapter.**
+
+The source repository edit permission below is a ceiling, not a general
+development objective. Before changing code, record all of:
+- Which concrete approved audit domain/guest/service and final technical-report
+  field this change supports (charter sections 2 and 3).
+- Which *observed* collection/report defect, or which explicitly predevelopable
+  P0 interface/negative-test gap, it closes.
+- Why the current implementation cannot supply the same evidence already.
+- Smallest safe source change, read-only permission boundary, RED test, expected
+  coverage improvement, CI test and, if applicable, real-host acceptance gate.
+
+Classify every proposed change as ACCEPT_PREDEVELOP, ACCEPT_OBSERVED_GAP,
+DEFER_UNPROVEN, BLOCKED_BY_POLICY or REJECT_OUT_OF_SCOPE. Only the first two
+can trigger autonomous feature implementation. Skip optional upstream feature
+imports, productization, broad refactors or extra dependency updates unless
+needed to repair a proved audit/coverage/security defect or reach a named
+charter deliverable. A repository's feature count, Stars, PR count, version
+number or passing test count is not evidence of audit value.
+
+If the gap requires a new host-root command, guest privilege, deployment
+authority, high-impact storage read, or collection of raw secrets, stop that
+branch as BLOCKED_BY_POLICY. Existing no-mutation restrictions always win.
+Do not silently amend the final mission, stop rules or automatic authority;
+a change to the charter requires a new **explicit operator instruction**.
+This behavioral instruction is **not a substitute** for an independently
+enforced GitHub branch protection / approval rule on the charter and its
+trusted deployment controls.
+
+An AI may stop developing and deliver a COMPLETE_WITH_LIMITATIONS report
+rather than inventing further checks to eliminate inherently unknowable
+hardware/guest/backup facts. Do not run unbounded audit/development loops.
+
 ## Two independent authority scopes
 
 **A. Source repository — autonomous edits allowed.**
