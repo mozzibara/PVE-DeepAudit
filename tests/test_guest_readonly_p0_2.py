@@ -217,6 +217,7 @@ class P02GuestCollectorTests(unittest.TestCase):
             "timer_runtime": [{"unit": "cleanup.timer", "load": "loaded",
                                "active": "active", "sub": "waiting"}],
             "failed": []})
+        raw["docker"]["status"] = "observed"
         raw["docker"].update({
             "sources": {"images": "observed", "containers": "observed",
                         "volumes": "observed", "networks": "observed"},
@@ -226,7 +227,7 @@ class P02GuestCollectorTests(unittest.TestCase):
             "volumes": [{"name": "safevolume", "driver": "local"}],
             "networks": [{"name": "safenet", "driver": "bridge"}]})
         sources, count = _summarize(raw, now=NOW)
-        self.assertEqual(sources, ["observed", "partial", "observed", "not-collected"])
+        self.assertEqual(sources, ["observed", "partial", "observed", "observed"])
         self.assertEqual(count, 3)
 
     def test_13_import_validator_rejects_nested_secret_in_new_sections(self):
