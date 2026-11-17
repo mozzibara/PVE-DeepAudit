@@ -1,0 +1,178 @@
+"""Guest-local collector: bounded metadata, no broad Docker/guest root access."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import unittest
+
+from pve_deepaudit import guest_readonly_collector as c
+
+
+class GuestLocalCollectorTests(unittest.TestCase):
+    def test_01_cmd_allowlist_rejects_shell_or_arbitrary_binary(self):
+        with self.assertRaises(ValueError):
+            c._fixed_run(("/bin/sh", "-c", "id"))
+        with self.assertRaises(ValueError):
+            c._fixed_run(("/usr/bin/systemctl", "restart", "sshd"))
+        with self.assertRaises(ValueError):
+            c._fixed_run(("/usr/bin/apt-get", "update"))
+        with self.assertRaises(ValueError):
+            c._fixed_run(("/usr/bin/docker", "image", "ls"))
+
+    def test_02_debian_packages_and_ambiguous_dependencies(self):
+        sample = (
+            "web-app\t1.0-1+deb13u1\tamd64\tii \tlibalpha (>= 2), altA | altB\n"
+            "libalpha\t2:4.0~rc1-1\tamd64\tii \t\n"
+            "removed\t1.0\tamd64\trc \t\n"
+            "../../secret\t2\tamd64\tii \t\n"
+        )
+        with patch.object(c.Path, "is_file", lambda p: str(p) == "/usr/bin/dpkg-query"), \
+             patch.object(c, "_fixed_run", return_value=(sample, "observed")):
+            result = c.os_packages()
+        self.assertEqual(result["manager"], "deb")
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual([x["name"] for x in result["packages"]], ["web-app", "libalpha"])
+        self.assertEqual(result["packages"][0]["dependencies"], ["libalpha"])
+        self.assertTrue(result["dependency_constraints_partial"])
+
+    def test_03_package_command_failure_not_success(self):
+        with patch.object(c.Path, "is_file", lambda p: str(p) == "/usr/bin/dpkg-query"), \
+             patch.object(c, "_fixed_run", return_value=(None, "timeout")):
+            result = c.os_packages()
+        self.assertEqual(result["status"], "timeout")
+        self.assertEqual(result["packages"], [])
+
+    def test_04_systemd_unit_and_runtime_inventory(self):
+        samples = [
+            ("db.service enabled\nbackup.service disabled\n", "observed"),
+            ("db.service loaded active running Database daemon\n"
+             "backup.service loaded inactive dead Backup timer service\n", "observed"),
+        ]
+        with patch.object(c.Path, "is_file", lambda p: str(p) == "/usr/bin/systemctl"), \
+             patch.object(c, "_fixed_run", side_effect=samples):
+            report = c.systemd_services()
+        self.assertEqual(report["status"], "observed")
+        self.assertEqual(report["installed"][1]["state"], "disabled")
+        self.assertEqual(report["runtime"][0]["active"], "active")
+        self.assertEqual(report["runtime"][1]["active"], "inactive")
+        self.assertNotIn("Database daemon", str(report))
+
+    def test_05_docker_is_disabled_without_readonly_proxy(self):
+        self.assertEqual(c.docker_images(enabled=False)["status"], "not-enabled")
+        with patch.object(c.Path, "lstat", side_effect=FileNotFoundError):
+            self.assertEqual(c.docker_images(enabled=True)["status"], "unavailable")
+        self.assertNotEqual(str(c.IMAGE_SOCKET), "/var/run/docker.sock")
+
+    def test_06_python_venv_metadata_only(self):
+        with TemporaryDirectory() as td:
+            root = Path(td) / "allowed"
+            venv = root / "app-venv"
+            md = venv / "lib" / "python3.11" / "site-packages" / "example-1.2.dist-info"
+            md.mkdir(parents=True)
+            (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+            (md / "METADATA").write_text("Metadata-Version: 2.1\nName: example\nVersion: 1.2\n")
+            with patch.object(c, "_approved_root", return_value=True), \
+                 patch.object(c, "_package_dists", wraps=c._package_dists) as observed:
+                report = c.python_environments([root])
+            self.assertEqual(report["venvs_observed"], 1)
+            self.assertEqual(len(report["environments"]), 2)
+            self.assertEqual(report["environments"][1]["environment"], "venv-01")
+            self.assertTrue(any(p["name"] == "example"
+                                for p in report["environments"][1]["packages"]))
+            self.assertTrue(observed.called)
+
+    def test_07_symlinked_venv_is_not_followed(self):
+        with TemporaryDirectory() as td:
+            root = Path(td) / "root"
+            root.mkdir()
+            (root / "a").symlink_to(Path(td))
+            with patch.object(c, "_approved_root", return_value=True):
+                report = c.python_environments([root])
+            self.assertEqual(report["venvs_observed"], 0)
+
+    def test_08_arbitrary_root_is_denied(self):
+        for path in (Path("/etc"), Path("/"), Path("../../tmp"), Path("/opt/../etc")):
+            self.assertFalse(c._approved_root(path))
+        with self.assertRaises(ValueError):
+            c.python_environments([Path("/etc")])
+
+    def test_09_private_output_mode_and_nonoverwrite(self):
+        with TemporaryDirectory() as td:
+            parent = Path(td) / "results"
+            parent.mkdir(mode=0o700)
+            path = parent / "guest.json"
+            with patch.object(c.os, "geteuid", return_value=1001):
+                # Temp dir is owned by the current process, not the faked uid.
+                with patch.object(c, "_save_private", wraps=c._save_private):
+                    pass
+            payload = {"schema": c.SCHEMA, "os": {"packages": [
+                {"name": "private-service", "version": "1.0"}]}}
+            c._save_private(path, payload)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertIn("private-service", path.read_text())
+            with self.assertRaises(FileExistsError):
+                c._save_private(path, payload)
+
+    def test_10_output_symlink_denied(self):
+        with TemporaryDirectory() as td:
+            parent = Path(td) / "results"
+            parent.mkdir(mode=0o700)
+            outside = Path(td) / "safe"
+            outside.write_text("dont-overwrite")
+            path = parent / "guest.json"
+            path.symlink_to(outside)
+            with self.assertRaises(ValueError):
+                c._save_private(path, {"x": 1})
+            self.assertEqual(outside.read_text(), "dont-overwrite")
+
+    def test_11_guest_runtime_requires_nonroot(self):
+        with patch.object(c.os, "geteuid", return_value=0):
+            with self.assertRaises(PermissionError):
+                c.collect_guest([])
+        with patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "random-command"}), \
+             patch.object(c.os, "geteuid", return_value=1000):
+            with self.assertRaises(PermissionError):
+                c.collect_guest([])
+
+    def test_12_private_data_never_printed_to_stdout(self):
+        with TemporaryDirectory() as td:
+            parent = Path(td) / "results"
+            parent.mkdir(mode=0o700)
+            p = parent / "guest.json"
+            data = {
+                "os": {"packages": [{"name": "private-web-service"}]},
+                "python": {"environments": []},
+                "systemd": {"installed": []},
+                "docker": {"images": []},
+            }
+            with patch.object(c, "collect_guest", return_value=data):
+                from io import StringIO
+                with patch("sys.stdout", new_callable=StringIO) as stream:
+                    rc = c.main(["--private-output", str(p)])
+            self.assertEqual(rc, 0)
+            output = stream.getvalue()
+            self.assertNotIn("private-web-service", output)
+            self.assertTrue(json.loads(output)["private_data_exposed"] is False)
+            self.assertTrue(p.is_file())
+
+    def test_13_missing_private_directory_is_fail_closed(self):
+        with TemporaryDirectory() as td:
+            with self.assertRaises(FileNotFoundError):
+                c._save_private(Path(td) / "missing" / "guest.json", {"x": 1})
+
+    def test_14_os_package_metadata_not_executed(self):
+        # No arbitrary dependency script or package manager mutation path.
+        source = Path(c.__file__).read_text(encoding="utf-8")
+        for forbidden in ("shell=True", "apt-get update", "pip install",
+                          "docker.sock", "sudo ", "pct exec", "qm guest exec"):
+            if forbidden == "docker.sock":
+                self.assertNotIn('Path("/var/run/docker.sock")', source)
+            else:
+                self.assertNotIn(forbidden, source)
+
+
+if __name__ == "__main__":
+    unittest.main()
