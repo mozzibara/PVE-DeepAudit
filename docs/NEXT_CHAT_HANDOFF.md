@@ -5,7 +5,7 @@
 ## 프로젝트와 안전 목표
 
 - 비공개 GitHub 저장소: https://github.com/mozzibara/PVE-DeepAudit
-- 기준 버전(문서 갱신 시): v0.5.43 / **P0-3 PR #90 main 병합 `9cc171e3d00d2e188b2ecb2c6a5c35156f502446`**, 병합 후 Python 3.11/3.13 **각 1,798 PASS**. Issue #82 여전히 PARTIAL/OPEN (이후 main 실시간 재검증 필수)
+- 기준 버전(문서 갱신 시): v0.5.43 / **P0-3 PR #90 main `9cc171e3d00d2e188b2ecb2c6a5c35156f502446`, 문서 PR #91 `6dbdfc34a4e690e9f296b5caebc9e43ce407ce06`**, 병합 후 1,798 PASS. 신규 P0-3 후속 PR #92 최종 결과는 GitHub에서 직접 재검증
 - 최종 구현 목표: [PROJECT_CHARTER.md](PROJECT_CHARTER.md)
 - **첫 미니PC 설치 전 사전 P0 완성**: [ROADMAP_PREDEPLOY_P0.md](ROADMAP_PREDEPLOY_P0.md)
 - 현재 상태: [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)
@@ -56,7 +56,7 @@ PR #87은 main `20b60ab2`로 병합했고 병합 후 [CI #44027123043](https://g
 - 오프라인 `guest_package_assurance.py`에서 대체/optional/marker 의존성 UNKNOWN, `reported-runtime-use`/listener의 출처 주장 수준, 배포판·릴리스·아키텍처·정확한 OS 패키지 버전 한정 HMAC 인증 공지 *claim*을 도입했다. [상세 계약](audits/P0_3_PACKAGE_ASSURANCE_CONTRACT.md).
 - RED 커밋 `4cce077`/Actions #44030993990. **두 번째 RED**는 P0-2 실제 메타데이터와 P0-3 스키마의 부조화(`direct_install="unknown"`, Conda 미허용): `d96c9b1`/Actions #44031605940. 순수 비공개 `build_guest_package_input()` 어댑터가 P0-1 구조/시간 검증을 재사용하며 `direct="unknown"`, `inventory_complete=False`, 서비스-패키지 사용 UNKNOWN을 유지한다. 코드·합성 테스트 `f8c4e132`/Actions [#44031253812](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031253812): Python 3.11/3.13 **1,794 PASS**. 최종 PR HEAD/병합 후 main은 다음 채팅에서 반드시 재검증할 것.
 - 인증 키와 issuer는 **운영자가 별도로 신뢰를 설정하는 외부 계약**이다. HMAC/자체 생성 test fixture로 실제 벤더 공지나 게스트 신원·패키지 취약/백포트 여부가 독립 검증되지는 않는다. 일반 Debian/RPM/APK 버전 비교는 보수적으로 **정확한 설치 버전 일치만** 판정하고, unsupported 비교는 UNKNOWN이다. 공식 공지·실제 게스트 릴리스·서비스 파일 소유·노출 검증 모두 EVIDENCE_DEPENDENT.
-- **P0-3 PR #90 HEAD `e9af5fa` → main squash `9cc171e3` 병합 완료**, [postmerge CI #44031948625](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031948625) Python 3.11/3.13 **1,798 PASS**. **Issue #82 OPEN/PARTIAL**을 유지한다: 실장비 없이 검증 가능한 **Debian/RPM/APK 공식 버전 순서·범위 비교기, 공급자 공지 출처의 독립 신뢰·fixture**가 아직 없다. 지금은 정확한 설치버전 일치만 선택하고 범위 비교는 UNKNOWN이다. 이 소스 누락을 확인/최소 보완한 뒤 P0-4 #83의 호스트·VM/LXC·서비스별 상세 기술 보고서(근거/UNKNOWN/PII 구분)로 이동한다. P0-5/6 #84 운영 신뢰 경계·최종 E2E는 미완료.
+- **P0-3 PR #90 HEAD `e9af5fa` → main squash `9cc171e3` 병합 완료**, [postmerge CI #44031948625](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44031948625) Python 3.11/3.13 **1,798 PASS**. **후속 PR #92:** Debian/RPM/APK 공식 문법의 지원 제한 비교(-1/0/+1/None)와 외부 공급자 원본 SHA-256 사전 핀 검증을 구현. CI 격리 러너만 실제 `dpkg --compare-versions` 비교 오라클을 실행하며 실제 PVE/게스트 명령은 없음. 보안 공지는 반드시 `authenticated-vendor-claim-*`이고 실제 취약 여부는 UNKNOWN, 미지원 APK 특수 형식은 UNKNOWN. [상세](audits/P0_3_PACKAGE_ASSURANCE_CONTRACT.md). 최종 PR #92 CI/병합 확인 후 P0-3 `SOURCE_READY / SYNTHETIC_VERIFIED` 합성 소스 게이트를 확인하고 다음 P0-4 #83의 호스트·VM/LXC·서비스별 상세 Markdown/JSON 기술 보고서(근거/UNKNOWN/PII)를 개발. 공식 벤더 신뢰/실장비 백포트 검증은 EVIDENCE_DEPENDENT, P0-5/6 #84 운영 신뢰·최종 E2E는 미완료.
 - P0-G #79 독립 Ruleset 미적용. 미니PC 최초 설치 **BLOCKED** 유지.
 
 ## 신규 기능 제안 시 과잉 개발 방지
