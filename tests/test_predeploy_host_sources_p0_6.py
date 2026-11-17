@@ -164,7 +164,8 @@ class HostEvidenceP06Tests(unittest.TestCase):
         calls = []
         def capture(argv, timeout, cap):
             calls.append(tuple(argv))
-            name = next((k for k, v in args.items() if v == tuple(argv)), None)
+            normalized = (Path(argv[0]).name, *argv[1:])
+            name = next((k for k, v in args.items() if v == normalized), None)
             if name is None:
                 raise AssertionError("unregistered synthetic read-only command")
             return data[name], "", 0, False, False
