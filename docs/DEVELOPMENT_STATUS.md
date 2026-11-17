@@ -1,0 +1,69 @@
+# PVE DeepAudit — 현재 개발 상태 및 후속 작업 추적
+
+**상태 기준일:** 2026-11-17 (KST)
+**최상위 목표:** [PROJECT_CHARTER.md](PROJECT_CHARTER.md)
+**개발 순서:** [ROADMAP_PREDEPLOY_P0.md](ROADMAP_PREDEPLOY_P0.md)
+**새 채팅 인계:** [NEXT_CHAT_HANDOFF.md](NEXT_CHAT_HANDOFF.md)
+
+**전체 상태: PREDEPLOY_P0_IN_PROGRESS / NOT_INSTALLED. 최초 미니PC 설치는 모든 사전 P0 SOURCE_READY + SYNTHETIC_VERIFIED 이후 진행.**
+
+## 기준 GitHub/장비 상태
+
+| 정보 | 확인 결과 |
+|---|---|
+| 기준 main 버전 | v0.5.43 |
+| 본 계획 시작 직전 main SHA | 9e5d5e5a2d505c758fe03422e68e10d3afc7c2b3 (PR #78) |
+| PROJECT_CHARTER.md SHA-256 | 9ce6d67db4882facd926b74b3884aa1b5a70998d8e222e51fdada64f3e0dc7d3 |
+| 지난 CI | Python 3.11/3.13 각각 1,727개 테스트 성공 (PR #78) |
+| 미니PC 최초 설치 | 미실행 |
+| 실장비 VM/LXC 데이터 수집 | 미실행 |
+| SSH 게이트웨이/특권 브로커 | 소스·합성 테스트 구현, 미설치 |
+| v0.5.41 비특권 자동 배포 | 서명 검증 코드 일부 구현, 독립 검증/실행/실배포 미연결 |
+| v0.5.42 패키지 분석 | 오프라인 기초 분석 구현 |
+| v0.5.43 게스트 수집 | 게스트 로컬 비특권 OS/Python/systemd 메타데이터, 선택적 Docker GET 조회 코드 일부 구현 |
+| 게스트 전체 통합/보고서 | 중앙 EvidenceStore 통합·게스트별 기술 보고서 미구현 |
+| 거버넌스 보호 | CODEOWNERS/검증기 개발 브랜치 준비, 실제 GitHub 관리 Ruleset 미설정 |
+| 설치 가능 여부 | BLOCKED: P0 전체 통합 검수 및 독립 관리 보호 미완료 |
+
+새 채팅에서는 GitHub 실시간 main 및 이슈/PR/CI를 다시 확인한다. 이 표는 기록 시점의 스냅샷이다.
+
+## P0 개발 현황 (GitHub Issues)
+
+| 단계 | 작업 이슈 | 사전 개발 상태 | 남은 완료 조건 |
+|---|---|---|---|
+| P0-G | [#79](https://github.com/mozzibara/PVE-DeepAudit/issues/79) | CODEOWNERS/검증기·문서 개발 진행 | CI 통과·병합, 관리자 Ruleset/독립 GitHub App 설정, 보호 파일 부정 PR 거부 실증 |
+| P0-1 | [#80](https://github.com/mozzibara/PVE-DeepAudit/issues/80) | NOT_STARTED | 게스트 신원·nonce·출처/버전·위조/만료/중복 거부·EvidenceStore PII/HMAC 연동 |
+| P0-2 | [#81](https://github.com/mozzibara/PVE-DeepAudit/issues/81) | PARTIAL (v0.5.43) | Python 생태계·Docker GET 전용 프록시/서비스/볼륨·실패 케이스 |
+| P0-3 | [#82](https://github.com/mozzibara/PVE-DeepAudit/issues/82) | PARTIAL (v0.5.42) | 의존성·서비스 실제 사용 근거·배포판 CVE/backport 의미론 |
+| P0-4 | [#83](https://github.com/mozzibara/PVE-DeepAudit/issues/83) | NOT_STARTED | 호스트·각 VM/LXC·서비스별 상세 Markdown/JSON 생성·증거/UNKNOWN/개인정보 검증 |
+| P0-5/6 | [#84](https://github.com/mozzibara/PVE-DeepAudit/issues/84) | PARTIAL | 실행 계정/배포 계정 분리, 브로커/서명/권한 부정 테스트 및 전체 합성 E2E |
+
+## 진행 중 거버넌스 작업
+
+현재 개발 브랜치: governance/predeploy-p0-and-trusted-charter-guard.
+
+포함 내용: .github/CODEOWNERS, 독립 정책 기반 검증기와 부정 테스트, 외부 신뢰 정책 예시, GitHub Ruleset 운영자 설치 가이드, 사전 개발 로드맵·개발 현황·새 채팅 인계.
+
+**주의:** 연결된 GitHub 계정은 저장소 운영자 계정이다. 소유자를 CODEOWNERS로 지정하는 것만으로 AI 작성자와 독립 승인자를 분리하지 못한다. GitHub App을 별도 개발자 신원으로 분리하고, 관리자에게만 관리 규칙 권한을 부여해야 한다. GitHub 관리 정책 API는 현재 연결에서 실행 불가. 실제 보호 활성화를 주장하면 안 된다.
+
+## 자율 개발 통제
+
+- 변경 승인 범위: PROJECT_CHARTER.md의 감사 영역/상세 기술 보고서 필드에 기여하는 확인된 P0 계약 또는 실제 감사 오류에 필요한 최소 변경.
+- 판단 상태: ACCEPT_PREDEVELOP / ACCEPT_OBSERVED_GAP / DEFER_UNPROVEN / BLOCKED_BY_POLICY / REJECT_OUT_OF_SCOPE.
+- 금지: 참고 저장소 기능 수 따라가기, 무관 리팩터링, 범용 모니터링 플랫폼 개발, 새 root 권한, 임의 게스트 셸/비밀값 수집, 운영 장비 자동 수정.
+- 테스트 및 GitHub PR 통과는 실장비 기능 검증이 아니다. 원시 게스트 상세 결과의 AI·GitHub 노출 금지.
+- 각 P0 변경 완료 시 이 문서의 상태/테스트/PR, 관련 이슈의 검증 기록 갱신.
+
+## 다음 작업(우선순위 고정)
+
+1. 현재 진행된 거버넌스 PR 병합/CI 여부를 확인하고 P0-G를 SOURCE_READY(코드) 또는 BLOCKED_OPERATOR_SETUP(관리자 설정)으로 분리 기록.
+2. GitHub Ruleset은 외부 관리자 단계가 남으므로 **P0-1 #80의 소스/테스트는 진행 가능**. 미니PC 설치는 금지 유지.
+3. P0-1: 실제 게스트/호스트 연결 없이 합성 VM/LXC 인벤토리와 비특권 수집 결과의 위조·손상·과거 값·민감정보를 차단하고 중앙 사전 저장 투영을 구현.
+4. 신규 분석기/명령을 추가하기 전에 ROADMAP_PREDEPLOY_P0.md의 명시된 근거, RED/GREEN, 전체 CI, 보고서 가치 확인.
+5. P0-1 후 P0-2 → P0-3 → P0-4 → P0-5 → P0-6 순으로 진행. P0-G 운영자 적용과 모든 오프라인 E2E가 검증된 뒤 최초 미니PC 설치.
+
+## 완료 상태 표기
+
+NOT_STARTED / PARTIAL / SOURCE_READY / SYNTHETIC_VERIFIED / LIVE_VERIFIED / BLOCKED_OPERATOR_SETUP / UNKNOWN / NOT_ASSESSED.
+
+SOURCE_READY·SYNTHETIC_VERIFIED를 LIVE_VERIFIED로 승격하려면 실제 VM/LXC 독립 관찰과 권한 차단 검증이 필요하다.
