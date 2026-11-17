@@ -163,6 +163,63 @@ class GuestLocalCollectorTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 c._save_private(Path(td) / "missing" / "guest.json", {"x": 1})
 
+
+    def test_15_docker_fixed_GET_metadata_via_root_owned_proxy(self):
+        import stat
+        from types import SimpleNamespace
+
+        payload = json.dumps([{
+            "Id": "sha256:" + "a" * 64,
+            "RepoTags": ["registry.example/app:v1"],
+            "Labels": {"secret": "never-record-this"},
+        }]).encode()
+        response = (b"HTTP/1.1 200 OK\r\nContent-Length: " +
+                    str(len(payload)).encode() + b"\r\n\r\n" + payload)
+        sent = []
+
+        class FakeSocket:
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                return None
+            def settimeout(self, value):
+                self.timeout = value
+            def connect(self, name):
+                self.target = name
+            def sendall(self, content):
+                sent.append(content)
+            def recv(self, _size):
+                nonlocal response
+                output, response = response, b""
+                return output
+
+        def lstat(obj):
+            if obj == c.IMAGE_SOCKET:
+                return SimpleNamespace(st_mode=stat.S_IFSOCK | 0o660, st_uid=0)
+            if obj == c.IMAGE_SOCKET.parent:
+                return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+            raise FileNotFoundError
+
+        with patch.object(c.Path, "lstat", lstat), \
+             patch.object(c.socket, "socket", return_value=FakeSocket()):
+            result = c.docker_images(enabled=True)
+        self.assertEqual(result["status"], "observed")
+        self.assertEqual(result["images"][0]["tags"], ["registry.example/app:v1"])
+        self.assertNotIn("never-record-this", str(result))
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0].startswith(b"GET /images/json?all=1 HTTP/1.1"))
+        self.assertNotIn(b"POST", sent[0])
+
+    def test_16_failed_private_write_discarded(self):
+        with TemporaryDirectory() as td:
+            parent = Path(td) / "results"
+            parent.mkdir(mode=0o700)
+            path = parent / "guest.json"
+            with patch.object(c.os, "fsync", side_effect=OSError("disk-full")):
+                with self.assertRaises(OSError):
+                    c._save_private(path, {"schema": c.SCHEMA})
+            self.assertFalse(path.exists())
+
     def test_14_os_package_metadata_not_executed(self):
         # No arbitrary dependency script or package manager mutation path.
         source = Path(c.__file__).read_text(encoding="utf-8")
