@@ -14,8 +14,8 @@
 | P0-2 | 2 | OS 패키지·Python/venv·systemd·Docker/Compose/이미지/볼륨의 안전한 고정 조회 및 GET 전용 프록시, 부분 커버리지 | **PR #88 고정 수집기/GET 클라이언트 SOURCE_READY·SYNTHETIC_VERIFIED**, 실제 GET-only 프록시 강제·운영 검증은 P0-5/EVIDENCE_DEPENDENT |
 | P0-3 | 3 | 의존성·프로세스/서비스 관계·배포판별 CVE/OSV/백포트의 근거와 불확실성 판정 | **PR #90 + #92 SOURCE_READY / SYNTHETIC_VERIFIED (지원 문법 내 공식 비교·외부 SHA 고정 공지 주장)**; 미지원 비교·공식 발행자 실인증·실장비 적용은 UNKNOWN/EVIDENCE_DEPENDENT |
 | P0-4 | 4 | 전체 구성 및 분야·VM/LXC·서비스별 Markdown/JSON, 정상 항목·위험·UNKNOWN·증거 관계·다이어그램 | **PR #94 SOURCE_READY / SYNTHETIC_VERIFIED** — 운영자 전용 MD/JSON/관계도, HMAC 외부 집계, P0-1~3 UNKNOWN·증거 계약; final PR CI #44038137325 및 main #44038336349 Python 3.11/3.13 각 **1,827 PASS**, AST 86/95 미분류 0. [세부 계약](audits/P0_4_TECHNICAL_REPORT_CONTRACT.md). 실장비 EVIDENCE_DEPENDENT |
-| P0-5 | 5 | 서명된 비특권 실행 경계, 브로커·SSH·수집기·전송·개인정보 사전 투영 검증, 실패 시 차단 | 기존 서명 worker·독립 read-only 브로커·SSH는 source/합성 검사 구현. 새 P0-5/6 signed guest→report 합성 연결 개발·CI 진행 중. 실제 독립 신뢰/프록시·운영 설치는 EVIDENCE_DEPENDENT (P0-G 차단) |
-| P0-6 | 6 | 모의 다중 게스트 최종 E2E: 인벤토리→수집→출처확인→정규화→진단→보고서→무결성 검사, 전체 CI/보안 부정 테스트 | signed VM/LXC·stopped·미수집·모의 Collector.scan→EvidenceStore→private MD/JSON→verify/export 종합 합성 테스트 추가, 최종 CI 결과 대기; [계약](audits/P0_5_6_SIGNED_OFFLINE_INTEGRATION_CONTRACT.md) |
+| P0-5 | 5 | 서명된 비특권 실행 경계, 브로커·SSH·수집기·전송·개인정보 사전 투영 검증, 실패 시 차단 | PR #96 signed guest→report 오프라인 신뢰 연결 **SOURCE_READY/SYNTHETIC_VERIFIED** (Python 3.11/3.13 1,837 PASS). 독립 Docker GET-only 프록시 강제·운영 trust·P0-G는 아직 미완료 EVIDENCE_DEPENDENT |
+| P0-6 | 6 | 모의 다중 게스트 최종 E2E: 인벤토리→수집→출처확인→정규화→진단→보고서→무결성 검사, 전체 CI/보안 부정 테스트 | PR #96 합성 Collector.scan→서명 qemu/lxc→게스트 분석/MD·JSON→verify/export + 증거 참조 부정 테스트 **SOURCE_READY/SYNTHETIC_VERIFIED**, main CI #44043854728 각 1,837 PASS. 저장소·백업 상세 연관 최종 수락은 추가 증거/합성 검증 필요 (Issue #84 OPEN); [계약](audits/P0_5_6_SIGNED_OFFLINE_INTEGRATION_CONTRACT.md) |
 
 P0-1~P0-6은 source/test 독립 작업이 가능하나 선행 계약 의존성을 확인한다. **완료 선언은 각 단계에 대한 테스트·정확성·개인정보·UNKNOWN 의미 보전 증거가 있어야 한다.**
 
