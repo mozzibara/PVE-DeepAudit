@@ -374,7 +374,9 @@ def _verified_distro_claims(
             raise ValueError("Malformed or ambiguous vendor assertion")
         is_range = "fixed_version" in record
         if (is_range and (pinned_advisory_sha256 is None or
+                          type(record["status"]) is not str or
                           record["status"] != "fixed" or
+                          type(record["basis"]) is not str or
                           record["basis"] not in {
                               "vendor-package-release", "vendor-backport"})):
             raise ValueError("Unpinned or ambiguous fixed-version assertion")
