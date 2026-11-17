@@ -189,5 +189,64 @@ class OfflineP05P06Tests(unittest.TestCase):
         with self.assertRaises(GatewayPolicyError):
             dispatch_gateway(config, "audit-stdio")
 
+    def test_09_real_collector_scan_path_simulated_no_host_command_execution(self):
+        """P0-6 includes Collector.scan, SafeRunner projectors and evidence."""
+        with TemporaryDirectory() as td:
+            store = EvidenceStore(Path(td))
+            runner = SafeRunner(store)
+            runner.wake_disks = False
+            calls = []
+
+            def offline_capture(argv, timeout, cap):
+                calls.append(tuple(argv))
+                command = tuple(argv)
+                if command == ("hostname",):
+                    return "test-pve\\n", "", 0, False, False
+                if command[:3] == ("pvesh", "get", "/nodes"):
+                    return '[{"node":"test-pve"}]', "", 0, False, False
+                if command[:3] == ("pvesh", "get", "/cluster/resources"):
+                    return json.dumps([
+                        {"type":"qemu", "vmid":101, "status":"running"},
+                        {"type":"lxc", "vmid":102, "status":"running"},
+                        {"type":"qemu", "vmid":103, "status":"stopped"}
+                    ]), "", 0, False, False
+                if command == ("qm", "list"):
+                    return "VMID NAME STATUS\\n101 VM running\\n103 VM stopped", "", 0, False, False
+                if command == ("pct", "list"):
+                    return "VMID Status Lock Name\\n102 running - CT", "", 0, False, False
+                return "", "", 127, False, False
+
+            with patch("pve_deepaudit.command.bounded_capture",
+                       side_effect=offline_capture):
+                collector = Collector(runner)
+                observed = collector.scan()
+            self.assertTrue(any(c[:2] == ("pvesh", "get") for c in calls))
+            self.assertFalse(any(c[:2] == ("pvesh", "post") for c in calls))
+            self.assertFalse(any(c[:2] == ("pct", "exec") for c in calls))
+            self.assertCountEqual([(g["type"], g["vmid"]) for g in observed["guests"]],
+                                  [("qemu","101"), ("lxc","102"), ("qemu","103")])
+            host = {
+                "schema_version": "1", "created_at": NOW.isoformat(),
+                "summary": observed,
+                "metrics": {}, "coverage": {"backup":{"status":"not-collected"}},
+                "findings": [], "topology": {"status":"not-collected"},
+                "network_topology": {"status":"not-collected"}, "adapters": [],
+                "evidence_manifest": store.manifest(),
+            }
+            docs, receipt = assemble_signed_reports(
+                collector, host,
+                [signed_payload("qemu", "101"), signed_payload("lxc", "102")],
+                self.keys, self.nonces, now=NOW)
+            self.assertEqual(docs["external_summary"]["guest_count"], 3)
+            self.assertIsNone(docs["guests"]["qemu:103"]["packages"])
+            self.assertEqual(docs["guests"]["qemu:101"]["packages"][0]["installed_version"],"1")
+            write_reports(store.path, host, secret=runner._volume_join_key,
+                          trusted_manifest=store.manifest())
+            private = store.path / "technical"
+            private.mkdir(mode=0o700)
+            write_technical_bundle(private, docs)
+            self.assertTrue(verify_run(store.path)["ok"])
+            self.assertEqual(receipt["items"][0]["type"], "lxc")
+
 if __name__ == "__main__":
     unittest.main()
