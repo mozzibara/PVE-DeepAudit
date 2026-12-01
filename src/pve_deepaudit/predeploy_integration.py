@@ -30,6 +30,55 @@ _MAX_EVIDENCE = 1_000_000
 _ID = re.compile(r"[0-9]{4,8}\Z")
 
 
+
+def _validate_host_evidence_links(host: dict[str, Any],
+                                  manifest_ids: set[str]) -> None:
+    """Require every *claimed* host evidence link to resolve in this run.
+
+    verify_run() already checks nested metric links AFTER report persistence.
+    P0-6 private guest/host report assembly must fail BEFORE importing guest
+    source receipts or writing private technical documents. Only semantic
+    evidence_id(s) and collector-defined guest evidence fields are links;
+    raw device IDs, VMIDs, volume IDs and arbitrary "id" fields are not.
+    """
+    count = 0
+    single = frozenset({
+        "evidence_id", "inventory_source", "config_evidence",
+        "snapshot_evidence", "pending_evidence", "runtime_evidence",
+    })
+    multiple = frozenset({"evidence_ids", "internal_evidence"})
+
+    def visit(value: Any, depth: int = 0) -> None:
+        nonlocal count
+        count += 1
+        if count > 50_000 or depth > 28:
+            raise ValueError("Unbounded host evidence reference graph")
+        if type(value) is dict:
+            if len(value) > 2500:
+                raise ValueError("Unbounded host evidence map")
+            for field, child in value.items():
+                if field in single:
+                    if child not in (None, "") and (
+                            type(child) is not str or child not in manifest_ids):
+                        raise ValueError("Host report refers to absent evidence")
+                elif field in multiple:
+                    if (type(child) is not list or len(child) > 4000 or
+                            any(type(ref) is not str or ref not in manifest_ids
+                                for ref in child)):
+                        raise ValueError("Host evidence link list is untrusted")
+                else:
+                    visit(child, depth + 1)
+        elif type(value) is list:
+            if len(value) > 4000:
+                raise ValueError("Unbounded host evidence array")
+            for item in value:
+                visit(item, depth + 1)
+
+    for root in ("summary", "findings", "metrics", "topology",
+                 "network_topology", "coverage", "adapters"):
+        visit(host.get(root))
+
+
 def _validate_host_snapshot(collector: Collector, host: dict[str, Any]) -> EvidenceStore:
     """Fail before guest import if the local in-process host source is changed."""
     if (type(collector) is not Collector or
@@ -77,6 +126,7 @@ def _validate_host_snapshot(collector: Collector, host: dict[str, Any]) -> Evide
                 any(body.get(name) != row.get(name)
                     for name in ("id", "category", "name", "status", "returncode"))):
             raise ValueError("Source evidence disagrees with its manifest")
+    _validate_host_evidence_links(host, seen)
     return store
 
 
