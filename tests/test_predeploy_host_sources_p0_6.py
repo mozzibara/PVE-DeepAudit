@@ -47,10 +47,10 @@ class HostEvidenceP06Tests(unittest.TestCase):
         self.keys = {("qemu", "101"): KEY_Q, ("lxc", "102"): KEY_L}
         self.challenges = {("qemu", "101"): NONCE_Q, ("lxc", "102"): NONCE_L}
 
-    def assemble(self, host=None):
+    def assemble(self, host=None, *, guest_data=None):
         return assemble_signed_reports(
             self.collector, self.host if host is None else host,
-            [signed_payload("qemu", "101"), signed_payload("lxc", "102")],
+            [signed_payload("qemu", "101", data=guest_data), signed_payload("lxc", "102")],
             self.keys, self.challenges, now=NOW)
 
     def test_01_orphan_evidence_rejected_in_all_host_source_families_before_guest_import(self):
@@ -112,6 +112,13 @@ class HostEvidenceP06Tests(unittest.TestCase):
 
     def test_03_real_analyzer_source_records_to_private_documents_with_backup_unknown(self):
         """SafeRunner projection -> actual storage analyzers -> signed VM/LXC docs."""
+        self._exercise_storage_scenario()
+
+    def test_04_combined_real_pbs_network_docker_projections(self):
+        """Exercise production PBS, network and Docker projections in one run."""
+        self._exercise_storage_scenario(combined=True)
+
+    def _exercise_storage_scenario(self, *, combined=False):
         lsblk_data = {"blockdevices": [
             {"name": "sda", "type": "disk", "size": 3000000000000, "tran": "usb",
              "model": "SYNTHETIC-MODEL", "serial": DISK_A, "wwn": None},
@@ -161,6 +168,18 @@ class HostEvidenceP06Tests(unittest.TestCase):
             "backup-jobs": ("pvesh", "get", "/cluster/backup", "--output-format", "json"),
             "ip-links": ("ip", "-j", "-d", "link", "show"),
         }
+        if combined:
+            data["node-network"] = json.dumps([
+                {"iface": "eno1", "type": "eth"},
+                {"iface": "vmbr0", "type": "bridge", "bridge_ports": "eno1",
+                 "bridge_vlan_aware": 1, "bridge_vids": "100-200"}])
+            args["node-network"] = ("pvesh", "get", "/nodes/test-pve/network",
+                                    "--output-format", "json")
+            for kind, vmid, tag in (("qemu", "101", 123), ("lxc", "102", 124)):
+                label = f"{kind}-{vmid}-config"
+                data[label] = json.dumps({"net0": f"bridge=vmbr0,tag={tag}"})
+                args[label] = ("pvesh", "get", f"/nodes/test-pve/{kind}/{vmid}/config",
+                               "--output-format", "json")
         calls = []
         def capture(argv, timeout, cap):
             calls.append(tuple(argv))
@@ -182,14 +201,61 @@ class HostEvidenceP06Tests(unittest.TestCase):
         raid = mdraid_metrics(records)
         topology = build_topology(records, disks)
         smart_summary, smart_findings = smart_model_assurance(disks)
-        pbs_source = self.store.record("pbs", "offline-synthetic-pbs-verify",
-                ["synthetic-approved-GET-summary"], "ok",
-                '{"jobs":{"verify":{"last_run_state_counts":{"ok":1}}}}',
-                "", 0, 0.01, 1024)
-        pbs = {"status": "partial", "evidence_ids": [pbs_source["id"]],
-               "jobs": {"verify": {"last_run_state_counts": {"ok": 1}}},
-               "namespaces": [], "datastores": [],
-               "snapshot_integrity_proven": False}
+        guest_data = None
+        pbs_findings = []
+        if combined:
+            from pve_deepaudit.pbs_readonly import collect_pbs_readonly
+            from pve_deepaudit.network_topology import build_network_topology
+            from pve_deepaudit.guest_readonly_collector import docker_inventory
+            from pve_deepaudit.docker_proxy_guard import ALLOWED_PATHS, minimize_docker_response
+            from test_docker_proxy_contract_p0_5 import daemon_fixture
+            from test_guest_evidence_import_p0_1 import fixture
+
+            token = Path(self.tmp.name) / "fixture-token"
+            token.write_text("PBSAPIToken=synthetic@pbs!fixture:synthetic-test-only-123")
+            token.chmod(0o600)
+            def pbs_get(origin, path, auth, ctx, timeout):
+                if path == "admin/gc":
+                    raise ValueError("SYNTHETIC-PBS-ERROR-NOT-EXPORTED")
+                self.assertIn(path, ("admin/verify", "admin/prune"))
+                return [{"id": "SYNTHETIC-PBS-PRIVATE-JOB", "status": {
+                    "last-run-state": "OK"}}], "f" * 64
+            with patch("pve_deepaudit.pbs_readonly._get_json", side_effect=pbs_get) as getter:
+                pbs, pbs_findings = collect_pbs_readonly("https://pbs.invalid:8007", token, self.store)
+            self.assertEqual(getter.call_count, 3)
+            self.assertFalse(pbs["restore_proven"])
+            self.assertEqual(pbs["jobs"]["gc"]["status"], "unknown")
+            self.assertEqual(pbs["jobs"]["verify"]["last_run_state_counts"]["ok"], 1)
+            for row in self.collector.guests:
+                label = f"{row['type']}-{row['vmid']}-config"
+                if label in records:
+                    row["config_evidence"] = records[label]["id"]
+                    row["config"] = json.loads(records[label]["_stdout"])
+            network = build_network_topology(records, self.collector.guests)
+            self.assertEqual(network["status"], "partial")
+            self.assertEqual([x["vlan_tag"] for x in network["guest_links"]], [123, 124])
+            self.assertTrue(all(x["uplink_scope"] == "configured-links-only-not-connectivity"
+                                for x in network["guest_links"]))
+            sanitized = {p: json.loads(minimize_docker_response(p, daemon_fixture(p)))
+                         for p in ALLOWED_PATHS}
+            with patch("pve_deepaudit.guest_readonly_collector._docker_get",
+                       side_effect=lambda p: (sanitized[p], "observed")) as getter:
+                inventory = docker_inventory(enabled=True)
+            self.assertEqual(getter.call_count, 4)
+            guest_data = fixture()
+            guest_data["docker"] = inventory
+        else:
+            pbs_source = self.store.record("pbs", "offline-synthetic-pbs-verify",
+                    ["synthetic-approved-GET-summary"], "ok",
+                    '{"jobs":{"verify":{"last_run_state_counts":{"ok":1}}}}',
+                    "", 0, 0.01, 1024)
+            pbs = {"status": "partial", "evidence_ids": [pbs_source["id"]],
+                   "jobs": {"verify": {"last_run_state_counts": {"ok": 1}}},
+                   "namespaces": [], "datastores": [],
+                   "snapshot_integrity_proven": False}
+            network = {
+                "status": "partial", "evidence_ids": [records["ip-links"]["id"]],
+                "guest_links": [], "edges": [], "missing": ["PVE node network unavailable"]}
         proof, findings = build_backup_proof_chain(
             records, self.collector.guests, pbs, [], {
                 "status": "not-collected", "policies": [], "evidence_ids": []})
@@ -201,7 +267,8 @@ class HostEvidenceP06Tests(unittest.TestCase):
         self.assertEqual(proof["guests"][0]["pve_pbs_last_verification_observation"],
                          "reported-ok-on-all-visible-artifacts")
         self.assertFalse(proof["independently_verified_restore"])
-        self.assertFalse(pbs["snapshot_integrity_proven"])
+        if not combined:
+            self.assertFalse(pbs["snapshot_integrity_proven"])
         self.assertEqual(smart_summary["disks_seen"], 2)
 
         self.host["metrics"] = {
@@ -209,21 +276,26 @@ class HostEvidenceP06Tests(unittest.TestCase):
             "backup_proof_chain": proof, "pbs_readonly": pbs,
         }
         self.host["topology"] = topology
-        self.host["network_topology"] = {
-            "status": "partial", "evidence_ids": [records["ip-links"]["id"]],
-            "guest_links": [], "edges": [], "missing": ["PVE node network unavailable"]}
+        self.host["network_topology"] = network
         self.host["coverage"] = {
             "storage": {"status": "partial", "evidence_ids": [records["lsblk"]["id"]]},
             "raid": {"status": "partial", "evidence_ids": [records["mdstat"]["id"]]},
             "smart": {"status": "partial", "evidence_ids": [
                 records["smart-sda"]["id"], records["smart-sdb"]["id"]]},
             "backup": {"status": "partial", "evidence_ids": proof["evidence_ids"]},
-            "pbs": {"status": "partial", "evidence_ids": [pbs_source["id"]]},
-            "network": {"status": "partial", "evidence_ids": [records["ip-links"]["id"]]},
+            "pbs": {"status": "partial", "evidence_ids": pbs["evidence_ids"]},
+            "network": {"status": "partial", "evidence_ids": network["evidence_ids"]},
         }
-        self.host["findings"] = smart_findings + findings
+        self.host["findings"] = smart_findings + findings + pbs_findings
         self.host["evidence_manifest"] = self.store.manifest()
-        detailed, receipt = self.assemble()
+        detailed, receipt = self.assemble(guest_data=guest_data)
+        if combined:
+            doc = detailed["guests"]["qemu:101"]
+            self.assertEqual(doc["services"]["docker:app/db"]["volumes"], ["db-data"])
+            self.assertEqual(doc["services"]["docker:app/db"]["networks"], ["internal"])
+            self.assertEqual(doc["services"]["docker:app/db"]["backup_restored"], "UNKNOWN")
+            self.assertIsNone(detailed["guests"]["qemu:103"]["packages"])
+            self.assertIsNone(detailed["guests"]["lxc:104"]["packages"])
         host_doc = detailed["host"]
         self.assertEqual(len(host_doc["metrics"]["disks"]), 2)
         self.assertEqual(host_doc["metrics"]["mdraid"]["arrays"][0]["degraded"], 1)
@@ -253,7 +325,9 @@ class HostEvidenceP06Tests(unittest.TestCase):
         external.mkdir(mode=0o700)
         export = export_safe_bundle(self.store.path, external).read_text()
         for private in (DISK_A, DISK_B, PRIVATE_PATH, "pbs-test",
-                        "vzdump-qemu-101.vma.zst", "SYNTHETIC-MODEL"):
+                        "vzdump-qemu-101.vma.zst", "SYNTHETIC-MODEL",
+                        "SYNTHETIC-PBS-PRIVATE-JOB", "SYNTHETIC-PBS-ERROR-NOT-EXPORTED",
+                        "synthetic-test-only-123", "docker:app/db", "db-data"):
             self.assertNotIn(private, export)
             self.assertNotIn(private, json.dumps(detailed["external_summary"]))
         self.assertTrue(all(not any(private in x.read_text()
