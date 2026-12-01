@@ -7,7 +7,7 @@
 
 **사전 개발 가능한 P0 전부가 SOURCE_READY + SYNTHETIC_VERIFIED가 된 다음에만 미니PC 최초 설치 Phase A를 시작한다.** 실제 게스트 구성, 접근 가능성, 실측 취약점, 저장소 I/O 부하 등은 EVIDENCE_DEPENDENT로 별도 기록한다. 그 정보를 미리 모르기 때문에 모든 도구와 플랫폼을 무조건 구현해서는 안 된다.
 
-| Gate | 순서 | 개발·완료 항목 | 현재(계획 생성 시) |
+| Gate | 순서 | 개발·완료 항목 | 현재(2026-12-01 소스 수락 기준) |
 |---|---:|---|---|
 | P0-G | 0 | CODEOWNERS, 헌장 불변 검증, 별도 관리자 Ruleset, 분리된 AI/운영자 권한, 검증 상태 필수화 | PR #85 코드/합성 테스트 통과·main 병합, **실제 관리자 설정 미완료** |
 | P0-1 | 1 | VM/LXC 발견→게스트별 비특권 데이터 수집→신뢰 가능한 출처·nonce·시간·버전 바인딩→중앙 EvidenceStore | **PR #87 SOURCE_READY·SYNTHETIC_VERIFIED** (오프라인 외부 키/nonce 계약만 구현, LIVE 미검증) |
@@ -15,7 +15,7 @@
 | P0-3 | 3 | 의존성·프로세스/서비스 관계·배포판별 CVE/OSV/백포트의 근거와 불확실성 판정 | **PR #90 + #92 SOURCE_READY / SYNTHETIC_VERIFIED (지원 문법 내 공식 비교·외부 SHA 고정 공지 주장)**; 미지원 비교·공식 발행자 실인증·실장비 적용은 UNKNOWN/EVIDENCE_DEPENDENT |
 | P0-4 | 4 | 전체 구성 및 분야·VM/LXC·서비스별 Markdown/JSON, 정상 항목·위험·UNKNOWN·증거 관계·다이어그램 | **PR #94 SOURCE_READY / SYNTHETIC_VERIFIED** — 운영자 전용 MD/JSON/관계도, HMAC 외부 집계, P0-1~3 UNKNOWN·증거 계약; final PR CI #44038137325 및 main #44038336349 Python 3.11/3.13 각 **1,827 PASS**, AST 86/95 미분류 0. [세부 계약](audits/P0_4_TECHNICAL_REPORT_CONTRACT.md). 실장비 EVIDENCE_DEPENDENT |
 | P0-5 | 5 | 서명된 비특권 실행 경계, 브로커·SSH·수집기·전송·개인정보 사전 투영 검증, 실패 시 차단 | PR #96 signed guest→report + PR #98 Docker GET-only 독립 요청 거부/PII 최소화 **SOURCE_READY/SYNTHETIC_VERIFIED (소스 계약)**; Python 3.11/3.13 각 1,848 PASS, main CI #44050320426. 실제 독립 root-owned upstream transport/운영 trust, P0-G는 EVIDENCE_DEPENDENT/BLOCKED |
-| P0-6 | 6 | 모의 다중 게스트 최종 E2E: 인벤토리→수집→출처확인→정규화→진단→보고서→무결성 검사, 전체 CI/보안 부정 테스트 | PR #96 호스트 Collector→서명 VM/LXC→문서→검증, PR #98 프록시 최소화 Docker/Compose 서비스·볼륨·네트워크→서명 VM→Private MD/JSON→safe export, 컨테이너 GET 실패 UNKNOWN 합성 검증 **SOURCE_READY/SYNTHETIC_VERIFIED (부분)**. 스토리지·RAID·SMART·PBS/백업 상세 E2E는 남음, Issue #84 OPEN. [게스트 계약](audits/P0_5_6_SIGNED_OFFLINE_INTEGRATION_CONTRACT.md), [프록시 계약](audits/P0_5_DOCKER_PROXY_GUARD_CONTRACT.md) |
+| P0-6 | 6 | 모의 다중 게스트 최종 E2E: 인벤토리→수집→출처확인→정규화→진단→보고서→무결성 검사, 전체 CI/보안 부정 테스트 | **SOURCE_READY / SYNTHETIC_VERIFIED (bounded representative E2E)** PR #96/#98/#100/#101: storage/SMART/RAID, PBS denied GET, network/VLAN, signed VM/LXC, Docker/Compose, stopped/unknown, private reports/safe export; main CI #46672469088 Python 3.11/3.13 각 1,852 PASS. [수락 기록](audits/P0_PREDEPLOY_SOURCE_ACCEPTANCE_2026-12-01.md); #84 운영 trust는 OPEN |
 
 P0-1~P0-6은 source/test 독립 작업이 가능하나 선행 계약 의존성을 확인한다. **완료 선언은 각 단계에 대한 테스트·정확성·개인정보·UNKNOWN 의미 보전 증거가 있어야 한다.**
 
@@ -53,13 +53,15 @@ PR #88은 기존 비특권 `guest_readonly_collector.py`를 확장하고 P0-1 �
 
 고정 root 브로커·SSH 게이트웨이와 비특권 수집기의 권한 분리, 서명 검증, 배포자와 실행자 분리, 승인된 읽기 전용 관찰만 허용하는 스키마·부정 테스트를 구축한다. 서명/임의 명령/호스트 구성 변경/권한 확대 거부, private evidence 사전 투영, 동일 증거의 진단 의미 보전을 확인한다.
 
+**2026-12-01 소스 수락 기록:** 2026-12-01 KST: 기존 Private CI 러너 미할당 장애 후 운영자가 개발 기간에만 Public으로 전환. 정확한 PR #100 HEAD의 push/PR CI가 복구되었고 PR #100 및 합성 통합 검증 PR #101을 main에 병합했다. 최신 검증 소스 `6750ca9b87126806285eb55fd6e5af271a95c261`, [main CI #46672469088](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46672469088), Python 3.11/3.13 각 **1,852 PASS**, 21/21 steps/job, AST 88 modules/95 persistence sites/0 unclassified. **P0-1~P0-6의 명시된 bounded source/synthetic 계약은 수락**하되 P0-G 독립 관리자 보호 및 설치용 독립 서명/권한·복구 계약 실증은 미완료. 설치 후보는 위 소스 SHA(서명된 설치 승인은 아님); 실제 배포 대상은 최종 승인에서 별도 고정. `PREDEPLOY_P0_COMPLETE=FALSE`, `NOT_INSTALLED/BLOCKED`. [최종 소스 수락 기록](audits/P0_PREDEPLOY_SOURCE_ACCEPTANCE_2026-12-01.md). 아래 과거 PR 기록은 역사적 스냅샷이다.
+
 설치 승인 체크리스트:
 - [ ] P0-G 독립 GitHub 보호 운영 활성화 및 차단 확인
-- [ ] P0-1~P0-5 코드·테스트와 개인정보/UNKNOWN 회귀 모두 성공
-- [ ] P0-6 합성 전체 E2E가 여러 게스트·서비스·디스크·백업의 보고서를 생성하고 참조 관계를 검증
-- [ ] Python 3.11/3.13 CI 및 필요한 소스·정확성·보안 검사가 모두 성공
+- [x] P0-1~P0-5 코드·테스트와 개인정보/UNKNOWN 회귀 모두 성공 (명시된 소스 계약, 운영 설치 아님)
+- [x] P0-6 합성 대표 E2E가 여러 게스트·서비스·디스크·백업의 보고서를 생성하고 참조 관계를 검증 (PR #96/#98/#100/#101)
+- [x] Python 3.11/3.13 CI 및 필요한 소스·정확성·보안 검사가 모두 성공 (검증 소스 6750ca9b)
 - [ ] 설치용 정확한 커밋·서명 아티팩트·권한 경계·기존 운영 복구 경로가 문서화
-- [ ] **실제 장치에서 아직 검증되지 않은 사항을 UNKNOWN/NOT_ASSESSED로 표시**
+- [x] **실제 장치에서 아직 검증되지 않은 사항을 UNKNOWN/NOT_ASSESSED로 표시** (합성 계약 및 수락 기록)
 
 **이 모든 항목을 충족해야 PREDEPLOY_P0_COMPLETE. 설치 자체는 그 이후 별도 사용자 승인 절차.**
 

@@ -1,11 +1,13 @@
 # PVE DeepAudit — 현재 개발 상태 및 후속 작업 추적
 
-**상태 기준일:** 2026-11-17 (KST)
+**상태 기준일:** 2026-12-01 (KST)
 **최상위 목표:** [PROJECT_CHARTER.md](PROJECT_CHARTER.md)
 **개발 순서:** [ROADMAP_PREDEPLOY_P0.md](ROADMAP_PREDEPLOY_P0.md)
 **새 채팅 인계:** [NEXT_CHAT_HANDOFF.md](NEXT_CHAT_HANDOFF.md)
 
-**전체 상태: PREDEPLOY_P0_IN_PROGRESS / NOT_INSTALLED. 최초 미니PC 설치는 모든 사전 P0 SOURCE_READY + SYNTHETIC_VERIFIED 이후 진행.**
+**전체 상태: SOURCE_READY / SYNTHETIC_VERIFIED (bounded P0-1~6) / BLOCKED_OPERATOR_SETUP / NOT_INSTALLED.**
+
+2026-12-01 KST: 기존 Private CI 러너 미할당 장애 후 운영자가 개발 기간에만 Public으로 전환. 정확한 PR #100 HEAD의 push/PR CI가 복구되었고 PR #100 및 합성 통합 검증 PR #101을 main에 병합했다. 최신 검증 소스 `6750ca9b87126806285eb55fd6e5af271a95c261`, [main CI #46672469088](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46672469088), Python 3.11/3.13 각 **1,852 PASS**, 21/21 steps/job, AST 88 modules/95 persistence sites/0 unclassified. **P0-1~P0-6의 명시된 bounded source/synthetic 계약은 수락**하되 P0-G 독립 관리자 보호 및 설치용 독립 서명/권한·복구 계약 실증은 미완료. 설치 후보는 위 소스 SHA(서명된 설치 승인은 아님); 실제 배포 대상은 최종 승인에서 별도 고정. `PREDEPLOY_P0_COMPLETE=FALSE`, `NOT_INSTALLED/BLOCKED`. [최종 소스 수락 기록](audits/P0_PREDEPLOY_SOURCE_ACCEPTANCE_2026-12-01.md). 아래 과거 PR 기록은 역사적 스냅샷이다.
 
 ## 기준 GitHub/장비 상태
 
@@ -13,9 +15,9 @@
 |---|---|
 | 기준 main 버전 | v0.5.43 |
 | 본 계획 시작 직전 main SHA | 9e5d5e5a2d505c758fe03422e68e10d3afc7c2b3 (PR #78, 역사적 기준) |
-| 최신 소스 main SHA | **de0a4d01866709e1bbbaf9e0ff191abd83d15373** (P0-5 Docker GET-only guard PR #98 squash main 병합, 병합 후 CI 성공) |
+| 최신 검증 소스 main SHA | **6750ca9b87126806285eb55fd6e5af271a95c261** (PR #101 squash, postmerge CI GREEN; 후속 문서 커밋은 실시간 재확인) |
 | PROJECT_CHARTER.md SHA-256 | 9ce6d67db4882facd926b74b3884aa1b5a70998d8e222e51fdada64f3e0dc7d3 |
-| 최신 확인 CI | **P0-5 독립 Docker 프록시 요청·응답 소스 guard 병합 main** [Actions #44050320426](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44050320426) Python 3.11/3.13 **각 1,848 PASS**, AST persistence **88 modules/95 reviewed calls, unclassified 0** |
+| 최신 확인 소스 CI | [#46672469088](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46672469088) Python 3.11/3.13 **각 1,852 PASS**, 21/21 steps, AST 88/95/0 |
 | 미니PC 최초 설치 | 미실행 |
 | 실장비 VM/LXC 데이터 수집 | 미실행 |
 | SSH 게이트웨이/특권 브로커 | 소스·합성 테스트 구현, 미설치 |
@@ -24,7 +26,7 @@
 | 게스트 로컬 수집 | P0-2 PR #88: 기존 OS 패키지·venv에 pipx/Conda, systemd timers, Docker 고정 GET 컨테이너·볼륨·네트워크·Compose 관계를 합성 확장. 실제 게스트 검증은 NOT_ASSESSED |
 | 게스트 전체 통합/보고서 | **P0-1 오프라인 증거/호스트 인벤토리 결합·중앙 HMAC 최소화 구현** (PR #87); P0-4 PR #94에서 게스트별 운영자 전용 기술 보고서 SOURCE_READY / SYNTHETIC_VERIFIED (실장비 NOT_ASSESSED) |
 | 거버넌스 보호 | PR #85 main 병합 완료: CODEOWNERS/검증기/12개 테스트. **실제 GitHub 관리 Ruleset·독립 App 미설정** |
-| 설치 가능 여부 | BLOCKED: P0 전체 통합 검수 및 독립 관리 보호 미완료 |
+| 설치 가능 여부 | BLOCKED: 독립 관리자 보호, 독립 서명·권한/복구 증거 및 별도 설치 승인 미완료 |
 
 새 채팅에서는 GitHub 실시간 main 및 이슈/PR/CI를 다시 확인한다. 이 표는 기록 시점의 스냅샷이다.
 
@@ -37,7 +39,7 @@
 | P0-2 | [#81](https://github.com/mozzibara/PVE-DeepAudit/issues/81) | **SOURCE_READY / SYNTHETIC_VERIFIED (고정 GET 클라이언트·수집기, PR #88)** | **EVIDENCE_DEPENDENT / P0-5 연계:** 실제 독립 강제 GET-only Docker 프록시 설치·검증 및 게스트별 런타임 검수는 미완료 |
 | P0-3 | [#82](https://github.com/mozzibara/PVE-DeepAudit/issues/82) | **SOURCE_READY / SYNTHETIC_VERIFIED (PR #90 + #92, 제한 비교기/외부 pinned claim)** | **EVIDENCE_DEPENDENT:** 실제 게스트 릴리스/백포트, 공식 issuer 신원·공지 검수·서비스 실사용 검증. 미지원 버전은 UNKNOWN |
 | P0-4 | [#83](https://github.com/mozzibara/PVE-DeepAudit/issues/83) | SOURCE_READY / SYNTHETIC_VERIFIED | PR #94 main 병합·Python 3.11/3.13 1,827 PASS; 세부 보고서·증거·UNKNOWN·비식별화 합성 검증. 실장비 NOT_ASSESSED |
-| P0-5/6 | [#84](https://github.com/mozzibara/PVE-DeepAudit/issues/84) | **PARTIAL — signed guest→report 통합(PR #96) + Docker GET-only guard(PR #98) SOURCE_READY/SYNTHETIC_VERIFIED** | Python 3.11/3.13 1,848 PASS, Docker 요청 거부·PII 최소화·실제 Unix socketpair·서명 게스트→문서 합성 E2E 포함. Docker root-owned upstream/운영 신뢰·실측 및 스토리지/PBS 백업 종합 E2E는 OPEN/EVIDENCE_DEPENDENT |
+| P0-5/6 | [#84](https://github.com/mozzibara/PVE-DeepAudit/issues/84) | **SOURCE_READY / SYNTHETIC_VERIFIED (bounded source contracts; PR #96/#98/#100/#101)** | 실제 root-owned transport, 독립 signing/OS sandbox/SSH trust 및 설치 승인 EVIDENCE_DEPENDENT/BLOCKED; #84 OPEN |
 
 ## 최근 완료된 거버넌스 소스 작업
 
@@ -56,6 +58,8 @@ PR #85를 main에 병합함: 커밋 bb1c7ab22992f15d89dadcdf20b0db908bc4d3e6. Py
 - 각 P0 변경 완료 시 이 문서의 상태/테스트/PR, 관련 이슈의 검증 기록 갱신.
 
 ## 다음 작업(우선순위 고정)
+
+**2026-12-01 현재:** 아래 목록은 기존 개발 이력이다. 새로운 관찰된 사전 계약 공백이 없으면 기능 추가 중단. 다음 필수 작업은 #79 운영자 독립 보호(별도 개발 identity·App·Ruleset·부정 PR 검증), 독립 설치 후보 서명 및 권한/복구 경계 확인. 실제 장비 검증은 설치 게이트 및 별도 승인 이후.
 
 1. PR #85는 병합됐으나 독립 브랜치 보호 적용은 아직 없다. P0-G 소스 검증 완료와 BLOCKED_OPERATOR_SETUP(관리자 설정)을 분리 유지. 병합 후 CI/실제 Ruleset을 재확인.
 2. GitHub Ruleset은 외부 관리자 단계가 남으므로 **P0-1 #80의 소스/테스트는 진행 가능**. 미니PC 설치는 금지 유지.
@@ -144,3 +148,11 @@ SOURCE_READY·SYNTHETIC_VERIFIED를 LIVE_VERIFIED로 승격하려면 실제 VM/L
 - **GREEN:** PR [#98](https://github.com/mozzibara/PVE-DeepAudit/pull/98) 정확 HEAD `be13503a92bc11bb6379eb18842d123d8a273268`, [push CI #44050161260](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44050161260), [PR CI #44050170155](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44050170155) Python 3.11/3.13 각 **1,848 PASS**. squash main `de0a4d01866709e1bbbaf9e0ff191abd83d15373`, [postmerge #44050320426](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44050320426) GREEN. AST **88 production modules/95 persistence sites/unclassified 0**.
 - **수락:** 새 proxy guard의 요청/응답/UID 보안 계약 및 연동 E2E는 **SOURCE_READY / SYNTHETIC_VERIFIED**. *실제 Docker API root socket을 여는 독립 upstream backend·root-owned listener/OS sandbox·실제 권한·서명·전송·Docker API 응답·운영자 설치*는 소스에 구현/설치하지 않음. 별도 운영자 검수 없이 전체 GET-only 프록시가 운영 강제 중이라고 표시 금지.
 - **차단 상태:** GitHub Rulesets `[]`, main `protected=false`; P0-G #79 **BLOCKED_OPERATOR_SETUP**. Issue #84 **PARTIAL/OPEN**, `PREDEPLOY_P0_COMPLETE=FALSE`, 실제 미니PC 최초 설치 **NOT_INSTALLED/BLOCKED**. 운영 PVE/게스트/스토리지 변경·실측 0건. [세부 계약](audits/P0_5_DOCKER_PROXY_GUARD_CONTRACT.md).
+
+
+## P0-6 RED/GREEN 복구 및 통합 소스 수락 (2026-12-01)
+
+2026-12-01 KST: 기존 Private CI 러너 미할당 장애 후 운영자가 개발 기간에만 Public으로 전환. 정확한 PR #100 HEAD의 push/PR CI가 복구되었고 PR #100 및 합성 통합 검증 PR #101을 main에 병합했다. 최신 검증 소스 `6750ca9b87126806285eb55fd6e5af271a95c261`, [main CI #46672469088](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46672469088), Python 3.11/3.13 각 **1,852 PASS**, 21/21 steps/job, AST 88 modules/95 persistence sites/0 unclassified. **P0-1~P0-6의 명시된 bounded source/synthetic 계약은 수락**하되 P0-G 독립 관리자 보호 및 설치용 독립 서명/권한·복구 계약 실증은 미완료. 설치 후보는 위 소스 SHA(서명된 설치 승인은 아님); 실제 배포 대상은 최종 승인에서 별도 고정. `PREDEPLOY_P0_COMPLETE=FALSE`, `NOT_INSTALLED/BLOCKED`. [최종 소스 수락 기록](audits/P0_PREDEPLOY_SOURCE_ACCEPTANCE_2026-12-01.md). 아래 과거 PR 기록은 역사적 스냅샷이다.
+
+- PR #100: RED `0ba4fef689dbf1704251f9cf7a3e72f9711b6aa9` [#44051892738 attempt 2](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44051892738/attempts/2) 실제 단언 실패; 3.13 fail-fast 취소. 정확 HEAD `c34a49a6df12226d6fbe638a10e0fea157029a50` [push #44055043985](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44055043985/attempts/2) / [PR #44055052269](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44055052269/attempts/2) GREEN. Squash `bceb127275d8ad615d8c52211481a19892fe3a59`, [postmerge #46671751925](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46671751925) 각 1,851 PASS.
+- PR #101: 기존 테스트 보존, production PBS/network/Docker projection을 동일 storage/SMART/RAID/backup + signed VM/LXC run에 연결하는 추가 테스트만 작성. 첫 CI GREEN(재현된 신규 production defect 없음). HEAD `e458be8340d7db6177680dde7ebd75ba6fbb9818`, [PR CI #46672255998](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46672255998), main `6750ca9b87126806285eb55fd6e5af271a95c261`, [postmerge #46672469088](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46672469088) 각 1,852 PASS.

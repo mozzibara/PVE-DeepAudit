@@ -54,3 +54,11 @@ bash tools/run_source_verification.sh
 ```
 
 생성된 영수증은 `$HOME/pve-p0-check.*/receipt.json`에 생성되며, raw 테스트 로그는 비공개로 유지한다. 운영자의 별도 승인 전에는 미니PC에서 실행하지 않는다.
+
+
+## 2026-12-01 CI 복구 및 추가 동일 실행 합성 수락
+
+2026-12-01 KST: 기존 Private CI 러너 미할당 장애 후 운영자가 개발 기간에만 Public으로 전환. 정확한 PR #100 HEAD의 push/PR CI가 복구되었고 PR #100 및 합성 통합 검증 PR #101을 main에 병합했다. 최신 검증 소스 `6750ca9b87126806285eb55fd6e5af271a95c261`, [main CI #46672469088](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46672469088), Python 3.11/3.13 각 **1,852 PASS**, 21/21 steps/job, AST 88 modules/95 persistence sites/0 unclassified. **P0-1~P0-6의 명시된 bounded source/synthetic 계약은 수락**하되 P0-G 독립 관리자 보호 및 설치용 독립 서명/권한·복구 계약 실증은 미완료. 설치 후보는 위 소스 SHA(서명된 설치 승인은 아님); 실제 배포 대상은 최종 승인에서 별도 고정. `PREDEPLOY_P0_COMPLETE=FALSE`, `NOT_INSTALLED/BLOCKED`. [최종 소스 수락 기록](P0_PREDEPLOY_SOURCE_ACCEPTANCE_2026-12-01.md). 아래 과거 PR 기록은 역사적 스냅샷이다.
+
+- PR #100 RED 재현: #44051892738 attempt 2, 3.11 실제 누락 단언 실패, 3.13 fail-fast 취소. 최종 HEAD push/PR attempt 2 GREEN, main #46671751925 각 1,851 PASS.
+- PR #101 기존 test_03 보존 + test_04에서 production collect_pbs_readonly (3 mocked GET, GC denied/UNKNOWN), build_network_topology (projected node and guest config), Docker GET response guard→docker_inventory→signed VM/LXC를 동일 run의 storage/SMART/RAID/backup→private reports→verify/safe export와 연결. 신규 production defect는 재현되지 않아 production 코드 변경 없음. #46672255998 및 #46672469088 각 1,852 PASS. 실제 PVE/PBS/Docker 네트워크 연결/운영 신뢰/복원 증명 없음.

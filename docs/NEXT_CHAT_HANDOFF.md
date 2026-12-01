@@ -4,8 +4,8 @@
 
 ## 프로젝트와 안전 목표
 
-- 비공개 GitHub 저장소: https://github.com/mozzibara/PVE-DeepAudit
-- 기준 버전(문서 갱신 시): v0.5.43 / **P0-5 Docker GET-only proxy guard PR #98 main `de0a4d01866709e1bbbaf9e0ff191abd83d15373`**, [postmerge CI #44050320426](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/44050320426) Python 3.11/3.13 **각 1,848 PASS**, AST 88/95 미분류 0. P0-5 proxy guard SOURCE_READY/SYNTHETIC_VERIFIED (source-only), Issue #84 전체 PARTIAL; main은 실시간 재확인
+- GitHub 저장소: https://github.com/mozzibara/PVE-DeepAudit (개발 기간 임시 Public; 운영자만 Private 복귀)
+- 기준 버전: v0.5.43 / 최신 검증 소스 main `6750ca9b87126806285eb55fd6e5af271a95c261`, [postmerge #46672469088](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46672469088) Python 3.11/3.13 각 1,852 PASS, AST 88/95/0. P0-1~6 bounded source/synthetic 계약 수락; #79/#84 OPEN/BLOCKED; 최신 main 실시간 확인.
 - 최종 구현 목표: [PROJECT_CHARTER.md](PROJECT_CHARTER.md)
 - **첫 미니PC 설치 전 사전 P0 완성**: [ROADMAP_PREDEPLOY_P0.md](ROADMAP_PREDEPLOY_P0.md)
 - 현재 상태: [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)
@@ -13,6 +13,13 @@
 - 거버넌스 운영: [governance/OPERATOR_SETUP.md](governance/OPERATOR_SETUP.md)
 
 **최종 목표:** PVE 전체, 모든 발견된 VM/LXC, 그 안의 OS 패키지/Python/venv/Docker/systemd/서비스·DB·스토리지/네트워크/백업에 대한 가능한 범위의 읽기 전용 정밀 감사와 상세 기술 Markdown/JSON 보고서. 감사 기능 개발은 실제 목적을 달성하기 위한 보조 수단. Proxmox 운영 상태 자동 변경 금지.
+
+## 최우선 인계 (2026-12-01)
+
+2026-12-01 KST: 기존 Private CI 러너 미할당 장애 후 운영자가 개발 기간에만 Public으로 전환. 정확한 PR #100 HEAD의 push/PR CI가 복구되었고 PR #100 및 합성 통합 검증 PR #101을 main에 병합했다. 최신 검증 소스 `6750ca9b87126806285eb55fd6e5af271a95c261`, [main CI #46672469088](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46672469088), Python 3.11/3.13 각 **1,852 PASS**, 21/21 steps/job, AST 88 modules/95 persistence sites/0 unclassified. **P0-1~P0-6의 명시된 bounded source/synthetic 계약은 수락**하되 P0-G 독립 관리자 보호 및 설치용 독립 서명/권한·복구 계약 실증은 미완료. 설치 후보는 위 소스 SHA(서명된 설치 승인은 아님); 실제 배포 대상은 최종 승인에서 별도 고정. `PREDEPLOY_P0_COMPLETE=FALSE`, `NOT_INSTALLED/BLOCKED`. [최종 소스 수락 기록](audits/P0_PREDEPLOY_SOURCE_ACCEPTANCE_2026-12-01.md). 아래 과거 PR 기록은 역사적 스냅샷이다.
+
+- 더 이상 GitHub CI 대체기를 개발하거나 기존 RED/GREEN를 재현할 필요 없음. 검증된 공백 없이 신규 기능/버전 개발 금지. #79 운영자 독립 관리 보호와 #84 설치 후보 독립 서명/권한·복구 증거가 다음 단계. 실제 PVE 설치/실행 및 공개 설정 변경은 별도 운영자 승인 전 금지.
+- 후속 기록은 현재 main의 최신 CI와 [수락 기록](audits/P0_PREDEPLOY_SOURCE_ACCEPTANCE_2026-12-01.md)을 기준으로 확인. 아래 각 PR의 과거 '다음'은 당시 기록이다.
 
 ## 새 채팅 첫 순서 (반드시 실제 GitHub 확인)
 
