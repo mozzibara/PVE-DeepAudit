@@ -41,6 +41,39 @@ class NativeContractTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 export_safe_bundle(run, dest)
 
+    def test_native_technical_artifacts_require_coverage_binding(self):
+        def inert(self, category, name, args):
+            return self.store.record(category, name, ["synthetic-inert-collector"],
+                                     "unavailable", "", "", None, 0.0, 8192)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(SafeRunner, "run", inert), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["scan", "--output", tmp, "--technical-report"]), 0)
+            run = next(root.iterdir())
+            self.assertTrue(verify_run(run)["ok"])
+            report_file = run / "report.json"
+            report = json.loads(report_file.read_text())
+            del report["coverage"]["guest-inventory"]
+            report_file.write_text(json.dumps(report))
+            self.assertFalse(verify_run(run)["ok"])
+            dest = root / "export"
+            dest.mkdir(mode=0o700)
+            with self.assertRaises(ValueError):
+                export_safe_bundle(run, dest)
+
+    def test_malformed_coverage_diagnostic_withholds_dynamic_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "evidence").mkdir()
+            private_label = "PRIVATE-SYNTHETIC-LABEL"
+            (run / "report.json").write_text(json.dumps({
+                "evidence_manifest": [],
+                "coverage": {private_label: {"evidence_ids": "invalid"}},
+            }))
+            verdict = verify_run(run)
+            self.assertFalse(verdict["ok"])
+            self.assertNotIn(private_label, json.dumps(verdict))
+
     def test_guest_intake_is_owner_only_and_one_use(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
