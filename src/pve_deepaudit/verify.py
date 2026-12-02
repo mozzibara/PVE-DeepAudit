@@ -24,7 +24,10 @@ def _safe_diagnostic_field(field: Any) -> str:
 
 
 def verify_run(run_dir: Path, *, require_native: bool = False,
-               expected_report: bytes | None = None) -> dict[str, Any]:
+               expected_report: bytes | None = None,
+               require_family: str | None = None) -> dict[str, Any]:
+    if require_native and require_family is not None:
+        raise ValueError("Full and targeted integrity scopes are exclusive")
     requested = run_dir.expanduser()
     if requested.is_symlink():
         raise ValueError("Refusing symlinked audit directory")
@@ -36,7 +39,7 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
     if not report_path.is_file() or report_path.stat().st_size > 20_000_000:
         raise ValueError("Invalid or oversized report.json")
     try:
-        raw = read_regular_bounded(report_path, 20_000_000, require_single_link=require_native)
+        raw = read_regular_bounded(report_path, 20_000_000, require_single_link=require_native or require_family is not None)
         if expected_report is not None and raw != expected_report:
             raise ValueError("Report snapshot mismatch")
         report = json.loads(raw)
@@ -82,7 +85,7 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
             problems.append(f"{eid}: evidence unexpectedly large")
             continue
         try:
-            data = read_regular_bounded(evidence_file, 1_000_000, require_single_link=require_native)
+            data = read_regular_bounded(evidence_file, 1_000_000, require_single_link=require_native or require_family is not None)
         except (ValueError, OSError):
             problems.append(f"{eid}: unsafe evidence file")
             continue
@@ -258,10 +261,27 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
                     raise ValueError("Native technical digest mismatch")
             for name, rendered in (("report.md", render_markdown(report)),
                                    ("report.html", render_html(report))):
-                if read_regular_bounded(root / name, 20_000_000, require_private=True, require_single_link=require_native) != rendered.encode("utf-8"):
+                if read_regular_bounded(root / name, 20_000_000, require_private=True, require_single_link=require_native or require_family is not None) != rendered.encode("utf-8"):
                     raise ValueError("Native portable rendering mismatch")
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             problems.append("Native technical/report integrity failed")
+    if require_family is not None:
+        try:
+            from .autonomous_runtime import ACTIONS, NATIVE_FAMILY_DEPENDENCIES
+            from .reports import render_markdown, render_html
+            expected_areas = {"autonomous-readonly", "autonomous-" + require_family}
+            if require_family in NATIVE_FAMILY_DEPENDENCIES:
+                expected_areas.add("autonomous-inventory")
+            if (require_family not in ACTIONS or set(report.get("coverage", {})) != expected_areas
+                    or report.get("read_only_policy") is not True or technical.exists() or technical.is_symlink()
+                    or report["coverage"]["autonomous-readonly"]["status"] not in {"partial", "unavailable"}):
+                raise ValueError("Targeted family scope mismatch")
+            for name, rendered in (("report.md", render_markdown(report)), ("report.html", render_html(report))):
+                if read_regular_bounded(root/name, 20_000_000, require_private=True,
+                        require_single_link=True) != rendered.encode("utf-8"):
+                    raise ValueError("Targeted report rendering mismatch")
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            problems.append("Native targeted report integrity failed")
     return {
         "ok": not problems,
         "verified": len(identifiers),

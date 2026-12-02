@@ -147,6 +147,8 @@ def lifecycle(root):
         rid=rm.build_bundle(src,path,sha,version,key,verify_git=False)
         return path,rid
     cb,_=bundle("control-bundle","0.5.43",control_sha,control_key)
+    control_next="d"*40
+    cb2,_=bundle("control-bundle-next","0.5.44",control_next,control_key)
     first,rid1=bundle("first-bundle","0.5.43",first_sha,release_key)
     second,rid2=bundle("second-bundle","0.5.44",second_sha,release_key)
     with (patch.object(rm,"CONTROL",root/"control"), patch.object(rm,"BASE",root/"native"),
@@ -184,8 +186,48 @@ def lifecycle(root):
         assert rm.native_switch(rid1,expected_current=rid2,confirmation="SWITCH:"+rid1,action="rollback")["active"]==rid1
         assert rm.native_deactivate(rid1,"DEACTIVATE:"+rid1)["active"]=="none"
         assert (rm.BASE/"releases"/rid1).is_dir()
+        # Separately approved control update and exact rollback via retained bundle.
+        approved.write_text(control_next+"\n")
+        assert rm.native_control_transition("replace",control_sha,control_next,
+            "CONTROL:replace:"+control_sha+":"+control_next,cb2)["status"]=="CONTROL_SELECTED"
+        assert rm.verify_bundle(rm.CONTROL,control_trust,require_root_owned=True)["commit"]==control_next
+        old=rm.CONTROL.parent/(rm.CONTROL.name+"-retained-"+control_sha)
+        assert rm.verify_bundle(old,control_trust,require_root_owned=True)["commit"]==control_sha
+        assert rm.native_control_transition("retire",control_next,control_next,
+            "CONTROL:retire:"+control_next+":"+control_next)["status"]=="CONTROL_RETIRED"
+        assert not rm.CONTROL.exists()
+        approved.write_text(control_sha+"\n")
+        assert rm.native_control_transition("restore","none",control_sha,
+            "CONTROL:restore:none:"+control_sha)["status"]=="CONTROL_SELECTED"
+        assert rm.verify_bundle(rm.CONTROL,control_trust,require_root_owned=True)["commit"]==control_sha
+        assert (rm.CONTROL.parent/(rm.CONTROL.name+"-retained-"+control_next)).is_dir()
+        # Recovery from an interrupted replacement: approved new source is staged,
+        # old signed control retained, active path absent. Restore old exact SHA.
+        approved.write_text(control_next+"\n")
+        with patch.object(rm,"_sync_directory",side_effect=RuntimeError("injected retirement interruption")):
+            try:
+                rm.native_control_transition("retire",control_sha,control_sha,
+                    "CONTROL:retire:"+control_sha+":"+control_sha)
+            except rm.ReleaseDenied:
+                pass
+            else:
+                raise AssertionError("Unapproved old-control retirement accepted")
+        approved.write_text(control_sha+"\n")
+        with patch.object(rm,"_sync_directory",side_effect=RuntimeError("injected retirement interruption")):
+            try:
+                rm.native_control_transition("retire",control_sha,control_sha,
+                    "CONTROL:retire:"+control_sha+":"+control_sha)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("Injected interruption not observed")
+        assert not rm.CONTROL.exists() and old.is_dir()
+        assert rm.native_control_transition("restore","none",control_sha,
+            "CONTROL:restore:none:"+control_sha)["status"]=="CONTROL_SELECTED"
     return {"actual_signed_control":True,"actual_signed_initial":True,"actual_update":True,
-            "actual_rollback":True,"actual_deactivation":True,"concurrent_switch_denied":True,"initial_failure_cleanup":True}
+            "actual_rollback":True,"actual_deactivation":True,"concurrent_switch_denied":True,"initial_failure_cleanup":True,
+            "actual_control_replace":True,"actual_control_retire":True,"actual_control_restore":True,
+            "control_interruption_recovery":True}
 
 
 def tls_transport(root):
@@ -440,8 +482,8 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
                     return json.loads(_read_native_line(relay.stdout.fileno(),2_000_000,time.monotonic()+90))
                 def decide(state):
                     observed.append(state["safe_result"])
-                    assert state["pending_families"]==[]
-                    return "stop"
+                    assert "backup" in state["pending_families"] or state["rounds"] == 1
+                    return "backup" if state["rounds"] == 0 else "stop"
                 if replay:
                     from pve_deepaudit.native_protocol import ProtocolDenied
                     try:
@@ -459,7 +501,8 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
                     raise RuntimeError("Fixture control failed: "+engine.stderr.read().decode()[-1600:])
                 assert relay.wait(timeout=10)==0
                 assert result["status"]=="COMPLETE_WITH_LIMITATIONS" and not result["installation_authorized"]
-                assert len(observed)==1
+                assert len(observed)==2
+                assert any(row["area"]=="autonomous-backup" for row in observed[1]["coverage"])
                 assert not any(word in json.dumps(observed) for word in
                                ("fixture-private-package",str(folder),"127.0.0.1"))
                 return result,observed[0]
@@ -481,15 +524,20 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
             result,safe=session_call(listener)
             assert guest.result(timeout=15)
             runs=list(audits.iterdir())
-            assert len(runs)==1 and runs[0].name.startswith("native-")
-            report=runs[0]/"report.json"
-            assert hashlib.sha256(report.read_bytes()).hexdigest()==result["report_sha256"]
+            assert len(runs)==2 and all(run.name.startswith("native-") for run in runs)
+            full=next(run for run in runs if (run/"technical").is_dir())
+            targeted=next(run for run in runs if run!=full)
+            report=full/"report.json"
+            assert hashlib.sha256((targeted/"report.json").read_bytes()).hexdigest()==result["report_sha256"]
+            assert safe["source_integrity"]["report_sha256"]==hashlib.sha256(report.read_bytes()).hexdigest()
             from pve_deepaudit.verify import verify_run
-            assert verify_run(runs[0],require_native=True)["ok"]
+            assert verify_run(full,require_native=True)["ok"]
+            assert verify_run(targeted,require_family="backup")["ok"]
+            assert not verify_run(targeted,require_native=True)["ok"]
             report_data=json.loads(report.read_text())
             assert report_data["coverage"]["guest-inventory"]["successful"]==1
-            assert "fixture-private-package" in (runs[0]/"technical/guests/qemu-101.json").read_text()
-            assert json.loads((runs[0]/"technical/guests/lxc-102.json").read_text())["packages"] is None
+            assert "fixture-private-package" in (full/"technical/guests/qemu-101.json").read_text()
+            assert json.loads((full/"technical/guests/lxc-102.json").read_text())["packages"] is None
             assert any(row["area"]=="guest-inventory" and row["successful"]==1 for row in safe["coverage"])
             assert len(list(challenge.glob("*.issued")))==1
             assert len(list(challenge.glob("*.used")))==1
@@ -498,10 +546,220 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
             assert list(audits.iterdir())==runs
     return {"actual_signed_control_execution":True,"actual_signed_child_scan":True,
             "actual_systemd_executor":True,"actual_nonroot_guest_tls_service":True,
-            "actual_nonroot_unix_relay":True,"actual_controller_safe_result":True,
+            "actual_nonroot_unix_relay":True,"actual_controller_safe_result":True,"actual_targeted_family":True,
             "actual_session_replay_denied":True,"stopped_guest_unknown":True,
             "private_package_not_exported":True,"synthetic_pve_inventory":True,
             "loopback_fixture_only":True,"actual_ssh_network":False}
+
+
+
+def cancellation(root):
+    """Actual connection-close cancellation under systemd, including detached child."""
+    import socket
+    folder=root/"cancel-fixture"
+    folder.mkdir(mode=0o700)
+    child=folder/"child.py"
+    child.write_text("import pathlib,subprocess,sys,time\np=subprocess.Popen(['/usr/bin/sleep','60'],start_new_session=True)\npathlib.Path(sys.argv[1]).write_text(str(p.pid))\ntime.sleep(60)\n")
+    pidfile=folder/"pid"
+    code=("import sys,socket; sys.path.insert(0,"+repr(str(root/"integrated/control/src"))+"); "
+          "from pve_deepaudit.release_management import _run_native_child,ReleaseDenied; "
+          "from pve_deepaudit.native_protocol import _transport_input_pending; "
+          "s=socket.socket(fileno=0)\n"
+          "try:\n _run_native_child(['/usr/bin/python3','-I','-B',"+repr(str(child))+","+repr(str(pidfile))+"],30,lambda:_transport_input_pending(s.fileno()))\n"
+          "except ReleaseDenied:\n raise SystemExit(2)\n"
+          "raise SystemExit(0)\n")
+    name="pve-native-cancel-"+secrets.token_hex(6)
+    props=dict(POLICY)
+    props["ReadWritePaths"]=str(folder)
+    left,right=socket.socketpair()
+    engine=None
+    try:
+        with left,right:
+            argv=["/usr/bin/systemd-run","--unit="+name,"--wait","--collect","--pipe"]
+            argv+=["--property="+k+"="+v for k,v in props.items()]
+            engine=subprocess.Popen(argv+["/usr/bin/python3","-I","-B","-c",code],
+                stdin=left,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+            left.close()
+            end=time.monotonic()+8
+            while not pidfile.is_file() and time.monotonic()<end:
+                if engine.poll() is not None:
+                    raise RuntimeError("Cancellation fixture did not start: "+engine.stderr.read().decode()[-1600:])
+                time.sleep(.05)
+            pid=int(pidfile.read_text())
+            started=time.monotonic()
+            right.close()
+            assert engine.wait(timeout=10)!=0
+            assert time.monotonic()-started<10
+            end=time.monotonic()+5
+            # A zombie is terminated, not a surviving active process.
+            while time.monotonic()<end:
+                status=Path("/proc")/str(pid)/"status"
+                if not status.exists():
+                    break
+                try:
+                    if any(line.startswith("State:") and "\tZ" in line for line in status.read_text().splitlines()):
+                        break
+                except FileNotFoundError:
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError("Detached child survived cancellation")
+    finally:
+        if engine is not None and engine.poll() is None:
+            call(["/usr/bin/systemctl","stop",name+".service"],check=False)
+            engine.kill()
+            engine.wait(timeout=10)
+    return {"actual_transport_disconnect_cancellation":True,
+            "actual_detached_descendant_terminated":True,
+            "remote_pid_selection":False}
+
+
+
+def ssh_socket_acceptance(root):
+    """Real loopback SSH + systemd Accept=yes fixture, never operator SSH config.
+
+    All account/unit/key changes are confined to the disposable hosted runner;
+    no host access, production keys, audit subprocess or model calls.
+    """
+    import pwd
+    import socket
+    from pve_deepaudit.native_protocol import SCHEMA, _read_native_line, validate_native_reply
+    folder=root/"ssh-fixture"
+    folder.mkdir(mode=0o711)
+    trust=folder/"trust"
+    trust.mkdir(mode=0o700)
+    username="pveci"+secrets.token_hex(5)
+    unit="pve-native-ssh-"+secrets.token_hex(5)
+    unix=folder/"native.sock"
+    units=Path("/run/systemd/system")
+    sockfile=units/(unit+".socket")
+    servicefile=units/(unit+"@.service")
+    sshd=Path("/usr/sbin/sshd")
+    if not sshd.is_file() or Path("/etc/pve").exists():
+        raise RuntimeError("Disposable OpenSSH server unavailable")
+    daemon=None
+    client=None
+    account=False
+    activated=False
+    added_sshd_dir=False
+    try:
+        # A temporary account with no sudo or usable password; only ephemeral
+        # public-key authentication through the separate loopback sshd.
+        call(["/usr/sbin/useradd","--system","--no-create-home","--home-dir",
+              str(folder/"home"),"--shell","/bin/sh","--password","x",username])
+        account=True
+        uid=pwd.getpwnam(username).pw_uid
+        assert uid!=0
+        for name in ("host","client"):
+            call(["/usr/bin/ssh-keygen","-q","-t","ed25519","-N","","-f",str(trust/name)])
+        # AuthorizedKeysFile must be accessible to the fixture user; private
+        # host/client keys stay under the separate root-only directory.
+        authorized=folder/"authorized_keys"
+        authorized.write_text("restrict "+(trust/"client.pub").read_text())
+        authorized.chmod(0o644)
+        source=root/"integrated/control/src"
+        gateway=folder/"gateway.py"
+        gateway.write_text("import sys\nfrom pathlib import Path\nsys.path.insert(0,"+
+            repr(str(source)) +")\nfrom pve_deepaudit import native_protocol as n\n"+
+            "n.NATIVE_GATEWAY_SOCKET=Path("+repr(str(unix))+")\n"+
+            "try:\n raise SystemExit(0 if n.native_gateway_stdio() else 2)\nexcept (OSError,ValueError,RuntimeError):\n raise SystemExit(2)\n")
+        engine=folder/"engine.py"
+        engine.write_text("import os,sys,socket\nsys.path.insert(0,"+repr(str(source))+")\n"+
+            "from pve_deepaudit.native_protocol import NativeSession,serve_native_session\n"+
+            "def denied(*args): raise AssertionError('No collection in transport fixture')\n"+
+            "assert os.geteuid()==0\n"+
+            "s=NativeSession('a'*40,denied,denied,families=())\n"+
+            "with socket.socket(fileno=os.dup(0)) as conn:\n"+
+            " raise SystemExit(0 if serve_native_session(conn,s,"+str(uid)+") else 2)\n")
+        gateway.chmod(0o644)
+        engine.chmod(0o600)
+        # Render the reviewed service/socket shape at unique CI paths.
+        socket_text=(REPO/"ops/native/pve-deepaudit-native.socket.example").read_text().replace(
+            "/run/pve-deepaudit-native.sock",str(unix)).replace(
+            "OPERATOR_GATEWAY_USER",username).replace("pve-deepaudit-native-session@.service",unit+"@.service")
+        service_text=(REPO/"ops/native/pve-deepaudit-native-session-template.service.example").read_text().replace(
+            "/opt/pve-deepaudit-control/entrypoint.py native-session-stdio",str(engine))
+        service_text="\n".join("ReadWritePaths="+str(folder) if line.startswith("ReadWritePaths=")
+                              else line for line in service_text.splitlines())+"\n"
+        sockfile.write_text(socket_text)
+        servicefile.write_text(service_text)
+        call(["/usr/bin/systemd-analyze","verify",str(sockfile),str(servicefile)])
+        call(["/usr/bin/systemctl","daemon-reload"])
+        call(["/usr/bin/systemctl","start",unit+".socket"])
+        activated=True
+        # Bind only the actual loopback SSH fixture; never touch /etc/ssh.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1",0))
+            port=probe.getsockname()[1]
+        config=trust/"sshd_config"
+        config.write_text("\n".join([
+            "Port "+str(port),"ListenAddress 127.0.0.1","HostKey "+str(trust/"host"),
+            "PidFile "+str(trust/"pid"),"AuthorizedKeysFile "+str(authorized),
+            "StrictModes yes","UsePAM no","PermitRootLogin no","PasswordAuthentication no",
+            "KbdInteractiveAuthentication no","PubkeyAuthentication yes","AuthenticationMethods publickey",
+            "AllowUsers "+username,"PermitTTY no","DisableForwarding yes","PermitUserRC no",
+            "PermitUserEnvironment no","ForceCommand /usr/bin/python3 -I -B "+str(gateway),
+            "PrintMotd no","LogLevel ERROR"])+"\n")
+        if not Path("/run/sshd").exists():
+            Path("/run/sshd").mkdir(mode=0o755)
+            added_sshd_dir=True
+        call([str(sshd),"-t","-f",str(config)])
+        daemon=subprocess.Popen([str(sshd),"-D","-e","-f",str(config)],
+            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        end=time.monotonic()+5
+        while time.monotonic()<end:
+            if daemon.poll() is not None:
+                raise RuntimeError("Fixture sshd failed: "+daemon.stderr.read().decode()[-1000:])
+            try:
+                with socket.create_connection(("127.0.0.1",port),timeout=.2):
+                    break
+            except OSError:
+                time.sleep(.1)
+        else:
+            raise RuntimeError("Fixture sshd listener not ready")
+        known=trust/"known_hosts"
+        known.write_text("[127.0.0.1]:"+str(port)+" "+(trust/"host.pub").read_text())
+        args=["/usr/bin/ssh","-T","-F","/dev/null","-p",str(port),"-i",str(trust/"client"),
+              "-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes",
+              "-o","UserKnownHostsFile="+str(known),"-o","GlobalKnownHostsFile=/dev/null",
+              "-o","BatchMode=yes","-o","ConnectTimeout=5"]
+        dest=username+"@127.0.0.1"
+        denied=call(args+[dest,"id"],check=False)
+        assert denied.returncode!=0 and "uid=" not in denied.stdout
+        forward=call(args+["-W","127.0.0.1:1",dest],check=False)
+        assert forward.returncode!=0
+        client=subprocess.Popen(args+[dest,"native-stdio"],
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        def exchange(req):
+            client.stdin.write(json.dumps(req,separators=(",",":")).encode()+b"\n")
+            client.stdin.flush()
+            raw=_read_native_line(client.stdout.fileno(),2_000_000,time.monotonic()+10)
+            return validate_native_reply(req,json.loads(raw))
+        cap=exchange({"schema":SCHEMA,"operation":"CAPABILITIES","request_id":"00000001"})
+        assert cap["commit"]=="a"*40 and cap["families"]==[]
+        assert exchange({"schema":SCHEMA,"operation":"STOP","request_id":"00000002",
+                         "session_id":cap["session_id"]})=={"status":"STOPPED"}
+        assert client.wait(timeout=10)==0
+        return {"actual_loopback_openssh":True,"actual_systemd_socket_activation":True,
+                "actual_forced_command":True,"unregistered_command_denied":True,
+                "forwarding_denied":True,"production_network_verified":False}
+    finally:
+        if client is not None and client.poll() is None:
+            client.kill()
+            client.wait(timeout=5)
+        if daemon is not None and daemon.poll() is None:
+            daemon.terminate()
+            daemon.wait(timeout=5)
+        if activated:
+            call(["/usr/bin/systemctl","stop",unit+".socket"],check=False)
+            call(["/usr/bin/systemctl","stop",unit+"@*.service"],check=False)
+        for path in (sockfile,servicefile):
+            path.unlink(missing_ok=True)
+        call(["/usr/bin/systemctl","daemon-reload"],check=False)
+        if account:
+            call(["/usr/sbin/userdel",username])
+        if added_sshd_dir:
+            Path("/run/sshd").rmdir()
 
 
 def main():
@@ -510,7 +768,8 @@ def main():
         root=Path(tmp)
         # All signer keys are disposable CI fixtures; no production trust.
         result={"service":service(root),"lifecycle":lifecycle(root),"guest_tls":tls_transport(root),
-                "integrated_execution":integrated_execution(root),
+                "integrated_execution":integrated_execution(root), "cancellation":cancellation(root),
+                "ssh_socket":ssh_socket_acceptance(root),
                 "fixture_release":True,"live_pve_verified":False,
                 "installation_authorized":False,"automatic_deployment_enabled":False}
         print(json.dumps(result,sort_keys=True))

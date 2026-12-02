@@ -52,6 +52,8 @@ class ImmutableReleaseTests(unittest.TestCase):
         self.assertEqual(result["release_id"], "v0.5.40-" + SHA[:12])
         self.assertEqual(result["commit"], SHA)
         self.assertEqual(result["files_checked"], 6)
+        import hashlib
+        self.assertEqual(result["manifest_sha256"], hashlib.sha256((self.bundle/"manifest.json").read_bytes()).hexdigest())
         self.assertTrue(result["signature_valid"])
 
     def test_02_tampered_code_and_manifest_rejected(self):
