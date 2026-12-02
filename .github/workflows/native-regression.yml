@@ -1,0 +1,23 @@
+name: Native Worker-free regression
+on:
+  push:
+    branches: ["main", "feat/**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  native-regression:
+    name: Native Worker-free regression
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "${{ matrix.python-version }}"
+      - name: Run all Native tests in actual Worker-free source tree
+        run: python -I -B tools/run_native_tests.py
