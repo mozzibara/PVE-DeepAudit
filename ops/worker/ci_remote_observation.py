@@ -11,7 +11,7 @@ import sys
 
 REPO=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(REPO/"src"),str(REPO)]
-from ops.worker import coordinator as co, pipeline, autodeploy as gate
+from ops.worker import coordinator as co, pipeline, autodeploy as gate, credentials
 
 
 def main():
@@ -34,14 +34,10 @@ def main():
         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     # The temporary Actions credential has only contents/actions read.
     # It arrives through stdin, never argv or a persistent credential file.
-    raw=sys.stdin.buffer.read(1025)
     try:
-        token=raw.decode("ascii").strip()
-    except UnicodeError:
+        token=credentials.parse(sys.stdin.buffer.read(credentials.MAX_FILE_BYTES+1))
+    except ValueError:
         raise gate.DeploymentDenied("Invalid CI read credential") from None
-    import re
-    if len(raw)>1024 or not re.fullmatch(r"[A-Za-z0-9_]{20,300}",token):
-        raise gate.DeploymentDenied("Invalid CI read credential")
     # Public Git fetch is intentionally credential-free in this CI fixture.
     head=co.fetch_main(repo,None)
     if head!=sha:
