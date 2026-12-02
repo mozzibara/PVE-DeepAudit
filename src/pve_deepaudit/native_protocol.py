@@ -35,9 +35,12 @@ class ProtocolDenied(ValueError):
 
 
 class NativeSession:
-    def __init__(self, commit, collect, read, *, clock=time.monotonic):
+    def __init__(self, commit, collect, read, *, clock=time.monotonic, families=ACTIONS):
         if type(commit) is not str or not COMMIT.fullmatch(commit):
             raise ProtocolDenied("Invalid approved commit")
+        if type(families) is not tuple or len(set(families)) != len(families) or any(f not in ACTIONS for f in families):
+            raise ProtocolDenied("Invalid Native family registry")
+        self.allowed_families = families
         self.commit, self.collect, self.read = commit, collect, read
         self.session = secrets.token_hex(16)
         self.seen, self.families = set(), set()
@@ -75,7 +78,7 @@ class NativeSession:
         self.seen.add(rid)
         if op == "CAPABILITIES":
             return {"session_id": self.session, "commit": self.commit,
-                    "families": list(ACTIONS), "automatic_deployment_enabled": False}
+                    "families": list(self.allowed_families), "automatic_deployment_enabled": False}
         if op == "STOP":
             self.stopped = True
             return {"status": "STOPPED"}
@@ -105,7 +108,7 @@ class NativeSession:
                     raise ProtocolDenied("Result verification failed") from None
                 return {"report_sha256": self.digest, "verified": True, "safe_result": safe}
             family = request["family"]
-            if (type(family) is not str or family not in ACTIONS or
+            if (type(family) is not str or family not in self.allowed_families or
                     family in self.families or len(self.families) >= 8):
                 raise ProtocolDenied("Unregistered or exhausted family")
             self.families.add(family)
@@ -236,8 +239,11 @@ def run_controller(exchange, expected_commit, decide, *, develop=None, verify_ca
         seq += 1
         return exchange({"schema": SCHEMA, "operation": op, "request_id": f"{seq:08d}", **fields})
     result = send("CAPABILITIES")
-    if result["commit"] != expected_commit:
-        raise ProtocolDenied("Installed release mismatch")
+    if (type(result) is not dict or result.get("commit") != expected_commit or
+            type(result.get("families")) is not list or
+            any(type(f) is not str or f not in ACTIONS for f in result["families"])):
+        raise ProtocolDenied("Installed release or family registry mismatch")
+    allowed_families = set(result["families"])
     sid = result["session_id"]
     scan = send("REQUEST_SCAN", session_id=sid, expected_commit=expected_commit)
     digest = scan["report_sha256"]
@@ -274,7 +280,7 @@ def run_controller(exchange, expected_commit, decide, *, develop=None, verify_ca
                 break
             if decision == "stop":
                 break
-            if (type(decision) is not str or decision not in ACTIONS or
+            if (type(decision) is not str or decision not in allowed_families or
                     decision in used or rounds == 8):
                 status = "BLOCKED"
                 break
@@ -424,3 +430,25 @@ def verify_github_candidate(fetch, commit, pr_number, *, repository="mozzibara/P
         return fetch("/branches/main")["commit"]["sha"] == commit
     except (KeyError, TypeError, ValueError, OSError, RuntimeError):
         return False
+
+
+def serve_native_session(conn, session: NativeSession, allowed_uid: int) -> bool:
+    """One authenticated connected stream and bounded server-owned session.
+
+    No listener/privilege grant. An independently provisioned service owns
+    the connected socket; a bad frame/disconnect terminates the session.
+    """
+    try:
+        _native_peer(conn, allowed_uid)
+        for _ in range(64):
+            if session.stopped:
+                return True
+            if session.clock() >= session.deadline:
+                return False
+            if not native_socket_reply(conn, session, allowed_uid):
+                return False
+        return session.stopped
+    except (ProtocolDenied, OSError, ValueError):
+        return False
+    finally:
+        session.stopped = True

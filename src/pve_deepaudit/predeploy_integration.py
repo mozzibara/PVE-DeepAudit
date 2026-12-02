@@ -16,6 +16,8 @@ from pathlib import Path
 import re
 import stat
 import secrets
+import ipaddress
+import socket
 import ssl
 import time
 from typing import Any, Mapping
@@ -119,7 +121,8 @@ def _validate_host_snapshot(collector: Collector, host: dict[str, Any]) -> Evide
         path = base / (row["id"] + ".json")
         if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_EVIDENCE:
             raise ValueError("Unsafe source evidence path")
-        data = path.read_bytes()
+        data = read_regular_bounded(path, _MAX_EVIDENCE, require_private=True,
+                                    require_single_link=True)
         if len(data) > _MAX_EVIDENCE or not hmac.compare_digest(
                 hashlib.sha256(data).hexdigest(), row["sha256"]):
             raise ValueError("Host evidence checksum does not match the current run")
@@ -471,7 +474,7 @@ def tls_guest_reply(conn, host_pin: str, guest, key: bytes, collect) -> None:
 
 
 def request_guest_tls(conn, guest_pin: str, ledger: GuestChallengeLedger,
-                      guest, run_id: str, key: bytes) -> tuple[str, bytes]:
+                      guest, run_id: str, key: bytes, *, deadline=None) -> tuple[str, bytes]:
     """Host-side one-shot request over an operator-authenticated TLS channel.
 
     Return the verified signed envelope in memory only. The calling transport
@@ -479,9 +482,12 @@ def request_guest_tls(conn, guest_pin: str, ledger: GuestChallengeLedger,
     """
     _tls_peer(conn, guest_pin)
     nonce = ledger.issue(guest, run_id, now=int(time.time()))
-    deadline = time.monotonic() + 60
+    deadline = min(time.monotonic() + 60, deadline if deadline is not None else float('inf'))
     try:
-        conn.settimeout(60)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Guest transport budget exhausted")
+        conn.settimeout(remaining)
         conn.sendall(nonce.encode("ascii"))
         size = int.from_bytes(_tls_read(conn, 4, deadline), "big")
         payload = _tls_read(conn, size, deadline)
@@ -491,3 +497,167 @@ def request_guest_tls(conn, guest_pin: str, ledger: GuestChallengeLedger,
         raise
     now = datetime.now(timezone.utc)
     return nonce, authenticated_guest_envelope(ledger, guest, run_id, nonce, payload, key, now=now)
+
+
+HOST_TLS_ROOT = Path("/etc/pve-deepaudit/guest-transport")
+CHALLENGE_ROOT = Path("/var/lib/pve-deepaudit/challenges")
+GUEST_TLS_ROOT = Path("/var/lib/pve-deepaudit-guest/transport")
+TLS_PORT = 9443
+PRIVATE_NETWORKS = tuple(ipaddress.IPv4Network(x) for x in
+                         ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def _protected_transport_dir(path: Path, uid: int) -> None:
+    # Root controls all ancestors. The final directory belongs to its
+    # separately provisioned service account and cannot be group writable.
+    if not path.is_absolute():
+        raise ValueError("Absolute private transport directory required")
+    for part in path.parents:
+        meta = part.lstat()
+        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or
+                stat.S_IMODE(meta.st_mode) & 0o022):
+            raise ValueError("Transport ancestor is not root protected")
+    meta = path.lstat()
+    if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != uid or
+            stat.S_IMODE(meta.st_mode) != 0o700):
+        raise ValueError("Owner-private transport directory required")
+
+
+def _private_transport_file(path: Path, uid: int, cap=131072) -> bytes:
+    meta = path.lstat()
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or
+            meta.st_uid != uid or stat.S_IMODE(meta.st_mode) != 0o600):
+        raise ValueError("Private transport input required")
+    return read_regular_bounded(path, cap, min_bytes=1, require_private=True,
+                                require_single_link=True)
+
+
+def _private_endpoint(value: str) -> str:
+    if type(value) is not str:
+        raise ValueError("Fixed private IPv4 endpoint required")
+    ip = ipaddress.IPv4Address(value)
+    if str(ip) != value or not any(ip in net for net in PRIVATE_NETWORKS):
+        raise ValueError("Fixed private IPv4 endpoint required")
+    return value
+
+
+def _host_tls_policy():
+    if os.geteuid() != 0:
+        raise ValueError("Native host TLS requires approved local root execution")
+    _protected_transport_dir(HOST_TLS_ROOT, 0)
+    _protected_transport_dir(CHALLENGE_ROOT, 0)
+    profile = _decode(_private_transport_file(HOST_TLS_ROOT / "host.json", 0, 32768))
+    if (set(profile) != {"schema", "guests"} or
+            profile["schema"] != "pve-deepaudit-host-tls-v1" or
+            type(profile["guests"]) is not list or len(profile["guests"]) > 32):
+        raise ValueError("Invalid host guest transport policy")
+    binding = _private_transport_file(HOST_TLS_ROOT / "ledger.key", 0, 32)
+    ledger = GuestChallengeLedger(CHALLENGE_ROOT, binding)
+    endpoints, addresses, pins, keys = {}, set(), set(), set()
+    for row in profile["guests"]:
+        if type(row) is not dict or set(row) != {"type", "vmid", "address", "certificate_sha256"}:
+            raise ValueError("Invalid guest transport identity")
+        ident = _identity(row["type"], row["vmid"])
+        address, pin = _private_endpoint(row["address"]), row["certificate_sha256"]
+        if (type(pin) is not str or not re.fullmatch(r"[0-9a-f]{64}", pin) or
+                ident in endpoints or address in addresses or pin in pins):
+            raise ValueError("Duplicate or invalid guest transport binding")
+        key = _private_transport_file(HOST_TLS_ROOT / ("-".join(ident) + ".key"), 0, 32)
+        if len(key) != 32 or key == binding or key in keys:
+            raise ValueError("Independent per-guest key required")
+        endpoints[ident] = {"address": address, "pin": pin, "key": key}
+        addresses.add(address)
+        pins.add(pin)
+        keys.add(key)
+    for name in ("guest-ca.crt", "client.crt", "client.key"):
+        _private_transport_file(HOST_TLS_ROOT / name, 0)
+    context = ssl.create_default_context(cafile=str(HOST_TLS_ROOT / "guest-ca.crt"))
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(HOST_TLS_ROOT / "client.crt", HOST_TLS_ROOT / "client.key")
+    return endpoints, ledger, context
+
+
+def _request_endpoint(endpoint, ledger, context, ident, run_id, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Guest transport budget exhausted")
+    address = endpoint["address"]
+    with socket.create_connection((address, TLS_PORT), timeout=min(10, remaining)) as raw:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Guest transport budget exhausted")
+        raw.settimeout(min(10, remaining))
+        with context.wrap_socket(raw, server_hostname=address) as channel:
+            return request_guest_tls(channel, endpoint["pin"], ledger, ident,
+                                     run_id, endpoint["key"], deadline=deadline)
+
+
+def collect_guest_tls_batch(collector: Collector, host_report: dict[str, Any]):
+    """Join only authenticated responses to this actual in-process host inventory.
+
+    The fixed local operator policy supplies addresses, pins and distinct keys.
+    No network discovery, user/model-selected endpoint, guest install, raw
+    network error or persisted envelope. Missing/denied input remains UNKNOWN.
+    """
+    store = _validate_host_snapshot(collector, host_report)
+    endpoints, ledger, context = _host_tls_policy()
+    manifest = {row["id"]: row for row in store.manifest()}
+    run_id = secrets.token_hex(16)
+    deadline = time.monotonic() + 120
+    payloads, keys, challenges = [], {}, {}
+    total = 0
+    for guest in collector.guests:
+        if time.monotonic() >= deadline:
+            break
+        ident = _identity(guest.get("type"), guest.get("vmid"))
+        source = manifest.get(guest.get("inventory_source"), {})
+        if (ident not in endpoints or guest.get("status") != "running" or
+                source.get("status") != "ok" or source.get("category") != "host" or
+                source.get("name") not in ("resources", "qm-list" if ident[0] == "qemu" else "pct-list")):
+            continue
+        endpoint = endpoints[ident]
+        try:
+            nonce, payload = _request_endpoint(endpoint, ledger, context, ident, run_id, deadline)
+            if total + len(payload) > 32_000_000:
+                break
+            total += len(payload)
+            payloads.append(payload)
+            keys[ident], challenges[ident] = endpoint["key"], nonce
+        except (OSError, ValueError, TimeoutError):
+            continue
+    return payloads, keys, challenges
+
+
+def guest_tls_stdio() -> None:
+    """One inherited TCP connection from an operator-provisioned guest socket.
+
+    No listener creation, arbitrary command, root guest execution, or output
+    file. systemd must enforce a hard deadline on this nonroot service.
+    """
+    uid = os.geteuid()
+    if uid == 0 or "SSH_ORIGINAL_COMMAND" in os.environ:
+        raise ValueError("Nonroot guest service required")
+    _protected_transport_dir(GUEST_TLS_ROOT, uid)
+    profile = _decode(_private_transport_file(GUEST_TLS_ROOT / "guest.json", uid, 4096))
+    if set(profile) != {"schema", "type", "vmid", "host_certificate_sha256"} or profile["schema"] != "pve-deepaudit-guest-tls-v1":
+        raise ValueError("Invalid guest service profile")
+    ident = _identity(profile["type"], profile["vmid"])
+    key = _private_transport_file(GUEST_TLS_ROOT / "guest.key", uid, 32)
+    if len(key) != 32:
+        raise ValueError("Invalid guest key")
+    for name in ("host-ca.crt", "server.crt", "server.key"):
+        _private_transport_file(GUEST_TLS_ROOT / name, uid)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.load_verify_locations(cafile=str(GUEST_TLS_ROOT / "host-ca.crt"))
+    context.load_cert_chain(GUEST_TLS_ROOT / "server.crt", GUEST_TLS_ROOT / "server.key")
+    from .guest_readonly_collector import collect_guest
+    with socket.socket(fileno=os.dup(0)) as raw:
+        if raw.family != socket.AF_INET or raw.type != socket.SOCK_STREAM:
+            raise ValueError("Connected IPv4 guest socket required")
+        _private_endpoint(raw.getpeername()[0])
+        raw.settimeout(10)
+        with context.wrap_socket(raw, server_side=True) as channel:
+            tls_guest_reply(channel, profile["host_certificate_sha256"], ident, key,
+                            lambda: collect_guest([], docker=False))

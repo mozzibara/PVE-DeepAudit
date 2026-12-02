@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import secrets
 import stat
 import subprocess
 import tempfile
@@ -788,7 +789,7 @@ def _verify_control_origin() -> None:
         raise ReleaseDenied("Installed control differs from independent approval")
 
 
-def native_exec(expected_commit: str, *, guest_intake: bool = False) -> dict:
+def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: bool = False) -> dict:
     """Verify exact installed release before executing fixed scan as child.
 
     Intended only for the separately reviewed control entrypoint under the
@@ -797,11 +798,19 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False) -> dict:
     """
     _require_root()
     _verify_control_origin()
+    if type(guest_intake) is not bool or type(guest_tls) is not bool or (guest_intake and guest_tls):
+        raise ReleaseDenied("Choose one operator-approved guest mode")
     with native_release_session(expected_commit) as verified:
         root = native_audit_root()
+        run_id = "native-" + secrets.token_hex(16)
+        run = root / run_id
+        if run.exists() or run.is_symlink():
+            raise ReleaseDenied("Native run identity collision")
         path = BASE / "releases" / verified["release_id"] / "entrypoint.py"
         argv = ["/usr/bin/python3", "-I", "-B", str(path), "scan",
-                "--output", str(root), "--technical-report"]
+                "--output", str(root), "--technical-report", "--native-run-id", run_id]
+        if guest_tls:
+            argv.append("--guest-tls")
         if guest_intake is True:
             argv.extend(["--guest-intake", "/var/lib/pve-deepaudit/intake/intake.json"])
         try:
@@ -815,5 +824,41 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False) -> dict:
             raise ReleaseDenied("Native scan failed or timed out; inspect private local state") from None
         if result.returncode != 0:
             raise ReleaseDenied("Native scan failed; inspect private local state")
+        # No "latest" lookup or trust in a child-reported path. Verify only
+        # this exclusive run identity while still holding the release lock.
+        from .verify import verify_run
+        try:
+            _root_tree(run)
+            if stat.S_IMODE(run.lstat().st_mode) != 0o700:
+                raise ValueError("Private run required")
+            payload = read_regular_bounded(run / "report.json", 8_000_000,
+                                           require_private=True, require_single_link=True)
+            if not verify_run(run, require_native=True, expected_report=payload)["ok"]:
+                raise ValueError("Unverified Native report")
+        except (OSError, ValueError, TypeError):
+            raise ReleaseDenied("Native scan result verification failed") from None
         return {"status": "SCAN_EXITED_ZERO", "commit": expected_commit,
+                "run_id": run_id, "report_sha256": hashlib.sha256(payload).hexdigest(),
                 "complete_host_audit_proven": False, "automatic_deployment_enabled": False}
+
+
+def native_executor_session(expected_commit: str, *, guest_tls: bool = False):
+    """Bind protocol to fixed trusted control, not caller paths or callbacks.
+
+    Full scan only until an independently verified family-to-Native report
+    adapter exists. Do not mislabel a full rescan as targeted progress.
+    """
+    _require_root()
+    _verify_control_origin()
+    from .native_protocol import NativeSession
+    registry = {}
+    def collect(family):
+        if family is not None:
+            raise ReleaseDenied("Targeted Native collection unavailable")
+        result = native_exec(expected_commit, guest_tls=guest_tls)
+        digest = result["report_sha256"]
+        if result["commit"] != expected_commit or not re.fullmatch(r"native-[0-9a-f]{32}", result["run_id"]):
+            raise ReleaseDenied("Invalid verified executor result")
+        registry[digest] = native_audit_root() / result["run_id"]
+        return digest
+    return NativeSession(expected_commit, collect, registry.__getitem__, families=())
