@@ -51,7 +51,11 @@ if [ "$#" -lt 3 ]; then
     printf '%s\n' 'Usage: operator-setup.sh plan|prepare|apply-disabled COMMIT MANIFEST_SHA256 [OUTPUT or ROOT_PUBLIC_KEY CONFIRMATION]' >&2
     exit 2
 fi
-base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+case "$0" in
+    */*) script_dir=${0%/*}; [ -n "$script_dir" ] || script_dir=/ ;;
+    *) script_dir=. ;;
+esac
+base=$(CDPATH= cd -- "$script_dir" && pwd -P)
 action=$1
 commit=$2
 digest=$3

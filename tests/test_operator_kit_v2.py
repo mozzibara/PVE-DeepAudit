@@ -55,7 +55,8 @@ class OperatorKitTests(unittest.TestCase):
             self.assertEqual(files["operator-setup.sh"]["mode"], "100755")
             if shutil.which("sh") and shutil.which("python3"):
                 planned = subprocess.run(["sh", str(out / "operator-setup.sh"), "plan", head, digest],
-                                         check=True, capture_output=True, text=True)
+                                         check=False, capture_output=True, text=True)
+                self.assertEqual(planned.returncode, 0, planned.stderr[:500])
                 self.assertEqual(json.loads(planned.stdout)["status"], "VERIFIED_REVIEW_ONLY")
                 blocked = subprocess.run(["sh", str(out / "operator-setup.sh"), "install", head, digest],
                                          capture_output=True, text=True)
