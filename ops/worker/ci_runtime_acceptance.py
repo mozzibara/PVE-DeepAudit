@@ -128,7 +128,7 @@ def fixture_key(role, name, principal):
     key = directory / "key"
     execute(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
             user=uid, group=uid, extra_groups=[], umask=0o077,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     return key, (principal + " ").encode() + key.with_suffix(".pub").read_bytes()
 
 
@@ -223,6 +223,15 @@ def main():
             except KeyError:
                 continue
             raise RuntimeError("fixture UID/GID already in use")
+    # OpenSSH resolves getpwuid() when generating/signing keys. Numeric
+    # credential switching alone does not provide an NSS account.
+    for role, uid in ROLES.items():
+        name = "pve-ci-" + role
+        execute(["/usr/sbin/groupadd", "--gid", uid, name])
+        execute(["/usr/sbin/useradd", "--uid", uid, "--gid", uid,
+                 "--no-create-home", "--no-log-init", "--shell", "/usr/sbin/nologin",
+                 "--home-dir", "/nonexistent", name])
+    require(True, "five disposable non-login accounts provisioned")
     mkdir(TRUSTED)
     mkdir(ROOT)
     mkdir(ETC)
