@@ -358,6 +358,59 @@ class NativeContractTests(unittest.TestCase):
             docs = json.loads((run/"technical/system.json").read_text())
             self.assertIsNotNone(docs["guests"]["qemu:101"]["packages"])
 
+    def test_native_scan_requires_exclusive_transport_choice(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(SafeRunner, "run") as run:
+                self.assertEqual(cli.main(["scan", "--output", tmp, "--guest-tls"]), 2)
+                self.assertEqual(cli.main(["scan", "--output", tmp, "--technical-report",
+                    "--guest-tls", "--guest-intake", str(Path(tmp)/"intake.json")]), 2)
+                run.assert_not_called()
+
+    def test_fixed_transport_joins_only_discovered_running_guests(self):
+        from pve_deepaudit import predeploy_integration as bridge
+        from test_predeploy_p0_5_6 import host_document
+        from pve_deepaudit.collect import Collector
+        from pve_deepaudit.evidence import EvidenceStore
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            host = host_document(store)
+            collector = Collector(SafeRunner(store))
+            collector.guests = host["summary"]["guests"]
+            identities = {("qemu","101"), ("qemu","103"), ("qemu","999")}
+            config = {ident: {"key": KEY_Q, "address": "192.168.1.10", "pin": "a"*64}
+                      for ident in identities}
+            with patch.object(bridge, "_host_tls_policy",
+                              return_value=(config, object(), object())), patch.object(
+                                  bridge, "_request_endpoint",
+                                  return_value=(NONCE_Q, signed_payload("qemu","101"))) as request:
+                result = bridge.collect_guest_tls_batch(collector, host)
+            self.assertEqual(request.call_count, 1)
+            self.assertEqual(result, ([signed_payload("qemu","101")],
+                                     {("qemu","101"):KEY_Q}, {("qemu","101"):NONCE_Q}))
+
+    def test_native_exec_exit_zero_without_verified_report_denied(self):
+        from types import SimpleNamespace
+        from contextlib import nullcontext
+        release = "v0.5.43-" + "a"*12
+        with tempfile.TemporaryDirectory() as tmp:
+            with (patch("pve_deepaudit.release_management._require_root"),
+                  patch("pve_deepaudit.release_management._verify_control_origin"),
+                  patch("pve_deepaudit.release_management.native_release_session",
+                        return_value=nullcontext({"release_id":release,"commit":"a"*40})),
+                  patch("pve_deepaudit.release_management.native_audit_root", return_value=Path(tmp)),
+                  patch("pve_deepaudit.release_management.subprocess.run",
+                        return_value=SimpleNamespace(returncode=0))):
+                with self.assertRaises(ReleaseDenied):
+                    native_exec("a"*40)
+
+    def test_executor_session_never_advertises_unwired_family(self):
+        from pve_deepaudit.release_management import native_executor_session
+        with patch("pve_deepaudit.release_management._verify_control_origin"), patch(
+                "pve_deepaudit.release_management._require_root"):
+            session = native_executor_session("a"*40)
+        caps = session.handle({"schema":SCHEMA,"operation":"CAPABILITIES","request_id":"00000001"})
+        self.assertEqual(caps["families"], [])
+
     def test_native_exec_verifies_before_fixed_child_and_never_echoes_output(self):
         from types import SimpleNamespace
         from contextlib import nullcontext
