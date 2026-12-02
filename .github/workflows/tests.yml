@@ -24,7 +24,9 @@ jobs:
           python -m compileall -q src tests ops/worker
           python -m pip check
       - name: Static source function and branch inventory
-        run: python tools/audit_source_inventory.py --format summary
+        run: |
+          python tools/audit_source_inventory.py --format summary
+          python tools/audit_native_boundary.py --format summary
       - name: Exhaustive allowed-command evidence route inventory
         run: python tools/audit_command_evidence_routes.py --format summary
       - name: All direct EvidenceStore callsites and projector gates
