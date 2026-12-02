@@ -98,6 +98,23 @@ class ClassificationTests(unittest.TestCase):
             with self.assertRaises(gate.DeploymentDenied):
                 gate._worker_dirs(gate.WORKER_ROOT)
 
+    def test_worker_parent_must_be_owned_by_root(self):
+        from types import SimpleNamespace
+        import stat
+        root = gate.WORKER_ROOT
+        def metadata(path):
+            uid = 1234 if path in {root, root / "versions"} else 0
+            mode = 0o700 if uid else 0o755
+            if path == root.parent:
+                uid = 5678  # owner can replace the entire worker subtree
+            return SimpleNamespace(st_uid=uid, st_mode=stat.S_IFDIR | mode)
+        with patch.object(gate.os, "geteuid", return_value=1234), \
+                patch.object(gate.os, "environ", {}), \
+                patch.object(Path, "lstat", metadata), \
+                patch.object(Path, "is_symlink", return_value=False):
+            with self.assertRaises(gate.DeploymentDenied):
+                gate._worker_dirs(root)
+
     def test_10_readonly_classify_cli(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "changes.json"
@@ -187,7 +204,7 @@ class SignedWorkerTests(unittest.TestCase):
             "ci": {"python311": "success", "python313": "success",
                    "security": "success"},
             "issued_at": (now - timedelta(minutes=2)).strftime(fmt),
-            "expires_at": (now + timedelta(hours=1)).strftime(fmt),
+            "expires_at": (now + timedelta(minutes=13)).strftime(fmt),
         }
         self.receipt = self.t / "receipt.json"
         self.signature = self.t / "receipt.sig"
@@ -252,6 +269,24 @@ class SignedWorkerTests(unittest.TestCase):
             "%Y-%m-%dT%H:%M:%SZ")
         self.receipt_data["expires_at"] = (now - timedelta(days=2)).strftime(
             "%Y-%m-%dT%H:%M:%SZ")
+        self.sign_receipt()
+        with self.assertRaises(gate.DeploymentDenied):
+            self.check()
+
+    def test_valid_signature_cannot_extend_approval_beyond_fifteen_minutes(self):
+        now = datetime.now(timezone.utc)
+        fmt = "%Y-%m-%dT%H:%M:%SZ"
+        self.receipt_data["issued_at"] = (now - timedelta(minutes=1)).strftime(fmt)
+        self.receipt_data["expires_at"] = (now + timedelta(minutes=15)).strftime(fmt)
+        self.sign_receipt()
+        with self.assertRaises(gate.DeploymentDenied):
+            self.check()
+
+    def test_future_dated_approval_rejected(self):
+        now = datetime.now(timezone.utc)
+        fmt = "%Y-%m-%dT%H:%M:%SZ"
+        self.receipt_data["issued_at"] = (now + timedelta(minutes=2)).strftime(fmt)
+        self.receipt_data["expires_at"] = (now + timedelta(minutes=17)).strftime(fmt)
         self.sign_receipt()
         with self.assertRaises(gate.DeploymentDenied):
             self.check()

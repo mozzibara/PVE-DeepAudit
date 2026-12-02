@@ -1,0 +1,50 @@
+"""Exact GitHub CI attempt checks; synthetic API observations only."""
+import unittest
+from unittest.mock import patch
+from ops.worker import pipeline
+
+SHA = "a" * 40
+RUN_ID = 123
+
+def run(attempt=1):
+    return {"id": RUN_ID, "run_attempt": attempt, "head_sha": SHA,
+            "head_branch": "main", "event": "push", "status": "completed",
+            "conclusion": "success", "path": ".github/workflows/tests.yml"}
+
+def jobs(run_id=RUN_ID):
+    return [{"id": i + 10, "run_id": run_id, "head_sha": SHA,
+             "name": name, "status": "completed", "conclusion": "success",
+             "steps": [{"name": step, "status": "completed",
+                        "conclusion": "success"} for step in pipeline.STEPS]}
+            for i, name in enumerate(pipeline.JOBS)]
+
+class ExactAttemptTests(unittest.TestCase):
+    def observe(self, *, second_attempt=1, job_run=RUN_ID):
+        reads = []
+        def api(path, token=None):
+            reads.append(path)
+            if path == "/branches/main":
+                return {"commit": {"sha": SHA}}
+            if path.startswith("/actions/runs?"):
+                attempt = second_attempt if sum(p.startswith("/actions/runs?") for p in reads) > 1 else 1
+                return {"total_count": 1, "workflow_runs": [run(attempt)]}
+            if path.endswith("/jobs?per_page=100"):
+                return {"total_count": 2, "jobs": jobs(job_run)}
+            raise AssertionError(path)
+        with patch.object(pipeline, "_api", side_effect=api):
+            result = pipeline.observe_ci(SHA)
+        return result, reads
+
+    def test_exact_attempt_endpoint_and_second_run_observation(self):
+        result, reads = self.observe()
+        self.assertEqual(result["security"], "success")
+        self.assertIn("/actions/runs/123/attempts/1/jobs?per_page=100", reads)
+        self.assertEqual(sum(p.startswith("/actions/runs?") for p in reads), 2)
+
+    def test_rerun_during_observation_denied(self):
+        with self.assertRaises(ValueError):
+            self.observe(second_attempt=2)
+
+    def test_jobs_from_different_run_denied(self):
+        with self.assertRaises(ValueError):
+            self.observe(job_run=999)

@@ -43,7 +43,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _api(path: str, token: str | None = None) -> dict:
-    if not re.fullmatch(r"/(?:branches/main|actions/runs(?:\?[a-zA-Z0-9_=&]+|/[0-9]+/jobs\?per_page=100))", path):
+    if not re.fullmatch(r"/(?:branches/main|actions/runs(?:\?[a-zA-Z0-9_=&]+|/[0-9]+/attempts/[0-9]+/jobs\?per_page=100))", path):
         raise gate.DeploymentDenied("Unexpected GitHub query")
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "PVE-DeepAudit-protected-gate",
                "X-GitHub-Api-Version": "2022-11-28"}
@@ -93,24 +93,37 @@ def observe_ci(sha: str, *, token: str | None = None) -> dict:
         return _api("/branches/main", token)["commit"]["sha"]
     if main_sha() != sha:
         raise gate.DeploymentDenied("Remote main differs")
-    response = _api("/actions/runs?head_sha=" + sha + "&event=push&per_page=100", token)
-    runs = response.get("workflow_runs")
-    if type(runs) is not list or response.get("total_count") != len(runs):
-        raise gate.DeploymentDenied("Incomplete run inventory")
-    matches = [r for r in runs if type(r) is dict and r.get("head_branch") == "main"
-               and r.get("path") == ".github/workflows/tests.yml"]
-    if len(matches) != 1:
-        raise gate.DeploymentDenied("Ambiguous main workflow")
-    run = matches[0]
-    if type(run.get("id")) is not int or run["id"] <= 0:
-        raise gate.DeploymentDenied("Invalid run identity")
-    response = _api("/actions/runs/" + str(run["id"]) + "/jobs?per_page=100", token)
+    def read_run():
+        response = _api("/actions/runs?head_sha=" + sha + "&event=push&per_page=100", token)
+        runs = response.get("workflow_runs")
+        if type(runs) is not list or response.get("total_count") != len(runs):
+            raise gate.DeploymentDenied("Incomplete run inventory")
+        matches = [r for r in runs if type(r) is dict and r.get("head_branch") == "main"
+                   and r.get("path") == ".github/workflows/tests.yml"]
+        if len(matches) != 1:
+            raise gate.DeploymentDenied("Ambiguous main workflow")
+        run = matches[0]
+        if any(type(run.get(field)) is not int or run[field] <= 0
+               for field in ("id", "run_attempt")):
+            raise gate.DeploymentDenied("Invalid run or attempt identity")
+        return run
+
+    run = read_run()
+    response = _api("/actions/runs/" + str(run["id"]) + "/attempts/" +
+                    str(run["run_attempt"]) + "/jobs?per_page=100", token)
     jobs = response.get("jobs")
     if type(jobs) is not list or response.get("total_count") != len(jobs):
         raise gate.DeploymentDenied("Incomplete job inventory")
+    if (any(type(job) is not dict or type(job.get("run_id")) is not int or
+            job["run_id"] != run["id"] or type(job.get("id")) is not int or
+            job["id"] <= 0 for job in jobs) or
+            len({job["id"] for job in jobs}) != len(jobs)):
+        raise gate.DeploymentDenied("Job identities do not match selected workflow run")
     ci = validate_ci(run, jobs, sha)
-    if main_sha() != sha:
-        raise gate.DeploymentDenied("Remote main moved during verification")
+    # The attempt endpoint is immutable to a retry selection, but the latest
+    # run may move while we read it. Refuse ambiguous or changed observations.
+    if read_run() != run or main_sha() != sha:
+        raise gate.DeploymentDenied("Remote main or workflow attempt moved during verification")
     return ci
 
 

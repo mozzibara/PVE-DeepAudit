@@ -1,5 +1,9 @@
 # 단일 계정 Worker 통합 소스 인수 계약 — 2026-12-02
 
+## PR #105 bounded independent review
+
+Exact CI observation now pins the workflow run attempt, uses its attempt-specific jobs endpoint, rejects foreign/duplicate job identities, and re-reads the run and main before returning success. It does not prove independent GitHub authority or persist a cross-observation attempt identity. The updater now enforces the 15-minute approval lifetime, rejects future/expired receipts, and requires root-owned ancestors above the updater-owned Worker directory. Test-only RED: [CI attempt/membership](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46793843790), three failures; [receipt/ancestor](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46794223989), three failures. The second RED stopped at the targeted Worker suite. Final acceptance requires exact-head push/PR and postmerge CI. Actual Linux isolation and signer protection remain unverified; no operator setup or installation authorized.
+
 ## Scope / acceptance classification
 
 ACCEPT_PREDEVELOP: WP2~WP8 explicitly identified deployment-boundary gaps in PR #103. Preserve existing host/guest read-only P0-1~6, privacy, UNKNOWN and report contracts. The new L1 adapter is an advisory over already projected, verified report counts, not a new privileged collector or evidence of health. No actual PVE/OCI operations, user/UID provisioning, key generation (except ephemeral synthetic tests), storage/service modifications, or visibility change. Do not use this code from an AI-writable checkout as a trusted controller.
