@@ -271,7 +271,7 @@ def apply_disabled(kit, commit, digest, root_public_key, *, confirmation):
         protected_dir(path.parent)
         if path.exists() or path.is_symlink():
             raise ValueError("Existing or incomplete stage requires operator review")
-    for path in (Path("/usr/sbin/groupadd"),Path("/usr/sbin/useradd"),Path("/usr/bin/ssh-keygen")):
+    for path in (Path("/usr/sbin/groupadd"),Path("/usr/sbin/useradd"),Path("/usr/bin/ssh-keygen"),Path("/usr/bin/git")):
         protected_dir(path.parent)
         s=path.lstat()
         if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_mode&0o022:
@@ -317,6 +317,21 @@ def apply_disabled(kit, commit, digest, root_public_key, *, confirmation):
     for name in ("pipeline-policy","attestor-policy","worker-autodeploy-policy"):
         write_new(etc/(name+".json"),payload[name+".disabled.json"])
     write_new(state/"test-policy.json",payload["test-policy.disabled.json"])
+    # Only fresh, credential-free Git object storage. No checkout, fetch,
+    # local config includes, or token. Signer roles must be able to traverse
+    # and read public/source objects despite the root launcher's umask.
+    bare=state/"repository.git"
+    new_dir(bare)
+    role_process(["/usr/bin/git","-c","init.templateDir=","init","--bare","--initial-branch=main",str(bare)],
+                 umask=0o022)
+    protected_dir(bare)
+    for current,dirs,files in os.walk(bare,followlinks=False):
+        for name in dirs+files:
+            child=Path(current)/name
+            s=child.lstat()
+            if s.st_uid!=0 or s.st_gid!=0 or not (stat.S_ISDIR(s.st_mode) or stat.S_ISREG(s.st_mode)):
+                raise ValueError("Unexpected Git stage entry")
+            child.chmod(0o755 if stat.S_ISDIR(s.st_mode) else 0o644)
     roles={}
     for role,name in names.items():
         role_process(["/usr/sbin/groupadd","--system",name])
@@ -364,6 +379,7 @@ def apply_disabled(kit, commit, digest, root_public_key, *, confirmation):
         keys_generated=True,root_private_key_generated=False,
         role_ids={r:{"uid":v[0],"gid":v[1]} for r,v in roles.items()},
         operator_setup_verified=False,rootfs_verified=False,baseline_verified=False,
+        bare_repository_initialized=True,remote_fetched=False,
         next_operator_gates=["protected_linux_independence","reviewed_rootfs_and_fixed_suite",
             "exact_signed_baselines","real_remote_CI_and_containment","protected_report_producer",
             "separate_installation_approval"])
