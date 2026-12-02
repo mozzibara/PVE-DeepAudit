@@ -259,12 +259,258 @@ def tls_transport(root):
             "replay_denied":True,"wrong_client_pin_denied":True,"synthetic_inventory":True}
 
 
+
+def integrated_execution(root):
+    """Actual signed control -> actual child scan -> mTLS -> private report -> nonroot relay.
+
+    Only disposable keys/loopback connections and synthetic PVE/guest inventory.
+    Fixture paths and loopback substitution are confined to this CI harness and
+    signed fixture source, not the production defaults.
+    """
+    import hashlib
+    import ssl
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timezone
+    from pve_deepaudit.native_protocol import run_controller, _read_native_line
+    sys.path.insert(0, str(REPO/"tests"))
+    from test_guest_evidence_import_p0_1 import fixture as guest_fixture
+
+    root.chmod(0o711)
+    folder = root/"integrated"
+    folder.mkdir(mode=0o711)
+    trust = folder/"trust"
+    trust.mkdir(mode=0o700)
+    def signer(name):
+        key=trust/name
+        call(["/usr/bin/ssh-keygen","-q","-t","ed25519","-N","","-f",str(key)])
+        allowed=trust/(name+"-allowed")
+        allowed.write_text("pve-deepaudit-release "+key.with_suffix(".pub").read_text())
+        allowed.chmod(0o600)
+        return key,allowed
+    control_key,control_trust=signer("control")
+    release_key,release_trust=signer("release")
+    control_sha,release_sha="d"*40,"e"*40
+    approval=trust/"control-approved"
+    approval.write_text(control_sha+"\n")
+    approval.chmod(0o600)
+    uid=65534
+    host_policy=folder/"host-policy"
+    host_policy.mkdir(mode=0o700)
+    guest_policy=folder/"guest-policy"
+    guest_policy.mkdir(mode=0o700)
+    challenge=folder/"challenges"
+    challenge.mkdir(mode=0o700)
+    ledger=folder/"sessions"
+    ledger.mkdir(mode=0o700)
+    audits=folder/"audits"
+    audits.mkdir(mode=0o700)
+    session_policy=trust/"session.json"
+    now=int(time.time())
+    session_policy.write_text(json.dumps({"schema":"pve-deepaudit-native-session-approval-v1",
+        "approval_id":"f"*32,"commit":release_sha,"uid":uid,
+        "not_before":now-1,"expires":now+900,"guest_tls":True}))
+    session_policy.chmod(0o600)
+    for name in ("client","server"):
+        call(["/usr/bin/openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
+              "-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1",
+              "-keyout",str(trust/(name+".key")),"-out",str(trust/(name+".crt"))])
+    def pin(name):
+        return hashlib.sha256(ssl.PEM_cert_to_DER_cert((trust/(name+".crt")).read_text())).hexdigest()
+    def put(directory,name,data,owner=0):
+        path=directory/name
+        path.write_bytes(data)
+        path.chmod(0o600)
+        os.chown(path,owner,owner)
+    for directory,names,owner in (
+        (host_policy,{"guest-ca.crt":"server.crt","client.crt":"client.crt","client.key":"client.key"},0),
+        (guest_policy,{"host-ca.crt":"client.crt","server.crt":"server.crt","server.key":"server.key"},uid)):
+        for name,source in names.items():
+            put(directory,name,(trust/source).read_bytes(),owner)
+    put(host_policy,"ledger.key",b"L"*32)
+    put(host_policy,"qemu-101.key",b"Q"*32)
+    put(guest_policy,"guest.key",b"Q"*32,uid)
+    put(host_policy,"host.json",json.dumps({"schema":"pve-deepaudit-host-tls-v1","guests":[
+        {"type":"qemu","vmid":"101","address":"127.0.0.1","certificate_sha256":pin("server")}]}).encode())
+    put(guest_policy,"guest.json",json.dumps({"schema":"pve-deepaudit-guest-tls-v1","type":"qemu",
+        "vmid":"101","host_certificate_sha256":pin("client")}).encode(),uid)
+    inventory=guest_fixture(when=datetime.now(timezone.utc))
+    inventory["os"]["packages"][0]["name"]="fixture-private-package"
+    put(guest_policy,"fixture.json",json.dumps(inventory).encode(),uid)
+    os.chown(guest_policy,uid,uid)
+
+    # A real signed fixture child runs the production scan/report path, with
+    # only the existing capture boundary replaced by a deterministic fixture.
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as tcp:
+        tcp.bind(("127.0.0.1",0))
+        tcp.listen(1)
+        tcp.settimeout(90)
+        port=tcp.getsockname()[1]
+        src=folder/"fixture-source"
+        shutil.copytree(REPO/"src/pve_deepaudit",src/"src/pve_deepaudit",
+                        ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
+        package=src/"src/pve_deepaudit"
+        cli=package/"cli.py"
+        cli.write_text(cli.read_text()+"""
+from . import command as _fixture_command
+from . import predeploy_integration as _fixture_bridge
+def _fixture_capture(argv, timeout, cap):
+    command=(Path(argv[0]).name,*argv[1:])
+    if command==("hostname",):
+        return "fixture-pve\\n","",0,False,False
+    if command[:3]==("pvesh","get","/nodes"):
+        return '[{"node":"fixture-pve"}]',"",0,False,False
+    if command[:3]==("pvesh","get","/cluster/resources"):
+        return '[{"type":"qemu","vmid":101,"status":"running"},{"type":"lxc","vmid":102,"status":"stopped"}]',"",0,False,False
+    if command==("qm","list"):
+        return "VMID NAME STATUS\\n101 VM running","",0,False,False
+    if command==("pct","list"):
+        return "VMID Status Lock Name\\n102 stopped - CT","",0,False,False
+    return "","",127,False,False
+_fixture_command.bounded_capture=_fixture_capture
+_fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
+"""+f"\n_fixture_bridge.HOST_TLS_ROOT=Path({str(host_policy)!r})"
+          +f"\n_fixture_bridge.CHALLENGE_ROOT=Path({str(challenge)!r})"
+          +f"\n_fixture_bridge.TLS_PORT={port}"
+          +"\n_fixture_bridge._private_endpoint=lambda address: address if address=='127.0.0.1' else (_ for _ in ()).throw(ValueError('fixture endpoint denied'))\n")
+        cb,rb=folder/"control-bundle",folder/"release-bundle"
+        rm.build_bundle(REPO,cb,control_sha,"0.5.43",control_key,verify_git=False)
+        rid=rm.build_bundle(src,rb,release_sha,"0.5.43",release_key,verify_git=False)
+        control,base=folder/"control",folder/"native"
+        with (patch.object(rm,"CONTROL",control),patch.object(rm,"BASE",base),
+              patch.object(rm,"TRUST",release_trust),patch.object(rm,"CONTROL_TRUST",control_trust),
+              patch.object(rm,"CONTROL_APPROVAL",approval)):
+            assert rm.native_control_stage(cb,control_sha,"STAGE-CONTROL:"+control_sha)["staged"]
+            assert rm.native_initial_stage(rb,release_sha,"STAGE-NATIVE:"+release_sha)["staged"]
+            assert rm.native_switch(rid,expected_current="none",confirmation="SWITCH:"+rid,
+                                    action="activate")["active"]==rid
+
+        prefix=f"import sys; from pathlib import Path; sys.path.insert(0,{str(control/'src')!r}); "
+        guest_code=prefix+(
+            "import os,json; from datetime import datetime,timezone; "
+            "from pve_deepaudit import predeploy_integration as g, guest_readonly_collector as collector; "
+            f"g.GUEST_TLS_ROOT=Path({str(guest_policy)!r}); "
+            "g._private_endpoint=lambda address: address if address=='127.0.0.1' else (_ for _ in ()).throw(ValueError()); "
+            "payload=json.loads((g.GUEST_TLS_ROOT/'fixture.json').read_text()); "
+            "payload['collection_time_utc']=datetime.now(timezone.utc).isoformat(); "
+            "assert os.geteuid()==65534; collector.collect_guest=lambda *a,**k:payload; "
+            "g.guest_tls_stdio()")
+        def guest_worker():
+            conn,_=tcp.accept()
+            with conn:
+                result=subprocess.run(["/usr/bin/python3","-I","-B","-c",guest_code],
+                    stdin=conn,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,
+                    user=uid,group=uid,extra_groups=[],env={"PATH":"/usr/bin:/bin"},
+                    timeout=75,check=False)
+                if result.returncode:
+                    raise RuntimeError("Fixture guest service failed: "+result.stderr.decode()[-1200:])
+            return True
+
+        unix_path=folder/"gateway.sock"
+        control_code=prefix+(
+            "from pve_deepaudit import release_management as r; "
+            f"r.CONTROL=Path({str(control)!r}); r.BASE=Path({str(base)!r}); "
+            f"r.TRUST=Path({str(release_trust)!r}); r.CONTROL_TRUST=Path({str(control_trust)!r}); "
+            f"r.CONTROL_APPROVAL=Path({str(approval)!r}); r.NATIVE_AUDIT_ROOT=Path({str(audits)!r}); "
+            f"r.NATIVE_SESSION_POLICY=Path({str(session_policy)!r}); r.NATIVE_SESSION_LEDGER=Path({str(ledger)!r}); "
+            "raise SystemExit(0 if r.native_session_stdio() else 2)")
+        gateway_code=prefix+(
+            "from pve_deepaudit import native_protocol as n; "
+            f"n.NATIVE_GATEWAY_SOCKET=Path({str(unix_path)!r}); "
+            "raise SystemExit(0 if n.native_gateway_stdio() else 2)")
+        properties=dict(POLICY)
+        properties["ReadWritePaths"]=" ".join(str(p) for p in (audits,challenge,ledger,base/".release-switch.lock"))
+        def session_call(listener, *, replay=False):
+            name="pve-native-integrated-"+secrets.token_hex(6)
+            relay=subprocess.Popen(["/usr/bin/python3","-I","-B","-c",gateway_code],
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                user=uid,group=uid,extra_groups=[],env={"PATH":"/usr/bin:/bin","SSH_ORIGINAL_COMMAND":"native-stdio"})
+            engine=None
+            try:
+                conn,_=listener.accept()
+                with conn:
+                    argv=["/usr/bin/systemd-run","--unit="+name,"--wait","--collect","--pipe"]
+                    argv+=["--property="+k+"="+v for k,v in properties.items()]
+                    engine=subprocess.Popen(argv+["/usr/bin/python3","-I","-B","-c",control_code],
+                        stdin=conn,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                observed=[]
+                def exchange(request):
+                    relay.stdin.write(json.dumps(request,separators=(",",":")).encode()+b"\n")
+                    relay.stdin.flush()
+                    return json.loads(_read_native_line(relay.stdout.fileno(),2_000_000,time.monotonic()+90))
+                def decide(state):
+                    observed.append(state["safe_result"])
+                    assert state["pending_families"]==[]
+                    return "stop"
+                if replay:
+                    from pve_deepaudit.native_protocol import ProtocolDenied
+                    try:
+                        run_controller(exchange,release_sha,decide)
+                    except (OSError,ProtocolDenied):
+                        pass
+                    else:
+                        raise AssertionError("Consumed session replay accepted")
+                    assert engine.wait(timeout=30)!=0
+                    assert not observed
+                    return None
+                result=run_controller(exchange,release_sha,decide)
+                rc=engine.wait(timeout=30)
+                if rc:
+                    raise RuntimeError("Fixture control failed: "+engine.stderr.read().decode()[-1600:])
+                assert relay.wait(timeout=10)==0
+                assert result["status"]=="COMPLETE_WITH_LIMITATIONS" and not result["installation_authorized"]
+                assert len(observed)==1
+                assert not any(word in json.dumps(observed) for word in
+                               ("fixture-private-package",str(folder),"127.0.0.1"))
+                return result,observed[0]
+            finally:
+                if relay.poll() is None:
+                    relay.kill()
+                relay.wait(timeout=10)
+                if engine is not None and engine.poll() is None:
+                    call(["/usr/bin/systemctl","stop",name+".service"],check=False)
+                    engine.kill()
+                    engine.wait(timeout=10)
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener,ThreadPoolExecutor(max_workers=1) as pool:
+            listener.bind(str(unix_path))
+            os.chown(unix_path,uid,uid)
+            unix_path.chmod(0o600)
+            listener.listen(1)
+            listener.settimeout(10)
+            guest=pool.submit(guest_worker)
+            result,safe=session_call(listener)
+            assert guest.result(timeout=15)
+            runs=list(audits.iterdir())
+            assert len(runs)==1 and runs[0].name.startswith("native-")
+            report=runs[0]/"report.json"
+            assert hashlib.sha256(report.read_bytes()).hexdigest()==result["report_sha256"]
+            from pve_deepaudit.verify import verify_run
+            assert verify_run(runs[0],require_native=True)["ok"]
+            report_data=json.loads(report.read_text())
+            assert report_data["coverage"]["guest-inventory"]["successful"]==1
+            assert "fixture-private-package" in (runs[0]/"technical/guests/qemu-101.json").read_text()
+            assert json.loads((runs[0]/"technical/guests/lxc-102.json").read_text())["packages"] is None
+            assert any(row["area"]=="guest-inventory" and row["successful"]==1 for row in safe["coverage"])
+            assert len(list(challenge.glob("*.issued")))==1
+            assert len(list(challenge.glob("*.used")))==1
+            assert len(list(ledger.glob("*.used")))==1
+            session_call(listener,replay=True)
+            assert list(audits.iterdir())==runs
+    return {"actual_signed_control_execution":True,"actual_signed_child_scan":True,
+            "actual_systemd_executor":True,"actual_nonroot_guest_tls_service":True,
+            "actual_nonroot_unix_relay":True,"actual_controller_safe_result":True,
+            "actual_session_replay_denied":True,"stopped_guest_unknown":True,
+            "private_package_not_exported":True,"synthetic_pve_inventory":True,
+            "loopback_fixture_only":True,"actual_ssh_network":False}
+
+
 def main():
     require_ci()
     with tempfile.TemporaryDirectory(prefix="pve-native-ci-",dir="/run") as tmp:
         root=Path(tmp)
         # All signer keys are disposable CI fixtures; no production trust.
         result={"service":service(root),"lifecycle":lifecycle(root),"guest_tls":tls_transport(root),
+                "integrated_execution":integrated_execution(root),
                 "fixture_release":True,"live_pve_verified":False,
                 "installation_authorized":False,"automatic_deployment_enabled":False}
         print(json.dumps(result,sort_keys=True))
