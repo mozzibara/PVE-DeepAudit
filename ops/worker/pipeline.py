@@ -337,3 +337,12 @@ def package_digest(source: Path) -> str:
     records = [(path, hashlib.sha256(releases.read_regular_bounded(
         found[path], releases.MAX_FILE)).hexdigest()) for path in sorted(found)]
     return hashlib.sha256(json.dumps(records, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def package_changed(repo: Path, base: str, head: str) -> bool:
+    """Avoid creating a pending workspace for unchanged/doc-only main."""
+    plan._git(repo, "merge-base", "--is-ancestor", base, head)
+    before, after = plan._tree(repo, base), plan._tree(repo, head)
+    prefix = "src/pve_deepaudit/"
+    return ({p: v for p, v in before.items() if p.startswith(prefix)} !=
+            {p: v for p, v in after.items() if p.startswith(prefix)})

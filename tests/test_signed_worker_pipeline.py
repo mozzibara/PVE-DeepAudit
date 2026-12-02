@@ -178,6 +178,13 @@ class SignedPipelineTests(unittest.TestCase):
                 charter_sha256=self.charter, head=head)
         self.assertFalse(self.candidate.exists())
 
+    def test_doc_only_or_unchanged_main_does_not_need_worker_bundle(self):
+        self.assertFalse(pipeline.package_changed(self.repo, self.old_sha, self.old_sha))
+        self.assertTrue(pipeline.package_changed(self.repo, self.old_sha, self.head))
+        (self.repo / "README.md").write_text("review only\n")
+        later = self.commit()
+        self.assertFalse(pipeline.package_changed(self.repo, self.head, later))
+
     def test_rotation_advances_baseline_and_preserves_old_signed_release(self):
         exact, receipt, signature = self.prepare()
         result = recovery.deploy_durable(self.candidate, receipt, signature,

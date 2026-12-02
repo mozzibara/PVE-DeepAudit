@@ -10,7 +10,7 @@ import sys
 import unittest
 
 ROOT = Path("/fixed")
-MIN_TESTS = 1890
+MIN_TESTS = 1891
 
 
 def main():

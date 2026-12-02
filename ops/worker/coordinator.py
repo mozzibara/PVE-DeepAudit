@@ -339,6 +339,10 @@ def prepare_release() -> dict:
                 raise gate.DeploymentDenied("Pending candidate requires reconciliation")
         token = read_token()
         head = fetch_main(repo, token)
+        prior = gate.verify_bundle(previous, gate.RELEASE_SIGNERS)
+        if not pipeline.package_changed(repo, prior["commit"], head):
+            return {"status": "NO_WORKER_PACKAGE_CHANGE", "candidate_commit": head,
+                    "deployment_performed": False, "host_modified": False}
         pipeline.materialize_package(repo, head, source)
         pre = run_pretest(policy, repo, previous, source, head, token)
         write_new(ROOT / "pretest.json", _json_bytes(pre))
