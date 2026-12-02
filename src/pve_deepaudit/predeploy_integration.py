@@ -602,7 +602,8 @@ def collect_guest_tls_batch(collector: Collector, host_report: dict[str, Any]):
     store = _validate_host_snapshot(collector, host_report)
     endpoints, ledger, context = _host_tls_policy()
     manifest = {row["id"]: row for row in store.manifest()}
-    run_id = secrets.token_hex(16)
+    run_name = store.path.name
+    run_id = run_name[7:] if re.fullmatch(r"native-[0-9a-f]{32}", run_name) else secrets.token_hex(16)
     deadline = time.monotonic() + 120
     payloads, keys, challenges = [], {}, {}
     total = 0

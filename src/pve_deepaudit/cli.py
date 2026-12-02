@@ -974,11 +974,30 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(native_exec(a.expected_commit, guest_intake=a.guest_intake, guest_tls=a.guest_tls)))
         return 0
     p_native.set_defaults(func=do_native_scan)
+    p_session = commands.add_parser("native-session-stdio", help="Trusted local control, one inherited approved Unix connection")
+    def do_native_session(a):
+        from .release_management import native_session_stdio
+        try:
+            return 0 if native_session_stdio() else 2
+        except (OSError, ValueError, RuntimeError, TypeError, RecursionError):
+            return 2
+    p_session.set_defaults(func=do_native_session)
+    p_native_gateway = commands.add_parser("native-gateway-stdio", help="Nonroot exact Native SSH forced-command relay")
+    def do_native_gateway(a):
+        from .native_protocol import native_gateway_stdio
+        try:
+            return 0 if native_gateway_stdio() else 2
+        except (OSError, ValueError, RuntimeError, TypeError, RecursionError):
+            return 2
+    p_native_gateway.set_defaults(func=do_native_gateway)
     p_guest_tls = commands.add_parser("guest-tls-stdio", help="Guest-local nonroot inherited TLS socket only")
     def do_guest_tls(a):
         from .predeploy_integration import guest_tls_stdio
-        guest_tls_stdio()
-        return 0
+        try:
+            guest_tls_stdio()
+            return 0
+        except (OSError, ValueError, RuntimeError, TypeError, RecursionError):
+            return 2
     p_guest_tls.set_defaults(func=do_guest_tls)
     p_control = commands.add_parser("native-stage-control", help="Local operator only: stage independently signed control")
     p_control.add_argument("--bundle", type=Path, required=True)

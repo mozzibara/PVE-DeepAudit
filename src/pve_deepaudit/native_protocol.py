@@ -12,6 +12,10 @@ import secrets
 import time
 import socket
 import struct
+import os
+import stat
+import select
+import sys
 from .autonomous_runtime import ACTIONS
 from .ai_audit_tools import _verified_report, _bundle, SAFE_COVERAGE_AREAS, SAFE_SEVERITIES, SAFE_STATUSES, EVIDENCE_ID
 from .portable_persistence import _source_rule_ids
@@ -237,7 +241,8 @@ def run_controller(exchange, expected_commit, decide, *, develop=None, verify_ca
     def send(op, **fields):
         nonlocal seq
         seq += 1
-        return exchange({"schema": SCHEMA, "operation": op, "request_id": f"{seq:08d}", **fields})
+        request = {"schema": SCHEMA, "operation": op, "request_id": f"{seq:08d}", **fields}
+        return validate_native_reply(request, exchange(request))
     result = send("CAPABILITIES")
     if (type(result) is not dict or result.get("commit") != expected_commit or
             type(result.get("families")) is not list or
@@ -245,13 +250,14 @@ def run_controller(exchange, expected_commit, decide, *, develop=None, verify_ca
         raise ProtocolDenied("Installed release or family registry mismatch")
     allowed_families = set(result["families"])
     sid = result["session_id"]
-    scan = send("REQUEST_SCAN", session_id=sid, expected_commit=expected_commit)
-    digest = scan["report_sha256"]
+    digest = None
     status = "COMPLETE_WITH_LIMITATIONS"
     used = set()
     candidate = None
     prior = set()
     try:
+        scan = send("REQUEST_SCAN", session_id=sid, expected_commit=expected_commit)
+        digest = scan["report_sha256"]
         for rounds in range(9):
             ack = send("GET_SAFE_RESULT", session_id=sid, expected_report_sha256=digest)
             if (type(ack) is not dict or set(ack) != {"report_sha256", "verified", "safe_result"} or
@@ -263,7 +269,8 @@ def run_controller(exchange, expected_commit, decide, *, develop=None, verify_ca
                 status = "COMPLETE_WITH_LIMITATIONS"
                 break
             prior.add(signature)
-            state = {"report_sha256": digest, "rounds": rounds, "safe_result": safe}
+            state = {"report_sha256": digest, "rounds": rounds, "safe_result": safe,
+                     "pending_families": sorted(allowed_families - used)}
             decision = decide(state)
             if decision == "source-defect":
                 status = "SOURCE_DEFECT_REVIEW_REQUIRED"
@@ -340,7 +347,8 @@ def native_socket_reply(conn, session: NativeSession, allowed_uid: int) -> bool:
     """
     try:
         _native_peer(conn, allowed_uid)
-        request = _native_frame(conn, 4096, time.monotonic() + 5)
+        remaining = session.deadline - session.clock()
+        request = _native_frame(conn, 4096, time.monotonic() + min(60, remaining))
         response = session.handle_json(request)
         conn.settimeout(5)
         conn.sendall(len(response).to_bytes(4, "big") + response)
@@ -363,9 +371,7 @@ def native_socket_request(conn, request, *, expected_uid: int):
                            parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
     except (ValueError, UnicodeError, RecursionError):
         raise ProtocolDenied("Invalid Native response") from None
-    if type(reply) is not dict:
-        raise ProtocolDenied("Invalid Native response")
-    return reply
+    return validate_native_reply(request, reply)
 
 
 CI_PR_WORKFLOWS = tuple(".github/workflows/" + name + ".yml" for name in (
@@ -452,3 +458,93 @@ def serve_native_session(conn, session: NativeSession, allowed_uid: int) -> bool
         return False
     finally:
         session.stopped = True
+
+
+def validate_native_reply(request, reply):
+    """The same closed response contract applies to socket and external relay."""
+    def sha(value):
+        return type(value) is str and SHA.fullmatch(value) is not None
+    if type(request) is not dict or type(reply) is not dict:
+        raise ProtocolDenied("Invalid Native reply")
+    operation = request.get("operation")
+    if operation == "CAPABILITIES":
+        if (set(reply) == {"session_id", "commit", "families", "automatic_deployment_enabled"}
+                and type(reply["session_id"]) is str
+                and re.fullmatch(r"[0-9a-f]{32}", reply["session_id"])
+                and type(reply["commit"]) is str and COMMIT.fullmatch(reply["commit"])
+                and reply["automatic_deployment_enabled"] is False
+                and type(reply["families"]) is list
+                and len(reply["families"]) <= len(ACTIONS)
+                and all(type(f) is str and f in ACTIONS for f in reply["families"])
+                and len(set(reply["families"])) == len(reply["families"])):
+            return reply
+    elif operation in ("REQUEST_SCAN", "REQUEST_FAMILY"):
+        if (set(reply) == {"status", "report_sha256"} and
+                reply["status"] == "COMPLETE_WITH_LIMITATIONS" and sha(reply["report_sha256"])):
+            return reply
+    elif operation == "STATUS":
+        if (set(reply) == {"status", "report_sha256", "rounds"} and
+                type(reply["rounds"]) is int and 0 <= reply["rounds"] <= 8 and
+                ((reply["status"] == "READY" and reply["report_sha256"] is None and reply["rounds"] == 0)
+                 or (reply["status"] == "COMPLETE_WITH_LIMITATIONS" and sha(reply["report_sha256"])))):
+            return reply
+    elif operation == "GET_SAFE_RESULT":
+        digest = request.get("expected_report_sha256")
+        if (set(reply) == {"report_sha256", "verified", "safe_result"} and
+                sha(digest) and reply["report_sha256"] == digest and reply["verified"] is True):
+            validate_safe_result(reply["safe_result"], digest)
+            return reply
+    elif operation == "STOP" and reply == {"status": "STOPPED"}:
+        return reply
+    raise ProtocolDenied("Unexpected Native response")
+
+
+NATIVE_GATEWAY_SOCKET = Path("/run/pve-deepaudit-native.sock")
+
+
+def _read_native_line(fd: int, maximum: int, deadline: float) -> bytes:
+    # No buffered read-ahead or unbounded readline across SSH pipes.
+    data = bytearray()
+    while len(data) <= maximum:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            raise ProtocolDenied("Native stream deadline")
+        char = os.read(fd, 1)
+        if char == b"\n":
+            if not data:
+                raise ProtocolDenied("Empty Native stream frame")
+            return bytes(data)
+        if not char:
+            raise ProtocolDenied("Native stream closed")
+        data.extend(char)
+    raise ProtocolDenied("Native stream frame exceeds bound")
+
+
+def native_gateway_stdio() -> bool:
+    """Nonroot OpenSSH ForceCommand relay, no shell or path input."""
+    uid = os.geteuid()
+    if uid == 0 or os.environ.get("SSH_ORIGINAL_COMMAND") != "native-stdio":
+        raise ProtocolDenied("Fixed nonroot Native forced command required")
+    parent = NATIVE_GATEWAY_SOCKET.parent.lstat()
+    meta = NATIVE_GATEWAY_SOCKET.lstat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022 or
+            not stat.S_ISSOCK(meta.st_mode) or meta.st_uid != uid or
+            stat.S_IMODE(meta.st_mode) != 0o600):
+        raise ProtocolDenied("Untrusted Native socket path")
+    deadline = time.monotonic() + 610
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(5)
+        conn.connect(str(NATIVE_GATEWAY_SOCKET))
+        _native_peer(conn, 0)
+        for _ in range(64):
+            raw = _read_native_line(sys.stdin.fileno(), 4096, min(deadline, time.monotonic()+60))
+            try:
+                request = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys,
+                    parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+            except (ValueError, RecursionError):
+                raise ProtocolDenied("Malformed Native request") from None
+            reply = native_socket_request(conn, request, expected_uid=0)
+            print(json.dumps(reply, separators=(",", ":"), allow_nan=False), flush=True)
+            if request["operation"] == "STOP":
+                return True
+    return False
