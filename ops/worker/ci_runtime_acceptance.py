@@ -314,6 +314,50 @@ def main():
     raw = sandbox.run_projected(base_source, ROOT / "fixture-input", uid=ROLES["runtime"], gid=ROLES["runtime"])
     require(projection_bridge.validate_advice(json.loads(raw), {**BASE, "unknown_observed": 1})["status"] == "UNKNOWN",
             "real projected runtime preserves UNKNOWN")
+    # Actual trusted synthetic report producer -> private local handoff ->
+    # pinned projection -> real updater IPC -> isolated advisory.
+    from pve_deepaudit.evidence import EvidenceStore
+    from pve_deepaudit.reports import write_reports
+    store = EvidenceStore(ROOT / "ci-fixture-runs")
+    e = store.record("host", "hostname", ["hostname"], "ok",
+                     "ci-private-synthetic", "", 0, 0.1, 1000)
+    report = {"schema_version":"1","read_only_policy":True,
+        "summary":{"node":"ci-private-synthetic","guests":[]},
+        "findings":[], "coverage":{"synthetic_secret_domain":{
+            "status":"unknown","successful":0,"attempted":1,"evidence_ids":[e["id"]]}},
+        "metrics":{},"topology":{},"network_topology":{},"adapters":[],
+        "evidence_manifest":store.manifest()}
+    write_reports(store.path, report, secret=b"M"*32, trusted_manifest=store.manifest())
+    private = ROOT / "private-run"
+    store.path.rename(private)
+    private.chmod(0o700)
+    for current, dirs, files in os.walk(private, followlinks=False):
+        for name in dirs + files:
+            p = Path(current) / name
+            p.chmod(0o700 if p.is_dir() else 0o600)
+    for role in ROLES:
+        role_command(role,"import os;assert not os.access(sys.argv[1],os.R_OK)",str(private/"report.json"))
+    require(True,"actual private report inaccessible to all five roles")
+    audit = supervisor.supervise("audit")
+    require(audit["status"]=="ADVISORY_COMPLETE" and audit["advice"]["status"]=="UNKNOWN"
+            and audit["advice"]["host_health_established"] is False,
+            "actual verified report handoff through Supervisor preserves UNKNOWN")
+    private.chmod(0o755)
+    try:
+        supervisor.project_private_run(private)
+    except gate.DeploymentDenied:
+        require(True,"role-readable handoff rejected")
+    else:
+        raise RuntimeError("unsafe report accepted")
+    private.chmod(0o700)
+    evidence_file = private/"evidence"/(e["id"]+".json")
+    evidence_file.write_bytes(b"{}")
+    try:
+        supervisor.project_private_run(private)
+    except ValueError:
+        require(True,"tampered report handoff rejected")
+    else:
+        raise RuntimeError("tampered report accepted")
     version = [int(x) for x in info["version"].split(".")]
     # Preserve metadata docstring and only replace literal.
     def advance():
@@ -361,7 +405,7 @@ def main():
         "actual_bwrap":True,"actual_ephemeral_signatures":True,"actual_supervisor":True,
         "actual_activation":True,"actual_rollback":True,"actual_baseline_rotation":True,
         "actual_pre_activation_rejection":True,"actual_interrupted_pointer_recovery":True,
-        "actual_power_loss_test":False,
+        "actual_power_loss_test":False,"actual_private_report_handoff":True,
         "fixture_ci_claims":True,"operator_setup_verified":False,"live_host_verified":False,
         "installation_authorized":False,"predeploy_p0_complete":False}), flush=True)
 
