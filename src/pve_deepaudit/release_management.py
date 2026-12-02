@@ -850,7 +850,7 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
     _require_root()
     _verify_control_origin()
     from .autonomous_runtime import ACTIONS
-    if ((family is not None and (family not in ACTIONS or guest_intake or guest_tls)) or
+    if ((family is not None and (family not in ACTIONS or guest_intake or (guest_tls and family != "guests"))) or
             type(timeout) not in (int, float) or not 0 < timeout <= 600):
         raise ReleaseDenied("Invalid Native collection scope or budget")
     if type(guest_intake) is not bool or type(guest_tls) is not bool or (guest_intake and guest_tls):
@@ -867,6 +867,10 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
         if family is not None:
             argv = ["/usr/bin/python3", "-I", "-B", str(path), "native-family-scan",
                     "--family", family, "--output", str(root), "--native-run-id", run_id]
+        if family in (None, "pbs"):
+            from .autonomous_runtime import NATIVE_PBS_ROOT
+            if os.path.lexists(NATIVE_PBS_ROOT / "profile.json"):
+                argv.append("--native-pbs")
         if guest_tls:
             argv.append("--guest-tls")
         if guest_intake is True:
@@ -887,7 +891,7 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
             payload = read_regular_bounded(run / "report.json", 8_000_000,
                                            require_private=True, require_single_link=True)
             if not verify_run(run, require_native=family is None, expected_report=payload,
-                              require_family=family)["ok"]:
+                              require_family=family, require_guest_tls=guest_tls and family == "guests")["ok"]:
                 raise ValueError("Unverified Native report")
         except (OSError, ValueError, TypeError):
             raise ReleaseDenied("Native scan result verification failed") from None
@@ -910,7 +914,7 @@ def native_executor_session(expected_commit: str, *, guest_tls: bool = False, ca
         remaining = session.deadline - session.clock()
         if remaining <= 0:
             raise ReleaseDenied("Native session budget exhausted")
-        result = native_exec(expected_commit, guest_tls=guest_tls and family is None,
+        result = native_exec(expected_commit, guest_tls=guest_tls and family in (None, "guests"),
                              family=family, timeout=min(remaining, 600 if family is None else 120),
                              cancelled=cancelled)
         digest = result["report_sha256"]

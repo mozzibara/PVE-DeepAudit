@@ -317,6 +317,8 @@ def _text(value: str, field: str, secret: bytes) -> str:
         }:
             return "external:" + pieces[1] + ":unverified"
         return "external:unverified"
+    if field == "scope" and value == "authenticated-targeted-guest-inventory":
+        return value
     if field in {"schema", "mode", "format"} and value in _SAFE_STATIC:
         return value
     if field in {"transport", "bus"} and value.lower() in STATES:

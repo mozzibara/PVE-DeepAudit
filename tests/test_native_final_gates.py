@@ -66,6 +66,45 @@ class FinalNativeGates(unittest.TestCase):
                     self.assertTrue(verify_run(Path(tmp)/run_id,require_family=family)["ok"])
                     self.assertFalse(verify_run(Path(tmp)/run_id,require_native=True)["ok"])
 
+    def test_native_pbs_policy_fixed_paths_and_no_credential_return(self):
+        from pve_deepaudit import autonomous_runtime as ar
+        from unittest.mock import patch
+        with patch.object(ar.os,"geteuid",return_value=0), patch(
+                "pve_deepaudit.predeploy_integration._protected_transport_dir"), patch(
+                "pve_deepaudit.predeploy_integration._private_transport_file",
+                side_effect=[b'{"schema":"pve-deepaudit-native-pbs-v1","url":"https://192.168.1.2:8007"}',b"fixture",b"fixture"]), patch(
+                "pve_deepaudit.pbs_readonly._token",return_value="not-returned"):
+            self.assertEqual(ar.load_native_pbs_config(),{
+                "url":"https://192.168.1.2:8007",
+                "token_file":"/etc/pve-deepaudit/pbs-readonly/token",
+                "ca_file":"/etc/pve-deepaudit/pbs-readonly/ca.crt"})
+
+    def test_native_pbs_rejects_extra_endpoint_fields_and_non_https(self):
+        from pve_deepaudit import autonomous_runtime as ar
+        for raw in (b'{"schema":"pve-deepaudit-native-pbs-v1","url":"http://192.168.1.2"}',
+                    b'{"schema":"pve-deepaudit-native-pbs-v1","url":"https://192.168.1.2","token_file":"/tmp/untrusted"}',
+                    b'{"schema":"pve-deepaudit-native-pbs-v1","url":"https://192.168.1.2","url":"https://other"}'):
+            with patch.object(ar.os,"geteuid",return_value=0),patch(
+                    "pve_deepaudit.predeploy_integration._protected_transport_dir"),patch(
+                    "pve_deepaudit.predeploy_integration._private_transport_file",return_value=raw),patch(
+                    "pve_deepaudit.pbs_readonly._token") as token:
+                with self.assertRaises(ValueError):
+                    ar.load_native_pbs_config()
+                token.assert_not_called()
+
+    def test_targeted_guest_receipt_is_bound_not_full_report(self):
+        from pve_deepaudit.autonomous_runtime import run_native_family
+        def inert(self, category, name, args):
+            return self.store.record(category,name,["synthetic"],"unavailable","","",None,0,100)
+        with tempfile.TemporaryDirectory() as tmp,patch.object(SafeRunner,"run",inert),patch(
+                "pve_deepaudit.predeploy_integration.collect_guest_tls_batch",return_value=([],{},{})):
+            run=run_native_family(Path(tmp),"guests","native-"+"b"*32,guest_tls=True)
+            verdict=verify_run(run,require_family="guests",require_guest_tls=True)
+            self.assertTrue(verdict["ok"],verdict["problems"])
+            self.assertFalse(verify_run(run,require_native=True)["ok"])
+            (run/"metadata/guest-import.json").write_text("{}")
+            self.assertFalse(verify_run(run,require_family="guests")["ok"])
+
     def test_control_transition_denies_unapproved_before_filesystem(self):
         with patch.object(rm,"_require_root"),patch.object(rm,"_control_anchor",return_value=(Path("/unused"),"b"*40)),patch.object(rm,"_operator_lock") as lock:
             with self.assertRaises(rm.ReleaseDenied):

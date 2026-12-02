@@ -18,6 +18,7 @@ from typing import Any, Mapping
 from . import __version__
 from .direct_evidence import _no_duplicate_keys
 from .evidence import EvidenceStore
+from .safeio import read_regular_bounded
 from .guest_readonly_collector import SCHEMA as GUEST_SCHEMA, NAME, VERSION, UNIT, IMAGE
 from .guest_readonly_collector import MAX_PACKAGES, MAX_DIST, MAX_VENVS
 
@@ -364,11 +365,12 @@ def correlate_guest_evidence(
                 # check ensures its linked inventory record still exists and
                 # matches its manifest digest. Do not parse/log raw details.
                 try:
-                    data = (store.path / "evidence" / (source + ".json")).read_bytes()
+                    data = read_regular_bounded(store.path / "evidence" / (source + ".json"),
+                                                2_000_000, require_private=True, require_single_link=True)
                     trusted_host = (len(data) <= 2_000_000 and
                                     hmac.compare_digest(hashlib.sha256(data).hexdigest(),
                                                         evidence.get("sha256", "")))
-                except OSError:
+                except (OSError, ValueError):
                     trusted_host = False
         issued = indexed.get((kind, vmid), [])
         status = "not-collected"

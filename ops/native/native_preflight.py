@@ -5,13 +5,45 @@ import os
 from pathlib import Path
 import stat
 import sys
+import re
+import subprocess
+import shutil
 
 DIRS={"/opt/pve-deepaudit-control":None,"/opt/pve-deepaudit":None,
       "/etc/pve-deepaudit":None,"/var/lib/pve-deepaudit/audits":0o700,
       "/var/lib/pve-deepaudit/challenges":0o700,"/var/lib/pve-deepaudit/native-sessions":0o700}
 FILES={"/etc/pve-deepaudit/release-allowed-signers","/etc/pve-deepaudit/control-allowed-signers",
        "/etc/pve-deepaudit/control-approved-commit"}
-BINARIES={"/usr/bin/python3","/usr/bin/pvesh","/usr/bin/pveversion","/usr/bin/ssh-keygen","/usr/bin/systemctl"}
+BINARIES={"/usr/bin/python3","/usr/bin/pvesh","/usr/bin/pveversion","/usr/bin/ssh-keygen","/usr/bin/systemctl","/usr/bin/systemd-run"}
+OPTIONAL={"smartctl":"/usr/sbin/smartctl","nvme":"/usr/sbin/nvme","qm":"/usr/sbin/qm","pct":"/usr/sbin/pct","mdadm":"/usr/sbin/mdadm"}
+SERVICES=("pve-deepaudit-broker.service","pve-deepaudit-native.service","pve-deepaudit-native.socket")
+
+
+def bounded_fixed(argv,cap=131072):
+    """Only callers below select exact fixed read-only commands; no raw output persisted."""
+    import select
+    import time
+    with subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                          env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C","LANG":"C"},shell=False) as proc:
+        try:
+            result=bytearray()
+            end=time.monotonic()+8
+            while time.monotonic()<end:
+                ready,_,_=select.select([proc.stdout],[],[],max(0,end-time.monotonic()))
+                if not ready:
+                    return None
+                piece=os.read(proc.stdout.fileno(),min(65536,cap+1-len(result)))
+                if not piece:
+                    return bytes(result) if proc.wait(timeout=max(.1,end-time.monotonic()))==0 else None
+                result.extend(piece)
+                if len(result)>cap:
+                    return None
+            return None
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2)
+
 
 
 def inspect():
@@ -22,7 +54,7 @@ def inspect():
             m=p.lstat()
             ok=stat.S_ISDIR(m.st_mode) and m.st_uid==0 and m.st_gid==0 and not m.st_mode&0o022
             ok=ok and (mode is None or stat.S_IMODE(m.st_mode)==mode)
-            ok=ok and all(stat.S_ISDIR(x.lstat().st_mode) and x.lstat().st_uid==0
+            ok=ok and all(stat.S_ISDIR(x.lstat().st_mode) and x.lstat().st_uid==0 and x.lstat().st_gid==0
                           and not x.lstat().st_mode&0o022 for x in p.parents)
             checks["directory_"+str(i)]="PASS" if ok else "BLOCKED"
         except FileNotFoundError:
@@ -43,6 +75,33 @@ def inspect():
     checks["fixed_binaries_present"]=all(Path(p).is_file() for p in BINARIES)
     checks["python_supported"]=sys.version_info[:2]>=(3,11)
     checks["root_observation"]=getattr(os,"geteuid",lambda:-1)()==0
+    try:
+        parents={p for base in (Path("/opt"),Path("/etc"),Path("/var/lib")) for p in (base,*base.parents)}
+        checks["protected_install_parents"]=all(stat.S_ISDIR(p.lstat().st_mode) and p.lstat().st_uid==0 and p.lstat().st_gid==0 and not p.lstat().st_mode&0o022 for p in parents)
+    except OSError:
+        checks["protected_install_parents"]=False
+    checks["optional_tools"]={name:Path(path).is_file() for name,path in OPTIONAL.items()}
+    checks["pve_major"]=None
+    checks["guest_inventory_counts"]=None
+    checks["project_services_inactive"]=None
+    checks["audit_space_at_least_1gib"]=None
+    if checks["pve_marker_present"] and checks["fixed_binaries_present"]:
+        try:
+            version=bounded_fixed(["/usr/bin/pveversion","-v"])
+            match=re.search(rb"(?m)^pve-manager: ([0-9]+)\.",version or b"")
+            checks["pve_major"]=int(match.group(1)) if match else None
+            data=bounded_fixed(["/usr/bin/pvesh","get","/cluster/resources","--type","vm","--output-format","json"],2_000_000)
+            rows=json.loads(data) if data else None
+            if type(rows) is list and len(rows)<=4096 and all(type(x) is dict and x.get("type") in ("qemu","lxc") for x in rows):
+                checks["guest_inventory_counts"]={kind:sum(x["type"]==kind for x in rows) for kind in ("qemu","lxc")}
+            states=[]
+            for name in SERVICES:
+                state=bounded_fixed(["/usr/bin/systemctl","show","--property=ActiveState","--value",name],256)
+                states.append(state.strip() if state else None)
+            checks["project_services_inactive"]=all(state==b"inactive" for state in states)
+            checks["audit_space_at_least_1gib"]=shutil.disk_usage("/var/lib").free>=1073741824
+        except (OSError,ValueError,subprocess.SubprocessError):
+            pass
     return {"schema":"pve-deepaudit-native-preflight-v1","mode":"READ_ONLY_NO_INSTALL",
             "checks":checks,"trust_verified":False,"live_pve_acceptance_complete":False,
             "installation_authorized":False,"automatic_deployment_enabled":False,

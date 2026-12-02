@@ -25,7 +25,8 @@ def _safe_diagnostic_field(field: Any) -> str:
 
 def verify_run(run_dir: Path, *, require_native: bool = False,
                expected_report: bytes | None = None,
-               require_family: str | None = None) -> dict[str, Any]:
+               require_family: str | None = None,
+               require_guest_tls: bool = False) -> dict[str, Any]:
     if require_native and require_family is not None:
         raise ValueError("Full and targeted integrity scopes are exclusive")
     requested = run_dir.expanduser()
@@ -244,7 +245,8 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
     # a Native binding. Verify their portable rendering, not those documents.
     # Native execution MUST require the binding out of band, even when an
     # attacker removed every in-report Native marker and the technical tree.
-    native_declared = isinstance(native, dict) and (
+    targeted_guest = isinstance(native, dict) and native.get("scope") == "authenticated-targeted-guest-inventory"
+    native_declared = isinstance(native, dict) and not targeted_guest and (
         "source_sha256" in native or
         native.get("scope") == "authenticated-guest-inputs-only-not-complete-discovery")
     if require_native or native_declared or technical.exists() or technical.is_symlink():
@@ -265,6 +267,23 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
                     raise ValueError("Native portable rendering mismatch")
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             problems.append("Native technical/report integrity failed")
+    if require_guest_tls and (require_family != "guests" or not targeted_guest):
+        problems.append("Required targeted guest receipt missing")
+    if targeted_guest:
+        try:
+            from .guest_evidence_import import COVERAGE_SCHEMA
+            raw = read_regular_bounded(root / "metadata/guest-import.json", 8_000_000,
+                                       require_private=True, require_single_link=True)
+            receipt = json.loads(raw)
+            rows = receipt["items"]
+            observed = sum(row["status"] == "partial" and row["source_status"] == "verified" for row in rows)
+            if (receipt["schema"] != COVERAGE_SCHEMA or len(rows)>4096 or
+                    hashlib.sha256(raw).hexdigest() != native["source_sha256"] or
+                    native["successful"] != observed or native["attempted"] != (len(rows) if rows else None) or
+                    native["status"] != ("partial" if observed else "not-collected")):
+                raise ValueError("Targeted guest receipt mismatch")
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            problems.append("Targeted guest receipt integrity failed")
     if require_family is not None:
         try:
             from .autonomous_runtime import ACTIONS, NATIVE_FAMILY_DEPENDENCIES
@@ -272,6 +291,8 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
             expected_areas = {"autonomous-readonly", "autonomous-" + require_family}
             if require_family in NATIVE_FAMILY_DEPENDENCIES:
                 expected_areas.add("autonomous-inventory")
+            if targeted_guest and require_family == "guests":
+                expected_areas.add("guest-inventory")
             if (require_family not in ACTIONS or set(report.get("coverage", {})) != expected_areas
                     or report.get("read_only_policy") is not True or technical.exists() or technical.is_symlink()
                     or report["coverage"]["autonomous-readonly"]["status"] not in {"partial", "unavailable"}):
