@@ -308,6 +308,14 @@ def _version_tuple(release_id: str) -> tuple[int, int, int]:
     return tuple(int(x) for x in release_id[1:].split("-")[0].split("."))
 
 
+def _check_approval_window(issued_at: str, expires_at: str) -> None:
+    start, end = _utc(issued_at), _utc(expires_at)
+    now = datetime.now(timezone.utc)
+    if not (start <= now < end and
+            start < end <= start + timedelta(minutes=15)):
+        raise DeploymentDenied("Approval expired or outside bounded validity")
+
+
 def check_candidate(bundle: Path, receipt: Path, signature: Path,
                     *, root: Path = WORKER_ROOT) -> dict:
     load_policy()
@@ -340,11 +348,7 @@ def check_candidate(bundle: Path, receipt: Path, signature: Path,
             set(approval["ci"]) != {"python311", "python313", "security"} or
             any(v != "success" for v in approval["ci"].values())):
         raise DeploymentDenied("Required independent CI evidence missing")
-    start, end = _utc(approval["issued_at"]), _utc(approval["expires_at"])
-    now = datetime.now(timezone.utc)
-    if not (start <= now < end and
-            start < end <= start + timedelta(minutes=15)):
-        raise DeploymentDenied("Approval expired or outside bounded validity")
+    _check_approval_window(approval["issued_at"], approval["expires_at"])
     true_diff, version_only = _release_diff(prior, bundle)
     decision = classify_changes(approval["changes"], version_only=version_only)
     approved_entries = {x["path"]: x["status"] for x in approval["changes"]}
@@ -357,6 +361,8 @@ def check_candidate(bundle: Path, receipt: Path, signature: Path,
             "to": future["release_id"], "from": current,
             "changed_count": decision["changed_count"], "signed": True,
             "manifest_sha256": approval["manifest_sha256"],
+            "approval_issued_at": approval["issued_at"],
+            "approval_expires_at": approval["expires_at"],
             "from_manifest_sha256": hashlib.sha256(
                 _regular_bytes(prior / "manifest.json", 262144)).hexdigest(),
             "host_or_broker_modified": False}
@@ -432,6 +438,8 @@ def _stage_switch(bundle: Path, check: dict, root: Path, before_switch=None) -> 
         if _current(root) != check["from"]:
             raise DeploymentDenied("Active release changed during deployment")
         os.symlink("versions/" + release_id, temp_link)
+        # The signed window must still be current after staging and health.
+        _check_approval_window(check["approval_issued_at"], check["approval_expires_at"])
         os.replace(temp_link, root / "active")
         return {**check, "activated": True, "service_restarted": False,
                 "host_configuration_changed": False}
