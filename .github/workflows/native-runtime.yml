@@ -1,0 +1,21 @@
+name: Actual non-production Native runtime
+on:
+  push:
+    branches: ["main", "feat/**"]
+  pull_request:
+    branches: ["main"]
+permissions:
+  contents: read
+jobs:
+  native-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Actual Native service and signed lifecycle (disposable CI only)
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            /usr/bin/python3 -I -B ops/native/ci_runtime_acceptance.py
