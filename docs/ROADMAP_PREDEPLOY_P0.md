@@ -13,7 +13,7 @@
 
 | Gate | 순서 | 개발·완료 항목 | 현재(2026-12-01 소스 수락 기준) |
 |---|---:|---|---|
-| P0-G | 0 | CODEOWNERS, 헌장 불변 검증, 별도 관리자 Ruleset, 분리된 AI/운영자 권한, 검증 상태 필수화 | PR #85 코드/합성 테스트 통과·main 병합, **실제 관리자 설정 미완료** |
+| P0-G | 0 | 단일 계정, 독립 배포 정책/고정 시험/서명 신뢰/격리/복구, 선택적 GitHub 보호 | PR #85 과거 검증 보존; #103 개정 소스 후보 및 WP1~9 [상태](governance/SINGLE_ACCOUNT_PREDEPLOY.md), 실제 보호 미완료 |
 | P0-1 | 1 | VM/LXC 발견→게스트별 비특권 데이터 수집→신뢰 가능한 출처·nonce·시간·버전 바인딩→중앙 EvidenceStore | **PR #87 SOURCE_READY·SYNTHETIC_VERIFIED** (오프라인 외부 키/nonce 계약만 구현, LIVE 미검증) |
 | P0-2 | 2 | OS 패키지·Python/venv·systemd·Docker/Compose/이미지/볼륨의 안전한 고정 조회 및 GET 전용 프록시, 부분 커버리지 | **PR #88 고정 수집기/GET 클라이언트 SOURCE_READY·SYNTHETIC_VERIFIED**, 실제 GET-only 프록시 강제·운영 검증은 P0-5/EVIDENCE_DEPENDENT |
 | P0-3 | 3 | 의존성·프로세스/서비스 관계·배포판별 CVE/OSV/백포트의 근거와 불확실성 판정 | **PR #90 + #92 SOURCE_READY / SYNTHETIC_VERIFIED (지원 문법 내 공식 비교·외부 SHA 고정 공지 주장)**; 미지원 비교·공식 발행자 실인증·실장비 적용은 UNKNOWN/EVIDENCE_DEPENDENT |
