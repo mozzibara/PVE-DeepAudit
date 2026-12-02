@@ -4,15 +4,24 @@ on:
     branches: ["main", "feat/p0-disabled-operator-apply"]
   pull_request:
     branches: ["main"]
+  workflow_run:
+    workflows: ["Tests"]
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
+  actions: read
 jobs:
   disabled-stage:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository)
+    env:
+      TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         id: py311
@@ -27,9 +36,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
           test ! -e /etc/pve
           test ! -e /usr/sbin/pveversion
-          python -I -B ops/worker/prepare_kit.py --repo "$GITHUB_WORKSPACE" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/kit" > "$RUNNER_TEMP/kit.json"
+          python -I -B ops/worker/prepare_kit.py --repo "$GITHUB_WORKSPACE" --commit "$TARGET_SHA" --output "$RUNNER_TEMP/kit" > "$RUNNER_TEMP/kit.json"
           digest="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$RUNNER_TEMP/kit.json")"
           sudo chown root:root /opt
           sudo chmod go-w /opt
@@ -37,10 +47,10 @@ jobs:
           sudo cp -a "$RUNNER_TEMP/kit" /root/ci-operator-stage/kit
           sudo chown -R root:root /root/ci-operator-stage/kit
           sudo ssh-keygen -q -t ed25519 -N "" -f /root/ci-operator-stage/ephemeral-offline-fixture
-          sudo env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B /root/ci-operator-stage/kit/operator-bootstrap.py apply --commit "$GITHUB_SHA" --manifest-sha256 "$digest" --root-public-key /root/ci-operator-stage/ephemeral-offline-fixture.pub --confirm-disabled-stage "STAGE-DISABLED:$GITHUB_SHA:$digest"
+          sudo env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B /root/ci-operator-stage/kit/operator-bootstrap.py apply --commit "$TARGET_SHA" --manifest-sha256 "$digest" --root-public-key /root/ci-operator-stage/ephemeral-offline-fixture.pub --confirm-disabled-stage "STAGE-DISABLED:$TARGET_SHA:$digest"
           sudo env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B ops/worker/ci_disabled_stage.py
-          if sudo env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B /root/ci-operator-stage/kit/operator-bootstrap.py apply --commit "$GITHUB_SHA" --manifest-sha256 "$digest" --root-public-key /root/ci-operator-stage/ephemeral-offline-fixture.pub --confirm-disabled-stage "STAGE-DISABLED:$GITHUB_SHA:$digest"; then exit 1; fi
-      - name: Actual initial rootfs and separately signed baseline preparation
+          if sudo env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B /root/ci-operator-stage/kit/operator-bootstrap.py apply --commit "$TARGET_SHA" --manifest-sha256 "$digest" --root-public-key /root/ci-operator-stage/ephemeral-offline-fixture.pub --confirm-disabled-stage "STAGE-DISABLED:$TARGET_SHA:$digest"; then exit 1; fi
+      - name: Prepare reviewed disposable interpreter inputs
         env:
           PY311: ${{ steps.py311.outputs.python-path }}
           PY313: ${{ steps.py313.outputs.python-path }}
@@ -63,6 +73,21 @@ jobs:
             sudo find "$prefix" -type d -exec chmod go-w {} +
             sudo find "$prefix" -type f -exec chmod go-w {} +
           done
-          sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-            /usr/bin/python3 -I -B ops/worker/ci_initial_stage.py \
-            "$PY311" "$PY313" "$GITHUB_WORKSPACE"
+      - name: Actual initial rootfs and separately signed baseline preparation
+        env:
+          PY311: ${{ steps.py311.outputs.python-path }}
+          PY313: ${{ steps.py313.outputs.python-path }}
+          EXPECTED_RUN: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}
+          OBSERVE_READ_TOKEN: ${{ github.event_name == 'workflow_run' && github.token || '' }}
+        run: |
+          set -euo pipefail
+          set +x
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          if [ -n "$EXPECTED_RUN" ]; then
+            printf '%s\n' "$OBSERVE_READ_TOKEN" | sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              /usr/bin/python3 -I -B ops/worker/ci_initial_stage.py "$PY311" "$PY313" "$GITHUB_WORKSPACE" "$EXPECTED_RUN"
+          else
+            sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              /usr/bin/python3 -I -B ops/worker/ci_initial_stage.py "$PY311" "$PY313" "$GITHUB_WORKSPACE"
+          fi
