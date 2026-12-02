@@ -411,6 +411,68 @@ class NativeContractTests(unittest.TestCase):
         caps = session.handle({"schema":SCHEMA,"operation":"CAPABILITIES","request_id":"00000001"})
         self.assertEqual(caps["families"], [])
 
+    def test_operator_session_claim_is_durable_one_use(self):
+        from pve_deepaudit.release_management import _claim_native_session
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _claim_native_session(root, "a"*32)
+            self.assertEqual(len(list(root.iterdir())), 1)
+            with self.assertRaises(ReleaseDenied):
+                _claim_native_session(root, "a"*32)
+            self.assertEqual(len(list(root.iterdir())), 1)
+
+    def test_native_relay_rejects_non_safe_response(self):
+        from pve_deepaudit.native_protocol import validate_native_reply
+        request = {"schema":SCHEMA,"operation":"CAPABILITIES","request_id":"00000001"}
+        reply = {"session_id":"b"*32,"commit":"a"*40,"families":[],
+                 "automatic_deployment_enabled":False}
+        self.assertEqual(validate_native_reply(request, reply), reply)
+        with self.assertRaises(ProtocolDenied):
+            validate_native_reply(request, dict(reply, raw_stdout="private"))
+        with self.assertRaises(ProtocolDenied):
+            validate_native_reply(request, dict(reply, automatic_deployment_enabled=True))
+
+    def test_connected_executor_stream_full_scan_and_safe_result(self):
+        import os
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        from contextlib import nullcontext
+        from pve_deepaudit.release_management import native_executor_session
+        from pve_deepaudit.native_protocol import serve_native_session, native_socket_request
+        release = "v0.5.43-" + "a"*12
+        def inert(self, category, name, args):
+            return self.store.record(category, name, ["synthetic-inert-collector"],
+                                     "unavailable", "", "", None, 0.0, 8192)
+        def child(argv, **kwargs):
+            with patch.object(SafeRunner, "run", inert), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(argv[4:]), 0)
+            return SimpleNamespace(returncode=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with (patch("pve_deepaudit.release_management._require_root"),
+                  patch("pve_deepaudit.release_management._verify_control_origin"),
+                  patch("pve_deepaudit.release_management._root_tree"),
+                  patch("pve_deepaudit.release_management.native_release_session",
+                        return_value=nullcontext({"release_id":release,"commit":"a"*40})),
+                  patch("pve_deepaudit.release_management.native_audit_root", return_value=root),
+                  patch("pve_deepaudit.release_management.subprocess.run", side_effect=child) as run):
+                session = native_executor_session("a"*40)
+                left,right = socket.socketpair()
+                with left,right,ThreadPoolExecutor(max_workers=1) as pool:
+                    task = pool.submit(serve_native_session, left, session, os.geteuid())
+                    observed = []
+                    def decide(state):
+                        observed.append(state["safe_result"])
+                        return "stop"
+                    result = run_controller(lambda request: native_socket_request(
+                        right, request, expected_uid=os.geteuid()), "a"*40, decide)
+                    self.assertTrue(task.result(timeout=5))
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(result["status"], "COMPLETE_WITH_LIMITATIONS")
+                self.assertEqual(len(observed), 1)
+                self.assertNotIn(tmp, json.dumps(observed))
+
     def test_native_exec_verifies_before_fixed_child_and_never_echoes_output(self):
         from types import SimpleNamespace
         from contextlib import nullcontext
