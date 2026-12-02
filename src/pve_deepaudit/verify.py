@@ -113,7 +113,7 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
             problems.append(f"coverage[{_safe_diagnostic_field(area)}]: malformed")
             continue
         if not isinstance(value.get("evidence_ids", []), list):
-            problems.append(f"coverage[{area}]: malformed evidence references")
+            problems.append(f"coverage[{_safe_diagnostic_field(area)}]: malformed evidence references")
             continue
         for eid in value.get("evidence_ids", []):
             check_ref(eid, f"coverage[{_safe_diagnostic_field(area)}]")
@@ -224,7 +224,10 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
     # incomplete technical subtree even if the portable evidence is valid.
     native = report.get("coverage", {}).get("guest-inventory")
     technical = root / "technical"
-    if isinstance(native, dict) and ("source_sha256" in native or technical.exists() or technical.is_symlink()):
+    # A remaining technical subtree requires the binding even when an
+    # attacker removed the entire guest-inventory coverage record.
+    if (technical.exists() or technical.is_symlink() or
+            (isinstance(native, dict) and "source_sha256" in native)):
         try:
             from .technical_reports import technical_digest
             from .reports import render_markdown, render_html
