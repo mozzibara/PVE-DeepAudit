@@ -41,6 +41,60 @@ class NativeContractTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 export_safe_bundle(run, dest)
 
+    def test_native_technical_artifacts_require_coverage_binding(self):
+        def inert(self, category, name, args):
+            return self.store.record(category, name, ["synthetic-inert-collector"],
+                                     "unavailable", "", "", None, 0.0, 8192)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(SafeRunner, "run", inert), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["scan", "--output", tmp, "--technical-report"]), 0)
+            run = next(root.iterdir())
+            self.assertTrue(verify_run(run)["ok"])
+            report_file = run / "report.json"
+            report = json.loads(report_file.read_text())
+            del report["coverage"]["guest-inventory"]
+            report_file.write_text(json.dumps(report))
+            self.assertFalse(verify_run(run)["ok"])
+            dest = root / "export"
+            dest.mkdir(mode=0o700)
+            with self.assertRaises(ValueError):
+                export_safe_bundle(run, dest)
+
+    def test_malformed_coverage_diagnostic_withholds_dynamic_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "evidence").mkdir()
+            private_label = "PRIVATE-SYNTHETIC-LABEL"
+            (run / "report.json").write_text(json.dumps({
+                "evidence_manifest": [],
+                "coverage": {private_label: {"evidence_ids": "invalid"}},
+            }))
+            verdict = verify_run(run)
+            self.assertFalse(verdict["ok"])
+            self.assertNotIn(private_label, json.dumps(verdict))
+
+    def test_native_protocol_rejects_unbound_portable_report(self):
+        def inert(self, category, name, args):
+            return self.store.record(category, name, ["synthetic-inert-collector"],
+                                     "unavailable", "", "", None, 0.0, 8192)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(SafeRunner, "run", inert), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["scan", "--output", tmp]), 0)
+            run = next(Path(tmp).iterdir())
+            self.assertTrue(verify_run(run)["ok"])
+            digest = hashlib.sha256((run / "report.json").read_bytes()).hexdigest()
+            session = NativeSession("a"*40, lambda family: digest, lambda d: run)
+            def request(op, rid, **fields):
+                return session.handle({"schema": SCHEMA, "operation": op,
+                                       "request_id": rid, **fields})
+            sid = request("CAPABILITIES", "00000001")["session_id"]
+            request("REQUEST_SCAN", "00000002", session_id=sid, expected_commit="a"*40)
+            with self.assertRaises(ProtocolDenied):
+                request("GET_SAFE_RESULT", "00000003", session_id=sid,
+                        expected_report_sha256=digest)
+            self.assertTrue(session.stopped)
+
     def test_guest_intake_is_owner_only_and_one_use(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
