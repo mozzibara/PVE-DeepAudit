@@ -1,5 +1,8 @@
 # Operator Kit v2 — two consolidated operator sessions (2026-12-02)
 
+**2026-12-02 latest:** See [final predevelopment procedure](OPERATOR_KIT_V2_PROCEDURE.md) and #84 for exact final main, CI and artifact hashes. PR #120 completed Windows/Linux review, PR #119 actual remote + local baseline, PR #121 actual systemd/cgroup. PR #122 adds timeout/home/tmp acceptance; use exact final CI. The final predevelopment kit is review-only, delivered for session 1 preparation; a production installation-authorized artifact/plan is not issued before actual operator evidence and separate approval. Older descriptions below are historical where superseded. P0-G remains retired. No installation or auto-deployment.
+
+
 ## 2026-12-02 운영자 최신 결정 — P0-G 폐기 (최우선)
 
 P0-G 및 독립 GitHub 거버넌스 검증 기능은 개발·설치 필수조건에서 삭제한다. Issue #79는 NOT_PLANNED로 종료하며 대체 P0-G 단계는 없다. 단일 계정의 일반 CI/PR/검증된 병합을 유지한다. 기존 Ruleset/CODEOWNERS는 선택적 방어층이며 실제 설정을 해제하거나 우회하지 않는다. P0-1~6만 활성 로드맵으로 유지하며, 실제 실행에 필요한 서명 출처·권한 분리·격리·개인정보·복구 및 최초 설치 승인은 P0-5/6(#84)의 운영 안전 계약이다. 과거 P0-G/#79 요구사항·검증 결과는 당시의 역사적 기록일 뿐이며 현재 차단 조건이 아니다. 실제 설치 및 자동 배포는 여전히 금지한다.

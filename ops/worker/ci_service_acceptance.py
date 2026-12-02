@@ -10,11 +10,14 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 TRUSTED = Path("/opt/pve-deepaudit-trusted")
 ROOT = Path("/var/lib/pve-deepaudit-attestor")
 UNIT = TRUSTED / "ops/worker/prepare-worker.service.example"
 UID = 39101
+TMP_SENTINEL = Path('/tmp/pve-deepaudit-ci-private-tmp-sentinel')
+HOME_SENTINEL = Path('/root/pve-deepaudit-ci-protected-home-sentinel')
 EXPECTED = {
     "Type": "oneshot", "User": "root", "Group": "root",
     "UMask": "0077", "NoNewPrivileges": "yes", "PrivateTmp": "yes",
@@ -66,6 +69,8 @@ def probe():
     sys.path[:0] = [str(TRUSTED / "src"), str(TRUSTED)]
     from ops.worker import isolated_runner as sandbox
     result = kernel_limits()
+    if TMP_SENTINEL.exists() or HOME_SENTINEL.exists():
+        raise RuntimeError("Service private tmp/home boundary failed")
     # Root in the service mount namespace must not be able to write trusted
     # source. Only an empty fixture file is attempted, never an existing file.
     target = TRUSTED / ".ci-service-write-probe"
@@ -87,9 +92,30 @@ def probe():
         for action in ("probe", "health"):
             if not sandbox.run_fixed(source, interpreter, action, uid=UID, gid=UID):
                 raise RuntimeError("Real service sandbox probe or health failed")
+    # Actual bounded child timeout, using the existing exact fixed test suite.
+    # Only the disposable fixture changes the in-memory time limit; the
+    # production TIMEOUT policy and fixed suite remain unchanged.
+    from unittest.mock import patch
+    started = time.monotonic()
+    with patch.dict(sandbox.TIMEOUT, {"tests": 1}):
+        if sandbox.run_fixed(source, "python311", "tests", uid=UID, gid=UID):
+            raise RuntimeError("Expected actual test timeout")
+    elapsed = time.monotonic() - started
+    if not 0.9 <= elapsed <= 15:
+        raise RuntimeError("Timeout path not observed")
+    rel = next(line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines() if line.startswith("0::"))
+    procs = Path("/sys/fs/cgroup") / rel.lstrip("/") / "cgroup.procs"
+    for _ in range(30):
+        if {int(p) for p in procs.read_text().split()} <= {os.getpid()}:
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("Timed-out sandbox descendants survived")
     print(json.dumps({**result, "status":"ACTUAL_SERVICE_RESOURCE_BOUNDARY_VERIFIED",
           "trusted_tree_readonly":True,"attestor_writable":True,
           "actual_bwrap":True,"both_interpreters":True,
+          "actual_sandbox_timeout":True,"timed_out_descendants_gone":True,
+          "private_tmp":True,"protected_home":True,
           "production_service_started":False,"installation_authorized":False},sort_keys=True),flush=True)
 
 
@@ -102,8 +128,19 @@ def run():
             "--setenv=GITHUB_ACTIONS=true", "--setenv=RUNNER_ENVIRONMENT=github-hosted"]
     args += ["--property="+key+"="+value for key,value in service.items()]
     args += ["/usr/bin/python3","-I","-B",str(TRUSTED/"ops/worker/ci_service_acceptance.py")]
-    subprocess.run(args, check=True, timeout=180, stdin=subprocess.DEVNULL,
-                   env={"PATH":"/usr/bin:/bin","LC_ALL":"C"})
+    # Synthetic sentinels only in a fresh hosted VM. Never overwrite an
+    # existing path or leave the fixture after a successful/failed service.
+    created = []
+    try:
+        for path in (TMP_SENTINEL, HOME_SENTINEL):
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            os.close(fd)
+            created.append(path)
+        subprocess.run(args, check=True, timeout=180, stdin=subprocess.DEVNULL,
+                       env={"PATH":"/usr/bin:/bin","LC_ALL":"C"})
+    finally:
+        for path in reversed(created):
+            path.unlink()
 
 
 if __name__ == "__main__":
