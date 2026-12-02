@@ -75,6 +75,11 @@ def inspect():
     checks["fixed_binaries_present"]=all(Path(p).is_file() for p in BINARIES)
     checks["python_supported"]=sys.version_info[:2]>=(3,11)
     checks["root_observation"]=getattr(os,"geteuid",lambda:-1)()==0
+    try:
+        parents={p for base in (Path("/opt"),Path("/etc"),Path("/var/lib")) for p in (base,*base.parents)}
+        checks["protected_install_parents"]=all(stat.S_ISDIR(p.lstat().st_mode) and p.lstat().st_uid==0 and p.lstat().st_gid==0 and not p.lstat().st_mode&0o022 for p in parents)
+    except OSError:
+        checks["protected_install_parents"]=False
     checks["optional_tools"]={name:Path(path).is_file() for name,path in OPTIONAL.items()}
     checks["pve_major"]=None
     checks["guest_inventory_counts"]=None

@@ -76,7 +76,7 @@ def preflight_ok(report):
             and report["trust_verified"] is False and report["automatic_deployment_enabled"] is False)
     checks=report["checks"]
     require(all(checks.get(k) is True for k in ("pve_marker_present","fixed_binaries_present",
-        "python_supported","root_observation","project_services_inactive","audit_space_at_least_1gib"))
+        "python_supported","root_observation","project_services_inactive","audit_space_at_least_1gib","protected_install_parents"))
         and checks.get("pve_major") in (8,9)
         and type(checks.get("guest_inventory_counts")) is dict
         and not any(v in ("BLOCKED","UNKNOWN") for v in checks.values() if type(v) is str))
@@ -253,7 +253,7 @@ def accept(rm,commit,guest_tls):
     verdict=verify_run(run,require_native=True,expected_report=payload)
     require(verdict["ok"])
     safe=_bundle(load(payload),payload,verdict)
-    validate_safe_result(safe)
+    validate_safe_result(safe,result["report_sha256"])
     return {"status":"LOCAL_FIRST_AUDIT_VERIFIED","commit":commit,"safe_result":safe,
             "complete_host_audit_proven":False,"automatic_deployment_enabled":False}
 

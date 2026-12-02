@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ def fixture_preflight():
     return {"schema":"pve-deepaudit-native-preflight-v1","mode":"READ_ONLY_NO_INSTALL",
             "checks":{"pve_marker_present":True,"fixed_binaries_present":True,
               "python_supported":True,"root_observation":True,"project_services_inactive":True,
-              "audit_space_at_least_1gib":True,"pve_major":9,
+              "audit_space_at_least_1gib":True,"protected_install_parents":True,"pve_major":9,
               "guest_inventory_counts":{"qemu":1,"lxc":1}},
             "trust_verified":False,"live_pve_acceptance_complete":False,
             "installation_authorized":False,"automatic_deployment_enabled":False,
@@ -93,7 +94,14 @@ def root_accept(source):
             " a.confirm='RESUME:'+a.commit+':'+a.approval_sha256\n"
             " try:\n  op.apply(a,resume=True)\n except ValueError:\n  pass\n else:\n  raise AssertionError('Consumed first acceptance replayed')\n"
             "print(json.dumps({'actual_operator_install':True,'actual_transient_first_audit':True,'actual_non_pve_denied':True,'actual_first_acceptance_replay_denied':True,'fixture_only':True}))")
+        # Hosted runner /opt can be group-writable; preserve and restore its
+        # metadata in this disposable fixture. Never change real-host parents.
+        opt=Path("/opt")
+        before=opt.lstat()
+        assert stat.S_ISDIR(before.st_mode) and not opt.is_symlink()
         try:
+            os.chown(opt,0,0)
+            os.chmod(opt,stat.S_IMODE(before.st_mode)&~0o022)
             proc=subprocess.run(["/usr/bin/python3","-I","-B","-c",code],stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE,text=True,timeout=690,check=False)
             if proc.returncode:
@@ -104,9 +112,13 @@ def root_accept(source):
             # All four exact paths were absent before this disposable fixture.
             subprocess.run(["/usr/bin/systemctl","stop","pve-deepaudit-native.service"],
                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False,timeout=15)
-            for path in fixed:
-                if path.is_dir() and not path.is_symlink():
-                    shutil.rmtree(path)
+            try:
+                for path in fixed:
+                    if path.is_dir() and not path.is_symlink():
+                        shutil.rmtree(path)
+            finally:
+                os.chown(opt,before.st_uid,before.st_gid)
+                os.chmod(opt,stat.S_IMODE(before.st_mode))
 
 if __name__=="__main__":
     guard()
