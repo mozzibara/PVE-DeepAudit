@@ -1,5 +1,9 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+## 2026-12-02 비운영 Linux 인수시험 및 승인 만료 경계 (우선 적용)
+
+PR #108: 승인 영수증이 초기 검증 이후 건강 검사 중 만료되면 실제 활성 포인터 전환까지 허용하던 결함을 RED #46796968330에서 재현 (ACTIVATED != RECOVERED); GREEN push #46797062893 / PR #46797071458, Python 3.11/3.13 each 1,898 PASS; 병합 소스 `ac7e7115f64ed861ed748b5608d0ecc3e9950509`. PR #107: 실제 projected advisory 기능 건강 검사(정상/UNKNOWN/누락/잘림/warning/critical), RED #46795840898 두 실패, GREEN #46795953062 1,900 PASS. 별도 GitHub-hosted Ubuntu 24.04 workflow: rootfs와 UID 권한, Bubblewrap 0.9.0 및 배포판 AppArmor 전용 프로파일, 실제 키 접근 거부·격리·IPC·서명·활성화·기준선 회전·건강 실패 복구를 [push #46796883621](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46796883621) 및 [PR #46796889756](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46796889756)에서 확인. 후속 시험은 실제 중단 저널 및 포인터 복귀까지 포함; 최신 정확한 main과 CI는 실시간 확인. [시험 범위](audits/P0_NON_PRODUCTION_WORKER_RUNTIME.md). GitHub CI fixture는 독립 운영자 환경이 아니며, full fixed suite 격리/실제 원격 CI 승인 결합/전원 장애/운영자 환경/보고서 인계는 별도 미검증. #79/#84 OPEN, PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED, automatic deployment disabled.
+
 ## 2026-12-02 PR #105 독립 재감사 결과 (우선 적용)
 
 PR #104 병합 기준 `ae96f92faaf20393fcd7a0cbc93b8ec8bf53359b`에서 기존 CI 1,891 PASS/버전 재확인. [PR #105](https://github.com/mozzibara/PVE-DeepAudit/pull/105)는 정확한 CI attempt 및 Job 소속 검사, 승인 최대 15분 및 미래 발행 거부, Worker 상위 디렉터리 Root 소유 검사 보강. RED 6개 실제 실패; final HEAD `c2679c3484c955eeb7b5c938a1467b13b33dad9e`, push #46794563607 / PR #46794568864 GREEN. 병합 소스 `e480bb57af9659c784f97ef0f780163629e9e3b0`, [main CI #46794788691](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46794788691) Python 3.11/3.13 각 1,897 PASS, 21/21 steps/job, AST 89/95/0/0, 동일 Git Tree. 이후 문서-only main은 실시간 확인. 전체 39파일 독립 재감사 및 실제 Linux 인수는 아직 미완료. [잔여 검증과 환경 선택](audits/P0_DEPLOYMENT_BOUNDARY_REVIEW_2026-12-02.md). #79/#84 OPEN; PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED/BLOCKED, 자동 배포 disabled. 운영자 작업 요청 및 최종 Kit 배포는 실제 비운영 검증 이후로 보류.
