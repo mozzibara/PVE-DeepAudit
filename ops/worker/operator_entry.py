@@ -2,6 +2,7 @@
 """Fixed operator-owned entrypoint. No automatic installation or enablement."""
 from pathlib import Path
 import json
+import subprocess
 import sys
 
 ROOT = Path("/opt/pve-deepaudit-trusted")
@@ -38,6 +39,6 @@ def main():
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, ValueError, KeyError, __import__('subprocess').SubprocessError):
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         print('{"status":"BLOCKED","host_configuration_changed":false}')
         raise SystemExit(2)
