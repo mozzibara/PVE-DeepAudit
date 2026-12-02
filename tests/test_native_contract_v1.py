@@ -95,6 +95,62 @@ class NativeContractTests(unittest.TestCase):
                         expected_report_sha256=digest)
             self.assertTrue(session.stopped)
 
+    def test_native_report_rejects_hardlinked_report(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            def inert(self, category, name, args):
+                return self.store.record(category, name, ["synthetic-inert-collector"],
+                                         "unavailable", "", "", None, 0.0, 8192)
+            with patch.object(SafeRunner, "run", inert), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["scan", "--output", tmp, "--technical-report"]), 0)
+            run = next(Path(tmp).iterdir())
+            os.link(run / "report.json", Path(tmp) / "alias")
+            self.assertFalse(verify_run(run, require_native=True)["ok"])
+
+    def test_native_semantic_progress_excludes_volatile_hashes(self):
+        from pve_deepaudit.native_protocol import semantic_signature
+        first = {"overview":{"guest_count":1}, "findings":[], "coverage":[
+            {"index":0,"area":"guest-inventory","status":"partial","successful":1,"evidence_ids":["0001"]}],
+            "truncated":{"findings":False,"coverage":False,"evidence":False}}
+        second = json.loads(json.dumps(first))
+        second["coverage"][0]["index"] = 1
+        second["coverage"][0]["evidence_ids"] = ["0002"]
+        self.assertEqual(semantic_signature(first), semantic_signature(second))
+        second["coverage"][0]["successful"] = 2
+        self.assertNotEqual(semantic_signature(first), semantic_signature(second))
+
+    def test_persistent_guest_challenge_cannot_replay_after_reopen(self):
+        from pve_deepaudit.predeploy_integration import GuestChallengeLedger
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ledger = GuestChallengeLedger(root, b"L"*32)
+            nonce = ledger.issue(("qemu","101"), "a"*32, now=100)
+            with self.assertRaises(ValueError):
+                ledger.consume(("lxc","101"), "a"*32, nonce, now=101)
+            ledger.consume(("qemu","101"), "a"*32, nonce, now=101)
+            with self.assertRaises(ValueError):
+                GuestChallengeLedger(root, b"L"*32).consume(("qemu","101"), "a"*32, nonce, now=102)
+            expired = ledger.issue(("lxc","102"), "b"*32, now=100)
+            with self.assertRaises(ValueError):
+                ledger.consume(("lxc","102"), "b"*32, expired, now=1000)
+
+    def test_legacy_switch_default_requires_native_service_inactive(self):
+        from pve_deepaudit import release_management as rm
+        from contextlib import nullcontext
+        target = "v0.5.43-" + "a"*12
+        with (patch.object(rm, "_require_root"),
+              patch.object(rm, "_operator_lock", return_value=nullcontext()),
+              patch.object(rm, "plan_switch", return_value={"from":"none"}),
+              patch.object(rm, "_service_inactive", return_value=True),
+              patch.object(rm, "native_services_inactive", return_value=False),
+              patch.object(rm, "_current", return_value=None),
+              patch.object(rm.os, "symlink") as link,
+              patch.object(rm.os, "replace")):
+            with self.assertRaises(ReleaseDenied):
+                rm.switch_release(target, expected_current="none",
+                                  confirmation="SWITCH:"+target, action="activate")
+            link.assert_not_called()
+
     def test_guest_intake_is_owner_only_and_one_use(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -143,9 +199,18 @@ class NativeContractTests(unittest.TestCase):
             result = run_controller(lambda req: json.loads(session.handle_json(json.dumps(req).encode())),
                                     "a"*40, decide, develop=develop)
             self.assertEqual(calls, [None, "backup"])
-            self.assertEqual(development, [result["report_sha256"]])
-            self.assertEqual(result["status"], "WAITING_OPERATOR_RELEASE_APPROVAL")
-            self.assertEqual(result["candidate_commit"], "c"*40)
+            self.assertEqual(development, [])
+            self.assertEqual(result["status"], "COMPLETE_WITH_LIMITATIONS")
+            self.assertIsNone(result["candidate_commit"])
+            for verified in (False, True):
+                fresh = NativeSession("a"*40, collect, runs.__getitem__)
+                candidate = run_controller(fresh.handle, "a"*40, lambda state: "source-defect",
+                    develop=develop, verify_candidate=lambda commit: verified)
+                self.assertEqual(candidate["status"], "WAITING_OPERATOR_RELEASE_APPROVAL"
+                                 if verified else "SOURCE_DEFECT_REVIEW_REQUIRED")
+                self.assertEqual(candidate["candidate_commit"], "c"*40 if verified else None)
+                self.assertFalse(candidate["installation_authorized"])
+                self.assertTrue(fresh.stopped)
             self.assertFalse(result["automatic_deployment_enabled"])
             self.assertTrue(session.stopped)
 

@@ -563,7 +563,7 @@ def switch_release(target: str, *, expected_current: str, confirmation: str,
         plan = plan_switch(target, action, trusted_signers, base=base)
         if plan["from"] != expected_current:
             raise ReleaseDenied("Active release changed since operator review")
-        checker = service_stopped or _service_inactive
+        checker = service_stopped or native_services_inactive
         if checker() is not True:
             raise ReleaseDenied("Root broker service must be stopped before switch")
         # Repeat the link check while the nonblocking root lock is held.

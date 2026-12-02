@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 103
+EXPECTED_CALLSITES = 108
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -68,6 +68,14 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
     # P0-4: only in-process validated technical bundles are persisted beneath
     # an existing owner-only 0700 root; no raw collector stdout/stderr or
     # AI-facing detailed guest package/service names are written.
+    # Durable challenge ledger: fixed hash filenames, timestamps/MAC and one-bit
+    # consumption only; no raw guest identity, nonce, key or payload on disk.
+    ("predeploy_integration", "_exclusive", "os.open"):
+        ("operator-private-ledger", "pinned directory/exclusive hash marker", "0700/0600", "installation"),
+    ("predeploy_integration", "_exclusive", "os.write"):
+        ("operator-private-ledger", "timestamp/MAC or consumed bit", "0600/O_EXCL", "installation"),
+    ("predeploy_integration", "_exclusive", "os.fsync"):
+        ("operator-private-ledger", "file and directory durability", "no additional data", "installation"),
     ("predeploy_integration", "load_guest_intake", "os.open"):
         ("operator-private-one-use-marker", "owner-only intake/consumed", "0600/O_EXCL", "one-batch"),
     ("release_management", "native_initial_stage", "BASE.mkdir"):
