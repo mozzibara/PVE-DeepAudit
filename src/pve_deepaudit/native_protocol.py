@@ -381,7 +381,7 @@ def native_socket_request(conn, request, *, expected_uid: int):
 
 CI_PR_WORKFLOWS = tuple(".github/workflows/" + name + ".yml" for name in (
     "tests", "full-fixed-acceptance", "worker-runtime", "operator-disabled-stage",
-    "operator-kit-review", "native-runtime"))
+    "operator-kit-review", "native-runtime", "native-kit-review"))
 CI_MAIN_WORKFLOWS = CI_PR_WORKFLOWS + (".github/workflows/remote-main-observation.yml",)
 
 

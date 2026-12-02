@@ -1,0 +1,47 @@
+name: Native Install Kit review artifact
+on:
+  push:
+    branches: ["main", "feat/**"]
+  pull_request:
+    branches: ["main"]
+permissions:
+  contents: read
+jobs:
+  native-kit:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.11"
+      - name: Exact source, manifest, Worker-free kit, extraction and tamper acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -I -B ops/native/native_kit.py build --repo "$GITHUB_WORKSPACE" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/native-kit" > "$RUNNER_TEMP/native-kit-result.json"
+          digest="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$RUNNER_TEMP/native-kit-result.json")"
+          python -I -B "$RUNNER_TEMP/native-kit/ops/native/native_kit.py" verify --kit "$RUNNER_TEMP/native-kit" --commit "$GITHUB_SHA" --manifest-sha256 "$digest"
+          test ! -e "$RUNNER_TEMP/native-kit/ops/worker"
+          mkdir "$RUNNER_TEMP/native-upload"
+          python -m zipfile -c "$RUNNER_TEMP/native-upload/Native-Install-Kit-REVIEW-ONLY.zip" "$RUNNER_TEMP/native-kit"
+          python -m zipfile -t "$RUNNER_TEMP/native-upload/Native-Install-Kit-REVIEW-ONLY.zip"
+          python -m zipfile -e "$RUNNER_TEMP/native-upload/Native-Install-Kit-REVIEW-ONLY.zip" "$RUNNER_TEMP/native-unpacked"
+          python -I -B ops/native/native_kit.py verify --kit "$RUNNER_TEMP/native-unpacked/native-kit" --commit "$GITHUB_SHA" --manifest-sha256 "$digest"
+          printf '\n# synthetic tamper\n' >> "$RUNNER_TEMP/native-unpacked/native-kit/src/pve_deepaudit/cli.py"
+          if python -I -B ops/native/native_kit.py verify --kit "$RUNNER_TEMP/native-unpacked/native-kit" --commit "$GITHUB_SHA" --manifest-sha256 "$digest"; then exit 1; fi
+          cp "$RUNNER_TEMP/native-kit-result.json" "$RUNNER_TEMP/native-upload/"
+          cd "$RUNNER_TEMP/native-upload"
+          python -c 'import hashlib,pathlib; p=pathlib.Path("Native-Install-Kit-REVIEW-ONLY.zip"); pathlib.Path("SHA256SUMS.txt").write_text(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name+"\n")'
+          cat native-kit-result.json SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Native-Install-Kit-REVIEW-ONLY-${{ matrix.os }}
+          path: ${{ runner.temp }}/native-upload/
+          if-no-files-found: error
+          retention-days: 30
