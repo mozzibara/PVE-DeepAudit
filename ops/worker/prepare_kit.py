@@ -26,6 +26,59 @@ FIXED_SCRIPTS = ("run_fixed.py", "security_fixed.py", "probe_fixed.py",
                  "health_fixed.py", "runtime_fixed.py")
 
 
+WINDOWS_PLAN = r"""param(
+    [ValidateSet('PLAN','PREPARE')][string]$Mode = 'PLAN',
+    [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{40}$')][string]$Commit,
+    [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{64}$')][string]$ManifestSha256,
+    [string]$OutputDirectory
+)
+$ErrorActionPreference = 'Stop'
+$arguments = @($Mode.ToLowerInvariant(), '--kit', $PSScriptRoot, '--commit', $Commit,
+               '--manifest-sha256', $ManifestSha256)
+if ($Mode -eq 'PREPARE') {
+    if (-not $OutputDirectory) { throw 'New external output directory required' }
+    $arguments += @('--output', $OutputDirectory)
+} elseif ($OutputDirectory) {
+    throw 'PLAN does not accept an output directory'
+}
+& python -I -B (Join-Path $PSScriptRoot 'operator-bootstrap.py') @arguments
+exit $LASTEXITCODE
+"""
+
+LINUX_SETUP = r"""#!/bin/sh
+set -eu
+if [ "$#" -lt 3 ]; then
+    printf '%s\n' 'Usage: operator-setup.sh plan|prepare|apply-disabled COMMIT MANIFEST_SHA256 [OUTPUT or ROOT_PUBLIC_KEY CONFIRMATION]' >&2
+    exit 2
+fi
+case "$0" in
+    */*) script_dir=${0%/*}; [ -n "$script_dir" ] || script_dir=/ ;;
+    *) script_dir=. ;;
+esac
+base=$(CDPATH= cd -- "$script_dir" && pwd -P)
+action=$1
+commit=$2
+digest=$3
+shift 3
+case "$action" in
+    plan)
+        [ "$#" -eq 0 ] || exit 2
+        exec python3 -I -B "$base/operator-bootstrap.py" plan --kit "$base" --commit "$commit" --manifest-sha256 "$digest"
+        ;;
+    prepare)
+        [ "$#" -eq 1 ] || exit 2
+        exec python3 -I -B "$base/operator-bootstrap.py" prepare --kit "$base" --commit "$commit" --manifest-sha256 "$digest" --output "$1"
+        ;;
+    apply-disabled)
+        [ "$#" -eq 2 ] || exit 2
+        [ "$(id -u)" -eq 0 ] || exit 2
+        exec /usr/bin/python3 -I -B "$base/operator-bootstrap.py" apply --kit "$base" --commit "$commit" --manifest-sha256 "$digest" --root-public-key "$1" --confirm-disabled-stage "$2"
+        ;;
+    *) exit 2 ;;
+esac
+"""
+
+
 def _git(repo: Path, *args: str, cap: int = 1_000_000) -> bytes:
     git = shutil.which("git")
     if not git:
@@ -141,19 +194,24 @@ def prepare(repo: Path, commit: str, output: Path) -> dict:
         "approval_signers": "/etc/pve-deepaudit/worker-approval-signers",
         "max_level": "L2", "auto_activate": False})
     _write(output / "operator-bootstrap.py", records["ops/worker/operator_bootstrap.py"][1], "100755")
+    _write(output / "operator-plan.ps1", WINDOWS_PLAN.encode("utf-8"))
+    _write(output / "operator-setup.sh", LINUX_SETUP.encode("utf-8"), "100755")
     _write(output / "OPERATOR-README.md", (
         "# Operator Kit v2 — REVIEW ONLY\n\n"
         "No installation or automatic deployment is authorized. No real keys are included.\n"
         "Independently review the exact commit and manifest digest before executing any script.\n"
         "PLAN verifies every file; PREPARE makes a new external keyless review copy.\n"
         "APPLY requires a separate explicit local root confirmation and protected non-PVE stage; it does not authorize installation. INSTALL is blocked. Never execute as root from an AI-writable checkout.\n"
-        "See fixed-suite/docs/governance/SINGLE_ACCOUNT_RUNTIME_ACCEPTANCE_2026-12-02.md.\n"
+        "Windows: operator-plan.ps1 supports PLAN/PREPARE only. Linux: operator-setup.sh supports plan/prepare/apply-disabled; no automatic sudo.\n"
+        "Use Python 3.11+ and the separately supplied exact commit/manifest digest.\n"
+        "See fixed-suite/docs/governance/OPERATOR_KIT_V2_PROCEDURE.md.\n"
     ).encode("utf-8"))
     files, dirs = bootstrap.inventory(output)
     bootstrap.portable_paths([*files, bootstrap.MANIFEST])
     modes = {"trusted/" + path: mode for path,(mode,_) in trusted.items()}
     modes.update({"fixed-suite/" + path: mode for path,(mode,_) in suite.items()})
     modes["operator-bootstrap.py"] = "100755"
+    modes["operator-setup.sh"] = "100755"
     manifest = {"schema": bootstrap.SCHEMA, "commit": commit,
                 "installation_authorized": False, "directories": sorted(dirs), "files": []}
     for path in sorted(files):

@@ -1,5 +1,10 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+## 2026-12-02 최신 통합 인수 (우선 적용)
+
+PR #118 P0-G 삭제 main `fef484ac5c07661d87e58358d1b89f4660945d40`, #79 CLOSED/NOT_PLANNED. PR #119 merged `ef53978c71768a82e7c5080c17ec68e5787bd8bd`: actual remote GitHub CI plus actual local fixed tests/rootfs/role signing in one disabled initial baseline acceptance [#46816316780](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46816316780), all seven main workflows PASS. PR #120 portable review kit scripts and procedure: see exact PR/main CI for acceptance, not installation approval. Remaining live operator/transport/producer/systemd resource boundaries remain evidence-dependent; no final install-authorized ZIP, no actual installation, no automatic deployment. #84 OPEN. Earlier #79 OPEN references below are historical only.
+
+
 ## 2026-12-02 운영자 최신 결정 — P0-G 폐기 (최우선)
 
 P0-G 및 독립 GitHub 거버넌스 검증 기능은 개발·설치 필수조건에서 삭제한다. Issue #79는 NOT_PLANNED로 종료하며 대체 P0-G 단계는 없다. 단일 계정의 일반 CI/PR/검증된 병합을 유지한다. 기존 Ruleset/CODEOWNERS는 선택적 방어층이며 실제 설정을 해제하거나 우회하지 않는다. P0-1~6만 활성 로드맵으로 유지하며, 실제 실행에 필요한 서명 출처·권한 분리·격리·개인정보·복구 및 최초 설치 승인은 P0-5/6(#84)의 운영 안전 계약이다. 과거 P0-G/#79 요구사항·검증 결과는 당시의 역사적 기록일 뿐이며 현재 차단 조건이 아니다. 실제 설치 및 자동 배포는 여전히 금지한다.
