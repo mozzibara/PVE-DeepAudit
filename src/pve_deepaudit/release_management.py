@@ -15,6 +15,9 @@ import os
 from pathlib import Path
 import re
 import shutil
+import secrets
+import socket
+import time
 import stat
 import subprocess
 import tempfile
@@ -717,7 +720,7 @@ def native_deactivate(expected_current: str, confirmation: str) -> dict:
 
 def native_audit_root() -> Path:
     """Use only a preprovisioned root-owned, owner-private audit destination."""
-    path = Path("/var/lib/pve-deepaudit/audits")
+    path = NATIVE_AUDIT_ROOT
     for directory in (path, *path.parents):
         info = directory.lstat()
         if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or
@@ -728,6 +731,9 @@ def native_audit_root() -> Path:
     return path
 
 
+NATIVE_AUDIT_ROOT = Path("/var/lib/pve-deepaudit/audits")
+NATIVE_SESSION_POLICY = Path("/etc/pve-deepaudit/native-session.json")
+NATIVE_SESSION_LEDGER = Path("/var/lib/pve-deepaudit/native-sessions")
 CONTROL = Path("/opt/pve-deepaudit-control")
 CONTROL_TRUST = Path("/etc/pve-deepaudit/control-allowed-signers")
 CONTROL_APPROVAL = Path("/etc/pve-deepaudit/control-approved-commit")
@@ -788,7 +794,7 @@ def _verify_control_origin() -> None:
         raise ReleaseDenied("Installed control differs from independent approval")
 
 
-def native_exec(expected_commit: str, *, guest_intake: bool = False) -> dict:
+def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: bool = False) -> dict:
     """Verify exact installed release before executing fixed scan as child.
 
     Intended only for the separately reviewed control entrypoint under the
@@ -797,11 +803,19 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False) -> dict:
     """
     _require_root()
     _verify_control_origin()
-    with native_release_session(expected_commit) as verified:
+    if type(guest_intake) is not bool or type(guest_tls) is not bool or (guest_intake and guest_tls):
+        raise ReleaseDenied("Choose one operator-approved guest mode")
+    with native_release_session(expected_commit, base=BASE, trusted_signers=TRUST) as verified:
         root = native_audit_root()
+        run_id = "native-" + secrets.token_hex(16)
+        run = root / run_id
+        if run.exists() or run.is_symlink():
+            raise ReleaseDenied("Native run identity collision")
         path = BASE / "releases" / verified["release_id"] / "entrypoint.py"
         argv = ["/usr/bin/python3", "-I", "-B", str(path), "scan",
-                "--output", str(root), "--technical-report"]
+                "--output", str(root), "--technical-report", "--native-run-id", run_id]
+        if guest_tls:
+            argv.append("--guest-tls")
         if guest_intake is True:
             argv.extend(["--guest-intake", "/var/lib/pve-deepaudit/intake/intake.json"])
         try:
@@ -815,5 +829,119 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False) -> dict:
             raise ReleaseDenied("Native scan failed or timed out; inspect private local state") from None
         if result.returncode != 0:
             raise ReleaseDenied("Native scan failed; inspect private local state")
+        # No "latest" lookup or trust in a child-reported path. Verify only
+        # this exclusive run identity while still holding the release lock.
+        from .verify import verify_run
+        try:
+            _root_tree(run)
+            if stat.S_IMODE(run.lstat().st_mode) != 0o700:
+                raise ValueError("Private run required")
+            payload = read_regular_bounded(run / "report.json", 8_000_000,
+                                           require_private=True, require_single_link=True)
+            if not verify_run(run, require_native=True, expected_report=payload)["ok"]:
+                raise ValueError("Unverified Native report")
+        except (OSError, ValueError, TypeError):
+            raise ReleaseDenied("Native scan result verification failed") from None
         return {"status": "SCAN_EXITED_ZERO", "commit": expected_commit,
+                "run_id": run_id, "report_sha256": hashlib.sha256(payload).hexdigest(),
                 "complete_host_audit_proven": False, "automatic_deployment_enabled": False}
+
+
+def native_executor_session(expected_commit: str, *, guest_tls: bool = False):
+    """Bind protocol to fixed trusted control, not caller paths or callbacks.
+
+    Full scan only until an independently verified family-to-Native report
+    adapter exists. Do not mislabel a full rescan as targeted progress.
+    """
+    _require_root()
+    _verify_control_origin()
+    from .native_protocol import NativeSession
+    registry = {}
+    def collect(family):
+        if family is not None:
+            raise ReleaseDenied("Targeted Native collection unavailable")
+        result = native_exec(expected_commit, guest_tls=guest_tls)
+        digest = result["report_sha256"]
+        if result["commit"] != expected_commit or not re.fullmatch(r"native-[0-9a-f]{32}", result["run_id"]):
+            raise ReleaseDenied("Invalid verified executor result")
+        registry[digest] = native_audit_root() / result["run_id"]
+        return digest
+    return NativeSession(expected_commit, collect, registry.__getitem__, families=())
+
+
+def _load_native_session_policy():
+    """Fixed, independently provisioned root-only one-session approval."""
+    from .direct_evidence import _no_duplicate_keys
+    _protected_parent(NATIVE_SESSION_POLICY.parent)
+    meta = NATIVE_SESSION_POLICY.lstat()
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_gid != 0 or
+            meta.st_nlink != 1 or stat.S_IMODE(meta.st_mode) != 0o600):
+        raise ReleaseDenied("Untrusted Native session approval")
+    data = json.loads(read_regular_bounded(NATIVE_SESSION_POLICY, 4096,
+        require_private=True, require_single_link=True), object_pairs_hook=_no_duplicate_keys,
+        parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+    if (type(data) is not dict or set(data) != {"schema", "approval_id", "commit",
+            "uid", "not_before", "expires", "guest_tls"} or
+            data["schema"] != "pve-deepaudit-native-session-approval-v1" or
+            type(data["approval_id"]) is not str or
+            not re.fullmatch(r"[0-9a-f]{32}", data["approval_id"]) or
+            type(data["commit"]) is not str or not SHA40.fullmatch(data["commit"]) or
+            type(data["uid"]) is not int or not 0 < data["uid"] < 2**32-1 or
+            type(data["not_before"]) is not int or type(data["expires"]) is not int or
+            not 0 < data["expires"] - data["not_before"] <= 3600 or
+            not data["not_before"] <= time.time() < data["expires"] or
+            type(data["guest_tls"]) is not bool):
+        raise ReleaseDenied("Invalid or expired Native session approval")
+    _protected_parent(NATIVE_SESSION_LEDGER.parent)
+    return data
+
+
+def _claim_native_session(directory: Path, approval_id: str) -> None:
+    """Durable one-use marker; failure never automatically refunds approval."""
+    if type(approval_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", approval_id):
+        raise ReleaseDenied("Invalid Native approval identity")
+    meta = directory.lstat()
+    if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid() or
+            stat.S_IMODE(meta.st_mode) != 0o700):
+        raise ReleaseDenied("Private session ledger required")
+    name = hashlib.sha256(approval_id.encode("ascii")).hexdigest() + ".used"
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        opened = os.fstat(directory_fd)
+        if ((meta.st_dev, meta.st_ino) != (opened.st_dev, opened.st_ino) or
+                len(os.listdir(directory_fd)) >= 8192):
+            raise ReleaseDenied("Session ledger changed or exhausted")
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=directory_fd)
+        except FileExistsError:
+            raise ReleaseDenied("Native session approval already consumed") from None
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def native_session_stdio() -> bool:
+    """Root control entrypoint for one inherited connected Unix stream.
+
+    The reviewed systemd service supplies the socket and hard cgroup deadline.
+    Root owns the approval and ledger; no caller-supplied UID, commit or path.
+    """
+    from .native_protocol import _native_peer, serve_native_session
+    _require_root()
+    _verify_control_origin()
+    policy = _load_native_session_policy()
+    with socket.socket(fileno=os.dup(0)) as conn:
+        if conn.type != socket.SOCK_STREAM:
+            raise ReleaseDenied("Connected Native stream required")
+        _native_peer(conn, policy["uid"])
+        _claim_native_session(NATIVE_SESSION_LEDGER, policy["approval_id"])
+        # Observe exact active release before advertising its capabilities.
+        with native_release_session(policy["commit"], base=BASE, trusted_signers=TRUST):
+            pass
+        session = native_executor_session(policy["commit"], guest_tls=policy["guest_tls"])
+        return serve_native_session(conn, session, policy["uid"])

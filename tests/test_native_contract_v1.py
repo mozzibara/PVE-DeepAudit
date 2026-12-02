@@ -358,23 +358,149 @@ class NativeContractTests(unittest.TestCase):
             docs = json.loads((run/"technical/system.json").read_text())
             self.assertIsNotNone(docs["guests"]["qemu:101"]["packages"])
 
+    def test_native_scan_requires_exclusive_transport_choice(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(SafeRunner, "run") as run:
+                self.assertEqual(cli.main(["scan", "--output", tmp, "--guest-tls"]), 2)
+                self.assertEqual(cli.main(["scan", "--output", tmp, "--technical-report",
+                    "--guest-tls", "--guest-intake", str(Path(tmp)/"intake.json")]), 2)
+                run.assert_not_called()
+
+    def test_fixed_transport_joins_only_discovered_running_guests(self):
+        from pve_deepaudit import predeploy_integration as bridge
+        from test_predeploy_p0_5_6 import host_document
+        from pve_deepaudit.collect import Collector
+        from pve_deepaudit.evidence import EvidenceStore
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            host = host_document(store)
+            collector = Collector(SafeRunner(store))
+            collector.guests = host["summary"]["guests"]
+            identities = {("qemu","101"), ("qemu","103"), ("qemu","999")}
+            config = {ident: {"key": KEY_Q, "address": "192.168.1.10", "pin": "a"*64}
+                      for ident in identities}
+            with patch.object(bridge, "_host_tls_policy",
+                              return_value=(config, object(), object())), patch.object(
+                                  bridge, "_request_endpoint",
+                                  return_value=(NONCE_Q, signed_payload("qemu","101"))) as request:
+                result = bridge.collect_guest_tls_batch(collector, host)
+            self.assertEqual(request.call_count, 1)
+            self.assertEqual(result, ([signed_payload("qemu","101")],
+                                     {("qemu","101"):KEY_Q}, {("qemu","101"):NONCE_Q}))
+
+    def test_native_exec_exit_zero_without_verified_report_denied(self):
+        from types import SimpleNamespace
+        from contextlib import nullcontext
+        release = "v0.5.43-" + "a"*12
+        with tempfile.TemporaryDirectory() as tmp:
+            with (patch("pve_deepaudit.release_management._require_root"),
+                  patch("pve_deepaudit.release_management._verify_control_origin"),
+                  patch("pve_deepaudit.release_management.native_release_session",
+                        return_value=nullcontext({"release_id":release,"commit":"a"*40})),
+                  patch("pve_deepaudit.release_management.native_audit_root", return_value=Path(tmp)),
+                  patch("pve_deepaudit.release_management.subprocess.run",
+                        return_value=SimpleNamespace(returncode=0))):
+                with self.assertRaises(ReleaseDenied):
+                    native_exec("a"*40)
+
+    def test_executor_session_never_advertises_unwired_family(self):
+        from pve_deepaudit.release_management import native_executor_session
+        with patch("pve_deepaudit.release_management._verify_control_origin"), patch(
+                "pve_deepaudit.release_management._require_root"):
+            session = native_executor_session("a"*40)
+        caps = session.handle({"schema":SCHEMA,"operation":"CAPABILITIES","request_id":"00000001"})
+        self.assertEqual(caps["families"], [])
+
+    def test_operator_session_claim_is_durable_one_use(self):
+        from pve_deepaudit.release_management import _claim_native_session
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _claim_native_session(root, "a"*32)
+            self.assertEqual(len(list(root.iterdir())), 1)
+            with self.assertRaises(ReleaseDenied):
+                _claim_native_session(root, "a"*32)
+            self.assertEqual(len(list(root.iterdir())), 1)
+
+    def test_native_relay_rejects_non_safe_response(self):
+        from pve_deepaudit.native_protocol import validate_native_reply
+        request = {"schema":SCHEMA,"operation":"CAPABILITIES","request_id":"00000001"}
+        reply = {"session_id":"b"*32,"commit":"a"*40,"families":[],
+                 "automatic_deployment_enabled":False}
+        self.assertEqual(validate_native_reply(request, reply), reply)
+        with self.assertRaises(ProtocolDenied):
+            validate_native_reply(request, dict(reply, raw_stdout="private"))
+        with self.assertRaises(ProtocolDenied):
+            validate_native_reply(request, dict(reply, automatic_deployment_enabled=True))
+
+    def test_connected_executor_stream_full_scan_and_safe_result(self):
+        import os
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        from contextlib import nullcontext
+        from pve_deepaudit.release_management import native_executor_session
+        from pve_deepaudit.native_protocol import serve_native_session, native_socket_request
+        release = "v0.5.43-" + "a"*12
+        def inert(self, category, name, args):
+            return self.store.record(category, name, ["synthetic-inert-collector"],
+                                     "unavailable", "", "", None, 0.0, 8192)
+        def child(argv, **kwargs):
+            with patch.object(SafeRunner, "run", inert), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(argv[4:]), 0)
+            return SimpleNamespace(returncode=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with (patch("pve_deepaudit.release_management._require_root"),
+                  patch("pve_deepaudit.release_management._verify_control_origin"),
+                  patch("pve_deepaudit.release_management._root_tree"),
+                  patch("pve_deepaudit.release_management.native_release_session",
+                        return_value=nullcontext({"release_id":release,"commit":"a"*40})),
+                  patch("pve_deepaudit.release_management.native_audit_root", return_value=root),
+                  patch("pve_deepaudit.release_management.subprocess.run", side_effect=child) as run):
+                session = native_executor_session("a"*40)
+                left,right = socket.socketpair()
+                with left,right,ThreadPoolExecutor(max_workers=1) as pool:
+                    task = pool.submit(serve_native_session, left, session, os.geteuid())
+                    observed = []
+                    def decide(state):
+                        observed.append(state["safe_result"])
+                        return "stop"
+                    result = run_controller(lambda request: native_socket_request(
+                        right, request, expected_uid=os.geteuid()), "a"*40, decide)
+                    self.assertTrue(task.result(timeout=5))
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(result["status"], "COMPLETE_WITH_LIMITATIONS")
+                self.assertEqual(len(observed), 1)
+                self.assertNotIn(tmp, json.dumps(observed))
+
     def test_native_exec_verifies_before_fixed_child_and_never_echoes_output(self):
         from types import SimpleNamespace
         from contextlib import nullcontext
         release = "v0.5.43-" + "a"*12
-        with (patch("pve_deepaudit.release_management._require_root"),
-              patch("pve_deepaudit.release_management._verify_control_origin"),
-              patch("pve_deepaudit.release_management.native_release_session",
-                    return_value=nullcontext({"release_id":release,"commit":"a"*40})),
-              patch("pve_deepaudit.release_management.native_audit_root",
-                    return_value=Path("/var/lib/pve-deepaudit/audits")),
-              patch("pve_deepaudit.release_management.subprocess.run",
-                    return_value=SimpleNamespace(returncode=0)) as run):
-            self.assertEqual(native_exec("a"*40)["status"], "SCAN_EXITED_ZERO")
-            self.assertEqual(run.call_args.args[0], ["/usr/bin/python3", "-I", "-B",
-                "/opt/pve-deepaudit/releases/"+release+"/entrypoint.py", "scan",
-                "--output", "/var/lib/pve-deepaudit/audits", "--technical-report"])
-            self.assertFalse(run.call_args.kwargs["shell"])
+        def inert(self, category, name, args):
+            return self.store.record(category, name, ["synthetic-inert-collector"],
+                                     "unavailable", "", "", None, 0.0, 8192)
+        def child(argv, **kwargs):
+            with patch.object(SafeRunner, "run", inert), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(argv[4:]), 0)
+            return SimpleNamespace(returncode=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with (patch("pve_deepaudit.release_management._require_root"),
+                  patch("pve_deepaudit.release_management._verify_control_origin"),
+                  patch("pve_deepaudit.release_management._root_tree"),
+                  patch("pve_deepaudit.release_management.native_release_session",
+                        return_value=nullcontext({"release_id":release,"commit":"a"*40})),
+                  patch("pve_deepaudit.release_management.native_audit_root", return_value=root),
+                  patch("pve_deepaudit.release_management.subprocess.run", side_effect=child) as run):
+                result = native_exec("a"*40)
+                self.assertEqual(result["status"], "SCAN_EXITED_ZERO")
+                self.assertEqual(run.call_args.args[0], ["/usr/bin/python3", "-I", "-B",
+                    "/opt/pve-deepaudit/releases/"+release+"/entrypoint.py", "scan",
+                    "--output", tmp, "--technical-report", "--native-run-id", result["run_id"]])
+                self.assertEqual(hashlib.sha256((root/result["run_id"]/"report.json").read_bytes()).hexdigest(),
+                                 result["report_sha256"])
+                self.assertFalse(run.call_args.kwargs["shell"])
         with (patch("pve_deepaudit.release_management._require_root"),
               patch("pve_deepaudit.release_management._verify_control_origin", side_effect=ReleaseDenied("control")),
               patch("pve_deepaudit.release_management.subprocess.run") as run):

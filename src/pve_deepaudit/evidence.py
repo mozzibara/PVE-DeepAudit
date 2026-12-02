@@ -157,11 +157,14 @@ def redact(text: str) -> str:
 
 
 class EvidenceStore:
-    def __init__(self, output: Path) -> None:
+    def __init__(self, output: Path, *, native_run_id: str | None = None) -> None:
         os.umask(0o077)
         output = output.expanduser().resolve()
         output.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.path = output / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8])
+        if native_run_id is not None and (type(native_run_id) is not str or
+                not re.fullmatch(r"native-[0-9a-f]{32}", native_run_id)):
+            raise ValueError("Invalid Native run identity")
+        self.path = output / (native_run_id or (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]))
         self.path.mkdir(mode=0o700)
         (self.path / "evidence").mkdir(mode=0o700)
         self.records: list[dict[str, Any]] = []

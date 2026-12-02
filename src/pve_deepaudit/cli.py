@@ -63,12 +63,18 @@ from .release_management import (build_bundle, verify_bundle, stage_release,
 
 def scan(args: argparse.Namespace) -> int:
     intake = ([], {}, {})
+    tls = getattr(args, "guest_tls", False)
+    native_run_id = getattr(args, "native_run_id", None)
+    if (tls or native_run_id is not None) and not getattr(args, "technical_report", False):
+        raise ValueError("Native transport/run identity requires technical report")
+    if tls and getattr(args, "guest_intake", None) is not None:
+        raise ValueError("Choose one trusted guest input mode")
     if getattr(args, "guest_intake", None) is not None:
         if not getattr(args, "technical_report", False):
             raise ValueError("Guest intake requires --technical-report")
         from .predeploy_integration import load_guest_intake
         intake = load_guest_intake(args.guest_intake)
-    store = EvidenceStore(Path(args.output))
+    store = EvidenceStore(Path(args.output), native_run_id=native_run_id)
     runner = SafeRunner(store, guest_enabled=args.guest_probes, timeout=args.timeout)
     runner.wake_disks = args.wake_disks
     if args.backup_max_age_hours < 0 or args.backup_max_age_hours > 8760:
@@ -590,8 +596,10 @@ def scan(args: argparse.Namespace) -> int:
     }
     if getattr(args, "technical_report", False):
         from .predeploy_integration import write_native_technical
-        # Operator-provisioned local intake only; no guest transport or key
-        # issuance is implicit in this flag. Missing input remains UNKNOWN.
+        if tls:
+            from .predeploy_integration import collect_guest_tls_batch
+            intake = collect_guest_tls_batch(collector, report)
+        # Only explicitly provisioned sources are used; missing input UNKNOWN.
         report["coverage"]["guest-inventory"] = write_native_technical(
             collector, report, *intake, now=datetime.now(timezone.utc))
     from .privacy_projection import project_portable_report
@@ -667,6 +675,8 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--output", default="./audits")
     p_scan.add_argument("--technical-report", action="store_true",
                         help="Write private technical documents; absent signed guest inputs remain UNKNOWN")
+    p_scan.add_argument("--native-run-id", help=argparse.SUPPRESS)
+    p_scan.add_argument("--guest-tls", action="store_true", help="Fixed operator-provisioned Native guest mTLS profile")
     p_scan.add_argument("--guest-intake", type=Path,
                         help="Operator-only private one-use intake.json; no network/guest commands")
     p_scan.add_argument("--guest-probes", action="store_true",
@@ -956,13 +966,39 @@ def main(argv: list[str] | None = None) -> int:
                        confirmation=a.confirm, action=a.action))) or 0)
     p_native = commands.add_parser("native-exec", help="Trusted local control only: execute verified active root release")
     p_native.add_argument("--expected-commit", required=True)
+    p_native.add_argument("--guest-tls", action="store_true", help="Use fixed trusted host TLS policy")
     p_native.add_argument("--guest-intake", action="store_true",
                           help="Use fixed operator-provisioned one-use Native intake")
     def do_native_scan(a: argparse.Namespace) -> int:
         from .release_management import native_exec
-        print(json.dumps(native_exec(a.expected_commit, guest_intake=a.guest_intake)))
+        print(json.dumps(native_exec(a.expected_commit, guest_intake=a.guest_intake, guest_tls=a.guest_tls)))
         return 0
     p_native.set_defaults(func=do_native_scan)
+    p_session = commands.add_parser("native-session-stdio", help="Trusted local control, one inherited approved Unix connection")
+    def do_native_session(a):
+        from .release_management import native_session_stdio
+        try:
+            return 0 if native_session_stdio() else 2
+        except (OSError, ValueError, RuntimeError, TypeError, RecursionError):
+            return 2
+    p_session.set_defaults(func=do_native_session)
+    p_native_gateway = commands.add_parser("native-gateway-stdio", help="Nonroot exact Native SSH forced-command relay")
+    def do_native_gateway(a):
+        from .native_protocol import native_gateway_stdio
+        try:
+            return 0 if native_gateway_stdio() else 2
+        except (OSError, ValueError, RuntimeError, TypeError, RecursionError):
+            return 2
+    p_native_gateway.set_defaults(func=do_native_gateway)
+    p_guest_tls = commands.add_parser("guest-tls-stdio", help="Guest-local nonroot inherited TLS socket only")
+    def do_guest_tls(a):
+        from .predeploy_integration import guest_tls_stdio
+        try:
+            guest_tls_stdio()
+            return 0
+        except (OSError, ValueError, RuntimeError, TypeError, RecursionError):
+            return 2
+    p_guest_tls.set_defaults(func=do_guest_tls)
     p_control = commands.add_parser("native-stage-control", help="Local operator only: stage independently signed control")
     p_control.add_argument("--bundle", type=Path, required=True)
     p_control.add_argument("--expected-commit", required=True)

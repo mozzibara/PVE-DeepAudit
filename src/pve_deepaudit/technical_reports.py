@@ -592,7 +592,7 @@ def technical_digest(run: Path) -> str:
         total += meta.st_size
         if total > 128_000_000:
             raise ValueError("Native report verification size budget exceeded")
-        data = read_regular_bounded(path, 20_000_000, require_private=True)
+        data = read_regular_bounded(path, 20_000_000, require_private=True, require_single_link=True)
         rows.append((path.relative_to(run).as_posix(), len(data),
                      hashlib.sha256(data).hexdigest()))
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
