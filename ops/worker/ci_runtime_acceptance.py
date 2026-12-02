@@ -409,6 +409,17 @@ def main():
     protected_tree(repo)
     require(git(repo,"rev-parse","--is-bare-repository")=="true","actual protected bare Git fixture")
     for role in ("release","approval"):
+        # Credential-free synthetic path diagnostics; only the actual pinned
+        # helper's success counts. No alternate authority or acceptance.
+        uid=ROLES[role]
+        cmd=["/usr/bin/git","--no-replace-objects","-c","safe.directory="+str(repo),
+             "-C",str(repo),"rev-parse","--verify","refs/heads/main"]
+        result=subprocess.run(cmd,user=uid,group=uid,extra_groups=[],cwd="/",
+            env={"PATH":"/usr/bin:/bin","LC_ALL":"C","GIT_CONFIG_NOSYSTEM":"1",
+                 "GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0","GIT_OPTIONAL_LOCKS":"0"},
+            stdin=subprocess.DEVNULL,capture_output=True,timeout=15)
+        print("FIXTURE GIT ROLE",role,result.returncode,result.stderr[:2000].decode("utf-8","replace"),flush=True)
+        require(result.returncode==0,"actual role Git preflight")
         observed_head = role_command(role,"from pathlib import Path;from ops.worker import attestation_plan as p;sys.stdout.buffer.write(p._git(Path(sys.argv[1]),\"rev-parse\",\"--verify\",\"refs/heads/main\",limit=64))",str(repo)).stdout.decode("ascii").strip()
         require(observed_head==head,"actual "+role+" read-only Git object access")
     # Mock only the external network observations of this synthetic Git repo.
