@@ -19,6 +19,9 @@ def main():
         assert json.loads(path.read_bytes())["enabled"] is False
         gate._trusted_root_file(path)
     gate._check_signer_sets()
+    assert value["bare_repository_initialized"] is True and value["remote_fetched"] is False
+    from ops.worker import attestation_plan
+    assert attestation_plan._git(co.ROOT/"repository.git","rev-parse","--is-bare-repository",limit=32)==b"true\n"
     pins=json.loads((co.TRUSTED/"review-pins.json").read_bytes())
     assert pipeline.fixed_suite_digest(co.TRUSTED/"fixed-suite")==pins["fixed_suite_sha256"]
     for role,ids in value["role_ids"].items():
@@ -27,7 +30,7 @@ def main():
             if owner!=role:
                 denied.append(str(co.ROOT/name))
         subprocess.run(["/usr/bin/python3","-I","-B","-c",
-            "import os,sys;assert all(not os.access(p,os.R_OK) for p in sys.argv[1:])",*denied],
+            "import os,sys;assert all(not os.access(p,os.R_OK) for p in sys.argv[1:]);p=\"/var/lib/pve-deepaudit-attestor/repository.git\";assert os.access(p,os.R_OK|os.X_OK) and not os.access(p,os.W_OK)",*denied],
             user=ids["uid"],group=ids["gid"],extra_groups=[],check=True,timeout=10)
     for load in (co.load_policy,gate.load_policy):
         try:
