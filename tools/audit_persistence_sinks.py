@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 95
+EXPECTED_CALLSITES = 97
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -68,6 +68,10 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
     # P0-4: only in-process validated technical bundles are persisted beneath
     # an existing owner-only 0700 root; no raw collector stdout/stderr or
     # AI-facing detailed guest package/service names are written.
+    ("predeploy_integration", "write_native_technical", "folder.mkdir"):
+        ("operator-private-technical-root", "current owner-private EvidenceStore/technical", "0700", "one-run"),
+    ("predeploy_integration", "write_native_technical", "write_technical_bundle"):
+        ("operator-private-prevalidated-report", "current run/technical", "0600/0700", "one-run"),
     ("technical_reports", "_writer", "os.open"):
         ("operator-private-prevalidated-report", "private/*.json|md", "0600/O_EXCL/O_NOFOLLOW", "one-offline-report"),
     ("technical_reports", "_writer", "os.fdopen"):
@@ -231,7 +235,7 @@ WRITE_CALLS = {
     "subprocess.Popen", "subprocess.run", "subprocess.call",
     "subprocess.check_call", "subprocess.check_output",
     "importlib.import_module", "exec", "eval",
-    "write_reports", "self._private_write", "self.write",
+    "write_reports", "write_technical_bundle", "self._private_write", "self.write",
     "self.store.record", "store.record",
 }
 WRITABLE_METHODS = {

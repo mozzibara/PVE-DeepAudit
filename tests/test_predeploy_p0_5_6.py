@@ -170,15 +170,10 @@ class OfflineP05P06Tests(unittest.TestCase):
             bundle, _ = self.build(signed_payload("qemu", "101"))
         self.assertIsNotNone(bundle["guests"]["qemu:101"]["packages"])
 
-    def test_08_signed_worker_broker_and_ssh_gates_are_independently_closed(self):
-        from ops.worker import autodeploy as gate
+    def test_08_broker_and_ssh_gates_are_independently_closed(self):
         from pve_deepaudit.privileged_broker import validate_request, BrokerDenied
         from test_privileged_broker_v0539 import policy, request
         from pve_deepaudit.ssh_gateway import dispatch_gateway, GatewayPolicyError
-        allowed_level = gate.classify_changes([{
-            "path": "src/pve_deepaudit/predeploy_integration.py", "status": "A"}])
-        self.assertFalse(allowed_level["automatic"])  # unreviewed L3, never autodeploy
-        self.assertEqual(allowed_level["level"], "L3")
         for command in (
             ("pvesh", "post", "/nodes", "--output-format", "json"),
             ("pvesh", "get", "/nodes/elsewhere/qemu/101/config", "--output-format", "json")):

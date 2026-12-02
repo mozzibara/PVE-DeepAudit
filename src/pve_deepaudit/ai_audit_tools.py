@@ -48,7 +48,7 @@ SAFE_COVERAGE_AREAS = frozenset({
     "official-storage-plugin-scope", "autonomous-readonly",
     "autonomous-inventory", "autonomous-guests", "autonomous-smart-raid",
     "autonomous-docker", "autonomous-storage", "autonomous-backup",
-    "autonomous-network", "autonomous-pbs",
+    "autonomous-network", "autonomous-pbs", "guest-inventory",
 })
 
 

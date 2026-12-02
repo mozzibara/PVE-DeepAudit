@@ -15,6 +15,10 @@ AI runs outside PVE root: ChatGPT Work or an unprivileged workstation with optio
 - Native dependency guard: tools/audit_native_boundary.py audits all package Python modules for explicit operations imports and literal dynamic imports. Regression tests include deny fixtures, signed release file selection and isolated CLI execution with no ops import. This is a static dependency check, not a security proof or full function/call-graph audit. The package cannot be made safe solely by a path check.
 - Common/optional ops: existing readonly preflight, broker and SSH examples. Native preflight and service examples need mode-aware compatibility; keep legacy Worker bootstrap's PVE denial unchanged. Existing Operator Kit v2 remains review-only legacy; do not run on PVE. No final Native kit yet.
 
+## N-02/N-03 development continuation
+
+Native test partition stages a source tree with no ops/worker directory, excludes only the 11 explicitly Worker-centric test files, and executes all remaining tests using isolated Python. Mixed Docker/guest gate classification checks move to the legacy Worker test file; the diagnostic assertions remain Native. Full legacy regression stays in CI. Source and signed package selection remain independent of Worker. N-03 adds opt-in scan --technical-report and in-process signed input join to the existing report path, using existing private writer and explicit partial/unknown coverage; missing guest transport does not synthesize detail. Actual profile/transport integration, receipt/technical artifact verification, default Native install path and live acceptance remain open. [External AI orchestration protocol](NATIVE_AI_PROTOCOL.md).
+
 ## Roadmap and acceptance
 
 | ID | Scope | State / exit condition |
