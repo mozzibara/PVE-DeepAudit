@@ -94,7 +94,7 @@ class NativeSession:
                     run = self.read(self.digest)
                     if not isinstance(run, Path):
                         raise ProtocolDenied("Trusted run registry required")
-                    report, payload, verified = _verified_report(run)
+                    report, payload, verified = _verified_report(run, require_native=True)
                     safe = validate_safe_result(_bundle(report, payload, verified), self.digest)
                     if self.clock() >= self.deadline:
                         raise ProtocolDenied("Result verification expired")

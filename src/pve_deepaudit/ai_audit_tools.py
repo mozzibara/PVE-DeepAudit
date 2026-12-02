@@ -80,14 +80,14 @@ def _strict_json(raw: bytes) -> dict[str, Any]:
     return obj
 
 
-def _verified_report(run_dir: Path) -> tuple[dict[str, Any], bytes, dict[str, Any]]:
+def _verified_report(run_dir: Path, *, require_native: bool = False) -> tuple[dict[str, Any], bytes, dict[str, Any]]:
     root = Path(run_dir).expanduser()
     if root.is_symlink() or not root.is_dir():
         raise ValueError("Audit run directory must be an existing non-symlink directory")
     report_file = root.absolute() / "report.json"
     try:
         before = read_regular_bounded(report_file, 8_000_000)
-        verdict = verify_run(root)
+        verdict = verify_run(root, require_native=True) if require_native else verify_run(root)
         after = read_regular_bounded(report_file, 8_000_000)
     except (OSError, UnicodeError) as exc:
         raise ValueError("Audit run could not be verified safely") from None

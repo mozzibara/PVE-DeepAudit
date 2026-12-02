@@ -22,7 +22,7 @@ def _safe_diagnostic_field(field: Any) -> str:
 
 
 
-def verify_run(run_dir: Path) -> dict[str, Any]:
+def verify_run(run_dir: Path, *, require_native: bool = False) -> dict[str, Any]:
     requested = run_dir.expanduser()
     if requested.is_symlink():
         raise ValueError("Refusing symlinked audit directory")
@@ -224,19 +224,26 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
     # incomplete technical subtree even if the portable evidence is valid.
     native = report.get("coverage", {}).get("guest-inventory")
     technical = root / "technical"
-    # A remaining technical subtree requires the binding even when an
-    # attacker removed the entire guest-inventory coverage record.
-    if (technical.exists() or technical.is_symlink() or
-            (isinstance(native, dict) and "source_sha256" in native)):
+    # Old offline P0 fixtures may contain private technical documents without
+    # a Native binding. Verify their portable rendering, not those documents.
+    # Native execution MUST require the binding out of band, even when an
+    # attacker removed every in-report Native marker and the technical tree.
+    native_declared = isinstance(native, dict) and (
+        "source_sha256" in native or
+        native.get("scope") == "authenticated-guest-inputs-only-not-complete-discovery")
+    if require_native or native_declared or technical.exists() or technical.is_symlink():
         try:
             from .technical_reports import technical_digest
             from .reports import render_markdown, render_html
             from .safeio import read_regular_bounded
             import hmac
-            expected = native["source_sha256"]
-            if (type(expected) is not str or not re.fullmatch(r"[0-9a-f]{64}", expected) or
-                    not hmac.compare_digest(expected, technical_digest(root))):
-                raise ValueError("Native technical digest mismatch")
+            if technical.is_symlink() or not technical.is_dir():
+                raise ValueError("Invalid technical directory")
+            if require_native or native_declared:
+                expected = native["source_sha256"]
+                if (type(expected) is not str or not re.fullmatch(r"[0-9a-f]{64}", expected) or
+                        not hmac.compare_digest(expected, technical_digest(root))):
+                    raise ValueError("Native technical digest mismatch")
             for name, rendered in (("report.md", render_markdown(report)),
                                    ("report.html", render_html(report))):
                 if read_regular_bounded(root / name, 20_000_000, require_private=True) != rendered.encode("utf-8"):

@@ -602,7 +602,7 @@ def scan(args: argparse.Namespace) -> int:
         report, runner._volume_join_key, runner._privacy_values)
     write_reports(store.path, report, secret=runner._volume_join_key,
                   trusted_manifest=store.manifest())
-    if getattr(args, "technical_report", False) and not verify_run(store.path)["ok"]:
+    if getattr(args, "technical_report", False) and not verify_run(store.path, require_native=True)["ok"]:
         raise ValueError("Native portable report verification failed")
     print(json.dumps({"report_dir": str(store.path),
                       "guests": len(summary["guests"]),
