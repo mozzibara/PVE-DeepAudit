@@ -1,5 +1,9 @@
 # PVE DeepAudit — 현재 개발 상태 및 후속 작업 추적
 
+## 2026-12-02 단일 계정 전환 — 우선 적용
+
+운영자 승인으로 #79의 독립 GitHub 계정/App/Ruleset 필수조건을 독립 배포 통제로 대체한다. [WP1~WP9 및 정확한 게이트](governance/SINGLE_ACCOUNT_PREDEPLOY.md). 기존 2026-12-01 소스/합성 수락 및 역사적 이력은 유지한다. 신규 후보의 정확한 CI, 고정 Attestor/격리, 서명 및 복구가 아직 수락되지 않았다. #79/#84 OPEN, PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED/BLOCKED. 과거 문서의 독립 GitHub 보호 필수/다음 작업 문구는 역사적 기록으로만 읽는다.
+
 **상태 기준일:** 2026-12-01 (KST)
 **최상위 목표:** [PROJECT_CHARTER.md](PROJECT_CHARTER.md)
 **개발 순서:** [ROADMAP_PREDEPLOY_P0.md](ROADMAP_PREDEPLOY_P0.md)

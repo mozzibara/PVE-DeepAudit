@@ -2,6 +2,10 @@
 
 **Scope:** Production-source implementation and synthetic testing only. No Proxmox host installation, account configuration or live acceptance is claimed.
 
+## 2026-12-02 Single-account amendment
+
+The operator explicitly replaces mandatory independent GitHub identity/App/ruleset with a separately protected deployment gate. No additional GitHub identity or paid plan is required. GitHub CI remains necessary, not sufficient: independent pinned test policy, isolated candidate execution, complete Git diff and artifact provenance are required. Root release trust remains `/etc/pve-deepaudit/release-allowed-signers`; worker release trust is `/etc/pve-deepaudit/worker-release-signers`. The root, worker release and approval key sets must be disjoint; Root Release Key stays operator-only. Existing installations require an explicit operator migration; never reuse root keys as worker keys. Protected authorization documents and package build configuration are L3, not automatically promotable. No actual deployment approval is implied.
+
 ## Decision
 
 Allow autonomous bounded read-only Proxmox audits and corresponding report writes, source corrections and CI, plus **only independently signed and policy-graded L0–L2 unprivileged worker code updates**. A root broker, gateway, SSH server, kernel, storage or running VM/LXC must never be updated automatically. Host operations and SMART self-tests/scrubs/restores are out of scope.
@@ -35,14 +39,14 @@ Preprovision the root-owned, non-writable file /etc/pve-deepaudit/worker-autodep
   "schema": "pve-deepaudit-worker-autodeploy-policy-v1",
   "enabled": true,
   "worker_root": "/var/lib/pve-deepaudit/worker",
-  "release_signers": "/etc/pve-deepaudit/release-allowed-signers",
+  "release_signers": "/etc/pve-deepaudit/worker-release-signers",
   "approval_signers": "/etc/pve-deepaudit/worker-approval-signers",
   "max_level": "L2",
   "auto_activate": true
 }
 ~~~
 
-These fixed paths cannot be supplied by the AI client. Both signers files must be separately root-protected, and the independent approval signer must be managed outside AI-accessible workflows. The release signer and attestor must have distinct key material and independent issuance policy.
+These fixed paths cannot be supplied by the AI client. All three signers files (including the separate root release trust anchor) must be root-protected, and the independent approval signer must be managed outside AI-accessible workflows. The root release signer, worker release signer and attestor must have distinct key material and independent issuance policy.
 
 The directory /var/lib/pve-deepaudit/worker and its versions/ child must already be present as mode 0700 under the dedicated non-root UID. An **operator-bootstrapped signed previous version** must already be selected by a relative active -> versions/vX.Y.Z-12hex pointer. The controller refuses root or SSH_ORIGINAL_COMMAND use; it never creates accounts, configures services, enables SSH, or obtains sudo access.
 

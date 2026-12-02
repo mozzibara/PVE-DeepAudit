@@ -24,7 +24,8 @@ import tempfile
 from pve_deepaudit.release_management import verify_bundle
 
 POLICY_PATH = Path("/etc/pve-deepaudit/worker-autodeploy-policy.json")
-RELEASE_SIGNERS = Path("/etc/pve-deepaudit/release-allowed-signers")
+ROOT_RELEASE_SIGNERS = Path("/etc/pve-deepaudit/release-allowed-signers")
+RELEASE_SIGNERS = Path("/etc/pve-deepaudit/worker-release-signers")
 APPROVAL_SIGNERS = Path("/etc/pve-deepaudit/worker-approval-signers")
 WORKER_ROOT = Path("/var/lib/pve-deepaudit/worker")
 APPROVAL_ID = "pve-deepaudit-worker-approval"
@@ -128,6 +129,7 @@ def load_policy() -> dict:
             policy["release_signers"] != str(RELEASE_SIGNERS) or
             policy["approval_signers"] != str(APPROVAL_SIGNERS)):
         raise DeploymentDenied("Worker policy not approved")
+    _trusted_root_file(ROOT_RELEASE_SIGNERS)
     _trusted_root_file(RELEASE_SIGNERS)
     _trusted_root_file(APPROVAL_SIGNERS)
     def public_keys(data: bytes) -> set[str]:
@@ -138,8 +140,11 @@ def load_policy() -> dict:
         return set(re.findall(r"\bssh-ed25519\s+([A-Za-z0-9+/=]+)", source))
     release_keys = public_keys(_regular_bytes(RELEASE_SIGNERS, 32768))
     approval_keys = public_keys(_regular_bytes(APPROVAL_SIGNERS, 32768))
-    if not release_keys or not approval_keys or release_keys & approval_keys:
-        raise DeploymentDenied("Release and approval signer keys must differ")
+    root_keys = public_keys(_regular_bytes(ROOT_RELEASE_SIGNERS, 32768))
+    if (not root_keys or not release_keys or not approval_keys or
+            root_keys & release_keys or root_keys & approval_keys or
+            release_keys & approval_keys):
+        raise DeploymentDenied("Root, worker release and approval keys must differ")
     return policy
 
 
@@ -156,7 +161,10 @@ def _valid_path(path: str) -> bool:
 def path_level(path: str) -> int:
     if any(path.startswith(prefix) for prefix in FORBIDDEN_PREFIXES):
         return 4
-    if (path == "AGENTS.md" or path.startswith(".github/") or
+    if (path in {"AGENTS.md", "pyproject.toml",
+                 "docs/PROJECT_CHARTER.md",
+                 "docs/audits/STANDING_AUTHORIZATION_AUTODEPLOY_V0541.md"} or
+            path.startswith("docs/governance/") or path.startswith(".github/") or
             path.startswith("src/pve_deepaudit/data/") or
             path in {"src/pve_deepaudit/privileged_broker.py",
                      "src/pve_deepaudit/ssh_gateway.py",
@@ -174,8 +182,7 @@ def path_level(path: str) -> int:
     if (path.startswith("docs/reports/") or
             path.startswith("docs/audits/") or
             re.fullmatch(r"tests/test_[A-Za-z0-9_]+\.py", path) or
-            path == "README.md" or
-            path == "pyproject.toml"):
+            path == "README.md"):
         return 0
     return 3  # New/unknown executable or policy path is not automatically safe.
 
@@ -326,6 +333,7 @@ def check_candidate(bundle: Path, receipt: Path, signature: Path,
     return {"approved": True, "level": decision["level"],
             "to": future["release_id"], "from": current,
             "changed_count": decision["changed_count"], "signed": True,
+            "manifest_sha256": approval["manifest_sha256"],
             "host_or_broker_modified": False}
 
 
@@ -376,7 +384,7 @@ def deploy_candidate(bundle: Path, receipt: Path, signature: Path,
             verified = verify_bundle(stage, RELEASE_SIGNERS)
             if (verified["release_id"] != release_id or
                     hashlib.sha256(_regular_bytes(stage / "manifest.json", 262144)).hexdigest() !=
-                    _strict_json(_regular_bytes(receipt, MAX_RECEIPT), MAX_RECEIPT)["manifest_sha256"]):
+                    check["manifest_sha256"]):
                 raise DeploymentDenied("Staged release identity or approval digest changed")
             for directory, dirs, files in os.walk(stage, topdown=False):
                 for file in files:

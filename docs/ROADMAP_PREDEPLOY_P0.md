@@ -3,6 +3,10 @@
 적용일: 2026-11-17. 기준 버전: v0.5.43.
 상위 기준: [최종 구현 목표](PROJECT_CHARTER.md) · [현재 상태](DEVELOPMENT_STATUS.md) · [새 채팅 인계](NEXT_CHAT_HANDOFF.md).
 
+## 2026-12-02 운영자 승인 개정 (우선 적용)
+
+[단일 계정 전환 로드맵 WP1~WP9](governance/SINGLE_ACCOUNT_PREDEPLOY.md)이 기존 P0-G 독립 GitHub 계정/App/Ruleset 필수 요건을 대체한다. 과거 기록은 역사적 기록으로 보존한다. 기존 P0-1~6 소스/합성 수락은 유지하고 새로운 배포 경계만 추가 검증한다. `PREDEPLOY_P0_COMPLETE=FALSE`; 최초 설치 및 자동 배포 금지 유지.
+
 ## 고정 실행 순서
 
 **사전 개발 가능한 P0 전부가 SOURCE_READY + SYNTHETIC_VERIFIED가 된 다음에만 미니PC 최초 설치 Phase A를 시작한다.** 실제 게스트 구성, 접근 가능성, 실측 취약점, 저장소 I/O 부하 등은 EVIDENCE_DEPENDENT로 별도 기록한다. 그 정보를 미리 모르기 때문에 모든 도구와 플랫폼을 무조건 구현해서는 안 된다.
@@ -56,7 +60,7 @@ PR #88은 기존 비특권 `guest_readonly_collector.py`를 확장하고 P0-1 �
 **2026-12-01 소스 수락 기록:** 2026-12-01 KST: 기존 Private CI 러너 미할당 장애 후 운영자가 개발 기간에만 Public으로 전환. 정확한 PR #100 HEAD의 push/PR CI가 복구되었고 PR #100 및 합성 통합 검증 PR #101을 main에 병합했다. 최신 검증 소스 `6750ca9b87126806285eb55fd6e5af271a95c261`, [main CI #46672469088](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46672469088), Python 3.11/3.13 각 **1,852 PASS**, 21/21 steps/job, AST 88 modules/95 persistence sites/0 unclassified. **P0-1~P0-6의 명시된 bounded source/synthetic 계약은 수락**하되 P0-G 독립 관리자 보호 및 설치용 독립 서명/권한·복구 계약 실증은 미완료. 설치 후보는 위 소스 SHA(서명된 설치 승인은 아님); 실제 배포 대상은 최종 승인에서 별도 고정. `PREDEPLOY_P0_COMPLETE=FALSE`, `NOT_INSTALLED/BLOCKED`. [최종 소스 수락 기록](audits/P0_PREDEPLOY_SOURCE_ACCEPTANCE_2026-12-01.md). 아래 과거 PR 기록은 역사적 스냅샷이다.
 
 설치 승인 체크리스트:
-- [ ] P0-G 독립 GitHub 보호 운영 활성화 및 차단 확인
+- [ ] 개정 P0-G 독립 배포 정책/서명/격리/복구 계약 확인 (별도 GitHub App/Ruleset은 필수 아님)
 - [x] P0-1~P0-5 코드·테스트와 개인정보/UNKNOWN 회귀 모두 성공 (명시된 소스 계약, 운영 설치 아님)
 - [x] P0-6 합성 대표 E2E가 여러 게스트·서비스·디스크·백업의 보고서를 생성하고 참조 관계를 검증 (PR #96/#98/#100/#101)
 - [x] Python 3.11/3.13 CI 및 필요한 소스·정확성·보안 검사가 모두 성공 (검증 소스 6750ca9b)
