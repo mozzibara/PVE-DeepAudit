@@ -1,5 +1,9 @@
 # PVE DeepAudit v0.5.41 — Standing Authorization and Non-root Worker Auto-deployment
 
+## 2026-12-02 integrated continuation (supersedes earlier missing-source statements)
+
+See [integrated source and acceptance contract](../governance/SINGLE_ACCOUNT_RUNTIME_ACCEPTANCE_2026-12-02.md). The fixed coordinator now connects pinned tests, separate signer roles, local supervisor, durable recovery, and projected-only Worker advice. Source and synthetic acceptance do not establish real namespace isolation, signing-key protection, operational bootstrap, or PVE access. Policies remain disabled and the direct deploy CLI remains denied. No change to the read-only host authority or L3/L4 restrictions.
+
 **Scope:** Production-source implementation and synthetic testing only. No Proxmox host installation, account configuration or live acceptance is claimed.
 
 ## 2026-12-02 Single-account amendment

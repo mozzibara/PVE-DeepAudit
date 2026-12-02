@@ -1,5 +1,9 @@
 # 단일 계정 P0 사전 설치 로드맵 (2026-12-02)
 
+## 2026-12-02 후속 통합 개발 (우선 적용)
+
+[독립 Worker 통합 인수 계약](SINGLE_ACCOUNT_RUNTIME_ACCEPTANCE_2026-12-02.md). 이전 PR #103 소스 수락(각 1,870 PASS) 보존. 후속 개발은 독립 시험 실행/고정 rootfs/정확한 Git·CI 확인, Worker release 및 approval의 분리된 UID 서명, 고정 IPC supervisor, 영속 전환·회복·기준선 갱신, projected-only L1 Worker, portable Kit v2를 연결했다. 소스 검증 후보 `c1ccf6f8474de99146f62cdf83839507c86e975b`, CI #46791514867 Python 3.11/3.13 각 1,890 PASS, 21/21, AST 89/95/0. 최신 커밋과 병합 후 CI는 실시간 확인. 실제 rootfs/Bubblewrap/UID/key/transport/서비스/미니PC는 미구축·미검증이다. 자동 배포 정책 예제는 disabled; 기존 GitHub 계정 단독 유지. #79/#84 OPEN. PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED/BLOCKED. 다음 작업은 운영자 독립 검토 및 보호된 Linux 환경의 rootfs/UID/key/초기 서명 준비와 실제 격리 부정 시험이다. 실패한 준비 후보 또는 불명확한 상태는 자동 삭제/반복하지 않고 보존·차단한다.
+
 운영자 승인: 기존 계정 단독, AI 자율 소스 개발/검증된 PR 병합, L0~L2 조건부 Worker 자동 배포, 사용자 개입 최소화. 기존 P0-1~6 bounded source/synthetic 수락(6750ca9b, 각 1852 PASS) 보존. 독립 GitHub 신원/App/Ruleset·유료 플랜·추가 서버는 필수 아님; 저장소 자체의 독립 강제력 저하는 수용해야 하는 잔여 위험. 기존 Ruleset을 우회하지 않으며 Public은 개발 기간만 유지, Private 복귀는 운영자 승인.
 
 ## 필수 배포 통제
@@ -14,14 +18,14 @@
 | WP | 작업 | 수락 조건 | 현재 후보 상태 |
 |---|---|---|---|
 | WP1 | 단일 계정 정책 | 문서/Issue 정합성, 이전 기록 보존 | 개정 문서/PR #103; 운영 Issue 갱신 추적 |
-| WP2 | 고정 배포 검증기 | 실제 Git 전체 diff, 보호 경계/고정 테스트/정확한 후보 검증 | 정확한 Git tree/서명 바이트 검증 구현·CI PASS; 독립 고정 시험 실행자 미연결 |
-| WP3 | Attestor | 독립 CI/격리 증거에 결합된 짧은 승인 서명, 재생/위조 거부 | 보호된 입력 계약/15분 영수증/서명 검증 구현·CI PASS; 독립 시험 증거 생산 및 Worker release 자동 발행 미구축 |
+| WP2 | 고정 배포 검증기 | 실제 Git 전체 diff, 보호 경계/고정 테스트/정확한 후보 검증 | 정확한 Git/CI 및 고정 시험 실행 경로 구현·합성 검증; 실제 Linux rootfs 시험 미실행 |
+| WP3 | Attestor | 독립 CI/격리 증거에 결합된 짧은 승인 서명, 재생/위조 거부 | 분리 UID 시험 증거 생산→Worker release 서명→승인 영수증 source 연결; 임시 키 합성 검증 |
 | WP4 | 서명 신뢰 분리 | 세 신뢰 집합 교집합 거부, Worker 서명으로 Root 설치 불가 | 분리된 trust paths/키 중복 거부/교차 서명 부정 검증·CI PASS |
-| WP5 | Worker 격리 | 비특권 UID·파일·네트워크·원본 데이터/키 접근 차단 | 격리 증거 요구 계약 구현; 실제 runner/UID/데이터·네트워크 격리 미구축 |
-| WP6 | 건강/복구 | 실패/동시성/재생 차단 및 이전 signed version 복구 | pre/post health 및 서명된 이전 버전 복구 합성 검증; durable crash recovery/실제 supervisor 미구축 |
-| WP7 | 초기화 준비 | 운영자 review/plan, 고정 정책, 멱등성, 기존 설치/SSH 보존 | 비활성 정책 예제 추가; 통합 초기화/기존 Kit 개정 미완료 |
-| WP8 | 부정 테스트 | Root/Worker 분리, 위조 diff/승인, 격리/복구 테스트 | 추가 합성/실제 임시 Git/OpenSSH 부정 테스트 PASS; 실장비 미검증 |
-| WP9 | 통합 CI | 정확한 head push/PR 및 병합 후 3.11/3.13 CI, 상태 기록 | 소스 후보 push/PR 각 1,870 PASS; 최종 문서 head 및 postmerge 확인 별도 |
+| WP5 | Worker 격리 | 비특권 UID·파일·네트워크·원본 데이터/키 접근 차단 | 고정 Bubblewrap namespace/RO mount, projected-only L1 adapter 및 supervisor source; 실제 OS 격리 미검증 |
+| WP6 | 건강/복구 | 실패/동시성/재생 차단 및 이전 signed version 복구 | 영속 전환 저널/서명 rollback/기준선 회복/IPC supervisor source 및 합성 검증; 실제 전원장애 미검증 |
+| WP7 | 초기화 준비 | 운영자 review/plan, 고정 정책, 멱등성, 기존 설치/SSH 보존 | portable exact-object Kit v2 및 비활성 정책 예제; 운영자 rootfs/UID/key bootstrap 미수행 |
+| WP8 | 부정 테스트 | Root/Worker 분리, 위조 diff/승인, 격리/복구 테스트 | 임시 Git/OpenSSH 통합 E2E·위조/실패/재생/복구·PII 경계 합성 검증; 실제 격리/실장비 미검증 |
+| WP9 | 통합 CI | 정확한 head push/PR 및 병합 후 3.11/3.13 CI, 상태 기록 | 후속 후보 #46791514867 각 1,890 PASS; 최종 HEAD 및 postmerge CI 별도 확인 |
 
 ## 2026-12-02 개발 검증 기록
 
