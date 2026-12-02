@@ -21,3 +21,23 @@ class InitialStageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 initial_stage.finalize("a"*40,"b"*64,"d"*64,Path("/not-read"),
                     confirmation="PIN-INITIAL:"+"a"*40+":"+"b"*64+":"+"c"*64)
+
+
+    def test_actual_remote_run_identity_is_bound_to_reviewed_commit_and_run(self):
+        from unittest.mock import Mock
+        from ops.worker.ci_initial_stage import observe_expected_run
+        sha = "a"*40
+        identity = {"head_sha": sha, "run_id": 42}
+        observe = Mock(return_value=identity)
+        self.assertEqual(observe_expected_run(observe, sha, None, sha, 42), identity)
+        observe.assert_called_once_with(sha, token=None)
+        observe.reset_mock()
+        with self.assertRaises(ValueError):
+            observe_expected_run(observe, "b"*40, None, sha, 42)
+        observe.assert_not_called()
+        for wrong in ({"head_sha": sha, "run_id": 43},
+                      {"head_sha": "b"*40, "run_id": 42},
+                      {"head_sha": sha, "run_id": True}):
+            observe.return_value = wrong
+            with self.assertRaises(ValueError):
+                observe_expected_run(observe, sha, None, sha, 42)
