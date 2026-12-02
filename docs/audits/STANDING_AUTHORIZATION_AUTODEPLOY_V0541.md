@@ -1,5 +1,9 @@
 # PVE DeepAudit v0.5.41 — Standing Authorization and Non-root Worker Auto-deployment
 
+## 2026-12-02 exact acceptance hardening (PR #105)
+
+The historical seven-day maximum below is superseded for automatic Worker approvals: a signed receipt must be valid now (issued_at <= now < expires_at) and its lifetime must not exceed 15 minutes. Future-issued receipts are denied. All Worker-root ancestors above the updater-owned directory must be root-owned, non-symlink directories without group/other write permission. Source/test changes do not authorize installation.
+
 ## 2026-12-02 integrated continuation (supersedes earlier missing-source statements)
 
 See [integrated source and acceptance contract](../governance/SINGLE_ACCOUNT_RUNTIME_ACCEPTANCE_2026-12-02.md). The fixed coordinator now connects pinned tests, separate signer roles, local supervisor, durable recovery, and projected-only Worker advice. Source and synthetic acceptance do not establish real namespace isolation, signing-key protection, operational bootstrap, or PVE access. Policies remain disabled and the direct deploy CLI remains denied. No change to the read-only host authority or L3/L4 restrictions.

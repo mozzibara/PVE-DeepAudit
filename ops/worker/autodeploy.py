@@ -108,6 +108,7 @@ def _worker_dirs(root: Path) -> None:
     for parent in (root, *root.parents):
         meta = parent.lstat()
         if (not stat.S_ISDIR(meta.st_mode) or
+                (parent != root and meta.st_uid != 0) or
                 stat.S_IMODE(meta.st_mode) & 0o022):
             raise DeploymentDenied("Unsafe worker directory ancestor")
     for directory in (root, root / "versions"):
@@ -341,8 +342,8 @@ def check_candidate(bundle: Path, receipt: Path, signature: Path,
         raise DeploymentDenied("Required independent CI evidence missing")
     start, end = _utc(approval["issued_at"]), _utc(approval["expires_at"])
     now = datetime.now(timezone.utc)
-    if not (start <= now + timedelta(minutes=5) and
-            now <= end and start < end <= start + timedelta(days=7)):
+    if not (start <= now < end and
+            start < end <= start + timedelta(minutes=15)):
         raise DeploymentDenied("Approval expired or outside bounded validity")
     true_diff, version_only = _release_diff(prior, bundle)
     decision = classify_changes(approval["changes"], version_only=version_only)

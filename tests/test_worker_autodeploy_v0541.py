@@ -204,7 +204,7 @@ class SignedWorkerTests(unittest.TestCase):
             "ci": {"python311": "success", "python313": "success",
                    "security": "success"},
             "issued_at": (now - timedelta(minutes=2)).strftime(fmt),
-            "expires_at": (now + timedelta(hours=1)).strftime(fmt),
+            "expires_at": (now + timedelta(minutes=13)).strftime(fmt),
         }
         self.receipt = self.t / "receipt.json"
         self.signature = self.t / "receipt.sig"
