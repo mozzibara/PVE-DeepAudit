@@ -314,6 +314,46 @@ class SignedWorkerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_checked_activation_retains_candidate_only_after_health(self):
+        def health(release, digest, phase):
+            return {"release_id": release, "manifest_sha256": digest,
+                    "phase": phase, "healthy": True}
+        result = gate.deploy_candidate_checked(
+            self.candidate, self.receipt, self.signature,
+            health_check=health, root=self.root)
+        self.assertEqual(result["status"], "ACTIVATED")
+        self.assertEqual(os.readlink(self.root / "active"), "versions/" + self.next_id)
+
+    def test_checked_activation_rolls_back_on_unhealthy_candidate(self):
+        def health(release, digest, phase):
+            return {"release_id": release, "manifest_sha256": digest,
+                    "phase": phase, "healthy": phase != "post_activate"}
+        result = gate.deploy_candidate_checked(
+            self.candidate, self.receipt, self.signature,
+            health_check=health, root=self.root)
+        self.assertEqual(result["status"], "ROLLED_BACK")
+        self.assertEqual(os.readlink(self.root / "active"), "versions/" + self.base_id)
+
+    def test_checked_activation_denies_before_switch_on_bad_health_identity(self):
+        def health(release, digest, phase):
+            return {"release_id": "wrong", "manifest_sha256": digest,
+                    "phase": phase, "healthy": True}
+        with self.assertRaises(gate.DeploymentDenied):
+            gate.deploy_candidate_checked(
+                self.candidate, self.receipt, self.signature,
+                health_check=health, root=self.root)
+        self.assertEqual(os.readlink(self.root / "active"), "versions/" + self.base_id)
+
+    def test_worker_release_cannot_verify_with_distinct_root_trust(self):
+        root_key = self.t / "root-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "",
+                        "-f", str(root_key)], check=True, capture_output=True)
+        root_signers = self.t / "root-trust"
+        root_signers.write_text("pve-deepaudit-release " +
+                                root_key.with_suffix(".pub").read_text())
+        with self.assertRaises(ValueError):
+            verify_bundle(self.candidate, root_signers)
+
 
 if __name__ == "__main__":
     unittest.main()
