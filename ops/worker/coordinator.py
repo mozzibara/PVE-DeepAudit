@@ -322,6 +322,10 @@ def prepare_release() -> dict:
     with coordinator_lock():
         gate._check_signer_sets()
         verify_test_policy(policy)
+        # Reconcile only a co-located Worker that has durably activated.
+        # Separate-host transport requires an independently verified handoff.
+        from ops.worker import rotation
+        rotation.reconcile_success(policy)
         repo, previous = ROOT / "repository.git", ROOT / "previous"
         issuer._protected_dir(repo, recursive=True)
         issuer._protected_dir(previous, recursive=True)

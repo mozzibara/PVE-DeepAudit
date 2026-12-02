@@ -39,9 +39,10 @@ def _receive(reader) -> dict:
 
 def validate_request(value: dict, operation: str) -> dict:
     if (type(value) is not dict or set(value) != {"kind", "release_id", "manifest_sha256", "phase"} or
-            value["kind"] not in {"health", "advice"} or
+            type(value["kind"]) is not str or value["kind"] not in {"health", "advice"} or
             type(value["release_id"]) is not str or not gate.RELEASE_ID.fullmatch(value["release_id"]) or
-            type(value["manifest_sha256"]) is not str or not gate.SHA64.fullmatch(value["manifest_sha256"])):
+            type(value["manifest_sha256"]) is not str or not gate.SHA64.fullmatch(value["manifest_sha256"]) or
+            type(value["phase"]) is not str):
         raise gate.DeploymentDenied("Malformed supervisor request")
     if value["kind"] == "health":
         if (value["phase"] not in PHASES or operation not in {"deploy", "recover"} or
@@ -189,8 +190,21 @@ def supervise(operation: str) -> dict:
                         (operation == "audit" and (advice is None or
                          final["status"] != "ADVISORY_COMPLETE"))):
                     raise gate.DeploymentDenied("Incomplete supervisor operation")
+                allowed = {"deploy": {"ACTIVATED", "RECOVERED", "RECOVERY_BLOCKED"},
+                           "recover": {"IDLE", "RECOVERED", "RECOVERY_BLOCKED"},
+                           "audit": {"ADVISORY_COMPLETE"}}[operation]
+                if (final["status"] not in allowed or
+                        final["resume_allowed"] != (final["status"] != "RECOVERY_BLOCKED")):
+                    raise gate.DeploymentDenied("Unexpected operation result")
+                rotated = False
+                if final["status"] == "ACTIVATED":
+                    from ops.worker import rotation
+                    rotated = rotation.reconcile_success(policy)
+                    if not rotated:
+                        raise gate.DeploymentDenied("Activated baseline reconciliation pending")
                 return {"status": final["status"], "resume_allowed": final["resume_allowed"],
-                        "advice": advice, "host_configuration_changed": False}
+                        "baseline_advanced": rotated, "advice": advice,
+                        "host_configuration_changed": False}
         finally:
             parent.close()
             child.close()

@@ -87,7 +87,11 @@ def recover_locked(root: Path, health_check) -> dict:
     """
     record = read_pending(root)
     if record is None:
-        return {"status": "IDLE", "resume_allowed": True}
+        active = gate._current(root)
+        digest = gate._verified_digest(root / "versions" / active, active)
+        healthy = gate._healthy(health_check, active, digest, "rollback")
+        return {"status": "IDLE" if healthy else "RECOVERY_BLOCKED",
+                "resume_allowed": healthy}
     old, new = record["old"], record["new"]
     prior = root / "versions" / old
     active = gate._current(root)
@@ -98,7 +102,12 @@ def recover_locked(root: Path, health_check) -> dict:
         pointer = root / (".recover-" + new)
         # A stale temporary pointer is not trusted or followed.
         if pointer.exists() or pointer.is_symlink():
-            raise gate.DeploymentDenied("Recovery pointer collision")
+            info = pointer.lstat()
+            if (not stat.S_ISLNK(info.st_mode) or info.st_uid != os.geteuid() or
+                    os.readlink(pointer) != "versions/" + old):
+                raise gate.DeploymentDenied("Recovery pointer collision")
+            pointer.unlink()
+            sync_dir(root)
         os.symlink("versions/" + old, pointer)
         try:
             os.replace(pointer, root / "active")
