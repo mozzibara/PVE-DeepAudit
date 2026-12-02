@@ -300,7 +300,7 @@ def main():
         path = ROOT / name
         mkdir(path, 0o700)
         os.chown(path, ROLES[role], ROLES[role])
-    repo = ROOT / "repository.git"
+    repo = ROOT / "ci-worktree"
     mkdir(repo)
     git(repo, "init", "-b", "main")
     git(repo, "config", "user.name", "CI fixture")
@@ -403,6 +403,14 @@ def main():
         write(repo / gate.METADATA_FILE, re.sub(r'(?m)^__version__ = "[^"]+"$', '__version__ = "' + value + '"', old).encode(), 0o644)
     advance()
     head = commit(repo)
+    worktree = repo
+    repo = ROOT / "repository.git"
+    execute(["/usr/bin/git","clone","--bare","--no-local",str(worktree),str(repo)],capture_output=True)
+    protected_tree(repo)
+    require(git(repo,"rev-parse","--is-bare-repository")=="true","actual protected bare Git fixture")
+    for role in ("release","approval"):
+        observed_head = role_command(role,"from pathlib import Path;from ops.worker import attestation_plan as p;sys.stdout.buffer.write(p._git(Path(sys.argv[1]),\"rev-parse\",\"--verify\",\"refs/heads/main\",limit=64))",str(repo)).stdout.decode("ascii").strip()
+        require(observed_head==head,"actual "+role+" read-only Git object access")
     # Mock only the external network observations of this synthetic Git repo.
     # All local package provenance, fixed tests, real role processes, receipt
     # creation, signatures and ready-marker publication are production paths.
@@ -438,9 +446,14 @@ def main():
     result = supervisor.supervise("deploy")
     require(result["status"] == "ACTIVATED" and result["baseline_advanced"], "real signed activation and rotation")
     require(releases.verify_bundle(previous, gate.RELEASE_SIGNERS)["commit"] == head, "new baseline verified")
+    bare = repo
+    repo = worktree
     advance()
     write(repo / "src/pve_deepaudit/analysis_projected.py", b"def advise(data): return None\n", 0o644)
     bad_head = commit(repo)
+    git(bare,"fetch","--no-tags",str(repo),"refs/heads/main:refs/heads/main")
+    protected_tree(bare)
+    repo = bare
     bad = prepare_candidate(repo, previous, bad_head, release_key, approval_key, anchor, charter)
     result = supervisor.supervise("deploy")
     require(result["status"] == "RECOVERED" and result["resume_allowed"], "broken advisory rejected; signed baseline recovered")
