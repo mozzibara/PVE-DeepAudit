@@ -798,7 +798,7 @@ def run_native_family(output: Path, family: str, native_run_id: str) -> Path:
                 "evidence_ids": row["evidence_ids"], "source": "native:autonomous-readonly"})
     succeeded = sum(row["successful"] for row in rows)
     report = {"schema_version": "1", "tool_version": __version__,
-              "read_only_policy": True, "summary": {"guests": []},
+              "read_only_policy": True, "summary": {},
               "findings": findings, "coverage": {
                   "autonomous-readonly": {"status": "partial" if succeeded else "unavailable",
                       "attempted": sum(row["attempted"] for row in rows),

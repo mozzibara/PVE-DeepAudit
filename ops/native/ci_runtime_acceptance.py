@@ -147,6 +147,8 @@ def lifecycle(root):
         rid=rm.build_bundle(src,path,sha,version,key,verify_git=False)
         return path,rid
     cb,_=bundle("control-bundle","0.5.43",control_sha,control_key)
+    control_next="d"*40
+    cb2,_=bundle("control-bundle-next","0.5.44",control_next,control_key)
     first,rid1=bundle("first-bundle","0.5.43",first_sha,release_key)
     second,rid2=bundle("second-bundle","0.5.44",second_sha,release_key)
     with (patch.object(rm,"CONTROL",root/"control"), patch.object(rm,"BASE",root/"native"),
@@ -184,8 +186,48 @@ def lifecycle(root):
         assert rm.native_switch(rid1,expected_current=rid2,confirmation="SWITCH:"+rid1,action="rollback")["active"]==rid1
         assert rm.native_deactivate(rid1,"DEACTIVATE:"+rid1)["active"]=="none"
         assert (rm.BASE/"releases"/rid1).is_dir()
+        # Separately approved control update and exact rollback via retained bundle.
+        approved.write_text(control_next+"\n")
+        assert rm.native_control_transition("replace",control_sha,control_next,
+            "CONTROL:replace:"+control_sha+":"+control_next,cb2)["status"]=="CONTROL_SELECTED"
+        assert rm.verify_bundle(rm.CONTROL,control_trust,require_root_owned=True)["commit"]==control_next
+        old=rm.CONTROL.parent/(rm.CONTROL.name+"-retained-"+control_sha)
+        assert rm.verify_bundle(old,control_trust,require_root_owned=True)["commit"]==control_sha
+        assert rm.native_control_transition("retire",control_next,control_next,
+            "CONTROL:retire:"+control_next+":"+control_next)["status"]=="CONTROL_RETIRED"
+        assert not rm.CONTROL.exists()
+        approved.write_text(control_sha+"\n")
+        assert rm.native_control_transition("restore","none",control_sha,
+            "CONTROL:restore:none:"+control_sha)["status"]=="CONTROL_SELECTED"
+        assert rm.verify_bundle(rm.CONTROL,control_trust,require_root_owned=True)["commit"]==control_sha
+        assert (rm.CONTROL.parent/(rm.CONTROL.name+"-retained-"+control_next)).is_dir()
+        # Recovery from an interrupted replacement: approved new source is staged,
+        # old signed control retained, active path absent. Restore old exact SHA.
+        approved.write_text(control_next+"\n")
+        with patch.object(rm,"_sync_directory",side_effect=RuntimeError("injected retirement interruption")):
+            try:
+                rm.native_control_transition("retire",control_sha,control_sha,
+                    "CONTROL:retire:"+control_sha+":"+control_sha)
+            except rm.ReleaseDenied:
+                pass
+            else:
+                raise AssertionError("Unapproved old-control retirement accepted")
+        approved.write_text(control_sha+"\n")
+        with patch.object(rm,"_sync_directory",side_effect=RuntimeError("injected retirement interruption")):
+            try:
+                rm.native_control_transition("retire",control_sha,control_sha,
+                    "CONTROL:retire:"+control_sha+":"+control_sha)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("Injected interruption not observed")
+        assert not rm.CONTROL.exists() and old.is_dir()
+        assert rm.native_control_transition("restore","none",control_sha,
+            "CONTROL:restore:none:"+control_sha)["status"]=="CONTROL_SELECTED"
     return {"actual_signed_control":True,"actual_signed_initial":True,"actual_update":True,
-            "actual_rollback":True,"actual_deactivation":True,"concurrent_switch_denied":True,"initial_failure_cleanup":True}
+            "actual_rollback":True,"actual_deactivation":True,"concurrent_switch_denied":True,"initial_failure_cleanup":True,
+            "actual_control_replace":True,"actual_control_retire":True,"actual_control_restore":True,
+            "control_interruption_recovery":True}
 
 
 def tls_transport(root):

@@ -19,3 +19,7 @@ The source NativeSession/run_controller implementation is a synchronous callback
 
 ## Acceptance
 Require test-only fixture for explicit/safe requests, malformed/duplicate/unknown action, stale run/digest, replay, timeouts and descendants, busy lock, disconnected client, export tamper, private guest metadata not in result, no progress, and installed SHA mismatch. Actual root service, authorization and transport tests are distinct from these design requirements. No install authorization.
+
+## PR #132 targeted result contract
+
+Production executor now advertises the eight source-registered bounded families. A full scan uses strict technical binding; each targeted observation is a distinct portable report with exact family scope verified out of band, never a replacement full audit. Inventory-dependent families derive selectors from fresh read-only inventory. Unconfigured PBS and inaccessible guest-local data stay UNKNOWN; no privilege expansion. Controller receives no arbitrary command/selector, may request each family once within 600 seconds, and compares minimized semantic signatures (not volatile hashes). New family coverage is a different observation scope, not proof of remediation. STOP is between requests; in-flight cancellation is not claimed. Native kit CI is an additional required exact-head/main workflow, while existing Legacy workflows remain required during transition.

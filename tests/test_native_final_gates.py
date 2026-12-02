@@ -30,6 +30,9 @@ class FinalNativeGates(unittest.TestCase):
             self.assertFalse((run/"technical").exists())
             report=json.loads((run/"report.json").read_text())
             self.assertEqual(set(report["coverage"]),{"autonomous-readonly","autonomous-backup"})
+            from pve_deepaudit.ai_audit_tools import _verified_report, _bundle
+            body,raw,verdict=_verified_report(run,require_family="backup")
+            self.assertIsNone(_bundle(body,raw,verdict)["overview"]["guest_count"])
             (run/"report.md").write_text("tampered")
             self.assertFalse(verify_run(run,require_family="backup")["ok"])
 
