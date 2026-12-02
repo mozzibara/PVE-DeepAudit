@@ -138,12 +138,15 @@ def materialize_package(repo: Path, commit: str, destination: Path) -> dict:
         raise gate.DeploymentDenied("Version literal not unique")
     version = matches[0].decode("ascii")
     destination.mkdir(mode=0o755)
+    destination.chmod(0o755)
     for folder in ("src", "src/pve_deepaudit", "src/pve_deepaudit/data"):
         (destination / folder).mkdir(mode=0o755)
+        (destination / folder).chmod(0o755)
     for path, data in payloads.items():
         fd = os.open(destination / path, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
                      os.O_NOFOLLOW, 0o444)
         with os.fdopen(fd, "wb") as out:
+            os.fchmod(out.fileno(), 0o444)
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
@@ -293,3 +296,37 @@ def produce_evidence(repo: Path, previous: Path, candidate: Path, *,
             "github_ci": ci, "fixed_tests": dict(issuer.CI),
             "sandbox": dict(issuer.SANDBOX),
             "tested_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def seal_bundle(source: Path, destination: Path, signers: Path) -> dict:
+    """Copy a signed bundle to a new root-owned, read-only snapshot.
+
+    The input may be signer-owned. Every byte in the copy is verified again;
+    source changes do not authorize a different candidate.
+    """
+    if (os.geteuid() != 0 or destination.exists() or destination.is_symlink() or
+            not destination.is_absolute()):
+        raise gate.DeploymentDenied("Protected new snapshot required")
+    issuer._protected_dir(destination.parent)
+    first = releases.verify_bundle(source, signers)
+    found = releases._files(source, bundle=True)
+    destination.mkdir(mode=0o755)
+    destination.chmod(0o755)
+    for folder in ("src", "src/pve_deepaudit", "src/pve_deepaudit/data"):
+        child = destination / folder
+        child.mkdir(mode=0o755)
+        child.chmod(0o755)
+    for path, file in sorted(found.items()):
+        data = releases.read_regular_bounded(file, releases.MAX_FILE)
+        fd = os.open(destination / path, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                     os.O_NOFOLLOW, 0o444)
+        with os.fdopen(fd, "wb") as out:
+            os.fchmod(out.fileno(), 0o444)
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+    second = releases.verify_bundle(destination, signers)
+    if first != second:
+        raise gate.DeploymentDenied("Snapshot release changed")
+    issuer._protected_dir(destination, recursive=True)
+    return second
