@@ -12,7 +12,8 @@ import stat
 
 def read_regular_bounded(path: Path, maximum: int, *,
                          min_bytes: int = 0,
-                         require_private: bool = False) -> bytes:
+                         require_private: bool = False,
+                         require_single_link: bool = False) -> bytes:
     requested = Path(path).expanduser()
     if not requested.is_absolute() or requested.is_symlink():
         raise ValueError("Input must be an absolute regular non-symlink file")
@@ -25,6 +26,8 @@ def read_regular_bounded(path: Path, maximum: int, *,
         meta = os.fstat(descriptor)
         if not stat.S_ISREG(meta.st_mode):
             raise ValueError("Input is not a regular file")
+        if require_single_link and meta.st_nlink != 1:
+            raise ValueError("Linked input refused")
         if require_private and meta.st_mode & 0o077:
             raise ValueError("Private key input must have mode 0600 or stricter")
         if meta.st_size < min_bytes or meta.st_size > maximum:
@@ -42,9 +45,9 @@ def read_regular_bounded(path: Path, maximum: int, *,
             raise ValueError("Input changed size or exceeded limit while reading")
         # A file that was concurrently modified is not considered trustworthy.
         end_meta = os.fstat(descriptor)
-        if ((meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns) !=
+        if ((meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns, meta.st_nlink) !=
                 (end_meta.st_dev, end_meta.st_ino, end_meta.st_size,
-                 end_meta.st_mtime_ns)):
+                 end_meta.st_mtime_ns, end_meta.st_ctime_ns, end_meta.st_nlink)):
             raise ValueError("Input changed during reading")
         return data
     finally:

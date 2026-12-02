@@ -199,9 +199,18 @@ class NativeContractTests(unittest.TestCase):
             result = run_controller(lambda req: json.loads(session.handle_json(json.dumps(req).encode())),
                                     "a"*40, decide, develop=develop)
             self.assertEqual(calls, [None, "backup"])
-            self.assertEqual(development, [result["report_sha256"]])
-            self.assertEqual(result["status"], "WAITING_OPERATOR_RELEASE_APPROVAL")
-            self.assertEqual(result["candidate_commit"], "c"*40)
+            self.assertEqual(development, [])
+            self.assertEqual(result["status"], "COMPLETE_WITH_LIMITATIONS")
+            self.assertIsNone(result["candidate_commit"])
+            for verified in (False, True):
+                fresh = NativeSession("a"*40, collect, runs.__getitem__)
+                candidate = run_controller(fresh.handle, "a"*40, lambda state: "source-defect",
+                    develop=develop, verify_candidate=lambda commit: verified)
+                self.assertEqual(candidate["status"], "WAITING_OPERATOR_RELEASE_APPROVAL"
+                                 if verified else "SOURCE_DEFECT_REVIEW_REQUIRED")
+                self.assertEqual(candidate["candidate_commit"], "c"*40 if verified else None)
+                self.assertFalse(candidate["installation_authorized"])
+                self.assertTrue(fresh.stopped)
             self.assertFalse(result["automatic_deployment_enabled"])
             self.assertTrue(session.stopped)
 

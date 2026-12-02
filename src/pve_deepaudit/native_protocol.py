@@ -204,7 +204,24 @@ def validate_safe_result(data, digest):
     return data
 
 
-def run_controller(exchange, expected_commit, decide, *, develop=None):
+def semantic_signature(safe):
+    """Compare minimized diagnostic semantics, not run IDs, hashes or timestamps.
+
+    A changed signature is a changed observable summary, not proof of new
+    physical evidence or remediation. Hidden/truncated details stay unknown.
+    """
+    def stable(rows, excluded):
+        return sorted(json.dumps({k: v for k, v in row.items() if k not in excluded},
+                                 sort_keys=True, separators=(",", ":")) for row in rows)
+    return json.dumps({
+        "overview": safe["overview"],
+        "findings": stable(safe["findings"], {"index", "evidence_ids"}),
+        "coverage": stable(safe["coverage"], {"index", "evidence_ids"}),
+        "truncated": safe["truncated"],
+    }, sort_keys=True, separators=(",", ":"))
+
+
+def run_controller(exchange, expected_commit, decide, *, develop=None, verify_candidate=None):
     """Bounded external loop; callbacks are local trusted adapters.
 
     A model may choose only a family, stop or source-defect. The latter is
@@ -225,6 +242,7 @@ def run_controller(exchange, expected_commit, decide, *, develop=None):
     status = "COMPLETE_WITH_LIMITATIONS"
     used = set()
     candidate = None
+    prior = set()
     try:
         for rounds in range(9):
             ack = send("GET_SAFE_RESULT", session_id=sid, expected_report_sha256=digest)
@@ -232,6 +250,11 @@ def run_controller(exchange, expected_commit, decide, *, develop=None):
                     ack["report_sha256"] != digest or ack["verified"] is not True):
                 raise ProtocolDenied("Unverified result")
             safe = validate_safe_result(ack["safe_result"], digest)
+            signature = semantic_signature(safe)
+            if signature in prior:
+                status = "COMPLETE_WITH_LIMITATIONS"
+                break
+            prior.add(signature)
             state = {"report_sha256": digest, "rounds": rounds, "safe_result": safe}
             decision = decide(state)
             if decision == "source-defect":
@@ -241,7 +264,9 @@ def run_controller(exchange, expected_commit, decide, *, develop=None):
                     if (type(proposal) is dict and set(proposal) == {"status", "commit"} and
                             proposal["status"] == "MERGED_CI_VERIFIED" and
                             type(proposal["commit"]) is str and COMMIT.fullmatch(proposal["commit"]) and
-                            proposal["commit"] != expected_commit):
+                            proposal["commit"] != expected_commit and
+                            verify_candidate is not None and
+                            verify_candidate(proposal["commit"]) is True):
                         candidate = proposal["commit"]
                         status = "WAITING_OPERATOR_RELEASE_APPROVAL"
                 break

@@ -46,11 +46,11 @@ def _signature(report_bytes: bytes, key: bytes) -> str:
 
 def seal_run(run_dir: Path, key_file: Path) -> dict[str, str]:
     root = _run(run_dir)
-    verdict = verify_run(root)
+    report = read_regular_bounded(root / "report.json", 20_000_000, require_single_link=True)
+    verdict = verify_run(root, expected_report=report)
     if not verdict["ok"]:
         raise ValueError("Cannot attest an audit run with invalid evidence references or hashes")
     key = _external_key(root, key_file)
-    report = (root / "report.json").read_bytes()
     data = {
         "scheme": "hmac-sha256-v1",
         "report_sha256": hashlib.sha256(report).hexdigest(),
@@ -72,13 +72,13 @@ def seal_run(run_dir: Path, key_file: Path) -> dict[str, str]:
 
 def verify_seal(run_dir: Path, key_file: Path) -> dict[str, object]:
     root = _run(run_dir)
-    evidence = verify_run(root)
     seal = root / SEAL_NAME
     if seal.is_symlink() or not seal.is_file() or seal.stat().st_size > 4096:
         return {"ok": False, "reason": "Attestation missing, symlinked, or invalid"}
     try:
-        signed = json.loads(seal.read_text(encoding="utf-8"))
-        report = (root / "report.json").read_bytes()
+        signed = json.loads(read_regular_bounded(seal, 4096, require_single_link=True))
+        report = read_regular_bounded(root / "report.json", 20_000_000, require_single_link=True)
+        evidence = verify_run(root, expected_report=report)
         key = _external_key(root, key_file)
         signed_digest = signed["report_sha256"]
         signature = signed["hmac_sha256"]
@@ -87,6 +87,7 @@ def verify_seal(run_dir: Path, key_file: Path) -> dict[str, object]:
                  hmac.compare_digest(signature, _signature(report, key)))
     except (ValueError, KeyError, TypeError, OSError):
         valid = False
+        evidence = {"ok": False}
     return {"ok": bool(valid and evidence["ok"]),
             "report_hmac_valid": bool(valid),
             "evidence_valid": evidence["ok"],

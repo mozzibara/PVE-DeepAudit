@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 from typing import Any
 from .portable_persistence import REPORT_FIELDS, HMAC_TOKEN
+from .safeio import read_regular_bounded
 
 
 def _safe_diagnostic_field(field: Any) -> str:
@@ -22,7 +23,8 @@ def _safe_diagnostic_field(field: Any) -> str:
 
 
 
-def verify_run(run_dir: Path, *, require_native: bool = False) -> dict[str, Any]:
+def verify_run(run_dir: Path, *, require_native: bool = False,
+               expected_report: bytes | None = None) -> dict[str, Any]:
     requested = run_dir.expanduser()
     if requested.is_symlink():
         raise ValueError("Refusing symlinked audit directory")
@@ -33,7 +35,14 @@ def verify_run(run_dir: Path, *, require_native: bool = False) -> dict[str, Any]
         raise ValueError("Refusing symlinked/missing report or evidence directory")
     if not report_path.is_file() or report_path.stat().st_size > 20_000_000:
         raise ValueError("Invalid or oversized report.json")
-    report = json.loads(report_path.read_text(encoding="utf-8"))
+    try:
+        raw = read_regular_bounded(report_path, 20_000_000, require_single_link=require_native)
+        if expected_report is not None and raw != expected_report:
+            raise ValueError("Report snapshot mismatch")
+        report = json.loads(raw)
+    except (OSError, ValueError, RecursionError):
+        return {"ok": False, "verified": 0, "problems": ["Invalid report snapshot"],
+                "note": "Saved data integrity only. For externally anchored authenticity use verify-attestation."}
     if not isinstance(report, dict) or not isinstance(report.get("evidence_manifest"), list):
         raise ValueError("Invalid audit report manifest")
     expected_types = {
@@ -72,7 +81,11 @@ def verify_run(run_dir: Path, *, require_native: bool = False) -> dict[str, Any]
         if evidence_file.stat().st_size > 1_000_000:
             problems.append(f"{eid}: evidence unexpectedly large")
             continue
-        data = evidence_file.read_bytes()
+        try:
+            data = read_regular_bounded(evidence_file, 1_000_000, require_single_link=require_native)
+        except (ValueError, OSError):
+            problems.append(f"{eid}: unsafe evidence file")
+            continue
         if hashlib.sha256(data).hexdigest() != digest:
             problems.append(f"{eid}: SHA-256 mismatch")
             continue
@@ -235,7 +248,6 @@ def verify_run(run_dir: Path, *, require_native: bool = False) -> dict[str, Any]
         try:
             from .technical_reports import technical_digest
             from .reports import render_markdown, render_html
-            from .safeio import read_regular_bounded
             import hmac
             if technical.is_symlink() or not technical.is_dir():
                 raise ValueError("Invalid technical directory")
@@ -246,7 +258,7 @@ def verify_run(run_dir: Path, *, require_native: bool = False) -> dict[str, Any]
                     raise ValueError("Native technical digest mismatch")
             for name, rendered in (("report.md", render_markdown(report)),
                                    ("report.html", render_html(report))):
-                if read_regular_bounded(root / name, 20_000_000, require_private=True) != rendered.encode("utf-8"):
+                if read_regular_bounded(root / name, 20_000_000, require_private=True, require_single_link=require_native) != rendered.encode("utf-8"):
                     raise ValueError("Native portable rendering mismatch")
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             problems.append("Native technical/report integrity failed")

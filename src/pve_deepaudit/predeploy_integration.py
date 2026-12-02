@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import secrets
 from typing import Any, Mapping
 
 from .collect import Collector
@@ -319,3 +320,102 @@ def load_guest_intake(profile: Path) -> tuple[list[bytes], dict, dict]:
                  getattr(os, "O_NOFOLLOW", 0), 0o600)
     os.close(fd)
     return envelopes, keys, challenges
+
+
+class GuestChallengeLedger:
+    """One protected persistent ledger per installation; no keys or raw IDs on disk.
+
+    A trusted local adapter supplies the run ID and guest identity from the
+    authenticated channel, never from the envelope. A lost/restored ledger
+    requires operator trust recovery, not automatic reset.
+    """
+    def __init__(self, directory: Path, binding_key: bytes):
+        self.directory = Path(directory)
+        if (not self.directory.is_absolute() or
+                any(part.is_symlink() for part in (self.directory, *self.directory.parents))):
+            raise ValueError("Untrusted challenge directory")
+        info = self.directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or
+                stat.S_IMODE(info.st_mode) != 0o700 or
+                type(binding_key) is not bytes or len(binding_key) != 32):
+            raise ValueError("Private challenge ledger and independent binding key required")
+        self.key = binding_key
+        self.identity = (info.st_dev, info.st_ino)
+
+    def _check(self):
+        info = self.directory.lstat()
+        if ((info.st_dev, info.st_ino) != self.identity or
+                info.st_uid != os.geteuid() or not stat.S_ISDIR(info.st_mode) or
+                stat.S_IMODE(info.st_mode) != 0o700):
+            raise ValueError("Challenge ledger changed")
+
+    def _binding(self, guest, run_id, nonce, now):
+        kind, vmid = _identity(*guest)
+        if (type(run_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", run_id) or
+                type(nonce) is not str or not re.fullmatch(r"[0-9a-f]{64}", nonce) or
+                type(now) is not int or not 0 <= now <= 2**63-301):
+            raise ValueError("Invalid challenge binding")
+        return ("guest-challenge-v1:" + kind + ":" + vmid + ":" + run_id + ":" + nonce).encode()
+
+    def _exclusive(self, name: str, data: bytes) -> None:
+        self._check()
+        directory_fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            meta = os.fstat(directory_fd)
+            if (meta.st_dev, meta.st_ino) != self.identity:
+                raise ValueError("Challenge directory changed")
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=directory_fd)
+            try:
+                if os.write(fd, data) != len(data):
+                    raise ValueError("Incomplete challenge ledger write")
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.fsync(directory_fd)
+        except FileExistsError:
+            raise ValueError("Challenge already issued or consumed") from None
+        finally:
+            os.close(directory_fd)
+
+    def issue(self, guest, run_id, *, now: int) -> str:
+        self._check()
+        if sum(1 for _ in self.directory.iterdir()) >= 8192:
+            raise ValueError("Challenge ledger capacity reached")
+        nonce = secrets.token_hex(32)
+        binding = self._binding(guest, run_id, nonce, now)
+        timestamp = now.to_bytes(8, "big")
+        record = timestamp + hmac.new(self.key, binding + timestamp, hashlib.sha256).digest()
+        self._exclusive(hashlib.sha256(nonce.encode()).hexdigest() + ".issued", record)
+        return nonce
+
+    def consume(self, authenticated_guest, run_id, nonce, *, now: int) -> None:
+        self._check()
+        binding = self._binding(authenticated_guest, run_id, nonce, now)
+        stem = hashlib.sha256(nonce.encode()).hexdigest()
+        raw = read_regular_bounded(self.directory / (stem + ".issued"), 40,
+                                   min_bytes=40, require_private=True, require_single_link=True)
+        issued = int.from_bytes(raw[:8], "big")
+        if (not issued <= now < issued + 300 or
+                not hmac.compare_digest(raw[8:], hmac.new(
+                    self.key, binding + raw[:8], hashlib.sha256).digest())):
+            raise ValueError("Challenge expired or identity mismatch")
+        self._exclusive(stem + ".used", b"1")
+
+
+def authenticated_guest_envelope(ledger: GuestChallengeLedger, authenticated_guest,
+                                 run_id: str, nonce: str, payload: bytes, key: bytes,
+                                 *, now: datetime) -> bytes:
+    """Validate a response from an already authenticated trusted transport.
+
+    This is not a network transport. Consume before verification; a bad reply
+    or process interruption cannot refund a challenge.
+    """
+    if now.tzinfo is None:
+        raise ValueError("Trusted UTC clock required")
+    ledger.consume(authenticated_guest, run_id, nonce, now=int(now.timestamp()))
+    envelope = _decode(payload)
+    if envelope.get("guest") != {"type": authenticated_guest[0], "vmid": authenticated_guest[1]}:
+        raise ValueError("Authenticated guest mismatch")
+    _verify(envelope, key, nonce, now)
+    return payload
