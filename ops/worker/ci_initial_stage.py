@@ -37,11 +37,24 @@ def main():
     checkout=Path(sys.argv[3])
     # Existing reviewed CI checkout, no network/credentials. Production
     # finalize uses co.fetch_main and real API, not a caller-provided PASS.
-    subprocess.run(["/usr/bin/git","-c","safe.directory="+str(checkout),
-        "-C",str(repo),"fetch","--no-tags",str(checkout),commit+":refs/heads/main"],
-        env={"PATH":"/usr/bin:/bin","HOME":"/nonexistent","LC_ALL":"C"},
-        stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-        check=True,timeout=120,umask=0o022)
+    # Fetch the exact object, then explicitly publish the fixture main ref.
+    # Do not rely on implicit ref updates or auto-maintenance/packed refs.
+    # This is a fresh CI-only repository; production fetch_main is unchanged.
+    git_env={"PATH":"/usr/bin:/bin","HOME":"/nonexistent","LC_ALL":"C",
+             "GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null",
+             "GIT_TERMINAL_PROMPT":"0"}
+    def fixture_git(*args):
+        return subprocess.run(["/usr/bin/git","--no-replace-objects",
+            "-c","safe.directory="+str(checkout),"-C",str(repo),*args],
+            env=git_env,stdin=subprocess.DEVNULL,capture_output=True,
+            check=True,timeout=120,umask=0o022).stdout
+    fixture_git("fetch","--no-tags","--no-auto-maintenance","--no-write-fetch-head",
+                str(checkout),commit)
+    require(fixture_git("cat-file","-t",commit).strip()==b"commit",
+            "exact fixture Git commit object fetched")
+    fixture_git("update-ref","refs/heads/main",commit,"0"*40)
+    require(fixture_git("rev-parse","--verify","refs/heads/main").strip()==commit.encode("ascii"),
+            "actual root fixture Git preflight")
     # Inspect actual fixture role access before the expensive fixed tests.
     # The output contains only credential-free synthetic source paths.
     role=stage["role_ids"]["release"]
@@ -55,7 +68,7 @@ def main():
     probe=git_role_probe()
     print("FIXTURE INITIAL GIT ROLE",probe.returncode,probe.stderr[:2000].decode("utf-8","replace"),flush=True)
     if probe.returncode:
-        for path in (repo,*repo.parents,repo/"config",repo/"HEAD",repo/"refs",repo/"refs/heads",repo/"refs/heads/main"):
+        for path in (repo,*repo.parents,repo/"config",repo/"HEAD",repo/"refs",repo/"refs/heads",repo/"refs/heads/main",repo/"packed-refs",repo/"objects",repo/"objects/pack"):
             if path.exists():
                 s=path.lstat()
                 print("FIXTURE GIT MODE",str(path),s.st_uid,oct(s.st_mode&0o777),flush=True)
