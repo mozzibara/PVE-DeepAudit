@@ -22,8 +22,9 @@ jobs:
           set -euo pipefail
           python -I -B ops/worker/prepare_kit.py --repo "$GITHUB_WORKSPACE" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/operator-kit" > "$RUNNER_TEMP/kit-result.json"
           digest="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$RUNNER_TEMP/kit-result.json")"
-          python -I -B "$RUNNER_TEMP/operator-kit/operator-bootstrap.py" plan --commit "$GITHUB_SHA" --manifest-sha256 "$digest"
-          python -I -B "$RUNNER_TEMP/operator-kit/operator-bootstrap.py" prepare --commit "$GITHUB_SHA" --manifest-sha256 "$digest" --output "$RUNNER_TEMP/operator-kit-stage"
+          sh "$RUNNER_TEMP/operator-kit/operator-setup.sh" plan "$GITHUB_SHA" "$digest"
+          sh "$RUNNER_TEMP/operator-kit/operator-setup.sh" prepare "$GITHUB_SHA" "$digest" "$RUNNER_TEMP/operator-kit-stage"
+          if sh "$RUNNER_TEMP/operator-kit/operator-setup.sh" install "$GITHUB_SHA" "$digest"; then exit 1; fi
           if python -I -B "$RUNNER_TEMP/operator-kit/operator-bootstrap.py" apply --commit "$GITHUB_SHA" --manifest-sha256 "$digest"; then exit 1; fi
           mkdir "$RUNNER_TEMP/kit-upload"
           python -m zipfile -c "$RUNNER_TEMP/kit-upload/Operator-Kit-v2-REVIEW-ONLY.zip" "$RUNNER_TEMP/operator-kit"
@@ -40,3 +41,38 @@ jobs:
           path: ${{ runner.temp }}/kit-upload/
           if-no-files-found: error
           retention-days: 30
+
+  windows-review:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.11"
+      - name: Actual Windows PowerShell PLAN and PREPARE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kit = Join-Path $env:RUNNER_TEMP 'operator-kit'
+          $stage = Join-Path $env:RUNNER_TEMP 'operator-kit-stage'
+          $raw = & python -I -B ops/worker/prepare_kit.py --repo "$env:GITHUB_WORKSPACE" --commit "$env:GITHUB_SHA" --output "$kit"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $pins = $raw | ConvertFrom-Json
+          $digest = $pins.manifest_sha256
+          $script = Join-Path $kit 'operator-plan.ps1'
+          $plan = & pwsh -NoProfile -NonInteractive -File "$script" -Mode PLAN -Commit "$env:GITHUB_SHA" -ManifestSha256 "$digest"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $result = $plan | ConvertFrom-Json
+          if ($result.status -ne 'VERIFIED_REVIEW_ONLY' -or $result.installation_authorized -ne $false) { exit 1 }
+          $prepared = & pwsh -NoProfile -NonInteractive -File "$script" -Mode PREPARE -Commit "$env:GITHUB_SHA" -ManifestSha256 "$digest" -OutputDirectory "$stage"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $result = $prepared | ConvertFrom-Json
+          if ($result.status -ne 'REVIEW_STAGE_VERIFIED' -or $result.keys_generated -ne $false) { exit 1 }
+          Add-Content -LiteralPath (Join-Path $stage 'operator-plan.ps1') -Value '# synthetic tamper'
+          & python -I -B (Join-Path $stage 'operator-bootstrap.py') plan --commit "$env:GITHUB_SHA" --manifest-sha256 "$digest"
+          if ($LASTEXITCODE -eq 0) { exit 1 }
+          Write-Output 'PASS actual Windows PLAN/PREPARE and tamper denial'
+          exit 0
