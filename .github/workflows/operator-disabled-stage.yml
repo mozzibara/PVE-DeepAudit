@@ -51,19 +51,18 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends bubblewrap openssh-client apparmor-profiles
           sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
-          sudo install -d -m 0755 /opt/pve-ci-reviewed-python
-          # Disposable fixture copies, never change the original toolcache.
+          # Only the explicitly disposable hosted interpreter fixture. Keep
+          # original binary/library layout (ELF RUNPATH may be absolute).
           for version in 311 313; do
             if [ "$version" = 311 ]; then py="$PY311"; else py="$PY313"; fi
             prefix="$(dirname "$(dirname "$(realpath "$py")")")"
             case "$prefix" in /opt/hostedtoolcache/Python/*/x64) ;; *) exit 1 ;; esac
-            dest="/opt/pve-ci-reviewed-python/$version"
-            sudo cp -a --no-preserve=ownership "$prefix" "$dest"
-            sudo chown -R root:root "$dest"
-            sudo find "$dest" -type d -exec chmod go-w {} +
-            sudo find "$dest" -type f -exec chmod go-w {} +
+            sudo chown root:root /opt/hostedtoolcache /opt/hostedtoolcache/Python "$(dirname "$prefix")"
+            sudo chmod go-w /opt/hostedtoolcache /opt/hostedtoolcache/Python "$(dirname "$prefix")"
+            sudo chown -R root:root "$prefix"
+            sudo find "$prefix" -type d -exec chmod go-w {} +
+            sudo find "$prefix" -type f -exec chmod go-w {} +
           done
           sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             /usr/bin/python3 -I -B ops/worker/ci_initial_stage.py \
-            /opt/pve-ci-reviewed-python/311/bin/python3.11 \
-            /opt/pve-ci-reviewed-python/313/bin/python3.13 "$GITHUB_WORKSPACE"
+            "$PY311" "$PY313" "$GITHUB_WORKSPACE"
