@@ -13,5 +13,9 @@ An external Work/Codex controller analyzes verified minimized results, requests 
 7. Code defect: prepare minimal RED regression against sanitized fixture, source branch, GREEN Python 3.11/3.13 and privacy/UNKNOWN/regression checks, PR and exact CI, merge under standing source authorization. Any new authority or unsafe action is BLOCKED_BY_POLICY. New root release is WAITING_OPERATOR_RELEASE_APPROVAL; AI may continue checking other domains with old installed release, never claim a newly merged version was installed. Operator verifies/signs and switches release in separate controlled session; then compare actual run of exact installed SHA. Approval of repeated diagnosis is not approval of new root code. On update failure preserve verified previous release.
 8. End states COMPLETE_WITHIN_VERIFIED_SCOPE / COMPLETE_WITH_LIMITATIONS / INCOMPLETE / BLOCKED; report remaining unknowns and skipped probes. No model call, real SSH or PVE operation in source CI. Existing optional legacy Worker mode stays disabled.
 
+## v1 code boundary
+
+The source NativeSession/run_controller implementation is a synchronous callback-driven state machine with exact JSON operation schemas, verified digest-bound AI-safe result transfer via a trusted local run registry, and mock development adapter, not an installed network endpoint. The fixture controller is tested without model calls. See [Native runtime contract](NATIVE_RUNTIME_CONTRACT_V1.md). Actual peer authentication, durable replay and process cancellation remain explicit follow-up gates.
+
 ## Acceptance
 Require test-only fixture for explicit/safe requests, malformed/duplicate/unknown action, stale run/digest, replay, timeouts and descendants, busy lock, disconnected client, export tamper, private guest metadata not in result, no progress, and installed SHA mismatch. Actual root service, authorization and transport tests are distinct from these design requirements. No install authorization.

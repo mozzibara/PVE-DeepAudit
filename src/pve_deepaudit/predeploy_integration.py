@@ -24,7 +24,9 @@ from .evidence import EvidenceStore
 from .guest_evidence_import import (
     COVERAGE_SCHEMA, _decode, _identity, _verify, correlate_guest_evidence,
 )
-from .technical_reports import build_technical_bundle, write_technical_bundle
+from .technical_reports import build_technical_bundle, write_technical_bundle, technical_digest
+from .safeio import read_regular_bounded
+from .guest_evidence_import import NONCE, MAX_BYTES
 
 _MAX_EVIDENCE = 1_000_000
 _ID = re.compile(r"[0-9]{4,8}\Z")
@@ -256,4 +258,64 @@ def write_native_technical(
         coverage["status"] = "unavailable"
     folder.mkdir(mode=0o700)
     write_technical_bundle(folder, detailed)
+    coverage["source_sha256"] = technical_digest(collector.runner.store.path)
     return coverage
+
+
+def load_guest_intake(profile: Path) -> tuple[list[bytes], dict, dict]:
+    """Consume one operator-provisioned local batch; never contact a guest.
+
+    A fresh owner-private directory and externally issued distinct challenge
+    and key per guest are required. The fixed consumed marker is exclusive;
+    a failed or interrupted scan consumes the batch. No automatic retry.
+    """
+    profile = Path(profile)
+    if (not profile.is_absolute() or profile.name != "intake.json" or
+            any(part.is_symlink() for part in (profile, *profile.parents))):
+        raise ValueError("Invalid operator intake path")
+    parent = profile.parent
+    info = parent.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or
+            stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError("Intake must be in an owner-only directory")
+
+    def private_read(path: Path, cap: int) -> bytes:
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600):
+            raise ValueError("Invalid private guest intake artifact")
+        return read_regular_bounded(path, cap, min_bytes=1, require_private=True)
+
+    data = _decode(private_read(profile, 32768))
+    if (set(data) != {"schema", "guests"} or
+            data["schema"] != "pve-deepaudit-native-guest-intake-v1" or
+            type(data["guests"]) is not list or len(data["guests"]) > 32):
+        raise ValueError("Malformed Native guest intake")
+    keys, challenges, envelopes = {}, {}, []
+    total = 0
+    for row in data["guests"]:
+        if type(row) is not dict or set(row) != {"type", "vmid", "nonce"}:
+            raise ValueError("Malformed guest intake entry")
+        ident = _identity(row["type"], row["vmid"])
+        nonce = row["nonce"]
+        if (ident in keys or type(nonce) is not str or not NONCE.fullmatch(nonce) or
+                nonce in challenges.values()):
+            raise ValueError("Duplicate guest identity or challenge")
+        stem = "-".join(ident)
+        key = private_read(parent / (stem + ".key"), 8192)
+        if len(key) < 32 or key in keys.values():
+            raise ValueError("Distinct private guest verification keys required")
+        keys[ident], challenges[ident] = key, nonce
+        file = parent / (stem + ".json")
+        if file.exists() or file.is_symlink():
+            raw = private_read(file, MAX_BYTES)
+            total += len(raw)
+            if total > 32_000_000:
+                raise ValueError("Guest intake exceeds total budget")
+            envelopes.append(raw)
+    # O_EXCL is the one-use local batch guard; copying/reissuing the directory
+    # is an operator trust action, not a cryptographic global replay ledger.
+    fd = os.open(parent / "consumed", os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                 getattr(os, "O_NOFOLLOW", 0), 0o600)
+    os.close(fd)
+    return envelopes, keys, challenges

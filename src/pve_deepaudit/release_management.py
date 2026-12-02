@@ -582,3 +582,143 @@ def switch_release(target: str, *, expected_current: str, confirmation: str,
         return {"previous": plan["from"], "active": target, "action": action,
                 "service_restart_required": True, "service_restarted": False,
                 "operator_initiated": True}
+
+
+@contextmanager
+def native_release_session(expected_commit: str, *, base: Path = BASE,
+                           trusted_signers: Path = TRUST):
+    """Hold the same exclusive lock as release-switch throughout a scan."""
+    _require_root()
+    if type(expected_commit) is not str or not SHA40.fullmatch(expected_commit):
+        raise ReleaseDenied("Exact approved Native commit required")
+    with _operator_lock(base):
+        if base == BASE:
+            _host_trust_anchor(trusted_signers)
+        current = _current(base)
+        if current is None:
+            raise ReleaseDenied("No active Native release")
+        verified = verify_bundle(base / "releases" / current, trusted_signers,
+                                 require_root_owned=True)
+        if verified["commit"] != expected_commit or verified["release_id"] != current:
+            raise ReleaseDenied("Active Native release differs from approved commit")
+        yield verified
+
+
+def native_initial_stage(bundle: Path, expected_commit: str, confirmation: str) -> dict:
+    """Create only a new fixed release layout after explicit local approval.
+
+    Trust anchor is separately provisioned. Never start services, change SSH,
+    create accounts, delete partial state or activate code.
+    """
+    _require_root()
+    _host_trust_anchor(TRUST)
+    checked = verify_bundle(bundle, TRUST)
+    if checked["commit"] != expected_commit or confirmation != "STAGE-NATIVE:" + expected_commit:
+        raise ReleaseDenied("Exact initial-stage approval required")
+    for ancestor in BASE.parents:
+        info = ancestor.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or
+                info.st_gid != 0 or stat.S_IMODE(info.st_mode) & 0o022):
+            raise ReleaseDenied("Untrusted Native layout parent")
+    if BASE.exists() or BASE.is_symlink():
+        raise ReleaseDenied("Existing or partial Native layout; operator review required")
+    BASE.mkdir(mode=0o755)
+    (BASE / "releases").mkdir(mode=0o755)
+    return stage_release(bundle, TRUST)
+
+
+def native_services_inactive() -> bool:
+    """Read-only status of both project units; absent or inactive only."""
+    for name in (SERVICE, "pve-deepaudit-native.service"):
+        try:
+            status = subprocess.run(
+                ["/usr/bin/systemctl", "show", name, "--no-pager",
+                 "--property=LoadState", "--property=ActiveState"],
+                capture_output=True, text=True, check=False, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        fields = dict(line.split("=", 1) for line in status.stdout.splitlines()
+                      if line.count("=") == 1)
+        if (status.returncode != 0 or fields.get("LoadState") not in {"loaded", "not-found"}
+                or fields.get("ActiveState") != "inactive"):
+            return False
+    return True
+
+
+def native_switch(target: str, *, expected_current: str, confirmation: str,
+                  action: str) -> dict:
+    """Operator activation/update/rollback, no service start or automatic update."""
+    return switch_release(target, expected_current=expected_current,
+                          confirmation=confirmation, action=action,
+                          service_stopped=native_services_inactive)
+
+
+def native_deactivate(expected_current: str, confirmation: str) -> dict:
+    """First-install recovery: remove only the exact active pointer, keep files."""
+    _require_root()
+    if not RELEASE_ID.fullmatch(expected_current) or confirmation != "DEACTIVATE:" + expected_current:
+        raise ReleaseDenied("Exact Native deactivation approval required")
+    with _operator_lock(BASE):
+        _host_trust_anchor(TRUST)
+        if _current(BASE) != expected_current or not native_services_inactive():
+            raise ReleaseDenied("Active release changed or project service running")
+        verified = verify_bundle(BASE / "releases" / expected_current, TRUST, require_root_owned=True)
+        if verified["release_id"] != expected_current:
+            raise ReleaseDenied("Active release identity mismatch")
+        (BASE / "active").unlink()
+    return {"active": "none", "release_retained": True, "service_restarted": False}
+
+
+def native_audit_root() -> Path:
+    """Use only a preprovisioned root-owned, owner-private audit destination."""
+    path = Path("/var/lib/pve-deepaudit/audits")
+    for directory in (path, *path.parents):
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or
+                stat.S_IMODE(info.st_mode) & 0o022):
+            raise ReleaseDenied("Untrusted Native audit destination")
+    if stat.S_IMODE(path.lstat().st_mode) != 0o700:
+        raise ReleaseDenied("Native audit directory must be private")
+    return path
+
+
+CONTROL = Path("/opt/pve-deepaudit-control")
+
+
+def _verify_control_origin() -> None:
+    """Require operator-preinstalled trusted control, never active candidate."""
+    _root_tree(CONTROL)
+    expected = CONTROL / "src/pve_deepaudit/release_management.py"
+    if Path(__file__).resolve() != expected or not expected.is_file():
+        raise ReleaseDenied("Native executor requires separately trusted local control")
+
+
+def native_exec(expected_commit: str, *, guest_intake: bool = False) -> dict:
+    """Verify exact installed release before executing fixed scan as child.
+
+    Intended only for the separately reviewed control entrypoint under the
+    operator-configured systemd unit. OS-level cgroup termination and actual
+    command/device compatibility require independent acceptance.
+    """
+    _require_root()
+    _verify_control_origin()
+    with native_release_session(expected_commit) as verified:
+        root = native_audit_root()
+        path = BASE / "releases" / verified["release_id"] / "entrypoint.py"
+        argv = ["/usr/bin/python3", "-I", "-B", str(path), "scan",
+                "--output", str(root), "--technical-report"]
+        if guest_intake is True:
+            argv.extend(["--guest-intake", "/var/lib/pve-deepaudit/intake/intake.json"])
+        try:
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    shell=False, timeout=600, check=False,
+                                    env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                                         "LC_ALL": "C", "LANG": "C", "SYSTEMD_PAGER": "cat",
+                                         "PAGER": "cat"})
+        except (OSError, subprocess.TimeoutExpired):
+            raise ReleaseDenied("Native scan failed or timed out; inspect private local state") from None
+        if result.returncode != 0:
+            raise ReleaseDenied("Native scan failed; inspect private local state")
+        return {"status": "SCAN_EXITED_ZERO", "commit": expected_commit,
+                "complete_host_audit_proven": False, "automatic_deployment_enabled": False}

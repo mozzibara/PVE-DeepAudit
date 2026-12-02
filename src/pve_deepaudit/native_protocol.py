@@ -1,0 +1,268 @@
+"""Native v1 session state machine and unattended controller, no host authority.
+
+Only trusted local adapters may supply callbacks. No subprocess, transport,
+model, credentials, root code update, or persistent service is implemented here.
+The synchronous session is single-client; STOP is between calls, not live
+process termination. Real peer authentication/OS deadlines remain external.
+"""
+from __future__ import annotations
+import json
+import re
+import secrets
+import time
+from .autonomous_runtime import ACTIONS
+from .ai_audit_tools import _verified_report, _bundle, SAFE_COVERAGE_AREAS, SAFE_SEVERITIES, SAFE_STATUSES, EVIDENCE_ID
+from .portable_persistence import _source_rule_ids
+from .direct_evidence import _no_duplicate_keys
+from pathlib import Path
+
+SHA = re.compile(r"[0-9a-f]{64}\Z")
+COMMIT = re.compile(r"[0-9a-f]{40}\Z")
+REQUEST = re.compile(r"[0-9]{8}\Z")
+SCHEMA = "pve-deepaudit-native-request-v1"
+OPERATIONS = {
+    "CAPABILITIES": set(), "REQUEST_SCAN": {"session_id", "expected_commit"},
+    "STATUS": {"session_id"}, "GET_SAFE_RESULT": {"session_id", "expected_report_sha256"},
+    "REQUEST_FAMILY": {"session_id", "family", "expected_report_sha256"},
+    "STOP": {"session_id"},
+}
+
+
+class ProtocolDenied(ValueError):
+    pass
+
+
+class NativeSession:
+    def __init__(self, commit, collect, read, *, clock=time.monotonic):
+        if type(commit) is not str or not COMMIT.fullmatch(commit):
+            raise ProtocolDenied("Invalid approved commit")
+        self.commit, self.collect, self.read = commit, collect, read
+        self.session = secrets.token_hex(16)
+        self.seen, self.families = set(), set()
+        self.clock, self.deadline = clock, clock() + 600
+        self.digest = None
+        self.stopped = False
+        self.busy = False
+
+    def handle_json(self, raw: bytes) -> bytes:
+        if type(raw) is not bytes or not 0 < len(raw) <= 4096:
+            raise ProtocolDenied("Request frame exceeds bound")
+        try:
+            request = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys,
+                                 parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+        except (UnicodeError, ValueError, RecursionError):
+            raise ProtocolDenied("Invalid JSON request") from None
+        result = json.dumps(self.handle(request), allow_nan=False, separators=(",", ":")).encode()
+        if len(result) > 2_000_000:
+            raise ProtocolDenied("Response frame exceeds bound")
+        return result
+
+    def handle(self, request):
+        if type(request) is not dict or type(request.get("operation")) is not str:
+            raise ProtocolDenied("Invalid request")
+        op, rid = request["operation"], request.get("request_id")
+        if (op not in OPERATIONS or set(request) != {"schema", "operation", "request_id"} | OPERATIONS[op]
+                or request.get("schema") != SCHEMA
+                or type(rid) is not str or not REQUEST.fullmatch(rid)
+                or rid in self.seen or len(self.seen) >= 64 or self.busy):
+            raise ProtocolDenied("Invalid or replayed request")
+        if op != "CAPABILITIES" and request["session_id"] != self.session:
+            raise ProtocolDenied("Stale session")
+        if self.stopped or self.clock() >= self.deadline:
+            raise ProtocolDenied("Session closed or expired")
+        self.seen.add(rid)
+        if op == "CAPABILITIES":
+            return {"session_id": self.session, "commit": self.commit,
+                    "families": list(ACTIONS), "automatic_deployment_enabled": False}
+        if op == "STOP":
+            self.stopped = True
+            return {"status": "STOPPED"}
+        if op == "STATUS":
+            return {"status": "READY" if self.digest is None else "COMPLETE_WITH_LIMITATIONS",
+                    "report_sha256": self.digest, "rounds": len(self.families)}
+        if op == "REQUEST_SCAN":
+            if self.digest is not None or request["expected_commit"] != self.commit:
+                raise ProtocolDenied("Wrong release or scan already requested")
+            family = None
+        else:
+            if self.digest is None or request["expected_report_sha256"] != self.digest:
+                raise ProtocolDenied("Stale or absent result digest")
+            if op == "GET_SAFE_RESULT":
+                # read is a trusted adapter mapping digest to a local run;
+                # clients cannot provide paths or dictate how to verify it.
+                try:
+                    run = self.read(self.digest)
+                    if not isinstance(run, Path):
+                        raise ProtocolDenied("Trusted run registry required")
+                    report, payload, verified = _verified_report(run)
+                    safe = validate_safe_result(_bundle(report, payload, verified), self.digest)
+                    if self.clock() >= self.deadline:
+                        raise ProtocolDenied("Result verification expired")
+                except Exception:
+                    self.stopped = True
+                    raise ProtocolDenied("Result verification failed") from None
+                return {"report_sha256": self.digest, "verified": True, "safe_result": safe}
+            family = request["family"]
+            if (type(family) is not str or family not in ACTIONS or
+                    family in self.families or len(self.families) >= 8):
+                raise ProtocolDenied("Unregistered or exhausted family")
+            self.families.add(family)
+        self.busy = True
+        try:
+            digest = self.collect(family)
+            if (type(digest) is not str or not SHA.fullmatch(digest) or
+                    self.clock() >= self.deadline):
+                raise ProtocolDenied("Invalid or expired collection result")
+            self.digest = digest
+            return {"status": "COMPLETE_WITH_LIMITATIONS", "report_sha256": digest}
+        except Exception:
+            self.stopped = True
+            raise ProtocolDenied("Collection failed or expired") from None
+        finally:
+            self.busy = False
+
+
+def validate_safe_result(data, digest):
+    """Validate every external analysis field, reject arbitrary strings/keys.
+
+    Integrity is relative to a verified local report and authenticated
+    transport; this function itself does not attest a remote peer.
+    """
+    def exact(value, names):
+        if type(value) is not dict or set(value) != set(names.split()):
+            raise ProtocolDenied("Unexpected safe result fields")
+
+    def count(value):
+        if type(value) is not int or not 0 <= value <= 1_000_000_000:
+            raise ProtocolDenied("Invalid safe result count")
+
+    def refs(value):
+        if type(value) is not list or len(value) > 200 or any(
+                type(v) is not str or not EVIDENCE_ID.fullmatch(v) for v in value):
+            raise ProtocolDenied("Invalid safe result evidence references")
+
+    exact(data, "schema source_integrity overview findings coverage evidence truncated note")
+    if (data["schema"] != "pve-deepaudit-ai-safe-bundle-v1" or
+            data["note"] != "Free text, dynamic names, and raw command payloads withheld; diagnostic scope is partial, not proof of system health."):
+        raise ProtocolDenied("Unknown safe bundle schema")
+    integrity = data["source_integrity"]
+    exact(integrity, "verified evidence_count report_sha256 authenticity")
+    if (integrity["verified"] is not True or integrity["report_sha256"] != digest or
+            type(digest) is not str or not SHA.fullmatch(digest) or
+            integrity["authenticity"] != "local-hash-only-no-external-attestation"):
+        raise ProtocolDenied("Unverified or mismatched safe result")
+    count(integrity["evidence_count"])
+    overview = data["overview"]
+    exact(overview, "guest_count finding_count coverage_area_count report_contains_private_raw_evidence")
+    if overview["report_contains_private_raw_evidence"] is not False:
+        raise ProtocolDenied("Private content denied")
+    if overview["guest_count"] is not None:
+        count(overview["guest_count"])
+    count(overview["finding_count"])
+    count(overview["coverage_area_count"])
+    exact(data["truncated"], "findings coverage evidence")
+    for group in ("findings", "coverage", "evidence"):
+        if type(data[group]) is not list or len(data[group]) > 200 or type(data["truncated"][group]) is not bool:
+            raise ProtocolDenied("Invalid safe result list")
+    rules = _source_rule_ids()
+    for item in data["findings"]:
+        exact(item, "index severity rule_id rule_provenance evidence_ids free_text_exposed")
+        count(item["index"])
+        if (type(item["severity"]) is not str or item["severity"] not in SAFE_SEVERITIES or
+                type(item["rule_id"]) is not str or item["rule_id"] not in rules | {"unregistered"} or
+                item["rule_provenance"] != "registered-label-not-origin-attestation" or
+                item["free_text_exposed"] is not False):
+            raise ProtocolDenied("Unexpected finding values")
+        refs(item["evidence_ids"])
+    for item in data["coverage"]:
+        required = {"index", "area", "status", "evidence_ids"}
+        counts = {"attempted", "successful", "observed", "unverified_count"}
+        booleans = {"reconciled", "complete", "deletion_safe"}
+        if (type(item) is not dict or not required <= set(item) or
+                set(item) - required - counts - booleans):
+            raise ProtocolDenied("Unexpected coverage fields")
+        count(item["index"])
+        if (type(item["area"]) is not str or item["area"] not in SAFE_COVERAGE_AREAS | {"unregistered-area"} or
+                type(item["status"]) is not str or item["status"] not in SAFE_STATUSES):
+            raise ProtocolDenied("Unexpected coverage values")
+        refs(item["evidence_ids"])
+        for field in counts & set(item):
+            if item[field] is not None:
+                count(item[field])
+        for field in booleans & set(item):
+            if item[field] is not None and type(item[field]) is not bool:
+                raise ProtocolDenied("Invalid coverage Boolean")
+    for item in data["evidence"]:
+        exact(item, "id status returncode truncated sha256 raw_payload_exposed")
+        if (type(item["id"]) is not str or not EVIDENCE_ID.fullmatch(item["id"]) or
+                type(item["status"]) is not str or item["status"] not in SAFE_STATUSES or
+                (item["returncode"] is not None and type(item["returncode"]) is not int) or
+                type(item["truncated"]) is not bool or
+                type(item["sha256"]) is not str or not SHA.fullmatch(item["sha256"]) or
+                item["raw_payload_exposed"] is not False):
+            raise ProtocolDenied("Unexpected evidence values")
+    return data
+
+
+def run_controller(exchange, expected_commit, decide, *, develop=None):
+    """Bounded external loop; callbacks are local trusted adapters.
+
+    A model may choose only a family, stop or source-defect. The latter is
+    not itself proof: a separately trusted development adapter must supply
+    exact merged/CI-verified candidate evidence, never runtime authorization.
+    """
+    seq = 0
+    def send(op, **fields):
+        nonlocal seq
+        seq += 1
+        return exchange({"schema": SCHEMA, "operation": op, "request_id": f"{seq:08d}", **fields})
+    result = send("CAPABILITIES")
+    if result["commit"] != expected_commit:
+        raise ProtocolDenied("Installed release mismatch")
+    sid = result["session_id"]
+    scan = send("REQUEST_SCAN", session_id=sid, expected_commit=expected_commit)
+    digest = scan["report_sha256"]
+    status = "COMPLETE_WITH_LIMITATIONS"
+    used = set()
+    candidate = None
+    try:
+        for rounds in range(9):
+            ack = send("GET_SAFE_RESULT", session_id=sid, expected_report_sha256=digest)
+            if (type(ack) is not dict or set(ack) != {"report_sha256", "verified", "safe_result"} or
+                    ack["report_sha256"] != digest or ack["verified"] is not True):
+                raise ProtocolDenied("Unverified result")
+            safe = validate_safe_result(ack["safe_result"], digest)
+            state = {"report_sha256": digest, "rounds": rounds, "safe_result": safe}
+            decision = decide(state)
+            if decision == "source-defect":
+                status = "SOURCE_DEFECT_REVIEW_REQUIRED"
+                if develop is not None:
+                    proposal = develop(state)
+                    if (type(proposal) is dict and set(proposal) == {"status", "commit"} and
+                            proposal["status"] == "MERGED_CI_VERIFIED" and
+                            type(proposal["commit"]) is str and COMMIT.fullmatch(proposal["commit"]) and
+                            proposal["commit"] != expected_commit):
+                        candidate = proposal["commit"]
+                        status = "WAITING_OPERATOR_RELEASE_APPROVAL"
+                break
+            if decision == "stop":
+                break
+            if (type(decision) is not str or decision not in ACTIONS or
+                    decision in used or rounds == 8):
+                status = "BLOCKED"
+                break
+            used.add(decision)
+            updated = send("REQUEST_FAMILY", session_id=sid, family=decision,
+                           expected_report_sha256=digest)["report_sha256"]
+            if updated == digest:
+                status = "COMPLETE_WITH_LIMITATIONS"
+                break
+            digest = updated
+    finally:
+        try:
+            send("STOP", session_id=sid)
+        except (ProtocolDenied, OSError):
+            pass
+    return {"status": status, "report_sha256": digest, "rounds": len(used),
+            "candidate_commit": candidate, "automatic_deployment_enabled": False,
+            "installation_authorized": False}

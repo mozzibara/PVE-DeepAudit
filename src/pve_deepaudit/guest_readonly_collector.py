@@ -660,12 +660,38 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Guest-local non-root read-only audit")
     parser.add_argument("--private-output", required=True, type=Path)
     parser.add_argument("--venv-root", action="append", type=Path, default=[])
+    parser.add_argument("--seal-profile", type=Path,
+                        help="Optional owner-private guest identity/challenge profile and sibling guest.key")
     parser.add_argument("--docker-images", action="store_true",
                         help="Only operator-installed, root-owned GET-only proxy")
     args = parser.parse_args(argv)
     try:
         data = collect_guest(args.venv_root, docker=args.docker_images)
-        _save_private(args.private_output, data)
+        if args.seal_profile is None:
+            _save_private(args.private_output, data)
+        else:
+            from .guest_evidence_import import seal_guest_inventory, _decode
+            from .safeio import read_regular_bounded
+            profile = args.seal_profile
+            if (not profile.is_absolute() or profile.name != "seal.json" or
+                    not _no_symlinks(profile.parent)):
+                raise ValueError("Invalid guest signing profile")
+            parent = profile.parent.lstat()
+            if (parent.st_uid != os.geteuid() or stat.S_IMODE(parent.st_mode) != 0o700):
+                raise ValueError("Private guest signing directory required")
+            key_path = profile.parent / "guest.key"
+            for file in (profile, key_path):
+                info = file.lstat()
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                        stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                    raise ValueError("Private guest signing inputs required")
+            config = _decode(read_regular_bounded(profile, 4096, require_private=True))
+            if set(config) != {"type", "vmid", "nonce"}:
+                raise ValueError("Invalid guest signing profile")
+            key = read_regular_bounded(key_path, 8192, min_bytes=32, require_private=True)
+            sealed = seal_guest_inventory(data, kind=config["type"], vmid=config["vmid"],
+                                          nonce=config["nonce"], key=key)
+            _save_private(args.private_output, _decode(sealed))
     except (ValueError, PermissionError, OSError, RuntimeError):
         print(json.dumps({"status": "DENIED_OR_INCOMPLETE", "private_data_exposed": False}))
         return 2
