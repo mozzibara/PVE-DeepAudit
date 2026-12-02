@@ -1,5 +1,12 @@
 # PVE DeepAudit — 현재 개발 상태 및 후속 작업 추적
 
+## 2026-12-02 운영자 최신 결정 — P0-G 폐기 (최우선)
+
+P0-G 및 독립 GitHub 거버넌스 검증 기능은 개발·설치 필수조건에서 삭제한다. Issue #79는 NOT_PLANNED로 종료하며 대체 P0-G 단계는 없다. 단일 계정의 일반 CI/PR/검증된 병합을 유지한다. 기존 Ruleset/CODEOWNERS는 선택적 방어층이며 실제 설정을 해제하거나 우회하지 않는다. P0-1~6만 활성 로드맵으로 유지하며, 실제 실행에 필요한 서명 출처·권한 분리·격리·개인정보·복구 및 최초 설치 승인은 P0-5/6(#84)의 운영 안전 계약이다. 과거 P0-G/#79 요구사항·검증 결과는 당시의 역사적 기록일 뿐이며 현재 차단 조건이 아니다. 실제 설치 및 자동 배포는 여전히 금지한다.
+
+
+**PR #116 비운영 Linux 인수:** exact head `732bb810e1897543f543b510b908307900dc890a`, [actual bootstrap CI #46814885845](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46814885845) verifies exact Git fixture ref, actual rootfs/digest, complete fixed tests, distinct release UID signing, cross-trust denial, repeat denial, disabled initial baselines. [Tests #46814885904](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46814885904) Python 3.11/3.13 each 1,915 PASS; AST 89/95/0/0. All five PR workflows GREEN; merged `ddf44eb87a2372312180cd5d8db2e2611390f4a1`. Remote CI in initial baseline workflow is a fixture; real observer is separate. Final combined main/CI, actual producer/transport and operator gates remain to be checked. No production execution. 
+
 ## 2026-12-02 최신 사전 P0 통합 및 운영자 두 세션 (우선 적용)
 
 PR #109 CI identity v2 signed approval: RED #46798248471, GREEN #46798405798/#46798411479, merge 6b3dce16831f97373038b321f6a2bab038110b32. PR #110 exact-object review kit manifest/PLAN/PREPARE: RED #46798750136, merge b17dcd075afde7a73315179f4bce0391a02de774; main #46799420245 ZIP reverify. PR #111 full fixed suite inside real Bubblewrap both Python versions incl dpkg oracle: #46799709440/#46799715253 PASS, merge 526d82197e7ee4e343973862a7b16b61bded9440. PR #113 APPLY_DISABLED actual nonproduction Linux root staging with five nonlogin roles, two worker keys, separate offline Root public key, no enabled policies: RED #46807518580, GREEN #46807701186/#46807708189, merge 1da1d040507bc8bbf93de3b964ae62343b118d25, main #46807955114 PASS. PR #112 root-private local report handoff and real coordinator local pipeline: RED #46806809705, initial actual signer Git traversal failure #46808049773, fixed fixture-only bare root permission; exact head 562cb6794c8d6c9484f3cdf2c12e56eea24e6596, actual push #46808236495 / PR #46808242643 PASS, merge 60640cf8f51e80a35452270f8f3234ce972c4ac8. Actual local coordinator uses synthetic remote observations only. Latest main/postmerge CI must be queried live. Separate actual remote observation workflow and two-session operator acceptance plan are added for further bounded verification. See [two-session contract](governance/OPERATOR_TWO_SESSION_ACCEPTANCE.md). All historical source/CI evidence preserved. #79/#84 OPEN, PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED, automatic deployment disabled. Do not distribute a final install-authorized kit or request user execution before remaining source and trust gates; review artifact only.
@@ -45,8 +52,8 @@ PR #104 병합 기준 `ae96f92faaf20393fcd7a0cbc93b8ec8bf53359b`에서 기존 CI
 | v0.5.42 패키지 분석 | 오프라인 기초 분석 구현 |
 | 게스트 로컬 수집 | P0-2 PR #88: 기존 OS 패키지·venv에 pipx/Conda, systemd timers, Docker 고정 GET 컨테이너·볼륨·네트워크·Compose 관계를 합성 확장. 실제 게스트 검증은 NOT_ASSESSED |
 | 게스트 전체 통합/보고서 | **P0-1 오프라인 증거/호스트 인벤토리 결합·중앙 HMAC 최소화 구현** (PR #87); P0-4 PR #94에서 게스트별 운영자 전용 기술 보고서 SOURCE_READY / SYNTHETIC_VERIFIED (실장비 NOT_ASSESSED) |
-| 거버넌스 보호 | PR #85 main 병합 완료: CODEOWNERS/검증기/12개 테스트. **실제 GitHub 관리 Ruleset·독립 App 미설정** |
-| 설치 가능 여부 | BLOCKED: 독립 관리자 보호, 독립 서명·권한/복구 증거 및 별도 설치 승인 미완료 |
+| GitHub 거버넌스 | **RETIRED / NOT_PLANNED** (#79); 기존 CODEOWNERS 선택적 유지 |
+| 설치 가능 여부 | BLOCKED: P0-5/6 실행 안전 및 별도 설치 승인 미완료 |
 
 새 채팅에서는 GitHub 실시간 main 및 이슈/PR/CI를 다시 확인한다. 이 표는 기록 시점의 스냅샷이다.
 
@@ -54,7 +61,6 @@ PR #104 병합 기준 `ae96f92faaf20393fcd7a0cbc93b8ec8bf53359b`에서 기존 CI
 
 | 단계 | 작업 이슈 | 사전 개발 상태 | 남은 완료 조건 |
 |---|---|---|---|
-| P0-G | [#79](https://github.com/mozzibara/PVE-DeepAudit/issues/79) | **SOURCE_READY·SYNTHETIC_VERIFIED** (PR #85, 12 신규 테스트) | **BLOCKED_OPERATOR_SETUP:** 관리자 Ruleset/별도 App/실제 부정 PR 차단 |
 | P0-1 | [#80](https://github.com/mozzibara/PVE-DeepAudit/issues/80) | **SOURCE_READY / SYNTHETIC_VERIFIED** (PR #87, 합성 테스트 21개) | **EVIDENCE_DEPENDENT:** 실제 게스트 독립 신원·키/nonce 전달, 권한·실장비 검증은 미완료 |
 | P0-2 | [#81](https://github.com/mozzibara/PVE-DeepAudit/issues/81) | **SOURCE_READY / SYNTHETIC_VERIFIED (고정 GET 클라이언트·수집기, PR #88)** | **EVIDENCE_DEPENDENT / P0-5 연계:** 실제 독립 강제 GET-only Docker 프록시 설치·검증 및 게스트별 런타임 검수는 미완료 |
 | P0-3 | [#82](https://github.com/mozzibara/PVE-DeepAudit/issues/82) | **SOURCE_READY / SYNTHETIC_VERIFIED (PR #90 + #92, 제한 비교기/외부 pinned claim)** | **EVIDENCE_DEPENDENT:** 실제 게스트 릴리스/백포트, 공식 issuer 신원·공지 검수·서비스 실사용 검증. 미지원 버전은 UNKNOWN |

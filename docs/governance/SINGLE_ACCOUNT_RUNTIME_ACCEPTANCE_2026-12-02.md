@@ -1,5 +1,9 @@
 # 단일 계정 Worker 통합 소스 인수 계약 — 2026-12-02
 
+## 2026-12-02 운영자 최신 결정 — P0-G 폐기 (최우선)
+
+P0-G 및 독립 GitHub 거버넌스 검증 기능은 개발·설치 필수조건에서 삭제한다. Issue #79는 NOT_PLANNED로 종료하며 대체 P0-G 단계는 없다. 단일 계정의 일반 CI/PR/검증된 병합을 유지한다. 기존 Ruleset/CODEOWNERS는 선택적 방어층이며 실제 설정을 해제하거나 우회하지 않는다. P0-1~6만 활성 로드맵으로 유지하며, 실제 실행에 필요한 서명 출처·권한 분리·격리·개인정보·복구 및 최초 설치 승인은 P0-5/6(#84)의 운영 안전 계약이다. 과거 P0-G/#79 요구사항·검증 결과는 당시의 역사적 기록일 뿐이며 현재 차단 조건이 아니다. 실제 설치 및 자동 배포는 여전히 금지한다.
+
 ## PR #105 bounded independent review
 
 Exact CI observation now pins the workflow run attempt, uses its attempt-specific jobs endpoint, rejects foreign/duplicate job identities, and re-reads the run and main before returning success. It does not prove independent GitHub authority or persist a cross-observation attempt identity. The updater now enforces the 15-minute approval lifetime, rejects future/expired receipts, and requires root-owned ancestors above the updater-owned Worker directory. Test-only RED: [CI attempt/membership](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46793843790), three failures; [receipt/ancestor](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46794223989), three failures. The second RED stopped at the targeted Worker suite. Final acceptance requires exact-head push/PR and postmerge CI. Actual Linux isolation and signer protection remain unverified; no operator setup or installation authorized.
@@ -34,4 +38,4 @@ ACCEPT_PREDEVELOP: WP2~WP8 explicitly identified deployment-boundary gaps in PR 
 - Example policies disabled. Only after real trust bootstrap and separate first-install approval plus Phase A actual negative tests may the operator enable the Worker pipeline. No service/timer is automatically started. Actual power-loss testing, real sandbox execution, actual signing roles and PVE/guest tests remain EVIDENCE_DEPENDENT. Ambiguous preparation/state is BLOCKED; never automatically change PVE configuration.
 - Use Kit v2 review extraction on Windows or Linux: `python ops/worker/prepare_kit.py --repo <clone> --commit <exact-reviewed-final-main> --output <new-external-dir>`. It does NOT authenticate GitHub CI, provision Linux, generate real keys or approve installation. The old v1 kit pins are stale.
 
-**Current:** bounded source/synthetic acceptance only; #79/#84 stay OPEN; PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED/BLOCKED, AUTOMATIC_DEPLOYMENT=DISABLED.
+**Current:** bounded source/synthetic acceptance only; #79 RETIRED/NOT_PLANNED; #84 stays OPEN; PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED/BLOCKED, AUTOMATIC_DEPLOYMENT=DISABLED.

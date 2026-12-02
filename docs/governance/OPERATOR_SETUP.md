@@ -1,5 +1,11 @@
 # GitHub 최종 목표 보호 — 운영자 구축·검증 절차
 
+## 2026-12-02 운영자 최신 결정 — P0-G 폐기 (최우선)
+
+P0-G 및 독립 GitHub 거버넌스 검증 기능은 개발·설치 필수조건에서 삭제한다. Issue #79는 NOT_PLANNED로 종료하며 대체 P0-G 단계는 없다. 단일 계정의 일반 CI/PR/검증된 병합을 유지한다. 기존 Ruleset/CODEOWNERS는 선택적 방어층이며 실제 설정을 해제하거나 우회하지 않는다. P0-1~6만 활성 로드맵으로 유지하며, 실제 실행에 필요한 서명 출처·권한 분리·격리·개인정보·복구 및 최초 설치 승인은 P0-5/6(#84)의 운영 안전 계약이다. 과거 P0-G/#79 요구사항·검증 결과는 당시의 역사적 기록일 뿐이며 현재 차단 조건이 아니다. 실제 설치 및 자동 배포는 여전히 금지한다.
+
+**ARCHIVED / DO NOT EXECUTE:** The remaining text is the historical design for the removed independent verifier. Its source and example policy are retired; consult the current two-session operator acceptance contract instead.
+
 ## 2026-12-02 개정 — 기존 절차는 선택적 방어층
 
 운영자 승인 단일 GitHub 계정 정책에 따라 아래 독립 GitHub App/Ruleset 구축 절차는 역사적·선택적 참고로 전환한다. 실행하지 않아도 신규 P0-G는 완료될 수 있으나 독립 배포 신뢰 경계는 필수다. [새 운영 절차 및 WP1~WP9](SINGLE_ACCOUNT_PREDEPLOY.md). 기존 정책 파일/헌장 해시는 이전 기준선이며 운영자가 독립적으로 새 정책을 검토·고정하기 전에는 새 배포를 승인하지 않는다.

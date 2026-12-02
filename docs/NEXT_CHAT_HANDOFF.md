@@ -1,5 +1,12 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+## 2026-12-02 운영자 최신 결정 — P0-G 폐기 (최우선)
+
+P0-G 및 독립 GitHub 거버넌스 검증 기능은 개발·설치 필수조건에서 삭제한다. Issue #79는 NOT_PLANNED로 종료하며 대체 P0-G 단계는 없다. 단일 계정의 일반 CI/PR/검증된 병합을 유지한다. 기존 Ruleset/CODEOWNERS는 선택적 방어층이며 실제 설정을 해제하거나 우회하지 않는다. P0-1~6만 활성 로드맵으로 유지하며, 실제 실행에 필요한 서명 출처·권한 분리·격리·개인정보·복구 및 최초 설치 승인은 P0-5/6(#84)의 운영 안전 계약이다. 과거 P0-G/#79 요구사항·검증 결과는 당시의 역사적 기록일 뿐이며 현재 차단 조건이 아니다. 실제 설치 및 자동 배포는 여전히 금지한다.
+
+
+**PR #116 비운영 Linux 인수:** exact head `732bb810e1897543f543b510b908307900dc890a`, [actual bootstrap CI #46814885845](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46814885845) verifies exact Git fixture ref, actual rootfs/digest, complete fixed tests, distinct release UID signing, cross-trust denial, repeat denial, disabled initial baselines. [Tests #46814885904](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46814885904) Python 3.11/3.13 each 1,915 PASS; AST 89/95/0/0. All five PR workflows GREEN; merged `ddf44eb87a2372312180cd5d8db2e2611390f4a1`. Remote CI in initial baseline workflow is a fixture; real observer is separate. Final combined main/CI, actual producer/transport and operator gates remain to be checked. No production execution. 
+
 ## 2026-12-02 최신 사전 P0 통합 및 운영자 두 세션 (우선 적용)
 
 PR #109 CI identity v2 signed approval: RED #46798248471, GREEN #46798405798/#46798411479, merge 6b3dce16831f97373038b321f6a2bab038110b32. PR #110 exact-object review kit manifest/PLAN/PREPARE: RED #46798750136, merge b17dcd075afde7a73315179f4bce0391a02de774; main #46799420245 ZIP reverify. PR #111 full fixed suite inside real Bubblewrap both Python versions incl dpkg oracle: #46799709440/#46799715253 PASS, merge 526d82197e7ee4e343973862a7b16b61bded9440. PR #113 APPLY_DISABLED actual nonproduction Linux root staging with five nonlogin roles, two worker keys, separate offline Root public key, no enabled policies: RED #46807518580, GREEN #46807701186/#46807708189, merge 1da1d040507bc8bbf93de3b964ae62343b118d25, main #46807955114 PASS. PR #112 root-private local report handoff and real coordinator local pipeline: RED #46806809705, initial actual signer Git traversal failure #46808049773, fixed fixture-only bare root permission; exact head 562cb6794c8d6c9484f3cdf2c12e56eea24e6596, actual push #46808236495 / PR #46808242643 PASS, merge 60640cf8f51e80a35452270f8f3234ce972c4ac8. Actual local coordinator uses synthetic remote observations only. Latest main/postmerge CI must be queried live. Separate actual remote observation workflow and two-session operator acceptance plan are added for further bounded verification. See [two-session contract](governance/OPERATOR_TWO_SESSION_ACCEPTANCE.md). All historical source/CI evidence preserved. #79/#84 OPEN, PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED, automatic deployment disabled. Do not distribute a final install-authorized kit or request user execution before remaining source and trust gates; review artifact only.
@@ -30,7 +37,7 @@ PR #104 병합 기준 `ae96f92faaf20393fcd7a0cbc93b8ec8bf53359b`에서 기존 CI
 - **첫 미니PC 설치 전 사전 P0 완성**: [ROADMAP_PREDEPLOY_P0.md](ROADMAP_PREDEPLOY_P0.md)
 - 현재 상태: [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)
 - AI 개발·보안 권한: [../AGENTS.md](../AGENTS.md)
-- 거버넌스 운영: [governance/OPERATOR_SETUP.md](governance/OPERATOR_SETUP.md)
+- 운영자 인수: [governance/OPERATOR_TWO_SESSION_ACCEPTANCE.md](governance/OPERATOR_TWO_SESSION_ACCEPTANCE.md)
 
 **최종 목표:** PVE 전체, 모든 발견된 VM/LXC, 그 안의 OS 패키지/Python/venv/Docker/systemd/서비스·DB·스토리지/네트워크/백업에 대한 가능한 범위의 읽기 전용 정밀 감사와 상세 기술 Markdown/JSON 보고서. 감사 기능 개발은 실제 목적을 달성하기 위한 보조 수단. Proxmox 운영 상태 자동 변경 금지.
 
@@ -45,13 +52,13 @@ PR #104 병합 기준 `ae96f92faaf20393fcd7a0cbc93b8ec8bf53359b`에서 기존 CI
 
 1. GitHub main 최신 SHA/버전/최근 PR/CI를 확인한다. 이전 답변·문서의 시각은 스냅샷일 뿐이다.
 2. AGENTS.md, docs/PROJECT_CHARTER.md, docs/ROADMAP_PREDEPLOY_P0.md, docs/DEVELOPMENT_STATUS.md와 이 문서를 **실제 소스에서 열어 읽는다**.
-3. P0-G 이슈 #79, P0-1 #80, P0-2 #81, P0-3 #82, P0-4 #83, P0-5/6 #84를 확인한다.
-4. GitHub Ruleset/CODEOWNERS/독립 검증기 상태를 분리한다. 소스 파일 존재가 관리 규칙·독립 서명 서비스 활성화를 뜻하지 않는다.
+3. P0-1 #80, P0-2 #81, P0-3 #82, P0-4 #83, P0-5/6 #84를 확인한다. #79는 폐기됨.
+4. 기존 GitHub 보호는 선택 사항이며 재구축하지 않는다. P0-5/6 실행 안전과 실제 설치 승인만 확인한다.
 5. *가장 앞선 미완료 source P0*부터 RED 테스트→최소 구현→부정 보안/PII/UNKNOWN 테스트→전체 Python 3.11/3.13 CI→PR→main 병합→병합 후 CI 확인으로 진행한다.
 6. 코드/검증 결과를 관련 이슈와 DEVELOPMENT_STATUS.md에 반영하여 재시작 가능성을 유지한다.
-7. **P0-G 관리자 보호 및 P0-1~P0-6 오프라인 통합 검증이 완료되기 전에는 미니PC 최초 설치를 실행하지 않는다.**
+7. **P0-1~P0-6 사전 검증, P0-5/6 실행 안전 및 별도 최초 설치 승인 전에는 미니PC 최초 설치를 실행하지 않는다.**
 
-## 현재 상태: 거버넌스 소스 구현 완료, 운영 독립 보호 미완료
+## 역사적 기록: 폐기된 P0-G 거버넌스
 
 PR #85 main 병합 완료. Python 3.11/3.13 각각 1,739 PASS; 신규 독립 검증기 부정 테스트 12개 포함. post-merge CI 별도 확인 필요.
 
