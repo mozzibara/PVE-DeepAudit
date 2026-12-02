@@ -387,13 +387,18 @@ def verify_github_candidate(fetch, commit, pr_number, *, repository="mozzibara/P
             return False
         found = set()
         for row in rows:
-            if row["head_sha"] != ref or row["head_branch"] != branch:
+            if row["head_sha"] != ref:
                 return False
-            if row["event"] not in events:
+            # A new development ref can trigger CI for the very same SHA.
+            # Only the intended ref contributes to or invalidates its proof.
+            if row["head_branch"] != branch or row["event"] not in events:
                 continue
             if row["status"] != "completed" or row["conclusion"] != "success":
                 return False
-            if required_event is None or row["event"] == required_event:
+            expected = required_event or (
+                "workflow_run" if row["path"] == ".github/workflows/remote-main-observation.yml"
+                else "push")
+            if row["event"] == expected:
                 found.add(row["path"])
         return set(required) <= found
 

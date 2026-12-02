@@ -1,5 +1,22 @@
 # PVE DeepAudit — P0 사전 개발 완료 후 최초 미니PC 설치 로드맵
 
+## 2026-12-02 — N-03~06 통합 개발 PR #128~130 (최신 기준)
+
+PR #128 main `4feb113fefda3f1f783e46b2884f284a56cb59dc`, exact reviewed tree `416ae0095214fac1801cec4acc622ab080c7d041`, 8/8 exact-head push/PR and 10/10 exact-main workflow runs PASS. PR #129 head `d2185cb9d679a66e52c9e54ca7169006be98a759` 10/10 push/PR PASS, main `7fcb478f4d2fabefc3777bae469fdd26e7493c6e`, tree `20fbf7ebeea667d0a3c6715fcff8b1df78adf4ff` identical, 12/12 exact-main workflow runs PASS at observation. [Tests #46837268877](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46837268877): Python 3.11/3.13 each 1,930 full / 1,844 Worker-free Native, 90 modules, 115 persistence sites, 0 unclassified/0 stale. [Actual Native OS #46837268762](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46837268762) and [main #46837809794](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46837809794) PASS. [Actual remote main #46837956735](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46837956735) PASS. RED /run write escape corrected by explicit ReadOnlyPaths=/run and mount-syscall filter; TLS actual certificate generation relocated to Native OS CI rather than expanding the legacy Worker rootfs. No old safety tests removed.
+
+| 단계 | 수락 범위 및 남은 차단 조건 |
+|---|---|
+| N-01/02 | Native architecture and Worker-free test/runtime source partition accepted |
+| N-03 | PARTIAL: hardlink/same-report snapshot checks, protected durable challenge/consume ledger, expiry and guest/run binding; actual mTLS with disposable fixture credentials, signed synthetic inventory and wrong pin/replay denial. Fixed operator endpoint policy, actual nonroot guest service and scan connection remain incomplete. Ledger restore/reset/physical power-loss trust remains evidence-dependent. |
+| N-04/05 | PARTIAL: independent signed control initial stage, atomic Native first-stage recovery, exact signed release update/rollback/deactivation, real concurrent lock denial; actual disposable systemd cgroup 2 GiB/128 tasks/200% CPU, NoNewPrivileges, PrivateTmp, read-only write denial, detached descendant termination. Fixture executor/keys only; independent control update/removal, real full executor and PVE compatibility remain incomplete. |
+| N-06 | PARTIAL: actual SO_PEERCRED connected socket frame, bounded state machine, safe semantic no-progress (not evidence of remediation), exact merged PR/tree/current-main/workflow verification. PR #130 adds external-only fixed public HTTPS GET adapter and tests; acceptance requires exact PR/main CI, recorded in #84. No credentials, no arbitrary URL/method, no deployment authority. Actual listener/ForceCommand, principal/job ledger, durable budgets, cancellation and registered family-to-Native-executor connection remain incomplete. |
+| N-07/08/09 | Native-only actual OS CI introduced; full integrated acceptance, final CI/artifact partition and Native Install Kit incomplete. |
+| N-10/11/12 | Operator trust/live PVE required, not executed. |
+
+Next source work: approved endpoint profile and guest/host connection with per-run receipt; independent control lifecycle and full signed executor; actual fixed Gateway/Controller job and family orchestration; N-07/08 full integration; N-09 kit only after source acceptance. Do not close #84 or start the operator sessions yet. Preserve Legacy CI and all diagnostic/privacy tests. PR #130 uses public repository read only; a private repository adapter or live external workstation invocation is not claimed verified. See [#84](https://github.com/mozzibara/PVE-DeepAudit/issues/84) for exact later evidence.
+
+`NATIVE_SOURCE_IMPLEMENTATION_COMPLETE=FALSE`; `NATIVE_NON_PRODUCTION_ACCEPTANCE_COMPLETE=FALSE`; `NATIVE_INSTALL_KIT_CREATED=FALSE`; `NATIVE_INSTALL_KIT_VERIFIED=FALSE`; `OPERATOR_TRUST_VERIFIED=FALSE`; `LIVE_PVE_PREFLIGHT_VERIFIED=FALSE`; `PREDEPLOY_P0_COMPLETE=FALSE`; `INSTALLATION_AUTHORIZED=FALSE`; `MINIPC_INSTALLED=FALSE`; `LIVE_PVE_ACCEPTANCE_COMPLETE=FALSE`; `AUTOMATIC_DEPLOYMENT_ENABLED=FALSE`; P0-G RETIRED. Actual model calls: zero. No production host/guest/PBS changes.
+
 ## 2026-12-02 — PR #126 Native 무결성 독립 재감사 (최신 상태)
 
 Native Root 정책과 N-01~12 로드맵이 우선한다. 아래 과거 Worker Kit/Worker 설치 인수 문구는 Legacy 이력이며 현재 기본 Native 설치 승인이나 완료 증거가 아니다.
