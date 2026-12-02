@@ -667,3 +667,16 @@ def native_deactivate(expected_current: str, confirmation: str) -> dict:
             raise ReleaseDenied("Active release identity mismatch")
         (BASE / "active").unlink()
     return {"active": "none", "release_retained": True, "service_restarted": False}
+
+
+def native_audit_root() -> Path:
+    """Use only a preprovisioned root-owned, owner-private audit destination."""
+    path = Path("/var/lib/pve-deepaudit/audits")
+    for directory in (path, *path.parents):
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or
+                stat.S_IMODE(info.st_mode) & 0o022):
+            raise ReleaseDenied("Untrusted Native audit destination")
+    if stat.S_IMODE(path.lstat().st_mode) != 0o700:
+        raise ReleaseDenied("Native audit directory must be private")
+    return path

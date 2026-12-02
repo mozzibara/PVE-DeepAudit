@@ -15,7 +15,7 @@ An external Work/Codex controller analyzes verified minimized results, requests 
 
 ## v1 code boundary
 
-The source NativeSession/run_controller implementation is a synchronous callback-driven state machine with exact operation schemas and digest verification acknowledgments, not an installed network endpoint. The fixture controller is tested without model calls. See [Native runtime contract](NATIVE_RUNTIME_CONTRACT_V1.md). Rich safe-result transfer, actual peer authentication, durable replay and process cancellation remain explicit follow-up gates.
+The source NativeSession/run_controller implementation is a synchronous callback-driven state machine with exact JSON operation schemas, verified digest-bound AI-safe result transfer via a trusted local run registry, and mock development adapter, not an installed network endpoint. The fixture controller is tested without model calls. See [Native runtime contract](NATIVE_RUNTIME_CONTRACT_V1.md). Actual peer authentication, durable replay and process cancellation remain explicit follow-up gates.
 
 ## Acceptance
 Require test-only fixture for explicit/safe requests, malformed/duplicate/unknown action, stale run/digest, replay, timeouts and descendants, busy lock, disconnected client, export tamper, private guest metadata not in result, no progress, and installed SHA mismatch. Actual root service, authorization and transport tests are distinct from these design requirements. No install authorization.

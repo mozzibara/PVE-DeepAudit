@@ -956,13 +956,18 @@ def main(argv: list[str] | None = None) -> int:
                        confirmation=a.confirm, action=a.action))) or 0)
     p_native = commands.add_parser("native-scan", help="Approved active root release; fixed baseline scan")
     p_native.add_argument("--expected-commit", required=True)
+    p_native.add_argument("--guest-intake", action="store_true",
+                          help="Use fixed operator-provisioned one-use Native intake")
     def do_native_scan(a: argparse.Namespace) -> int:
-        from .release_management import native_release_session, BASE, ReleaseDenied
+        from .release_management import native_release_session, native_audit_root, BASE, ReleaseDenied
         with native_release_session(a.expected_commit) as verified:
             expected = BASE / "releases" / verified["release_id"] / "src/pve_deepaudit/cli.py"
             if Path(__file__).resolve() != expected:
                 raise ReleaseDenied("Native scan must use approved installed release")
-            return main(["scan", "--output", "/var/lib/pve-deepaudit/audits", "--technical-report"])
+            argv = ["scan", "--output", str(native_audit_root()), "--technical-report"]
+            if a.guest_intake:
+                argv.extend(["--guest-intake", "/var/lib/pve-deepaudit/intake/intake.json"])
+            return main(argv)
     p_native.set_defaults(func=do_native_scan)
     p_initial = commands.add_parser("native-stage-initial", help="Local operator only: stage first signed release, no activation")
     p_initial.add_argument("--bundle", type=Path, required=True)
