@@ -963,6 +963,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(native_exec(a.expected_commit, guest_intake=a.guest_intake)))
         return 0
     p_native.set_defaults(func=do_native_scan)
+    p_control = commands.add_parser("native-stage-control", help="Local operator only: stage independently signed control")
+    p_control.add_argument("--bundle", type=Path, required=True)
+    p_control.add_argument("--expected-commit", required=True)
+    p_control.add_argument("--confirm", required=True)
+    def do_native_control(a: argparse.Namespace) -> int:
+        from .release_management import native_control_stage
+        print(json.dumps(native_control_stage(a.bundle, a.expected_commit, a.confirm)))
+        return 0
+    p_control.set_defaults(func=do_native_control)
     p_initial = commands.add_parser("native-stage-initial", help="Local operator only: stage first signed release, no activation")
     p_initial.add_argument("--bundle", type=Path, required=True)
     p_initial.add_argument("--expected-commit", required=True)

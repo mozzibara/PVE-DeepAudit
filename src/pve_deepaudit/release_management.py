@@ -408,41 +408,73 @@ def stage_release(bundle: Path, trusted_signers: Path = TRUST, *,
         _host_trust_anchor(trusted_signers)
     verified = verify_bundle(bundle, trusted_signers)
     dest = base / "releases" / verified["release_id"]
-    if dest.exists() or dest.is_symlink():
-        raise ReleaseDenied("Release already staged; overwrite denied")
-    staging = Path(tempfile.mkdtemp(prefix=".stage-", dir=base / "releases"))
+    return _stage_bundle(bundle, trusted_signers, dest, verified)
+
+
+@contextmanager
+def _stage_lock(parent: Path):
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        all_files = _files(Path(bundle), bundle=True)
-        for folder in ("src", "src/pve_deepaudit", "src/pve_deepaudit/data"):
-            (staging / folder).mkdir(mode=0o700)
-        for rel, source in sorted(all_files.items()):
-            _write_new(staging / rel, read_regular_bounded(source, MAX_FILE))
-        # Independently re-verify after copy; never trust the source path
-        # between preflight and staging.
-        verify_bundle(staging, trusted_signers)
-        for current, directories, files in os.walk(staging, topdown=False):
-            for name in files:
-                (Path(current) / name).chmod(0o444)
-            for name in directories:
-                (Path(current) / name).chmod(0o555)
-        staging.chmod(0o555)
-        _root_tree(staging)
-        # Atomic rename; target must never overwrite an existing release.
-        if dest.exists() or dest.is_symlink():
-            raise ReleaseDenied("Concurrent release destination collision")
-        staging.rename(dest)
-        return {"release_id": verified["release_id"], "staged": True,
-                "active_changed": False, "service_restarted": False}
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise ReleaseDenied("Another installation stage is in progress") from None
+        yield
     finally:
-        if staging.exists():
-            # chmod private stage before cleanup if a previous step failed.
+        os.close(fd)
+
+
+def _sync_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _stage_bundle(bundle: Path, trusted_signers: Path, dest: Path, verified: dict) -> dict:
+    """Copy into a private sibling, reverify exact identity, then publish."""
+    with _stage_lock(dest.parent):
+        if dest.exists() or dest.is_symlink():
+            raise ReleaseDenied("Release already staged; overwrite denied")
+        staging = Path(tempfile.mkdtemp(prefix=".stage-", dir=dest.parent))
+        try:
+            all_files = _files(Path(bundle), bundle=True)
+            for folder in ("src", "src/pve_deepaudit", "src/pve_deepaudit/data"):
+                (staging / folder).mkdir(mode=0o700)
+            for rel, source in sorted(all_files.items()):
+                _write_new(staging / rel, read_regular_bounded(source, MAX_FILE))
+            # Independently re-verify after copy; never trust the source path
+            # between preflight and staging.
+            copied = verify_bundle(staging, trusted_signers)
+            if copied != verified:
+                raise ReleaseDenied("Signed source changed during staging")
             for current, directories, files in os.walk(staging, topdown=False):
                 for name in files:
-                    (Path(current) / name).chmod(0o600)
+                    (Path(current) / name).chmod(0o444)
                 for name in directories:
-                    (Path(current) / name).chmod(0o700)
-            staging.chmod(0o700)
-            shutil.rmtree(staging)
+                    (Path(current) / name).chmod(0o555)
+            staging.chmod(0o555)
+            for current, _, _ in os.walk(staging, topdown=False):
+                _sync_directory(Path(current))
+            _root_tree(staging)
+            # Atomic rename; target must never overwrite an existing release.
+            if dest.exists() or dest.is_symlink():
+                raise ReleaseDenied("Concurrent release destination collision")
+            staging.rename(dest)
+            _sync_directory(dest.parent)
+            return {"release_id": verified["release_id"], "staged": True,
+                    "active_changed": False, "service_restarted": False}
+        finally:
+            if staging.exists():
+                # chmod private stage before cleanup if a previous step failed.
+                for current, directories, files in os.walk(staging, topdown=False):
+                    for name in files:
+                        (Path(current) / name).chmod(0o600)
+                    for name in directories:
+                        (Path(current) / name).chmod(0o700)
+                staging.chmod(0o700)
+                shutil.rmtree(staging)
 
 
 def _pointer_root_owned(pointer: Path) -> bool:
@@ -576,6 +608,7 @@ def switch_release(target: str, *, expected_current: str, confirmation: str,
         try:
             os.symlink("releases/" + target, temporary)
             os.replace(temporary, pointer)
+            _sync_directory(base)
         finally:
             if temporary.is_symlink():
                 temporary.unlink()
@@ -615,16 +648,27 @@ def native_initial_stage(bundle: Path, expected_commit: str, confirmation: str) 
     checked = verify_bundle(bundle, TRUST)
     if checked["commit"] != expected_commit or confirmation != "STAGE-NATIVE:" + expected_commit:
         raise ReleaseDenied("Exact initial-stage approval required")
-    for ancestor in BASE.parents:
-        info = ancestor.lstat()
-        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or
-                info.st_gid != 0 or stat.S_IMODE(info.st_mode) & 0o022):
-            raise ReleaseDenied("Untrusted Native layout parent")
-    if BASE.exists() or BASE.is_symlink():
-        raise ReleaseDenied("Existing or partial Native layout; operator review required")
-    BASE.mkdir(mode=0o755)
-    (BASE / "releases").mkdir(mode=0o755)
-    return stage_release(bundle, TRUST)
+    _protected_parent(BASE.parent)
+    with _stage_lock(BASE.parent):
+        if BASE.exists() or BASE.is_symlink():
+            raise ReleaseDenied("Existing or partial Native layout; operator review required")
+        staging = Path(tempfile.mkdtemp(prefix=".native-initial-", dir=BASE.parent))
+        try:
+            (staging / "releases").mkdir(mode=0o755)
+            result = stage_release(bundle, TRUST, base=staging)
+            if result["release_id"] != checked["release_id"]:
+                raise ReleaseDenied("Initial signed release changed")
+            staging.chmod(0o755)
+            _sync_directory(staging / "releases")
+            _sync_directory(staging)
+            if BASE.exists() or BASE.is_symlink():
+                raise ReleaseDenied("Concurrent Native layout collision")
+            staging.rename(BASE)
+            _sync_directory(BASE.parent)
+            return result
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
 
 
 def native_services_inactive() -> bool:
@@ -650,6 +694,7 @@ def native_switch(target: str, *, expected_current: str, confirmation: str,
     """Operator activation/update/rollback, no service start or automatic update."""
     return switch_release(target, expected_current=expected_current,
                           confirmation=confirmation, action=action,
+                          trusted_signers=TRUST, base=BASE,
                           service_stopped=native_services_inactive)
 
 
@@ -666,6 +711,7 @@ def native_deactivate(expected_current: str, confirmation: str) -> dict:
         if verified["release_id"] != expected_current:
             raise ReleaseDenied("Active release identity mismatch")
         (BASE / "active").unlink()
+        _sync_directory(BASE)
     return {"active": "none", "release_retained": True, "service_restarted": False}
 
 
@@ -683,6 +729,51 @@ def native_audit_root() -> Path:
 
 
 CONTROL = Path("/opt/pve-deepaudit-control")
+CONTROL_TRUST = Path("/etc/pve-deepaudit/control-allowed-signers")
+CONTROL_APPROVAL = Path("/etc/pve-deepaudit/control-approved-commit")
+
+
+def _protected_parent(path: Path) -> None:
+    if not path.is_absolute():
+        raise ReleaseDenied("Absolute protected parent required")
+    for directory in (path, *path.parents):
+        meta = directory.lstat()
+        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or
+                meta.st_gid != 0 or stat.S_IMODE(meta.st_mode) & 0o022):
+            raise ReleaseDenied("Untrusted control parent")
+
+
+def _control_anchor() -> tuple[Path, str]:
+    for path in (CONTROL_TRUST, CONTROL_APPROVAL):
+        _protected_parent(path.parent)
+        meta = path.lstat()
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or
+                meta.st_gid != 0 or meta.st_nlink != 1 or stat.S_IMODE(meta.st_mode) & 0o022):
+            raise ReleaseDenied("Untrusted control trust anchor")
+    approved = read_regular_bounded(CONTROL_APPROVAL, 41, min_bytes=40,
+                                    require_single_link=True).decode("ascii").rstrip("\n")
+    if not SHA40.fullmatch(approved):
+        raise ReleaseDenied("Exact control approval missing")
+    return CONTROL_TRUST, approved
+
+
+def native_control_stage(bundle: Path, expected_commit: str, confirmation: str) -> dict:
+    """First installation of independently approved local control; no execution.
+
+    The caller itself must be the operator's independently reviewed bootstrap,
+    never the unverified candidate. Existing control is not overwritten.
+    """
+    _require_root()
+    trusted_signers, approved = _control_anchor()
+    if (expected_commit != approved or confirmation != "STAGE-CONTROL:" + approved):
+        raise ReleaseDenied("Exact independent control approval required")
+    _protected_parent(CONTROL.parent)
+    if not native_services_inactive():
+        raise ReleaseDenied("DeepAudit services must be inactive")
+    verified = verify_bundle(bundle, trusted_signers)
+    if verified["commit"] != approved:
+        raise ReleaseDenied("Control bundle differs from approval")
+    return _stage_bundle(bundle, trusted_signers, CONTROL, verified)
 
 
 def _verify_control_origin() -> None:
@@ -691,6 +782,10 @@ def _verify_control_origin() -> None:
     expected = CONTROL / "src/pve_deepaudit/release_management.py"
     if Path(__file__).resolve() != expected or not expected.is_file():
         raise ReleaseDenied("Native executor requires separately trusted local control")
+    trusted_signers, approved = _control_anchor()
+    verified = verify_bundle(CONTROL, trusted_signers, require_root_owned=True)
+    if verified["commit"] != approved:
+        raise ReleaseDenied("Installed control differs from independent approval")
 
 
 def native_exec(expected_commit: str, *, guest_intake: bool = False) -> dict:

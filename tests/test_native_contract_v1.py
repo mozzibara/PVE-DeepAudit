@@ -151,6 +151,62 @@ class NativeContractTests(unittest.TestCase):
                                   confirmation="SWITCH:"+target, action="activate")
             link.assert_not_called()
 
+    def test_actual_unix_peer_gate_and_bounded_json_exchange(self):
+        import os
+        import socket
+        from pve_deepaudit.native_protocol import native_socket_request, native_socket_reply
+        from concurrent.futures import ThreadPoolExecutor
+        session = NativeSession("a"*40, lambda family: "b"*64, lambda digest: None)
+        for allowed in (os.geteuid(), os.geteuid()+1):
+            left, right = socket.socketpair()
+            with left, right, ThreadPoolExecutor(max_workers=1) as pool:
+                task = pool.submit(native_socket_reply, left, session, allowed)
+                request = {"schema": SCHEMA, "operation": "CAPABILITIES", "request_id": "00000001"}
+                if allowed == os.geteuid():
+                    reply = native_socket_request(right, request, expected_uid=os.geteuid())
+                    self.assertEqual(reply["commit"], "a"*40)
+                    self.assertTrue(task.result(timeout=5))
+                else:
+                    self.assertFalse(task.result(timeout=5))
+
+    def test_github_candidate_requires_exact_merged_tree_and_completed_ci(self):
+        from pve_deepaudit.native_protocol import verify_github_candidate
+        repo = "mozzibara/PVE-DeepAudit"
+        head, merged, tree = "a"*40, "b"*40, "c"*40
+        paths = (".github/workflows/tests.yml",)
+        def run(sha, event, branch):
+            return {"id":1, "path":paths[0], "head_sha":sha, "event":event,
+                    "head_branch":branch, "status":"completed", "conclusion":"success"}
+        rows = {
+            "/pulls/128":{"merged":True, "merge_commit_sha":merged,
+                "base":{"ref":"main","repo":{"full_name":repo}},
+                "head":{"sha":head,"ref":"feature","repo":{"full_name":repo}}},
+            "/branches/main":{"commit":{"sha":merged,"commit":{"tree":{"sha":tree}}}},
+            "/git/commits/"+head:{"sha":head,"tree":{"sha":tree}},
+            "/actions/runs?head_sha="+head+"&per_page=100":{"total_count":1,"workflow_runs":[run(head,"pull_request","feature")]},
+            "/actions/runs?head_sha="+merged+"&per_page=100":{"total_count":1,"workflow_runs":[run(merged,"push","main")]},
+        }
+        def verify():
+            return verify_github_candidate(rows.__getitem__, merged, 128,
+                    repository=repo, required_pr=paths, required_main=paths)
+        self.assertTrue(verify())
+        rows["/git/commits/"+head]["tree"]["sha"] = "d"*40
+        self.assertFalse(verify())
+        rows["/git/commits/"+head]["tree"]["sha"] = tree
+        rows["/actions/runs?head_sha="+merged+"&per_page=100"]["workflow_runs"][0]["conclusion"] = "failure"
+        self.assertFalse(verify())
+
+    def test_guest_transport_rejects_non_tls_before_collection(self):
+        import socket
+        from pve_deepaudit.predeploy_integration import tls_guest_reply
+        left, right = socket.socketpair()
+        with left, right, patch("pve_deepaudit.predeploy_integration._identity") as identity:
+            with self.assertRaises(ValueError):
+                tls_guest_reply(left, "a"*64, ("qemu","101"), KEY_Q,
+                                lambda: self.fail("unauthenticated collection"))
+            identity.assert_not_called()
+
+
     def test_guest_intake_is_owner_only_and_one_use(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
