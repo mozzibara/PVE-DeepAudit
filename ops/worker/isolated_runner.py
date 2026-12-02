@@ -11,6 +11,7 @@ from pathlib import Path
 import signal
 import stat
 import subprocess
+import tempfile
 
 from ops.worker import approval_issuer as issuer, autodeploy as gate
 
@@ -18,19 +19,24 @@ BWRAP = Path("/usr/bin/bwrap")
 PRLIMIT = Path("/usr/bin/prlimit")
 PYTHON = {"python311": "/usr/bin/python3.11", "python313": "/usr/bin/python3.13"}
 ACTIONS = {"tests": "run_fixed.py", "security": "security_fixed.py",
-           "health": "health_fixed.py", "probe": "probe_fixed.py"}
+           "health": "health_fixed.py", "probe": "probe_fixed.py",
+           "runtime": "runtime_fixed.py"}
 ROOTFS = Path("/opt/pve-deepaudit-trusted/sandbox-rootfs")
 FIXED = Path("/opt/pve-deepaudit-trusted/fixed-suite")
-TIMEOUT = {"tests": 600, "security": 180, "health": 30, "probe": 15}
+TIMEOUT = {"tests": 600, "security": 180, "health": 30, "probe": 15, "runtime": 30}
 
 
 def sandbox_command(rootfs: Path, candidate: Path, fixed: Path,
-                    interpreter: str, action: str) -> list[str]:
+                    interpreter: str, action: str, *, input_dir: Path | None = None) -> list[str]:
     if (interpreter not in PYTHON or action not in ACTIONS or
             any(not isinstance(p, Path) or not p.is_absolute() or p == Path("/")
                 for p in (rootfs, candidate, fixed))):
         raise gate.DeploymentDenied("Invalid sandbox request")
-    return [str(BWRAP), "--unshare-all", "--unshare-user", "--unshare-net",
+    if ((action == "runtime") != (input_dir is not None) or
+            (input_dir is not None and (not isinstance(input_dir, Path) or
+                                       not input_dir.is_absolute() or input_dir == Path("/")))):
+        raise gate.DeploymentDenied("Projected input required only for runtime")
+    command = [str(BWRAP), "--unshare-all", "--unshare-user", "--unshare-net",
             "--disable-userns", "--die-with-parent", "--new-session",
             "--clearenv", "--cap-drop", "ALL", "--uid", "65534", "--gid", "65534",
             "--ro-bind", str(rootfs), "/", "--proc", "/proc", "--dev", "/dev",
@@ -41,7 +47,10 @@ def sandbox_command(rootfs: Path, candidate: Path, fixed: Path,
             "--setenv", "HOME", "/tmp", "--setenv", "TMPDIR", "/tmp",
             "--setenv", "PYTHONPATH", "/fixed/src:/fixed",
             "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
-            "--", PYTHON[interpreter], "-I", "-B", "/fixed/" + ACTIONS[action]]
+            ]
+    if input_dir is not None:
+        command += ["--ro-bind", str(input_dir), "/input"]
+    return command + ["--", PYTHON[interpreter], "-I", "-B", "/fixed/" + ACTIONS[action]]
 
 
 def _check_rootfs(rootfs: Path) -> None:
@@ -61,7 +70,7 @@ def _check_rootfs(rootfs: Path) -> None:
             path = PurePosixPath(unescape(parts[4]))
             if path != rootfs and path.is_relative_to(rootfs):
                 raise gate.DeploymentDenied("Nested rootfs mount denied")
-    for path in ("proc", "dev", "tmp", "run", "fixed"):
+    for path in ("proc", "dev", "tmp", "run", "fixed", "input"):
         child = rootfs / path
         if child.is_symlink() or not child.is_dir() or any(child.iterdir()):
             raise gate.DeploymentDenied("Rootfs mount point not empty")
@@ -83,7 +92,7 @@ def run_fixed(candidate: Path, interpreter: str, action: str, *,
     cgroup and independently review rootfs contents. No output is exported.
     """
     if (os.geteuid() != 0 or type(uid) is not int or type(gid) is not int or
-            uid <= 0 or gid <= 0 or fixed != FIXED):
+            uid <= 0 or gid <= 0 or fixed != FIXED or action == "runtime"):
         raise gate.DeploymentDenied("Protected coordinator required")
     _tool(BWRAP)
     _tool(PRLIMIT)
@@ -113,3 +122,47 @@ def run_fixed(candidate: Path, interpreter: str, action: str, *,
                 return False
     except OSError:
         return False
+
+
+def run_projected(candidate: Path, input_dir: Path, *, uid: int, gid: int) -> bytes:
+    """Fixed advisory-only runtime; return bounded bytes to the trusted parser."""
+    if (os.geteuid() != 0 or type(uid) is not int or type(gid) is not int or
+            uid <= 0 or gid <= 0):
+        raise gate.DeploymentDenied("Protected runtime coordinator required")
+    _tool(BWRAP)
+    _tool(PRLIMIT)
+    _check_rootfs(ROOTFS)
+    for p in (candidate, FIXED, input_dir):
+        issuer._protected_dir(p, recursive=True)
+    if (not (FIXED / "src").is_dir() or any((FIXED / "src").iterdir()) or
+            sorted(x.name for x in input_dir.iterdir()) != ["projected.json"] or
+            not 0 < (input_dir / "projected.json").stat().st_size <= 4096):
+        raise gate.DeploymentDenied("Invalid closed runtime input")
+    argv = [str(PRLIMIT), "--as=536870912", "--nproc=16", "--nofile=64",
+            "--fsize=8192", "--core=0", "--cpu=30", "--"]
+    argv += sandbox_command(ROOTFS, candidate, FIXED, "python311", "runtime",
+                            input_dir=input_dir)
+    with tempfile.TemporaryFile() as out:
+        try:
+            with subprocess.Popen(argv, user=uid, group=gid, extra_groups=[],
+                                  umask=0o077, cwd="/", start_new_session=True,
+                                  env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+                                  stdin=subprocess.DEVNULL, stdout=out,
+                                  stderr=subprocess.DEVNULL, close_fds=True) as proc:
+                try:
+                    status = proc.wait(timeout=TIMEOUT["runtime"])
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.kill()
+                    proc.wait()
+                    raise gate.DeploymentDenied("Runtime timed out") from None
+        except OSError:
+            raise gate.DeploymentDenied("Runtime unavailable") from None
+        out.seek(0)
+        data = out.read(4097)
+        if status != 0 or not 0 < len(data) <= 4096:
+            raise gate.DeploymentDenied("Runtime failed or exceeded output budget")
+        return data
