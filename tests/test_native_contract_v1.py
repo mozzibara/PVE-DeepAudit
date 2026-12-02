@@ -190,6 +190,23 @@ class NativeContractTests(unittest.TestCase):
             return verify_github_candidate(rows.__getitem__, merged, 128,
                     repository=repo, required_pr=paths, required_main=paths)
         self.assertTrue(verify())
+        # GitHub lists CI for every ref sharing the exact SHA. A new
+        # development branch must neither invalidate nor substitute main CI.
+        page = rows["/actions/runs?head_sha="+merged+"&per_page=100"]
+        unrelated = run(merged,"push","other-development")
+        unrelated["conclusion"] = "failure"
+        page["workflow_runs"].append(unrelated)
+        page["total_count"] = 2
+        self.assertTrue(verify())
+        main_run = page["workflow_runs"].pop(0)
+        page["total_count"] = 1
+        unrelated["conclusion"] = "success"
+        self.assertFalse(verify())
+        page["workflow_runs"] = [main_run]
+        main_run["event"] = "workflow_dispatch"
+        self.assertFalse(verify())
+        main_run["event"] = "push"
+        self.assertTrue(verify())
         rows["/git/commits/"+head]["tree"]["sha"] = "d"*40
         self.assertFalse(verify())
         rows["/git/commits/"+head]["tree"]["sha"] = tree
