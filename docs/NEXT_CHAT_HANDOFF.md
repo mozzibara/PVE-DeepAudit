@@ -1,5 +1,24 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+## 2026-12-02 — PR #126 Native 무결성 독립 재감사 (최신 상태)
+
+Native Root 정책과 N-01~12 로드맵이 우선한다. 아래 과거 Worker Kit/Worker 설치 인수 문구는 Legacy 이력이며 현재 기본 Native 설치 승인이나 완료 증거가 아니다.
+
+PR #125 main `6b6f3902c8fbfbad74d3140c33c74357b64254f4`의 실제 postmerge 7/7 성공 확인. [PR #126](https://github.com/mozzibara/PVE-DeepAudit/pull/126)에서 기술 보고서 coverage 삭제 우회, 동적 오류 필드 노출, NativeSession의 일반 Portable 보고서 수락을 RED로 재현하고 수정. 첫 GREEN에서 Legacy P0-5/6 회귀 5건 발견 후 보완; 시험 삭제 없음. 최종 PR Head `00722997a41e2c61a1503d745f50f112be3da43c`, [CI #46833910686](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46833910686): Python 3.11/3.13 각각 1,922 full PASS / 1,836 Worker-free Native PASS, 90 modules / 0 ops import / 103 persistence sites / 0 unclassified / 0 stale. 5/5 PR workflows SUCCESS. 병합 main `ba3b12b69c48248d591130414641b4685ff43362`, exact reviewed tree `04c837814229306cfd4c5b15d8cad35dc3ec9f06`. [Postmerge Tests #46834208871](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46834208871) SUCCESS; 나머지 실행의 최종 결과는 [#84](https://github.com/mozzibara/PVE-DeepAudit/issues/84) 및 exact SHA API에서 재확인한다. Native scan 및 NativeSession은 require_native=True; Legacy portable 검증은 기술 문서 자체를 인증하지 않는다. 외부 신뢰 없이 동시 변조 방지/TOCTOU 전역 해결을 주장하지 않는다.
+
+| 단계 | 상태 및 남은 개발 |
+|---|---|
+| N-01/02 | 기존 아키텍처 및 Worker 없는 실행/시험 분리 완료 |
+| N-03 | 부분 수락: 보고서 검증 강화. 지속 challenge/replay ledger, 인증된 VM/LXC 전송, 실제 신원 바인딩 미완료 |
+| N-04/05 | 부분 수락: control 최초 설치/갱신 inventory, 부분 실패 복구, 실제 Native service/cgroup/잠금/롤백 실증 미완료 |
+| N-06 | 프로토콜/모의시험 부분 수락: 실제 UID/principal gateway, job/예산/replay/취소, family collector, safe semantic no-progress 및 실제 CI 증거 adapter 미완료 |
+| N-07/08/09 | Native 비운영 인수, CI/artifact 분리, 최종 Native Install Kit 미완료 |
+| N-10/11/12 | 실제 PVE 및 운영자 승인 필요; 미실행 |
+
+다음 개발: N-03 인증된 challenge/transport와 보고서 descriptor/TOCTOU 검증 → N-04/05 lifecycle 및 disposable OS 안전 시험 → N-06 고정 Gateway/Controller 및 semantic no-progress → N-07/08 → N-09. 소스 전체 전역 감사 완료로 판정하지 않는다. Legacy Worker CI는 계속 보존. 최종 Native Kit 생성 전 운영자 작업을 시작하지 않는다. 실제 환경 검증은 이후 두 세션(읽기 전용 사전점검/신뢰 준비, 별도 승인된 최초 설치 및 인수)으로 통합한다.
+
+`NATIVE_SOURCE_IMPLEMENTATION_COMPLETE=FALSE`; `NATIVE_NON_PRODUCTION_ACCEPTANCE_COMPLETE=FALSE`; `NATIVE_INSTALL_KIT_CREATED=FALSE`; `NATIVE_INSTALL_KIT_VERIFIED=FALSE`; `OPERATOR_TRUST_VERIFIED=FALSE`; `LIVE_PVE_PREFLIGHT_VERIFIED=FALSE`; `PREDEPLOY_P0_COMPLETE=FALSE`; `INSTALLATION_AUTHORIZED=FALSE`; `MINIPC_INSTALLED=FALSE`; `LIVE_PVE_ACCEPTANCE_COMPLETE=FALSE`; `AUTOMATIC_DEPLOYMENT_ENABLED=FALSE`; P0-G RETIRED. 실제 모델 호출 없음.
+
 ## 2026-12-02 — Native Root 기본 아키텍처 전환 (운영자 명시 결정, 최우선)
 
 기본 배포는 PVE 호스트의 운영자 승인·서명된 불변 릴리스에서 root로 읽기 전용 수집·결정론적 분석·증거 및 기술 보고서를 생성하는 Native Root 모드로 전환한다. 기존 P0-1~6 진단·개인정보·UNKNOWN·검증 계약과 자율 GitHub 소스 개발/CI/PR은 보존한다. P0-G는 폐기 유지. 외부 protected Worker, 5개 Worker 계정, 이중 Python Rootfs, Worker release/approval 서명 및 Attestor는 기본 설치의 선행조건이 아니다. 기존 코드는 선택적 고급 모드로 보존하되 신규 자동 배포 승인·활성화 없음. Native root 코드 변경은 운영자 별도 검토·정확한 SHA/서명·승인 및 복구 계획 필수; 기존 L0~L2 비특권 Worker 예외를 root에 확장하지 않는다. AI root shell, 임의 명령, host/guest/PBS 설정 변경, 자동 복구·수리 금지 유지. Codex CLI/OAuth/API 키는 PVE root에 설치하지 않는다. 외부 AI는 검증된 최소화 보고서와 고정 검사 ID만 사용한다. 실제 원격 연동·게스트 전송은 EVIDENCE_DEPENDENT. Native Install Kit는 아직 미제작, 기존 Operator Kit v2는 기본 경로에서 대체 예정이며 PVE에서 실행 금지. 이번 전환은 설계 및 첫 의존성 경계 구현; 기존 비운영 Worker PASS는 Native 인수 증거가 아니다. PREDEPLOY_P0_COMPLETE=FALSE; INSTALLATION_AUTHORIZED=FALSE; NOT_INSTALLED; AUTOMATIC_DEPLOYMENT=DISABLED. 아래 과거 Worker 전제·요구사항은 Native 기본 경로에 적용되지 않는다. [새 아키텍처 및 로드맵](governance/NATIVE_ROOT_ARCHITECTURE.md).
