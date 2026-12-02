@@ -42,6 +42,24 @@ def main():
         env={"PATH":"/usr/bin:/bin","HOME":"/nonexistent","LC_ALL":"C"},
         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
         check=True,timeout=120,umask=0o022)
+    # Inspect actual fixture role access before the expensive fixed tests.
+    # The output contains only credential-free synthetic source paths.
+    role=stage["role_ids"]["release"]
+    def git_role_probe():
+        return subprocess.run(["/usr/bin/git","--no-replace-objects","-c",
+            "safe.directory="+str(repo),"-C",str(repo),"rev-parse","--verify","refs/heads/main"],
+            user=role["uid"],group=role["gid"],extra_groups=[],cwd="/",
+            env={"PATH":"/usr/bin:/bin","LC_ALL":"C","GIT_CONFIG_NOSYSTEM":"1",
+                 "GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0","GIT_OPTIONAL_LOCKS":"0"},
+            stdin=subprocess.DEVNULL,capture_output=True,timeout=15)
+    probe=git_role_probe()
+    print("FIXTURE INITIAL GIT ROLE",probe.returncode,probe.stderr[:2000].decode("utf-8","replace"),flush=True)
+    if probe.returncode:
+        for path in (repo,*repo.parents,repo/"config",repo/"HEAD",repo/"refs",repo/"refs/heads",repo/"refs/heads/main"):
+            if path.exists():
+                s=path.lstat()
+                print("FIXTURE GIT MODE",str(path),s.st_uid,oct(s.st_mode&0o777),flush=True)
+    require(probe.returncode==0 and probe.stdout.strip().decode("ascii")==commit,"actual initial signer Git preflight")
     version=pipeline.verify_snapshot(repo,commit,co.TRUSTED)
     offline=Path("/root/ci-operator-stage/offline-root-bundle")
     releases.build_bundle(co.TRUSTED,offline,commit,version,
