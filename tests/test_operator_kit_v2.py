@@ -76,3 +76,10 @@ class OperatorKitTests(unittest.TestCase):
                 head = subprocess.check_output(["git", "-C", tmp, "rev-parse", "HEAD"], text=True).strip()
                 with self.assertRaises(ValueError):
                     prepare_kit._entries(repo, head)
+
+    def test_apply_requires_explicit_authorization(self):
+        from unittest.mock import patch
+        with patch.object(operator_bootstrap.os, "geteuid", return_value=0, create=True):
+            with self.assertRaises(ValueError):
+                operator_bootstrap.apply_disabled(Path("/not-read"), "a"*40, "b"*64,
+                    Path("/not-read.pub"), confirmation="wrong")

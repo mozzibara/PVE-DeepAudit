@@ -406,6 +406,10 @@ def main():
     worktree = repo
     repo = ROOT / "repository.git"
     execute(["/usr/bin/git","clone","--bare","--no-local",str(worktree),str(repo)],capture_output=True)
+    # git clone inherits the root launcher's restrictive umask; normalize
+    # only the newly created, credential-free fixture repository root.
+    # The repository contains source, not keys, tokens or private reports.
+    repo.chmod(0o755)
     protected_tree(repo)
     require(git(repo,"rev-parse","--is-bare-repository")=="true","actual protected bare Git fixture")
     for role in ("release","approval"):
