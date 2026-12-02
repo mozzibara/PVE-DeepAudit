@@ -48,3 +48,10 @@ class ExactAttemptTests(unittest.TestCase):
     def test_jobs_from_different_run_denied(self):
         with self.assertRaises(ValueError):
             self.observe(job_run=999)
+
+    def test_observation_preserves_exact_attempt_and_job_identity(self):
+        result, _ = self.observe()
+        self.assertEqual(result["head_sha"], SHA)
+        self.assertEqual(result["run_id"], RUN_ID)
+        self.assertEqual(result["run_attempt"], 1)
+        self.assertEqual(result["job_ids"], dict(zip(pipeline.JOBS, (10, 11))))

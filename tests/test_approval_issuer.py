@@ -28,7 +28,8 @@ class ReceiptTests(unittest.TestCase):
         self.evidence = {
             "schema": issuer.EVIDENCE_SCHEMA, "base_commit": "a" * 40,
             "candidate_commit": "b" * 40, "manifest_sha256": "c" * 64,
-            "test_policy_sha256": self.policy, "github_ci": dict(issuer.CI),
+            "test_policy_sha256": self.policy, "github_ci": {**issuer.CI, "head_sha": "b" * 40, "run_id": 1, "run_attempt": 1,
+                     "job_ids": dict(zip(gate.CI_JOB_NAMES, (10, 11)))},
             "fixed_tests": dict(issuer.CI), "sandbox": dict(issuer.SANDBOX),
             "tested_at": self.now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
@@ -40,8 +41,18 @@ class ReceiptTests(unittest.TestCase):
         value = json.loads(self.receipt())
         self.assertEqual(value["schema"], gate.SCHEMA)
         self.assertEqual(value["manifest_sha256"], "c" * 64)
+        self.assertEqual(value["ci"], self.evidence["github_ci"])
         self.assertEqual(gate._utc(value["expires_at"]) - gate._utc(value["issued_at"]),
                          timedelta(minutes=15))
+
+    def test_status_only_or_foreign_ci_cannot_issue(self):
+        self.evidence["github_ci"] = dict(issuer.CI)
+        with self.assertRaises(gate.DeploymentDenied):
+            self.receipt()
+        self.evidence["github_ci"] = {**issuer.CI, "head_sha": "f" * 40, "run_id": 1, "run_attempt": 1,
+                     "job_ids": dict(zip(gate.CI_JOB_NAMES, (10, 11)))}
+        with self.assertRaises(gate.DeploymentDenied):
+            self.receipt()
 
     def test_missing_independent_tests_denied(self):
         self.evidence["fixed_tests"]["security"] = "failure"

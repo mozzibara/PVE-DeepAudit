@@ -30,7 +30,7 @@ RELEASE_SIGNERS = Path("/etc/pve-deepaudit/worker-release-signers")
 APPROVAL_SIGNERS = Path("/etc/pve-deepaudit/worker-approval-signers")
 WORKER_ROOT = Path("/var/lib/pve-deepaudit/worker")
 APPROVAL_ID = "pve-deepaudit-worker-approval"
-SCHEMA = "pve-deepaudit-worker-autodeploy-approval-v1"
+SCHEMA = "pve-deepaudit-worker-autodeploy-approval-v2"
 POLICY_SCHEMA = "pve-deepaudit-worker-autodeploy-policy-v1"
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -308,6 +308,25 @@ def _version_tuple(release_id: str) -> tuple[int, int, int]:
     return tuple(int(x) for x in release_id[1:].split("-")[0].split("."))
 
 
+CI_STATUS = {"python311": "success", "python313": "success", "security": "success"}
+CI_JOB_NAMES = ("Python unittest (3.11)", "Python unittest (3.13)")
+
+
+def validate_ci_identity(value: dict, candidate_sha: str) -> None:
+    """Closed signed CI evidence contract; status-only v1 is not accepted."""
+    if (type(value) is not dict or
+            set(value) != set(CI_STATUS) | {"head_sha", "run_id", "run_attempt", "job_ids"} or
+            type(candidate_sha) is not str or not SHA40.fullmatch(candidate_sha) or
+            value["head_sha"] != candidate_sha or
+            any(value[k] != v for k, v in CI_STATUS.items()) or
+            any(type(value[k]) is not int or value[k] <= 0
+                for k in ("run_id", "run_attempt")) or
+            type(value["job_ids"]) is not dict or set(value["job_ids"]) != set(CI_JOB_NAMES) or
+            any(type(v) is not int or v <= 0 for v in value["job_ids"].values()) or
+            len(set(value["job_ids"].values())) != len(CI_JOB_NAMES)):
+        raise DeploymentDenied("Exact CI identity missing or mismatched")
+
+
 def _check_approval_window(issued_at: str, expires_at: str) -> None:
     start, end = _utc(issued_at), _utc(expires_at)
     now = datetime.now(timezone.utc)
@@ -344,10 +363,7 @@ def check_candidate(bundle: Path, receipt: Path, signature: Path,
             not SHA64.fullmatch(approval["manifest_sha256"]) or
             hashlib.sha256(manifest_bytes).hexdigest() != approval["manifest_sha256"]):
         raise DeploymentDenied("Approval not bound to artifact manifest")
-    if (type(approval["ci"]) is not dict or
-            set(approval["ci"]) != {"python311", "python313", "security"} or
-            any(v != "success" for v in approval["ci"].values())):
-        raise DeploymentDenied("Required independent CI evidence missing")
+    validate_ci_identity(approval["ci"], future["commit"])
     _check_approval_window(approval["issued_at"], approval["expires_at"])
     true_diff, version_only = _release_diff(prior, bundle)
     decision = classify_changes(approval["changes"], version_only=version_only)
