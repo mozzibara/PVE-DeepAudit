@@ -200,6 +200,43 @@ class Collector:
         self.collected[key] = rec
         return rec
 
+    def discover_guest_inventory(self) -> None:
+        resources = self.take("resources", ("pvesh", "get", "/cluster/resources",
+                                            "--type", "vm", "--output-format", "json"))
+        qm = self.take("qm-list", ("qm", "list"))
+        pct = self.take("pct-list", ("pct", "list"))
+        guests: dict[tuple[str, str], dict[str, Any]] = {}
+        data = as_json(resources)
+        if isinstance(data, list):
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                kind = item.get("type")
+                vmid = str(item.get("vmid", ""))
+                if kind not in ("qemu", "lxc") or not re.fullmatch(r"[1-9][0-9]{1,9}", vmid):
+                    continue
+                guests[(kind, vmid)] = {
+                    "type": kind, "vmid": vmid,
+                    "name": str(item.get("name", ""))[:100],
+                    "status": str(item.get("status", "unknown")),
+                    "lock": (str(item["lock"])[:30] if isinstance(item.get("lock"), str) and item["lock"] in {
+                        "backup", "clone", "create", "migrate", "rollback",
+                        "snapshot", "snapshot-delete", "suspended", "suspending"
+                    } else None),
+                    "inventory_source": resources["id"]
+                }
+        for kind, rec in (("qemu", qm), ("lxc", pct)):
+            if rec["status"] == "ok":
+                for item in list_table(rec["_stdout"]):
+                    k = (kind, item["vmid"])
+                    if k not in guests:
+                        guests[k] = {
+                            "type": kind, **item, "name": "",
+                            "inventory_source": rec["id"]
+                        }
+        self.guests = [guests[k] for k in sorted(
+            guests, key=lambda x: (x[0], int(x[1])))]
+
     def scan(self) -> dict[str, Any]:
         self.take("hostname", ("hostname",))
         self.take("uname", ("uname", "-a"))
@@ -491,41 +528,7 @@ class Collector:
                               ("pvesh", "get", f"/nodes/{node}/storage/{ident}/content",
                                "--content", kind, "--output-format", "json"))
         self._storage_selected_details(node, storage_list)
-        resources = self.take("resources", ("pvesh", "get", "/cluster/resources",
-                                            "--type", "vm", "--output-format", "json"))
-        qm = self.take("qm-list", ("qm", "list"))
-        pct = self.take("pct-list", ("pct", "list"))
-        guests: dict[tuple[str, str], dict[str, Any]] = {}
-        data = as_json(resources)
-        if isinstance(data, list):
-            for item in data:
-                if not isinstance(item, dict):
-                    continue
-                kind = item.get("type")
-                vmid = str(item.get("vmid", ""))
-                if kind not in ("qemu", "lxc") or not re.fullmatch(r"[1-9][0-9]{1,9}", vmid):
-                    continue
-                guests[(kind, vmid)] = {
-                    "type": kind, "vmid": vmid,
-                    "name": str(item.get("name", ""))[:100],
-                    "status": str(item.get("status", "unknown")),
-                    "lock": (str(item["lock"])[:30] if isinstance(item.get("lock"), str) and item["lock"] in {
-                        "backup", "clone", "create", "migrate", "rollback",
-                        "snapshot", "snapshot-delete", "suspended", "suspending"
-                    } else None),
-                    "inventory_source": resources["id"]
-                }
-        for kind, rec in (("qemu", qm), ("lxc", pct)):
-            if rec["status"] == "ok":
-                for item in list_table(rec["_stdout"]):
-                    k = (kind, item["vmid"])
-                    if k not in guests:
-                        guests[k] = {
-                            "type": kind, **item, "name": "",
-                            "inventory_source": rec["id"]
-                        }
-        self.guests = [guests[k] for k in sorted(
-            guests, key=lambda x: (x[0], int(x[1])))]
+        self.discover_guest_inventory()
         for index, guest in enumerate(self.guests):
             kind, vmid = guest["type"], guest["vmid"]
             # Bound expensive per-guest GETs on unusually large inventories.

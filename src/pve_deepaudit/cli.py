@@ -64,6 +64,13 @@ from .release_management import (build_bundle, verify_bundle, stage_release,
 def scan(args: argparse.Namespace) -> int:
     intake = ([], {}, {})
     tls = getattr(args, "guest_tls", False)
+    if getattr(args, "native_pbs", False):
+        from .autonomous_runtime import load_native_pbs_config
+        if not getattr(args, "native_run_id", None) or args.pbs_url or args.pbs_token_file or args.pbs_ca_file:
+            raise ValueError("Native PBS requires fixed policy only")
+        config = load_native_pbs_config()
+        args.pbs_url, args.pbs_token_file, args.pbs_ca_file = (config[k] for k in ("url", "token_file", "ca_file"))
+        args.pbs_inventory = args.pbs_job_config = True
     native_run_id = getattr(args, "native_run_id", None)
     if (tls or native_run_id is not None) and not getattr(args, "technical_report", False):
         raise ValueError("Native transport/run identity requires technical report")
@@ -676,6 +683,7 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--technical-report", action="store_true",
                         help="Write private technical documents; absent signed guest inputs remain UNKNOWN")
     p_scan.add_argument("--native-run-id", help=argparse.SUPPRESS)
+    p_scan.add_argument("--native-pbs", action="store_true", help=argparse.SUPPRESS)
     p_scan.add_argument("--guest-tls", action="store_true", help="Fixed operator-provisioned Native guest mTLS profile")
     p_scan.add_argument("--guest-intake", type=Path,
                         help="Operator-only private one-use intake.json; no network/guest commands")
@@ -968,9 +976,11 @@ def main(argv: list[str] | None = None) -> int:
     p_family.add_argument("--family", required=True, choices=NATIVE_ACTIONS)
     p_family.add_argument("--output", required=True, type=Path)
     p_family.add_argument("--native-run-id", required=True)
+    p_family.add_argument("--guest-tls", action="store_true")
+    p_family.add_argument("--native-pbs", action="store_true")
     def do_native_family(a):
         from .autonomous_runtime import run_native_family
-        run = run_native_family(a.output, a.family, a.native_run_id)
+        run = run_native_family(a.output, a.family, a.native_run_id, guest_tls=a.guest_tls, native_pbs=a.native_pbs)
         return 0 if verify_run(run, require_family=a.family)["ok"] else 2
     p_family.set_defaults(func=do_native_family)
     p_native = commands.add_parser("native-exec", help="Trusted local control only: execute verified active root release")

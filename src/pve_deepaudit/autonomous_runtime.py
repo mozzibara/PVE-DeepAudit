@@ -8,6 +8,8 @@ records contain only registered family names, counters and evidence IDs.
 from __future__ import annotations
 
 import json
+import hashlib
+from datetime import datetime, timezone
 import os
 import select
 from pathlib import Path
@@ -19,7 +21,7 @@ from . import __version__
 from .autonomous_probes import validate_audit_output_root
 from .command import SafeRunner, _bound_pve_probe_name, allowed
 from .privileged_broker import BrokerClient
-from .collect import as_json
+from .collect import as_json, Collector
 from .evidence import EvidenceStore
 from .direct_evidence import record_direct
 from .reports import write_reports
@@ -83,6 +85,55 @@ def load_operator_pbs_config(path: Path | None) -> dict[str, Any] | None:
             raise ValueError("Operator CA path must be absolute")
         read_regular_bounded(Path(ca), 128000, min_bytes=50)
     return profile
+
+
+NATIVE_PBS_ROOT = Path("/etc/pve-deepaudit/pbs-readonly")
+
+
+def load_native_pbs_config() -> dict[str, Any]:
+    """Fixed root-owned private policy. No caller-controlled credential paths."""
+    from .predeploy_integration import _protected_transport_dir, _private_transport_file
+    from .direct_evidence import _no_duplicate_keys
+    from .pbs_readonly import _origin, _token
+    if os.geteuid() != 0:
+        raise ValueError("Native PBS requires local root")
+    root = NATIVE_PBS_ROOT
+    _protected_transport_dir(root, 0)
+    data = json.loads(_private_transport_file(root / "profile.json", 0, 4096),
+                      object_pairs_hook=_no_duplicate_keys)
+    if (type(data) is not dict or set(data) != {"schema", "url"} or
+            data["schema"] != "pve-deepaudit-native-pbs-v1" or type(data["url"]) is not str):
+        raise ValueError("Invalid Native PBS policy")
+    url = _origin(data["url"])
+    _private_transport_file(root / "token", 0, 1024)
+    _token(root / "token")
+    _private_transport_file(root / "ca.crt", 0, 128000)
+    return {"url": url, "token_file": str(root / "token"), "ca_file": str(root / "ca.crt")}
+
+
+TARGETED_GUEST_SCOPE = "authenticated-targeted-guest-inventory"
+
+
+def _targeted_guest_coverage(session):
+    """Fresh authenticated observation; only projected receipt persists."""
+    from .predeploy_integration import collect_guest_tls_batch
+    collector = Collector(session.runner)
+    collector.discover_guest_inventory()
+    snapshot = {"summary": {"guests": collector.guests},
+                "evidence_manifest": session.store.manifest()}
+    try:
+        batch = collect_guest_tls_batch(collector, snapshot)
+    except (OSError, ValueError, TypeError, RuntimeError):
+        batch = ([], {}, {})
+    receipt = collector.import_guest_local_evidence(*batch, now=datetime.now(timezone.utc))
+    rows = receipt["items"]
+    observed = sum(row["status"] == "partial" and row["source_status"] == "verified" for row in rows)
+    payload = read_regular_bounded(session.store.path / "metadata/guest-import.json",
+                                   8_000_000, require_private=True, require_single_link=True)
+    return {"status": "partial" if observed else "not-collected",
+            "attempted": len(rows) if rows else None, "successful": observed,
+            "evidence_ids": sorted({g["inventory_source"] for g in collector.guests}),
+            "scope": TARGETED_GUEST_SCOPE, "source_sha256": hashlib.sha256(payload).hexdigest()}
 
 
 # Public, reviewed rule names produced by the existing health/analyzer
@@ -770,7 +821,8 @@ def work_safe_completion(result: dict[str, Any]) -> dict[str, Any]:
 NATIVE_FAMILY_DEPENDENCIES = frozenset({"guests", "smart-raid", "storage", "network"})
 
 
-def run_native_family(output: Path, family: str, native_run_id: str) -> Path:
+def run_native_family(output: Path, family: str, native_run_id: str, *,
+                      guest_tls: bool = False, native_pbs: bool = False) -> Path:
     """Bounded targeted portable observation; never a complete technical scan.
 
     No guest exec, disk wake override, volume content, or new PBS credentials.
@@ -779,8 +831,11 @@ def run_native_family(output: Path, family: str, native_run_id: str) -> Path:
     if (type(family) is not str or family not in ACTIONS or
             type(native_run_id) is not str or not re.fullmatch(r"native-[0-9a-f]{32}", native_run_id)):
         raise ValueError("Registered Native family and exact run identity required")
+    if (guest_tls and family != "guests") or (native_pbs and family != "pbs"):
+        raise ValueError("Invalid targeted transport scope")
+    config = load_native_pbs_config() if native_pbs else None
     session = _Session(Path(output), include_volume_metadata=False,
-                       native_run_id=native_run_id)
+                       native_run_id=native_run_id, pbs_config=config)
     rows = []
     if family in NATIVE_FAMILY_DEPENDENCIES:
         rows.append(session.act("inventory"))
@@ -796,6 +851,8 @@ def run_native_family(output: Path, family: str, native_run_id: str) -> Path:
                 "severity": "unknown", "title": "Autonomous read-only audit domain is incomplete",
                 "detail": "Unavailable, skipped or truncated observations are not proof of health",
                 "evidence_ids": row["evidence_ids"], "source": "native:autonomous-readonly"})
+    if guest_tls:
+        domains["guest-inventory"] = _targeted_guest_coverage(session)
     succeeded = sum(row["successful"] for row in rows)
     report = {"schema_version": "1", "tool_version": __version__,
               "read_only_policy": True, "summary": {},
