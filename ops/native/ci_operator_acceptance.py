@@ -88,12 +88,22 @@ def root_accept(source):
             "try:\n op.apply(a)\nexcept ValueError:\n pass\nelse:\n raise AssertionError('Non-PVE install accepted')\n"
             "assert not Path('/opt/pve-deepaudit').exists()\n"
             "with patch.object(op.preflight,'inspect',return_value=fixture):\n"
-            " result=op.apply(a)\n"
+            " r=op.checked_kit(a.kit,a.commit,a.manifest_sha256)\n"
+            " signed=a.bundles/'release'/'manifest.json'\n"
+            " original=signed.read_bytes()\n"
+            " signed.write_bytes(original+b' ')\n"
+            " try:\n  op.apply(a)\n except (ValueError,RuntimeError):\n  pass\n else:\n  raise AssertionError('Tampered bundle accepted')\n finally:\n  signed.write_bytes(original)\n"
+            " assert not Path('/opt/pve-deepaudit-control').exists()\n"
+            " with patch.object(r,'native_initial_stage',side_effect=RuntimeError('fixture interruption')):\n"
+            "  try:\n   op.apply(a)\n  except RuntimeError:\n   pass\n  else:\n   raise AssertionError('Fixture interruption not observed')\n"
+            " assert Path('/opt/pve-deepaudit-control').is_dir() and not Path('/opt/pve-deepaudit').exists()\n"
+            " a.confirm='RESUME:'+a.commit+':'+a.approval_sha256\n"
+            " result=op.apply(a,resume=True)\n"
             " assert result['status']=='LOCAL_FIRST_AUDIT_VERIFIED' and result['commit']==a.commit\n"
             " assert result['safe_result']['source_integrity']['verified'] and not result['complete_host_audit_proven']\n"
             " a.confirm='RESUME:'+a.commit+':'+a.approval_sha256\n"
             " try:\n  op.apply(a,resume=True)\n except ValueError:\n  pass\n else:\n  raise AssertionError('Consumed first acceptance replayed')\n"
-            "print(json.dumps({'actual_operator_install':True,'actual_transient_first_audit':True,'actual_non_pve_denied':True,'actual_first_acceptance_replay_denied':True,'fixture_only':True}))")
+            "print(json.dumps({'actual_operator_install':True,'actual_signed_bundle_tamper_denied':True,'actual_partial_stage_resume':True,'actual_transient_first_audit':True,'actual_non_pve_denied':True,'actual_first_acceptance_replay_denied':True,'fixture_only':True}))")
         # Hosted runner /opt can be group-writable; preserve and restore its
         # metadata in this disposable fixture. Never change real-host parents.
         opt=Path("/opt")

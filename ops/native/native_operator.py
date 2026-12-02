@@ -94,6 +94,9 @@ def prepare(a):
     manifest=load(kit.read_file(a.kit/kit.MANIFEST))
     require(tree==manifest["tree"] and set(files)=={x["path"] for x in manifest["files"]}
             and all(kit.sha(files[x["path"]][1])==x["sha256"] for x in manifest["files"]))
+    for row in manifest["files"]:
+        if row["path"].startswith("src/pve_deepaudit/"):
+            require(kit.sha(kit.read_file(a.checkout/row["path"]))==row["sha256"])
     control,release=(kit.read_file(p,8192) for p in (a.control_signers,a.release_signers))
     require(signer(control)!=signer(release) and a.control_key.resolve()!=a.release_key.resolve())
     for key in (a.control_key,a.release_key):
@@ -119,6 +122,8 @@ def prepare(a):
     cv=rm.verify_bundle(out/"control",out/"control-allowed-signers")
     rv=rm.verify_bundle(out/"release",out/"release-allowed-signers")
     require(cv["commit"]==rv["commit"]==a.commit and cv["release_id"]==rv["release_id"])
+    bundle_matches_kit(out/"control",a.kit)
+    bundle_matches_kit(out/"release",a.kit)
     approval={"schema":SCHEMA,"commit":a.commit,"kit_manifest":a.manifest_sha256,
               "control_signers_sha256":kit.sha(control),"release_signers_sha256":kit.sha(release),
               "control_manifest_sha256":cv["manifest_sha256"],"release_manifest_sha256":rv["manifest_sha256"],

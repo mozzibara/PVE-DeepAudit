@@ -79,6 +79,19 @@ class FinalNativeGates(unittest.TestCase):
                 "token_file":"/etc/pve-deepaudit/pbs-readonly/token",
                 "ca_file":"/etc/pve-deepaudit/pbs-readonly/ca.crt"})
 
+    def test_native_pbs_rejects_extra_endpoint_fields_and_non_https(self):
+        from pve_deepaudit import autonomous_runtime as ar
+        for raw in (b'{"schema":"pve-deepaudit-native-pbs-v1","url":"http://192.168.1.2"}',
+                    b'{"schema":"pve-deepaudit-native-pbs-v1","url":"https://192.168.1.2","token_file":"/tmp/untrusted"}',
+                    b'{"schema":"pve-deepaudit-native-pbs-v1","url":"https://192.168.1.2","url":"https://other"}'):
+            with patch.object(ar.os,"geteuid",return_value=0),patch(
+                    "pve_deepaudit.predeploy_integration._protected_transport_dir"),patch(
+                    "pve_deepaudit.predeploy_integration._private_transport_file",return_value=raw),patch(
+                    "pve_deepaudit.pbs_readonly._token") as token:
+                with self.assertRaises(ValueError):
+                    ar.load_native_pbs_config()
+                token.assert_not_called()
+
     def test_targeted_guest_receipt_is_bound_not_full_report(self):
         from pve_deepaudit.autonomous_runtime import run_native_family
         def inert(self, category, name, args):
