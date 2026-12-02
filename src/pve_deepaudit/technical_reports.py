@@ -8,6 +8,7 @@ may be exported. The function cannot attest to any guest's live identity.
 from __future__ import annotations
 
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -537,3 +538,61 @@ def write_technical_bundle(folder: Path, bundle: dict[str, Any]) -> None:
             raise PermissionError("Private report subdirectory is not owner-only")
     for path, body in prepared:
         _writer(path, body)
+
+
+def technical_digest(run: Path) -> str:
+    """Digest the exact private technical inventory and guest import receipt.
+
+    Names stay in process. No file list or private contents enter the portable
+    report, only this digest. Local integrity, not remote authenticity.
+    """
+    from .safeio import read_regular_bounded
+    run = Path(run).absolute()
+    folder = run / "technical"
+    for directory in (run, folder, folder / "guests", folder / "services",
+                      run / "metadata"):
+        meta = directory.lstat()
+        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid() or
+                stat.S_IMODE(meta.st_mode) != 0o700):
+            raise ValueError("Untrusted Native report directory")
+    paths = [run / "metadata/guest-import.json"]
+    for item in folder.iterdir():
+        if item.name in {"guests", "services"}:
+            paths.extend(item.iterdir())
+        elif item.name in {"system.json", "system.md", "host.json", "host.md"}:
+            paths.append(item)
+        else:
+            raise ValueError("Unexpected Native technical entry")
+    if len(paths) > 20000 or len(paths) < 5:
+        raise ValueError("Invalid Native technical inventory size")
+    system = json.loads(read_regular_bounded(folder / "system.json", 20_000_000))
+    if (type(system) is not dict or system.get("schema") != SCHEMA or
+            type(system.get("guests")) is not dict or type(system.get("services")) is not dict):
+        raise ValueError("Malformed Native technical inventory")
+    expected = {"metadata/guest-import.json", "technical/system.json",
+                "technical/system.md", "technical/host.json", "technical/host.md"}
+    for kind, keys in (("guests", system["guests"]), ("services", system["services"])):
+        for key in keys:
+            slug = key.replace(":", "-") if kind == "guests" else re.sub(r"[^A-Za-z0-9-]+", "-", key).strip("-")
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,240}", slug):
+                raise ValueError("Invalid private report name")
+            for ext in ("json", "md"):
+                name = "technical/" + kind + "/" + slug + "." + ext
+                if name in expected:
+                    raise ValueError("Duplicate private report name")
+                expected.add(name)
+    if {p.relative_to(run).as_posix() for p in paths} != expected:
+        raise ValueError("Native technical inventory incomplete or unexpected")
+    rows, total = [], 0
+    for path in sorted(paths):
+        meta = path.lstat()
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or
+                meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o600):
+            raise ValueError("Untrusted Native report artifact")
+        total += meta.st_size
+        if total > 128_000_000:
+            raise ValueError("Native report verification size budget exceeded")
+        data = read_regular_bounded(path, 20_000_000, require_private=True)
+        rows.append((path.relative_to(run).as_posix(), len(data),
+                     hashlib.sha256(data).hexdigest()))
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()

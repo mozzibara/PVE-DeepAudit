@@ -62,6 +62,12 @@ from .release_management import (build_bundle, verify_bundle, stage_release,
                                  plan_switch, switch_release)
 
 def scan(args: argparse.Namespace) -> int:
+    intake = ([], {}, {})
+    if getattr(args, "guest_intake", None) is not None:
+        if not getattr(args, "technical_report", False):
+            raise ValueError("Guest intake requires --technical-report")
+        from .predeploy_integration import load_guest_intake
+        intake = load_guest_intake(args.guest_intake)
     store = EvidenceStore(Path(args.output))
     runner = SafeRunner(store, guest_enabled=args.guest_probes, timeout=args.timeout)
     runner.wake_disks = args.wake_disks
@@ -584,10 +590,10 @@ def scan(args: argparse.Namespace) -> int:
     }
     if getattr(args, "technical_report", False):
         from .predeploy_integration import write_native_technical
-        # No guest credential/transport has been provisioned by this flag.
-        # Missing input is represented explicitly, never fabricated as healthy.
+        # Operator-provisioned local intake only; no guest transport or key
+        # issuance is implicit in this flag. Missing input remains UNKNOWN.
         report["coverage"]["guest-inventory"] = write_native_technical(
-            collector, report, [], {}, {}, now=datetime.now(timezone.utc))
+            collector, report, *intake, now=datetime.now(timezone.utc))
     from .privacy_projection import project_portable_report
     # Analysis uses the in-process raw view for rule compatibility, while the
     # exported report is a different, HMAC-projected object. No unprojected
@@ -661,6 +667,8 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--output", default="./audits")
     p_scan.add_argument("--technical-report", action="store_true",
                         help="Write private technical documents; absent signed guest inputs remain UNKNOWN")
+    p_scan.add_argument("--guest-intake", type=Path,
+                        help="Operator-only private one-use intake.json; no network/guest commands")
     p_scan.add_argument("--guest-probes", action="store_true",
                         help="Opt-in fixed read-only commands in running LXC only")
     p_scan.add_argument("--adapter", action="append", default=[],
@@ -946,6 +954,44 @@ def main(argv: list[str] | None = None) -> int:
     p_release_switch.set_defaults(func=lambda a: print(json.dumps(
         switch_release(a.target, expected_current=a.expected_current,
                        confirmation=a.confirm, action=a.action))) or 0)
+    p_native = commands.add_parser("native-scan", help="Approved active root release; fixed baseline scan")
+    p_native.add_argument("--expected-commit", required=True)
+    def do_native_scan(a: argparse.Namespace) -> int:
+        from .release_management import native_release_session, BASE, ReleaseDenied
+        with native_release_session(a.expected_commit) as verified:
+            expected = BASE / "releases" / verified["release_id"] / "src/pve_deepaudit/cli.py"
+            if Path(__file__).resolve() != expected:
+                raise ReleaseDenied("Native scan must use approved installed release")
+            return main(["scan", "--output", "/var/lib/pve-deepaudit/audits", "--technical-report"])
+    p_native.set_defaults(func=do_native_scan)
+    p_initial = commands.add_parser("native-stage-initial", help="Local operator only: stage first signed release, no activation")
+    p_initial.add_argument("--bundle", type=Path, required=True)
+    p_initial.add_argument("--expected-commit", required=True)
+    p_initial.add_argument("--confirm", required=True)
+    def do_native_initial(a: argparse.Namespace) -> int:
+        from .release_management import native_initial_stage
+        print(json.dumps(native_initial_stage(a.bundle, a.expected_commit, a.confirm)))
+        return 0
+    p_initial.set_defaults(func=do_native_initial)
+    p_native_switch = commands.add_parser("native-switch", help="Local operator only: signed activation or rollback")
+    p_native_switch.add_argument("target")
+    p_native_switch.add_argument("--expected-current", required=True)
+    p_native_switch.add_argument("--confirm", required=True)
+    p_native_switch.add_argument("--action", choices=("activate", "rollback"), required=True)
+    def do_native_switch(a: argparse.Namespace) -> int:
+        from .release_management import native_switch
+        print(json.dumps(native_switch(a.target, expected_current=a.expected_current,
+                                       confirmation=a.confirm, action=a.action)))
+        return 0
+    p_native_switch.set_defaults(func=do_native_switch)
+    p_deactivate = commands.add_parser("native-deactivate", help="Local operator only: remove exact active pointer, retain release")
+    p_deactivate.add_argument("--expected-current", required=True)
+    p_deactivate.add_argument("--confirm", required=True)
+    def do_native_deactivate(a: argparse.Namespace) -> int:
+        from .release_management import native_deactivate
+        print(json.dumps(native_deactivate(a.expected_current, a.confirm)))
+        return 0
+    p_deactivate.set_defaults(func=do_native_deactivate)
     p_doctor = commands.add_parser("doctor", help="Check locally installed prerequisites")
     p_doctor.set_defaults(func=doctor)
     p_ai = commands.add_parser("analyze", help="Review copied report via non-root Codex OAuth")

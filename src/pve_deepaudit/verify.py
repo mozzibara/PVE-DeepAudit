@@ -219,6 +219,27 @@ def verify_run(run_dir: Path) -> dict[str, Any]:
             problems.append(f"adapter[{index}]: malformed")
         elif adapter.get("evidence_id"):
             check_ref(adapter["evidence_id"], f"adapter[{index}]")
+    # Native coverage binds the private technical artifacts and receipt into
+    # report.json (and thus an optional external report HMAC). Reject an
+    # incomplete technical subtree even if the portable evidence is valid.
+    native = report.get("coverage", {}).get("guest-inventory")
+    technical = root / "technical"
+    if isinstance(native, dict) and ("source_sha256" in native or technical.exists() or technical.is_symlink()):
+        try:
+            from .technical_reports import technical_digest
+            from .reports import render_markdown, render_html
+            from .safeio import read_regular_bounded
+            import hmac
+            expected = native["source_sha256"]
+            if (type(expected) is not str or not re.fullmatch(r"[0-9a-f]{64}", expected) or
+                    not hmac.compare_digest(expected, technical_digest(root))):
+                raise ValueError("Native technical digest mismatch")
+            for name, rendered in (("report.md", render_markdown(report)),
+                                   ("report.html", render_html(report))):
+                if read_regular_bounded(root / name, 20_000_000, require_private=True) != rendered.encode("utf-8"):
+                    raise ValueError("Native portable rendering mismatch")
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            problems.append("Native technical/report integrity failed")
     return {
         "ok": not problems,
         "verified": len(identifiers),

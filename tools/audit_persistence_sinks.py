@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 97
+EXPECTED_CALLSITES = 102
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -68,6 +68,16 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
     # P0-4: only in-process validated technical bundles are persisted beneath
     # an existing owner-only 0700 root; no raw collector stdout/stderr or
     # AI-facing detailed guest package/service names are written.
+    ("predeploy_integration", "load_guest_intake", "os.open"):
+        ("operator-private-one-use-marker", "owner-only intake/consumed", "0600/O_EXCL", "one-batch"),
+    ("release_management", "native_initial_stage", "BASE.mkdir"):
+        ("operator-approved-layout", "/opt/pve-deepaudit", "0755/root", "installation"),
+    ("release_management", "native_initial_stage", "mkdir"):
+        ("operator-approved-layout", "/opt/pve-deepaudit/releases", "0755/root", "installation"),
+    ("release_management", "native_services_inactive", "subprocess.run"):
+        ("read-only-service-state", "two fixed DeepAudit units", "no restart", "process"),
+    ("release_management", "native_deactivate", "unlink"):
+        ("operator-approved-pointer-removal", "/opt/pve-deepaudit/active only", "root-only", "first-install recovery"),
     ("predeploy_integration", "write_native_technical", "folder.mkdir"):
         ("operator-private-technical-root", "current owner-private EvidenceStore/technical", "0700", "one-run"),
     ("predeploy_integration", "write_native_technical", "write_technical_bundle"):
