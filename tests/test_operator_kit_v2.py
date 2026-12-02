@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from ops.worker import prepare_kit
+from ops.worker import prepare_kit, operator_bootstrap
 
 
 @unittest.skipUnless(shutil.which("git"), "Git required")
@@ -25,6 +25,7 @@ class OperatorKitTests(unittest.TestCase):
             git("config", "user.email", "synthetic@example.invalid")
             contents = {"docs/PROJECT_CHARTER.md": b"read-only\n",
                         "src/pve_deepaudit/__init__.py": b'__version__ = "0.5.43"\n'}
+            contents["ops/worker/operator_bootstrap.py"] = Path(operator_bootstrap.__file__).read_bytes()
             for name in prepare_kit.ENTRYPOINTS:
                 contents["ops/worker/" + name] = b"trusted-role\n"
             for name in prepare_kit.FIXED_SCRIPTS:
@@ -45,5 +46,33 @@ class OperatorKitTests(unittest.TestCase):
             self.assertEqual((out / "fixed-suite/docs/PROJECT_CHARTER.md").read_bytes(), b"read-only\n")
             self.assertEqual((out / "trusted/role_entry.py").read_bytes(), b"trusted-role\n")
             self.assertFalse(json.loads((out / "pipeline-policy.disabled.json").read_text())["enabled"])
+            digest = pins["manifest_sha256"]
+            self.assertEqual(operator_bootstrap.plan(out, head, digest)["status"], "VERIFIED_REVIEW_ONLY")
+            stage = root / "stage"
+            self.assertEqual(operator_bootstrap.prepare(out, head, digest, stage)["status"], "REVIEW_STAGE_VERIFIED")
+            self.assertFalse(operator_bootstrap.plan(stage, head, digest)["installation_authorized"])
+            with self.assertRaises(ValueError):
+                operator_bootstrap.prepare(out, head, digest, stage)
+            self.assertEqual(operator_bootstrap.main(["apply","--kit",str(out),"--commit",head,"--manifest-sha256",digest]), 2)
+            (out / "trusted/role_entry.py").write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                operator_bootstrap.plan(out, head, digest)
             with self.assertRaises(ValueError):
                 prepare_kit.prepare(repo, head, out)
+
+    def test_windows_directory_alias_and_reserved_names_rejected(self):
+        for paths in (["A/x", "a/y"], ["docs/CON.txt"], ["docs/name."]):
+            with self.subTest(paths=paths), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                subprocess.run(["git", "-C", tmp, "init", "-b", "main"], check=True, capture_output=True)
+                for key, val in (("user.name", "Synthetic"), ("user.email", "synthetic@example.invalid")):
+                    subprocess.run(["git", "-C", tmp, "config", key, val], check=True)
+                for path in paths:
+                    f = repo / path
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_bytes(b"x")
+                subprocess.run(["git", "-C", tmp, "add", "."], check=True)
+                subprocess.run(["git", "-C", tmp, "commit", "-m", "synthetic"], check=True, capture_output=True)
+                head = subprocess.check_output(["git", "-C", tmp, "rev-parse", "HEAD"], text=True).strip()
+                with self.assertRaises(ValueError):
+                    prepare_kit._entries(repo, head)
