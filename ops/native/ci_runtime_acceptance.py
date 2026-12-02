@@ -20,6 +20,7 @@ POLICY = {
     "Type": "oneshot", "User": "root", "Group": "root", "UMask": "0077",
     "TimeoutStartSec": "620", "TimeoutStopSec": "15", "KillMode": "control-group",
     "NoNewPrivileges": "yes", "ProtectSystem": "strict", "ProtectHome": "yes",
+    "ReadOnlyPaths": "/run", "SystemCallFilter": "~@mount",
     "PrivateTmp": "yes", "ProtectKernelTunables": "yes", "ProtectKernelModules": "yes",
     "ProtectControlGroups": "yes", "MemoryMax": "2G", "TasksMax": "128",
     "CPUQuota": "200%",
