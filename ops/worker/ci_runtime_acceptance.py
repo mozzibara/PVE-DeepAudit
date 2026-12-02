@@ -314,11 +314,6 @@ def main():
     require(projection_bridge.validate_advice(json.loads(raw), {**BASE, "unknown_observed": 1})["status"] == "UNKNOWN",
             "real projected runtime preserves UNKNOWN")
     version = [int(x) for x in info["version"].split(".")]
-    def next_version():
-        version[2] += 1
-        value = ".".join(map(str, version))
-        write(repo / gate.METADATA_FILE, ('__version__ = "' + value + '"\n').encode(), 0o644)
-        return value
     # Preserve metadata docstring and only replace literal.
     def advance():
         old = (repo / gate.METADATA_FILE).read_text()
@@ -339,9 +334,33 @@ def main():
     require(result["status"] == "RECOVERED" and result["resume_allowed"], "broken advisory rejected; signed baseline recovered")
     require(os.readlink(WORKER / "active") == "versions/" + plan["to_release"], "previous active pointer preserved")
     require(not (WORKER / recovery.JOURNAL).exists(), "durable journal cleared after verified recovery")
+    # Simulate an interrupted transition using real signed staged files,
+    # the real updater UID, durable journal, and atomic pointer replacement.
+    # This is not a power-cut experiment or a claim of physical disk durability.
+    role_command("updater",
+        "import os;from pathlib import Path;from ops.worker import recovery,autodeploy as gate;"
+        "root=gate.WORKER_ROOT;old,new,od,nd=sys.argv[1:];"
+        "recovery.write_pending(root,recovery.transition(old,new,od,nd));"
+        "link=root/'.ci-interrupted-pointer';link.symlink_to('versions/'+new);"
+        "os.replace(link,root/'active');recovery.sync_dir(root)",
+        plan["to_release"], bad["to_release"], plan["manifest_sha256"], bad["manifest_sha256"])
+    require(os.readlink(WORKER / "active") == "versions/" + bad["to_release"]
+            and (WORKER / recovery.JOURNAL).is_file(), "real interrupted transition fixture staged")
+    result = supervisor.supervise("recover")
+    require(result["status"] == "RECOVERED" and result["resume_allowed"]
+            and os.readlink(WORKER / "active") == "versions/" + plan["to_release"]
+            and not (WORKER / recovery.JOURNAL).exists(), "actual signed pointer rollback and journal recovery")
+    try:
+        releases.verify_bundle(previous, gate.ROOT_RELEASE_SIGNERS)
+    except ValueError:
+        require(True, "actual cross-trust signature rejected")
+    else:
+        raise RuntimeError("Worker signature accepted by root trust")
     print(json.dumps({"status":"NON_PRODUCTION_RUNTIME_VERIFIED_BOUNDED",
         "actual_bwrap":True,"actual_ephemeral_signatures":True,"actual_supervisor":True,
         "actual_activation":True,"actual_rollback":True,"actual_baseline_rotation":True,
+        "actual_pre_activation_rejection":True,"actual_interrupted_pointer_recovery":True,
+        "actual_power_loss_test":False,
         "fixture_ci_claims":True,"operator_setup_verified":False,"live_host_verified":False,
         "installation_authorized":False,"predeploy_p0_complete":False}), flush=True)
 
