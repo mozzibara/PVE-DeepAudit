@@ -408,9 +408,14 @@ def stage_release(bundle: Path, trusted_signers: Path = TRUST, *,
         _host_trust_anchor(trusted_signers)
     verified = verify_bundle(bundle, trusted_signers)
     dest = base / "releases" / verified["release_id"]
+    return _stage_bundle(bundle, trusted_signers, dest, verified)
+
+
+def _stage_bundle(bundle: Path, trusted_signers: Path, dest: Path, verified: dict) -> dict:
+    """Copy into a private sibling, reverify exact identity, then publish."""
     if dest.exists() or dest.is_symlink():
         raise ReleaseDenied("Release already staged; overwrite denied")
-    staging = Path(tempfile.mkdtemp(prefix=".stage-", dir=base / "releases"))
+    staging = Path(tempfile.mkdtemp(prefix=".stage-", dir=dest.parent))
     try:
         all_files = _files(Path(bundle), bundle=True)
         for folder in ("src", "src/pve_deepaudit", "src/pve_deepaudit/data"):
@@ -419,7 +424,9 @@ def stage_release(bundle: Path, trusted_signers: Path = TRUST, *,
             _write_new(staging / rel, read_regular_bounded(source, MAX_FILE))
         # Independently re-verify after copy; never trust the source path
         # between preflight and staging.
-        verify_bundle(staging, trusted_signers)
+        copied = verify_bundle(staging, trusted_signers)
+        if copied != verified:
+            raise ReleaseDenied("Signed source changed during staging")
         for current, directories, files in os.walk(staging, topdown=False):
             for name in files:
                 (Path(current) / name).chmod(0o444)
@@ -683,6 +690,51 @@ def native_audit_root() -> Path:
 
 
 CONTROL = Path("/opt/pve-deepaudit-control")
+CONTROL_TRUST = Path("/etc/pve-deepaudit/control-allowed-signers")
+CONTROL_APPROVAL = Path("/etc/pve-deepaudit/control-approved-commit")
+
+
+def _protected_parent(path: Path) -> None:
+    if not path.is_absolute():
+        raise ReleaseDenied("Absolute protected parent required")
+    for directory in (path, *path.parents):
+        meta = directory.lstat()
+        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or
+                meta.st_gid != 0 or stat.S_IMODE(meta.st_mode) & 0o022):
+            raise ReleaseDenied("Untrusted control parent")
+
+
+def _control_anchor() -> tuple[Path, str]:
+    for path in (CONTROL_TRUST, CONTROL_APPROVAL):
+        _protected_parent(path.parent)
+        meta = path.lstat()
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or
+                meta.st_gid != 0 or meta.st_nlink != 1 or stat.S_IMODE(meta.st_mode) & 0o022):
+            raise ReleaseDenied("Untrusted control trust anchor")
+    approved = read_regular_bounded(CONTROL_APPROVAL, 41, min_bytes=40,
+                                    require_single_link=True).decode("ascii").rstrip("\n")
+    if not SHA40.fullmatch(approved):
+        raise ReleaseDenied("Exact control approval missing")
+    return CONTROL_TRUST, approved
+
+
+def native_control_stage(bundle: Path, expected_commit: str, confirmation: str) -> dict:
+    """First installation of independently approved local control; no execution.
+
+    The caller itself must be the operator's independently reviewed bootstrap,
+    never the unverified candidate. Existing control is not overwritten.
+    """
+    _require_root()
+    trusted_signers, approved = _control_anchor()
+    if (expected_commit != approved or confirmation != "STAGE-CONTROL:" + approved):
+        raise ReleaseDenied("Exact independent control approval required")
+    _protected_parent(CONTROL.parent)
+    if not native_services_inactive():
+        raise ReleaseDenied("DeepAudit services must be inactive")
+    verified = verify_bundle(bundle, trusted_signers)
+    if verified["commit"] != approved:
+        raise ReleaseDenied("Control bundle differs from approval")
+    return _stage_bundle(bundle, trusted_signers, CONTROL, verified)
 
 
 def _verify_control_origin() -> None:
@@ -691,6 +743,10 @@ def _verify_control_origin() -> None:
     expected = CONTROL / "src/pve_deepaudit/release_management.py"
     if Path(__file__).resolve() != expected or not expected.is_file():
         raise ReleaseDenied("Native executor requires separately trusted local control")
+    trusted_signers, approved = _control_anchor()
+    verified = verify_bundle(CONTROL, trusted_signers, require_root_owned=True)
+    if verified["commit"] != approved:
+        raise ReleaseDenied("Installed control differs from independent approval")
 
 
 def native_exec(expected_commit: str, *, guest_intake: bool = False) -> dict:

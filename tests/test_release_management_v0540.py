@@ -344,6 +344,7 @@ class ImmutableReleaseTests(unittest.TestCase):
               patch.object(rm, "_require_root"),
               patch.object(rm, "_control_anchor", return_value=(self.signers, SHA)),
               patch.object(rm, "_protected_parent"),
+              patch.object(rm, "native_services_inactive", return_value=True),
               patch.object(rm, "_root_tree")):
             with self.assertRaises(ReleaseDenied):
                 rm.native_control_stage(self.bundle, SHA, "wrong")

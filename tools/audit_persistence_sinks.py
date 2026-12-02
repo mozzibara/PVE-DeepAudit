@@ -210,17 +210,17 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("offline-allowlisted-package-subdir", "src/python-source+json", "0700", "bundle-lifetime"),
     ("release_management", "build_bundle", "shutil.rmtree"):
         ("bundle-failure-cleanup", "new external output only", "0700", "failed-build"),
-    ("release_management", "stage_release", "tempfile.mkdtemp"):
+    ("release_management", "_stage_bundle", "tempfile.mkdtemp"):
         ("root-only-stage-directory", "/opt/pve-deepaudit/releases/.stage-*", "0700", "temporary-stage"),
-    ("release_management", "stage_release", "mkdir"):
+    ("release_management", "_stage_bundle", "mkdir"):
         ("root-only-stage-subdirectory", "allowlisted src/data dirs", "0700", "temporary-stage"),
-    ("release_management", "stage_release", "chmod"):
+    ("release_management", "_stage_bundle", "chmod"):
         ("immutable-stage-mode", "new root-owned release files and folders", "0444/0555", "release-lifetime"),
-    ("release_management", "stage_release", "staging.chmod"):
+    ("release_management", "_stage_bundle", "staging.chmod"):
         ("immutable-stage-root-mode", "new root-owned release root", "0555", "release-lifetime"),
-    ("release_management", "stage_release", "staging.rename"):
+    ("release_management", "_stage_bundle", "staging.rename"):
         ("atomic-versioned-release", "private stage -> unique /opt/.../releases/id", "root-owned/0555", "release-lifetime"),
-    ("release_management", "stage_release", "shutil.rmtree"):
+    ("release_management", "_stage_bundle", "shutil.rmtree"):
         ("root-private-stage-cleanup", "private .stage-* only", "root-only", "failed-stage"),
     ("release_management", "_service_inactive", "subprocess.run"):
         ("stopped-service-check", "systemctl show read-only unit state", "no-restart", "process"),
