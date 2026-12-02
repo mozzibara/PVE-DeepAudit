@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 from ops.worker import approval_issuer as issuer, autodeploy as gate
-from ops.worker import coordinator as co, pipeline, recovery, supervisor
+from ops.worker import coordinator as co, pipeline, recovery, supervisor, rotation
 from pve_deepaudit.release_management import build_bundle, verify_bundle
 
 
@@ -177,6 +177,46 @@ class SignedPipelineTests(unittest.TestCase):
                 self.key, self.signers, anchor=self.old_sha,
                 charter_sha256=self.charter, head=head)
         self.assertFalse(self.candidate.exists())
+
+    def test_rotation_advances_baseline_and_preserves_old_signed_release(self):
+        exact, receipt, signature = self.prepare()
+        result = recovery.deploy_durable(self.candidate, receipt, signature,
+                                         health_check=self.healthy, root=self.worker)
+        self.assertEqual(result["status"], "ACTIVATED")
+        work = self.root / "coord"
+        work.mkdir()
+        shutil.copytree(self.old, work / "previous")
+        shutil.copytree(self.candidate, work / "candidate")
+        shutil.copytree(self.source, work / "source")
+        ready = work / "ready"
+        ready.mkdir()
+        shutil.copy2(receipt, ready / "receipt.json")
+        shutil.copy2(signature, ready / "receipt.sig")
+        (ready / "complete.json").write_bytes(co._json_bytes({
+            "schema": "pve-deepaudit-ready-candidate-v1",
+            "candidate_commit": self.head, "manifest_sha256": exact["manifest_sha256"],
+            "release_id": exact["to_release"]}))
+        for name in ("pretest.json", "test-evidence.json"):
+            (work / name).write_bytes(b"{}")
+        for name in ("worker-outbox", "approval-outbox"):
+            (work / name).mkdir(mode=0o700)
+            (work / name / "old").write_bytes(b"archived")
+        uid, gid = os.geteuid(), os.getegid()
+        policy = {"updater_uid": uid, "release_uid": uid, "release_gid": gid,
+                  "approval_uid": uid, "approval_gid": gid}
+        with patch.object(co, "ROOT", work), patch.object(gate, "WORKER_ROOT", self.worker), \
+                patch.object(co.os, "geteuid", return_value=0), \
+                patch.object(issuer, "_protected_dir"), \
+                patch.object(issuer, "_root_bytes", side_effect=lambda p, cap: p.read_bytes()), \
+                patch.object(rotation.os, "chown"), patch.object(co, "_private_outbox"):
+            self.assertTrue(rotation.reconcile_success(policy))
+            self.assertFalse(rotation.reconcile_success(policy))
+        self.assertEqual(verify_bundle(work / "previous", self.signers)["commit"], self.head)
+        self.assertEqual(verify_bundle(work / "history" / exact["to_release"] / "previous",
+                                       self.signers)["commit"], self.old_sha)
+        self.assertFalse((work / "rotation.json").exists())
+        self.assertFalse((work / "candidate").exists())
+        self.assertEqual(list((work / "worker-outbox").iterdir()), [])
 
 
 class SupervisorPolicyTests(unittest.TestCase):
