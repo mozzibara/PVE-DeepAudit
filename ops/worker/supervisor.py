@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import stat
 import subprocess
 import tempfile
 
@@ -108,6 +109,29 @@ def updater_role(policy: dict, operation: str, fd: int) -> None:
                      "resume_allowed": result["resume_allowed"]})
 
 
+def project_private_run(private: Path) -> dict:
+    """A trusted local producer hands off a finalized root-private run.
+
+    No transport or collector privilege is granted here. Local integrity
+    checks are not authentication of a report from an untrusted producer.
+    """
+    if os.geteuid() != 0:
+        raise gate.DeploymentDenied("Root-private report reader required")
+    issuer._protected_dir(private, recursive=True)
+    info = private.lstat()
+    if info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise gate.DeploymentDenied("Private report directory must be root-only")
+    for current, directories, files in os.walk(private, followlinks=False):
+        for name in directories + files:
+            item = (Path(current) / name).lstat()
+            if (item.st_uid != 0 or item.st_gid != 0 or
+                    stat.S_IMODE(item.st_mode) & 0o077 or
+                    not (stat.S_ISDIR(item.st_mode) or
+                         (stat.S_ISREG(item.st_mode) and item.st_nlink == 1))):
+                raise gate.DeploymentDenied("Report handoff not root-private")
+    return bridge.project_for_worker(private)
+
+
 def _handle(policy: dict, request: dict, *, operation: str) -> tuple[dict, dict | None]:
     value = validate_request(request, operation)
     rid, digest = value["release_id"], value["manifest_sha256"]
@@ -128,8 +152,7 @@ def _handle(policy: dict, request: dict, *, operation: str) -> tuple[dict, dict 
                     "phase": value["phase"], "healthy": healthy}, None
         # Only a root-protected private run may feed the pinned projector.
         private = ROOT / "private-run"
-        issuer._protected_dir(private, recursive=True)
-        projected = bridge.project_for_worker(private)
+        projected = project_private_run(private)
         input_dir = scratch / "projected"
         input_dir.mkdir(mode=0o755)
         input_dir.chmod(0o755)

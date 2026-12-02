@@ -44,28 +44,7 @@ def main():
     ci.protected_tree(source)
     ci.build_rootfs({"python311":sys.argv[1],"python313":sys.argv[2]})
     root=sandbox.ROOTFS
-    # Only the real binaries needed by the synthetic Git/OpenSSH test fixtures,
-    # plus minimal shell utilities. No host /etc, home, sockets or network mount.
-    tools=["/usr/bin/git","/usr/bin/ssh-keygen","/bin/sh","/usr/bin/env",
-           "/usr/bin/true","/usr/bin/false","/usr/bin/cat","/usr/bin/bash",
-           "/usr/bin/timeout","/usr/bin/chmod","/usr/bin/readlink",
-           "/usr/bin/mkdir","/usr/bin/rm","/usr/bin/id","/usr/bin/dpkg"]
-    for elf in tools:
-        p=Path(elf)
-        ci.copy_file(p,root/p.relative_to("/"))
-        result=ci.execute(["/usr/bin/ldd",p],capture_output=True,text=True).stdout
-        if "not found" in result:
-            raise RuntimeError("Unresolved fixture dependency")
-        for line in result.splitlines():
-            match=re.search(r"(?:=>\s+|^\s*)(/[^\s]+)\s+\(",line)
-            if match:
-                lib=Path(match.group(1))
-                ci.copy_file(lib,root/lib.relative_to("/"))
-    (root/"usr/bin/python3").symlink_to(sandbox.PYTHON["python311"])
-    ci.mkdir(root/"etc")
-    ci.write(root/"etc/passwd",b"root:x:0:0:root:/nonexistent:/bin/sh\nnobody:x:65534:65534:nobody:/tmp:/bin/sh\n")
-    ci.write(root/"etc/group",b"root:x:0:\nnogroup:x:65534:\n")
-    ci.protected_tree(root)
+    ci.add_fixture_tools(root)
     ci.require(bool(co.rootfs_digest(root)),"closed full-suite rootfs digest")
     ci.require(pipeline.fixed_suite_digest(sandbox.FIXED) == json.loads((kit/"pins.json").read_bytes())["fixed_suite_sha256"],"complete exact pinned fixed-suite digest")
     for interp in sandbox.PYTHON:
