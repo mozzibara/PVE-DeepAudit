@@ -411,7 +411,24 @@ def main():
                 "job_ids":dict(zip(gate.CI_JOB_NAMES,(10,11)))}
     with patch.object(co,"fetch_main",return_value=head), \
             patch.object(pipeline,"observe_ci",return_value=identity) as observed:
-        prepared = co.prepare_release()
+        try:
+            prepared = co.prepare_release()
+        except gate.DeploymentDenied:
+            # Synthetic disposable fixture only: diagnose the real failed role
+            # under its actual UID, never accept a diagnostic retry as success.
+            if (ROOT/"pretest.json").is_file() and not (ROOT/"worker-outbox/bundle").exists():
+                role = "release"
+                fn = "sign_worker_role"
+            elif (ROOT/"test-evidence.json").is_file() and not (ROOT/"approval-outbox/receipt.json").exists():
+                role = "approval"
+                fn = "sign_approval_role"
+            else:
+                raise
+            diagnostic = role_command(role,
+                "import traceback;from ops.worker import coordinator as co;"
+                "exec('try:\\n co."+fn+"(co.load_policy())\\nexcept Exception:\\n traceback.print_exc()')")
+            print("FIXTURE ROLE DIAGNOSTIC",role,diagnostic.stderr[-4000:].decode("utf-8","replace"),flush=True)
+            raise
     require(prepared["status"]=="SIGNED_CANDIDATE_READY" and observed.call_count==4,
             "actual coordinator local pretest role signing and ready marker")
     receipt = json.loads((ROOT/"ready/receipt.json").read_bytes())
