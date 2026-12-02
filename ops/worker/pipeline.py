@@ -55,8 +55,25 @@ def _api(path: str, token: str | None = None) -> dict:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
         with opener.open(urllib.request.Request(API + path, headers=headers), timeout=20) as response:
             raw = response.read(2_000_001)
+    except urllib.error.HTTPError as exc:
+        # Never disclose URLs, credentials, response body or server text.
+        remaining = exc.headers.get("X-RateLimit-Remaining") if exc.headers else None
+        if exc.code == 429 or (exc.code == 403 and remaining == "0"):
+            reason = "RATE_LIMIT"
+        elif exc.code in (401, 403):
+            reason = "AUTH_DENIED"
+        elif exc.code == 404:
+            reason = "NOT_FOUND_OR_DENIED"
+        elif 300 <= exc.code < 400:
+            reason = "REDIRECT_DENIED"
+        elif 500 <= exc.code < 600:
+            reason = "REMOTE_UNAVAILABLE"
+        else:
+            reason = "HTTP_DENIED"
+        exc.close()
+        raise gate.DeploymentDenied("GitHub verification unavailable: " + reason) from None
     except (OSError, urllib.error.URLError):
-        raise gate.DeploymentDenied("GitHub verification unavailable") from None
+        raise gate.DeploymentDenied("GitHub verification unavailable: TRANSPORT") from None
     return gate._strict_json(raw, 2_000_000)
 
 

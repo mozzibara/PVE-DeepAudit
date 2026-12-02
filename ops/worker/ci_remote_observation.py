@@ -32,15 +32,26 @@ def main():
         "--initial-branch=main",str(repo)],check=True,timeout=15,umask=0o022,
         env={"PATH":"/usr/bin:/bin","HOME":"/nonexistent","LC_ALL":"C"},
         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    # The temporary Actions credential has only contents/actions read.
+    # It arrives through stdin, never argv or a persistent credential file.
+    raw=sys.stdin.buffer.read(1025)
+    try:
+        token=raw.decode("ascii").strip()
+    except UnicodeError:
+        raise gate.DeploymentDenied("Invalid CI read credential") from None
+    import re
+    if len(raw)>1024 or not re.fullmatch(r"[A-Za-z0-9_]{20,300}",token):
+        raise gate.DeploymentDenied("Invalid CI read credential")
+    # Public Git fetch is intentionally credential-free in this CI fixture.
     head=co.fetch_main(repo,None)
     if head!=sha:
         raise RuntimeError("Main moved before actual remote acceptance")
-    first=pipeline.observe_ci(head)
-    second=pipeline.observe_ci(head)
+    first=pipeline.observe_ci(head,token=token)
+    second=pipeline.observe_ci(head,token=token)
     if first!=second or first["run_id"]!=int(run):
         raise RuntimeError("Actual remote run identity differs")
     print(json.dumps({"status":"ACTUAL_REMOTE_GIT_CI_OBSERVED",
-        "identity":first,"signing_performed":False,"operator_setup_verified":False,
+        "identity":first,"api_authenticated":True,"signing_performed":False,"operator_setup_verified":False,
         "installation_authorized":False},sort_keys=True),flush=True)
 
 
