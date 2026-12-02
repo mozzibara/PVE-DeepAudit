@@ -891,7 +891,7 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
             payload = read_regular_bounded(run / "report.json", 8_000_000,
                                            require_private=True, require_single_link=True)
             if not verify_run(run, require_native=family is None, expected_report=payload,
-                              require_family=family)["ok"]:
+                              require_family=family, require_guest_tls=guest_tls and family == "guests")["ok"]:
                 raise ValueError("Unverified Native report")
         except (OSError, ValueError, TypeError):
             raise ReleaseDenied("Native scan result verification failed") from None

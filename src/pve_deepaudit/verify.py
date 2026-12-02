@@ -25,7 +25,8 @@ def _safe_diagnostic_field(field: Any) -> str:
 
 def verify_run(run_dir: Path, *, require_native: bool = False,
                expected_report: bytes | None = None,
-               require_family: str | None = None) -> dict[str, Any]:
+               require_family: str | None = None,
+               require_guest_tls: bool = False) -> dict[str, Any]:
     if require_native and require_family is not None:
         raise ValueError("Full and targeted integrity scopes are exclusive")
     requested = run_dir.expanduser()
@@ -266,6 +267,8 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
                     raise ValueError("Native portable rendering mismatch")
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             problems.append("Native technical/report integrity failed")
+    if require_guest_tls and (require_family != "guests" or not targeted_guest):
+        problems.append("Required targeted guest receipt missing")
     if targeted_guest:
         try:
             from .guest_evidence_import import COVERAGE_SCHEMA

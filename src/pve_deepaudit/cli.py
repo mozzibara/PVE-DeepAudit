@@ -981,7 +981,7 @@ def main(argv: list[str] | None = None) -> int:
     def do_native_family(a):
         from .autonomous_runtime import run_native_family
         run = run_native_family(a.output, a.family, a.native_run_id, guest_tls=a.guest_tls, native_pbs=a.native_pbs)
-        return 0 if verify_run(run, require_family=a.family)["ok"] else 2
+        return 0 if verify_run(run, require_family=a.family, require_guest_tls=a.guest_tls)["ok"] else 2
     p_family.set_defaults(func=do_native_family)
     p_native = commands.add_parser("native-exec", help="Trusted local control only: execute verified active root release")
     p_native.add_argument("--expected-commit", required=True)

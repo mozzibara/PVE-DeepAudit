@@ -438,14 +438,15 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
             "assert os.geteuid()==65534; collector.collect_guest=lambda *a,**k:payload; "
             "g.guest_tls_stdio()")
         def guest_worker():
-            conn,_=tcp.accept()
-            with conn:
-                result=subprocess.run(["/usr/bin/python3","-I","-B","-c",guest_code],
-                    stdin=conn,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,
-                    user=uid,group=uid,extra_groups=[],env={"PATH":"/usr/bin:/bin"},
-                    timeout=75,check=False)
-                if result.returncode:
-                    raise RuntimeError("Fixture guest service failed: "+result.stderr.decode()[-1200:])
+            for _ in range(2):
+                conn,_=tcp.accept()
+                with conn:
+                    result=subprocess.run(["/usr/bin/python3","-I","-B","-c",guest_code],
+                        stdin=conn,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,
+                        user=uid,group=uid,extra_groups=[],env={"PATH":"/usr/bin:/bin"},
+                        timeout=75,check=False)
+                    if result.returncode:
+                        raise RuntimeError("Fixture guest service failed: "+result.stderr.decode()[-1200:])
             return True
 
         unix_path=folder/"gateway.sock"
@@ -482,8 +483,7 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
                     return json.loads(_read_native_line(relay.stdout.fileno(),2_000_000,time.monotonic()+90))
                 def decide(state):
                     observed.append(state["safe_result"])
-                    assert "backup" in state["pending_families"] or state["rounds"] == 1
-                    return "backup" if state["rounds"] == 0 else "stop"
+                    return ("backup", "guests", "stop")[min(state["rounds"], 2)]
                 if replay:
                     from pve_deepaudit.native_protocol import ProtocolDenied
                     try:
@@ -501,8 +501,9 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
                     raise RuntimeError("Fixture control failed: "+engine.stderr.read().decode()[-1600:])
                 assert relay.wait(timeout=10)==0
                 assert result["status"]=="COMPLETE_WITH_LIMITATIONS" and not result["installation_authorized"]
-                assert len(observed)==2
+                assert len(observed)==3
                 assert any(row["area"]=="autonomous-backup" for row in observed[1]["coverage"])
+                assert any(row["area"]=="guest-inventory" and row["successful"]==1 for row in observed[2]["coverage"])
                 assert not any(word in json.dumps(observed) for word in
                                ("fixture-private-package",str(folder),"127.0.0.1"))
                 return result,observed[0]
@@ -524,30 +525,33 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
             result,safe=session_call(listener)
             assert guest.result(timeout=15)
             runs=list(audits.iterdir())
-            assert len(runs)==2 and all(run.name.startswith("native-") for run in runs)
+            assert len(runs)==3 and all(run.name.startswith("native-") for run in runs)
             full=next(run for run in runs if (run/"technical").is_dir())
-            targeted=next(run for run in runs if run!=full)
+            targeted=next(run for run in runs if run!=full and "autonomous-backup" in json.loads((run/"report.json").read_text())["coverage"])
+            guest_target=next(run for run in runs if run not in (full,targeted))
             report=full/"report.json"
-            assert hashlib.sha256((targeted/"report.json").read_bytes()).hexdigest()==result["report_sha256"]
+            assert hashlib.sha256((guest_target/"report.json").read_bytes()).hexdigest()==result["report_sha256"]
             assert safe["source_integrity"]["report_sha256"]==hashlib.sha256(report.read_bytes()).hexdigest()
             from pve_deepaudit.verify import verify_run
             assert verify_run(full,require_native=True)["ok"]
             assert verify_run(targeted,require_family="backup")["ok"]
             assert not verify_run(targeted,require_native=True)["ok"]
+            assert verify_run(guest_target,require_family="guests",require_guest_tls=True)["ok"]
+            assert not verify_run(guest_target,require_native=True)["ok"]
             report_data=json.loads(report.read_text())
             assert report_data["coverage"]["guest-inventory"]["successful"]==1
             assert "fixture-private-package" in (full/"technical/guests/qemu-101.json").read_text()
             assert json.loads((full/"technical/guests/lxc-102.json").read_text())["packages"] is None
             assert any(row["area"]=="guest-inventory" and row["successful"]==1 for row in safe["coverage"])
-            assert len(list(challenge.glob("*.issued")))==1
-            assert len(list(challenge.glob("*.used")))==1
+            assert len(list(challenge.glob("*.issued")))==2
+            assert len(list(challenge.glob("*.used")))==2
             assert len(list(ledger.glob("*.used")))==1
             session_call(listener,replay=True)
             assert list(audits.iterdir())==runs
     return {"actual_signed_control_execution":True,"actual_signed_child_scan":True,
             "actual_systemd_executor":True,"actual_nonroot_guest_tls_service":True,
             "actual_nonroot_unix_relay":True,"actual_controller_safe_result":True,"actual_targeted_family":True,
-            "actual_session_replay_denied":True,"stopped_guest_unknown":True,
+            "actual_targeted_guest_mtls":True,"actual_session_replay_denied":True,"stopped_guest_unknown":True,
             "private_package_not_exported":True,"synthetic_pve_inventory":True,
             "loopback_fixture_only":True,"actual_ssh_network":False}
 

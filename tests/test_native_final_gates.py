@@ -86,7 +86,8 @@ class FinalNativeGates(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp,patch.object(SafeRunner,"run",inert),patch(
                 "pve_deepaudit.predeploy_integration.collect_guest_tls_batch",return_value=([],{},{})):
             run=run_native_family(Path(tmp),"guests","native-"+"b"*32,guest_tls=True)
-            self.assertTrue(verify_run(run,require_family="guests")["ok"])
+            verdict=verify_run(run,require_family="guests",require_guest_tls=True)
+            self.assertTrue(verdict["ok"],verdict["problems"])
             self.assertFalse(verify_run(run,require_native=True)["ok"])
             (run/"metadata/guest-import.json").write_text("{}")
             self.assertFalse(verify_run(run,require_family="guests")["ok"])
