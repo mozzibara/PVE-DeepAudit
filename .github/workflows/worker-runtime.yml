@@ -26,6 +26,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends bubblewrap openssh-client apparmor-profiles
           bwrap --version
+          # Ubuntu 24.04 ships the scoped profile as an extra, not active
+          # by default. Load only this distro-provided profile on CI.
+          # Do not disable AppArmor or alter global userns sysctls.
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          sudo aa-status | grep -E '(^|[[:space:]])(bwrap|unpriv_bwrap)([[:space:]]|$)'
       - name: Actual isolated Worker signed activation and recovery
         env:
           PY311: ${{ steps.py311.outputs.python-path }}
