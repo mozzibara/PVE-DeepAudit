@@ -1,5 +1,9 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+## 2026-12-02 단일 계정 전환 — 우선 적용
+
+운영자 승인으로 #79의 독립 GitHub 계정/App/Ruleset 필수조건을 독립 배포 통제로 대체한다. [WP1~WP9 및 정확한 게이트](governance/SINGLE_ACCOUNT_PREDEPLOY.md). 기존 2026-12-01 소스/합성 수락 및 역사적 이력은 유지한다. 신규 소스 후보의 Git 객체 검증·세 서명 신뢰 분리·보호된 승인 발행 계약·건강/복구 helper의 합성 테스트가 통과했다. PR #103 source candidate `b2c38f219ddc3dd949070c2c49c50d95269e55f1`: push #46787545628 and PR #46787552459 GREEN, Python 3.11/3.13 each 1,870 PASS, each 21 steps, persistence unclassified/stale 0. RED #46785976402 (trust/classification), #46786538463 (missing exact-object planner), #46786999344 (health-gated activation). Actual deployment remains disabled. 독립 시험 실행자, Worker release 발행, 실제 OS 격리, durable crash recovery, 운영자 통합 초기화 및 설치 후보 서명은 미완료. #79/#84 OPEN, PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED/BLOCKED. 과거 문서의 독립 GitHub 보호 필수/다음 작업 문구는 역사적 기록으로만 읽는다.
+
 이 문서는 AI가 새 채팅에서 이전 작업을 추측하지 않고, GitHub 소스를 직접 읽어 현재 개발 단계를 복원하기 위한 안내다.
 
 ## 프로젝트와 안전 목표

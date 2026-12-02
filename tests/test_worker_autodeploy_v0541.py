@@ -113,6 +113,8 @@ class ClassificationTests(unittest.TestCase):
             p = directory / "policy.json"
             a = directory / "approval_signers"
             r = directory / "release_signers"
+            root_signers = directory / "root_signers"
+            root_signers.write_text("pve-deepaudit-release ssh-ed25519 R0hJ root\\n")
             a.write_text("pve-deepaudit-worker-approval ssh-ed25519 QUJD comment-A\\n")
             r.write_text("pve-deepaudit-release ssh-ed25519 QUJD comment-B\\n")
             data = {"schema": gate.POLICY_SCHEMA, "enabled": True,
@@ -121,6 +123,7 @@ class ClassificationTests(unittest.TestCase):
                     "max_level": "L2", "auto_activate": True}
             p.write_text(json.dumps(data))
             with (patch.object(gate, "POLICY_PATH", p),
+                  patch.object(gate, "ROOT_RELEASE_SIGNERS", root_signers),
                   patch.object(gate, "RELEASE_SIGNERS", r),
                   patch.object(gate, "APPROVAL_SIGNERS", a),
                   patch.object(gate, "_trusted_root_file")):
@@ -128,6 +131,9 @@ class ClassificationTests(unittest.TestCase):
                     gate.load_policy()
                 a.write_text("pve-deepaudit-worker-approval ssh-ed25519 REVG comment\\n")
                 self.assertEqual(gate.load_policy()["max_level"], "L2")
+                root_signers.write_text(r.read_text())
+                with self.assertRaises(gate.DeploymentDenied):
+                    gate.load_policy()
 
 
 @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH required")
@@ -307,6 +313,46 @@ class SignedWorkerTests(unittest.TestCase):
             (self.candidate / "manifest.json").read_bytes() + b" ")
         with self.assertRaises(ValueError):
             self.check()
+
+    def test_checked_activation_retains_candidate_only_after_health(self):
+        def health(release, digest, phase):
+            return {"release_id": release, "manifest_sha256": digest,
+                    "phase": phase, "healthy": True}
+        result = gate.deploy_candidate_checked(
+            self.candidate, self.receipt, self.signature,
+            health_check=health, root=self.root)
+        self.assertEqual(result["status"], "ACTIVATED")
+        self.assertEqual(os.readlink(self.root / "active"), "versions/" + self.next_id)
+
+    def test_checked_activation_rolls_back_on_unhealthy_candidate(self):
+        def health(release, digest, phase):
+            return {"release_id": release, "manifest_sha256": digest,
+                    "phase": phase, "healthy": phase != "post_activate"}
+        result = gate.deploy_candidate_checked(
+            self.candidate, self.receipt, self.signature,
+            health_check=health, root=self.root)
+        self.assertEqual(result["status"], "ROLLED_BACK")
+        self.assertEqual(os.readlink(self.root / "active"), "versions/" + self.base_id)
+
+    def test_checked_activation_denies_before_switch_on_bad_health_identity(self):
+        def health(release, digest, phase):
+            return {"release_id": "wrong", "manifest_sha256": digest,
+                    "phase": phase, "healthy": True}
+        with self.assertRaises(gate.DeploymentDenied):
+            gate.deploy_candidate_checked(
+                self.candidate, self.receipt, self.signature,
+                health_check=health, root=self.root)
+        self.assertEqual(os.readlink(self.root / "active"), "versions/" + self.base_id)
+
+    def test_worker_release_cannot_verify_with_distinct_root_trust(self):
+        root_key = self.t / "root-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "",
+                        "-f", str(root_key)], check=True, capture_output=True)
+        root_signers = self.t / "root-trust"
+        root_signers.write_text("pve-deepaudit-release " +
+                                root_key.with_suffix(".pub").read_text())
+        with self.assertRaises(ValueError):
+            verify_bundle(self.candidate, root_signers)
 
 
 if __name__ == "__main__":
