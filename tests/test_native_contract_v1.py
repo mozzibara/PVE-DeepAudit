@@ -151,6 +151,97 @@ class NativeContractTests(unittest.TestCase):
                                   confirmation="SWITCH:"+target, action="activate")
             link.assert_not_called()
 
+    def test_actual_unix_peer_gate_and_bounded_json_exchange(self):
+        import os
+        import socket
+        from pve_deepaudit.native_protocol import native_socket_request, native_socket_reply
+        from concurrent.futures import ThreadPoolExecutor
+        session = NativeSession("a"*40, lambda family: "b"*64, lambda digest: None)
+        for allowed in (os.geteuid(), os.geteuid()+1):
+            left, right = socket.socketpair()
+            with left, right, ThreadPoolExecutor(max_workers=1) as pool:
+                task = pool.submit(native_socket_reply, left, session, allowed)
+                request = {"schema": SCHEMA, "operation": "CAPABILITIES", "request_id": "00000001"}
+                if allowed == os.geteuid():
+                    reply = native_socket_request(right, request, expected_uid=os.geteuid())
+                    self.assertEqual(reply["commit"], "a"*40)
+                    self.assertTrue(task.result(timeout=5))
+                else:
+                    self.assertFalse(task.result(timeout=5))
+
+    def test_github_candidate_requires_exact_merged_tree_and_completed_ci(self):
+        from pve_deepaudit.native_protocol import verify_github_candidate
+        repo = "mozzibara/PVE-DeepAudit"
+        head, merged, tree = "a"*40, "b"*40, "c"*40
+        paths = (".github/workflows/tests.yml",)
+        def run(sha, event, branch):
+            return {"id":1, "path":paths[0], "head_sha":sha, "event":event,
+                    "head_branch":branch, "status":"completed", "conclusion":"success"}
+        rows = {
+            "/pulls/128":{"merged":True, "merge_commit_sha":merged,
+                "base":{"ref":"main","repo":{"full_name":repo}},
+                "head":{"sha":head,"ref":"feature","repo":{"full_name":repo}}},
+            "/branches/main":{"commit":{"sha":merged,"commit":{"tree":{"sha":tree}}}},
+            "/git/commits/"+head:{"sha":head,"tree":{"sha":tree}},
+            "/actions/runs?head_sha="+head+"&per_page=100":{"total_count":1,"workflow_runs":[run(head,"pull_request","feature")]},
+            "/actions/runs?head_sha="+merged+"&per_page=100":{"total_count":1,"workflow_runs":[run(merged,"push","main")]},
+        }
+        def verify():
+            return verify_github_candidate(rows.__getitem__, merged, 128,
+                    repository=repo, required_pr=paths, required_main=paths)
+        self.assertTrue(verify())
+        rows["/git/commits/"+head]["tree"]["sha"] = "d"*40
+        self.assertFalse(verify())
+        rows["/git/commits/"+head]["tree"]["sha"] = tree
+        rows["/actions/runs?head_sha="+merged+"&per_page=100"]["workflow_runs"][0]["conclusion"] = "failure"
+        self.assertFalse(verify())
+
+    def test_actual_mutual_tls_guest_envelope_and_replay(self):
+        import ssl
+        import socket
+        import subprocess
+        from concurrent.futures import ThreadPoolExecutor
+        from pve_deepaudit.predeploy_integration import (
+            GuestChallengeLedger, tls_guest_reply, request_guest_tls)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("host", "guest"):
+                subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048",
+                    "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext",
+                    "subjectAltName=DNS:localhost", "-keyout", str(root/(name+".key")),
+                    "-out", str(root/(name+".crt"))], check=True, timeout=15,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            def pin(name):
+                return hashlib.sha256(ssl.PEM_cert_to_DER_cert(
+                    (root/(name+".crt")).read_text())).hexdigest()
+            server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server.verify_mode = ssl.CERT_REQUIRED
+            server.load_cert_chain(root/"guest.crt", root/"guest.key")
+            server.load_verify_locations(cafile=str(root/"host.crt"))
+            client = ssl.create_default_context(cafile=str(root/"guest.crt"))
+            client.load_cert_chain(root/"host.crt", root/"host.key")
+            ledger_dir = root/"ledger"
+            ledger_dir.mkdir(mode=0o700)
+            ledger = GuestChallengeLedger(ledger_dir, b"L"*32)
+            def inventory():
+                payload = guest_fixture()
+                payload["collection_time_utc"] = datetime.now(timezone.utc).isoformat()
+                return payload
+            left, right = socket.socketpair()
+            with left, right, ThreadPoolExecutor(max_workers=1) as pool:
+                def serve():
+                    with server.wrap_socket(left, server_side=True) as conn:
+                        tls_guest_reply(conn, pin("host"), ("qemu","101"), KEY_Q, inventory)
+                task = pool.submit(serve)
+                with client.wrap_socket(right, server_hostname="localhost") as conn:
+                    nonce, envelope = request_guest_tls(conn, pin("guest"), ledger,
+                        ("qemu","101"), "a"*32, KEY_Q)
+                task.result(timeout=10)
+            self.assertEqual(json.loads(envelope)["guest"], {"type":"qemu","vmid":"101"})
+            with self.assertRaises(ValueError):
+                ledger.consume(("qemu","101"), "a"*32, nonce,
+                               now=int(datetime.now(timezone.utc).timestamp()))
+
     def test_guest_intake_is_owner_only_and_one_use(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
