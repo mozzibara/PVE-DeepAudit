@@ -1,5 +1,9 @@
 # PVE DeepAudit — P0 사전 개발 완료 후 최초 미니PC 설치 로드맵
 
+## 2026-12-02 PR #105 독립 재감사 결과 (우선 적용)
+
+PR #104 병합 기준 `ae96f92faaf20393fcd7a0cbc93b8ec8bf53359b`에서 기존 CI 1,891 PASS/버전 재확인. [PR #105](https://github.com/mozzibara/PVE-DeepAudit/pull/105)는 정확한 CI attempt 및 Job 소속 검사, 승인 최대 15분 및 미래 발행 거부, Worker 상위 디렉터리 Root 소유 검사 보강. RED 6개 실제 실패; final HEAD `c2679c3484c955eeb7b5c938a1467b13b33dad9e`, push #46794563607 / PR #46794568864 GREEN. 병합 소스 `e480bb57af9659c784f97ef0f780163629e9e3b0`, [main CI #46794788691](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46794788691) Python 3.11/3.13 각 1,897 PASS, 21/21 steps/job, AST 89/95/0/0, 동일 Git Tree. 이후 문서-only main은 실시간 확인. 전체 39파일 독립 재감사 및 실제 Linux 인수는 아직 미완료. [잔여 검증과 환경 선택](audits/P0_DEPLOYMENT_BOUNDARY_REVIEW_2026-12-02.md). #79/#84 OPEN; PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED/BLOCKED, 자동 배포 disabled. 운영자 작업 요청 및 최종 Kit 배포는 실제 비운영 검증 이후로 보류.
+
 ## 2026-12-02 후속 통합 개발 (우선 적용)
 
 [독립 Worker 통합 인수 계약](governance/SINGLE_ACCOUNT_RUNTIME_ACCEPTANCE_2026-12-02.md). 이전 PR #103 소스 수락(각 1,870 PASS) 보존. 후속 개발은 독립 시험 실행/고정 rootfs/정확한 Git·CI 확인, Worker release 및 approval의 분리된 UID 서명, 고정 IPC supervisor, 영속 전환·회복·기준선 갱신, projected-only L1 Worker, portable Kit v2를 연결했다. 소스 검증 후보 `c1ccf6f8474de99146f62cdf83839507c86e975b`, CI #46791514867 Python 3.11/3.13 각 1,890 PASS, 21/21, AST 89/95/0. 최신 커밋과 병합 후 CI는 실시간 확인. 실제 rootfs/Bubblewrap/UID/key/transport/서비스/미니PC는 미구축·미검증이다. 자동 배포 정책 예제는 disabled; 기존 GitHub 계정 단독 유지. #79/#84 OPEN. PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED/BLOCKED. 다음 작업은 운영자 독립 검토 및 보호된 Linux 환경의 rootfs/UID/key/초기 서명 준비와 실제 격리 부정 시험이다. 실패한 준비 후보 또는 불명확한 상태는 자동 삭제/반복하지 않고 보존·차단한다.
