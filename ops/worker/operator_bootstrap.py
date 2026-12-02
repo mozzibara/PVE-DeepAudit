@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Keyless operator staging; no host installation or enablement."""
 import argparse
+import base64
+import subprocess
+import sys
 import hashlib
 import json
 import os
@@ -192,6 +195,182 @@ def prepare(kit, commit, digest, output):
     return report(m,digest,"PREPARE")
 
 
+def protected_dir(path):
+    """Require every ancestor outside untrusted writable paths."""
+    path=Path(path)
+    if not path.is_absolute():
+        raise ValueError("Absolute protected path required")
+    for p in (path,*path.parents):
+        s=p.lstat()
+        if not stat.S_ISDIR(s.st_mode) or s.st_uid!=0 or s.st_gid!=0 or s.st_mode&0o022:
+            raise ValueError("Unprotected directory")
+
+
+def new_dir(path, mode=0o755):
+    path.mkdir(mode=mode,exist_ok=False)
+    path.chmod(mode)
+
+
+def write_new(path, data, mode=0o644):
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode)
+    with os.fdopen(fd,"wb") as f:
+        os.fchmod(f.fileno(),mode)
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def public_key(raw):
+    fields=raw.decode("ascii").strip().split()
+    if len(raw)>4096 or len(raw.splitlines())!=1 or len(fields)<2 or fields[0]!="ssh-ed25519":
+        raise ValueError("One offline Ed25519 public key required")
+    wire=base64.b64decode(fields[1],validate=True)
+    if (len(wire)!=51 or not wire.startswith(b"\0\0\0\x0bssh-ed25519\0\0\0\x20")
+            or base64.b64encode(wire).decode("ascii")!=fields[1]):
+        raise ValueError("Invalid Ed25519 public key")
+    return ("ssh-ed25519 "+fields[1]+"\n").encode("ascii")
+
+
+def role_process(argv, **kwargs):
+    result=subprocess.run(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,env={"PATH":"/usr/bin:/bin","HOME":"/nonexistent","LC_ALL":"C"},
+        cwd="/",timeout=60,check=False,**kwargs)
+    if result.returncode:
+        raise ValueError("Disabled-stage role operation failed")
+
+
+def apply_disabled(kit, commit, digest, root_public_key, *, confirmation):
+    """One explicitly authorized local protected stage, never install PVE.
+
+    No network, external commands other than fixed role/key provisioning,
+    service activation, real Root private key, or enabled policy. A partial
+    or existing stage is retained and refused on retry for operator review.
+    """
+    if confirmation!="STAGE-DISABLED:"+commit+":"+digest:
+        raise ValueError("Separate exact operator confirmation required")
+    if (sys.platform!="linux" or os.geteuid()!=0 or
+            os.environ.get("SSH_ORIGINAL_COMMAND") is not None or
+            Path("/etc/pve").exists() or Path("/usr/sbin/pveversion").exists()):
+        raise ValueError("Protected non-PVE Linux root required")
+    import pwd
+    import grp
+    trusted=Path("/opt/pve-deepaudit-trusted")
+    state=Path("/var/lib/pve-deepaudit-attestor")
+    etc=Path("/etc/pve-deepaudit")
+    work=Path("/var/lib/pve-deepaudit")
+    kit=Path(kit).absolute()
+    root_public_key=Path(root_public_key).absolute()
+    protected_dir(kit)
+    protected_dir(root_public_key.parent)
+    for path in (trusted,state,etc,work):
+        protected_dir(path.parent)
+        if path.exists() or path.is_symlink():
+            raise ValueError("Existing or incomplete stage requires operator review")
+    for path in (Path("/usr/sbin/groupadd"),Path("/usr/sbin/useradd"),Path("/usr/bin/ssh-keygen")):
+        protected_dir(path.parent)
+        s=path.lstat()
+        if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_mode&0o022:
+            raise ValueError("Unprotected system tool")
+    m,raw,payload=verify(kit,commit,digest)
+    for path in m["directories"]+list(payload)+[MANIFEST]:
+        s=(kit/path).lstat()
+        if s.st_uid!=0 or s.st_gid!=0 or s.st_mode&0o022:
+            raise ValueError("Kit entry not operator protected")
+    key_info=root_public_key.lstat()
+    if key_info.st_uid!=0 or key_info.st_gid!=0 or key_info.st_mode&0o022:
+        raise ValueError("Offline public key not operator protected")
+    root_pub=public_key(read_file(root_public_key,4096))
+    names={role:"pve-da-"+role for role in ROLES}
+    for name in names.values():
+        for lookup in (pwd.getpwnam,grp.getgrnam):
+            try:
+                lookup(name)
+            except KeyError:
+                continue
+            raise ValueError("Existing role identity denied")
+    # Stage all trust/configuration while every policy is disabled.
+    # Never call candidate code, chown existing system paths or start services.
+    for path in (trusted,state,etc,work):
+        new_dir(path)
+    for item in m["files"]:
+        rel=item["path"]
+        if not rel.startswith(("trusted/","fixed-suite/")):
+            continue
+        target=trusted/(rel[8:] if rel.startswith("trusted/") else rel)
+        target.parent.mkdir(parents=True,exist_ok=True,mode=0o755)
+        # Normalize only newly created directories inside the new stage.
+        for parent in target.parents:
+            if parent==trusted:
+                break
+            parent.chmod(0o755)
+        write_new(target,payload[rel],0o755 if item["mode"]=="100755" else 0o644)
+    overlay=trusted/"fixed-suite/src"
+    overlay.mkdir(parents=True,exist_ok=False,mode=0o755)
+    overlay.chmod(0o755)
+    write_new(trusted/"review-manifest.json",raw)
+    write_new(trusted/"review-pins.json",payload["pins.json"])
+    for name in ("pipeline-policy","attestor-policy","worker-autodeploy-policy"):
+        write_new(etc/(name+".json"),payload[name+".disabled.json"])
+    write_new(state/"test-policy.json",payload["test-policy.disabled.json"])
+    roles={}
+    for role,name in names.items():
+        role_process(["/usr/sbin/groupadd","--system",name])
+        role_process(["/usr/sbin/useradd","--system","--gid",name,"--no-create-home",
+            "--no-log-init","--home-dir","/nonexistent","--shell","/usr/sbin/nologin",name])
+        account=pwd.getpwnam(name)
+        gid=grp.getgrnam(name).gr_gid
+        if (account.pw_uid<=0 or gid<=0 or account.pw_gid!=gid or
+                account.pw_shell!="/usr/sbin/nologin" or
+                os.getgrouplist(name,gid)!=[gid]):
+            raise ValueError("Role not exclusive and non-login")
+        roles[role]=(account.pw_uid,gid)
+    if len({v[0] for v in roles.values()})!=5 or len({v[1] for v in roles.values()})!=5:
+        raise ValueError("Role identities overlap")
+    public={"root":root_pub}
+    for role,name,outbox in (("release","worker-release-key","worker-outbox"),
+                             ("approval","approval-key","approval-outbox")):
+        uid,gid=roles[role]
+        folder=state/outbox
+        new_dir(folder,0o700)
+        os.chown(folder,uid,gid)
+        path=folder/"new-key"
+        role_process(["/usr/bin/ssh-keygen","-q","-t","ed25519","-N","","-f",str(path)],
+                     user=uid,group=gid,extra_groups=[],umask=0o077)
+        s=path.lstat()
+        if not stat.S_ISREG(s.st_mode) or s.st_uid!=uid or s.st_gid!=gid or s.st_nlink!=1 or stat.S_IMODE(s.st_mode)!=0o600:
+            raise ValueError("Private key ownership invalid")
+        public[role]=public_key(read_file(path.with_suffix(".pub"),4096))
+        path.rename(state/name)
+        path.with_suffix(".pub").unlink()
+    if len(set(public.values()))!=3:
+        raise ValueError("Signer trust sets overlap")
+    for role,name,principal in (("root","release-allowed-signers","pve-deepaudit-release"),
+        ("release","worker-release-signers","pve-deepaudit-release"),
+        ("approval","worker-approval-signers","pve-deepaudit-worker-approval")):
+        write_new(etc/name,principal.encode("ascii")+b" "+public[role])
+    worker=work/"worker"
+    new_dir(worker,0o700)
+    new_dir(worker/"versions",0o700)
+    for path in (worker,worker/"versions"):
+        os.chown(path,*roles["updater"])
+    new_dir(state/"private-run",0o700)
+    result=report(m,digest,"APPLY_DISABLED")
+    result.update(status="PROTECTED_DISABLED_STAGE_CREATED",host_modified=True,
+        keys_generated=True,root_private_key_generated=False,
+        role_ids={r:{"uid":v[0],"gid":v[1]} for r,v in roles.items()},
+        operator_setup_verified=False,rootfs_verified=False,baseline_verified=False,
+        next_operator_gates=["protected_linux_independence","reviewed_rootfs_and_fixed_suite",
+            "exact_signed_baselines","real_remote_CI_and_containment","protected_report_producer",
+            "separate_installation_approval"])
+    write_new(state/"disabled-stage.json",canonical(result),0o600)
+    return result
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("action",choices=("plan","prepare","apply","install"))
@@ -199,14 +378,19 @@ def main(argv=None):
     p.add_argument("--commit",required=True)
     p.add_argument("--manifest-sha256",required=True)
     p.add_argument("--output",type=Path)
+    p.add_argument("--root-public-key",type=Path)
+    p.add_argument("--confirm-disabled-stage")
     a=p.parse_args(argv)
     try:
         if a.action=="plan" and a.output is None:
             result=plan(a.kit,a.commit,a.manifest_sha256)
         elif a.action=="prepare" and a.output is not None:
             result=prepare(a.kit,a.commit,a.manifest_sha256,a.output)
+        elif a.action=="apply" and a.output is None and a.root_public_key is not None:
+            result=apply_disabled(a.kit,a.commit,a.manifest_sha256,a.root_public_key,
+                                  confirmation=a.confirm_disabled_stage)
         else:
-            raise ValueError("APPLY/INSTALL not authorized by review kit")
+            raise ValueError("INSTALL or unapproved APPLY denied")
         print(json.dumps(result,sort_keys=True))
         return 0
     except (OSError,ValueError,TypeError,KeyError):

@@ -1,0 +1,37 @@
+name: Actual disabled operator bootstrap
+on:
+  push:
+    branches: ["main", "feat/p0-disabled-operator-apply"]
+  pull_request:
+    branches: ["main"]
+permissions:
+  contents: read
+jobs:
+  disabled-stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.11"
+      - name: Actual keyless kit and protected disabled-stage application
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -e /etc/pve
+          test ! -e /usr/sbin/pveversion
+          python -I -B ops/worker/prepare_kit.py --repo "$GITHUB_WORKSPACE" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/kit" > "$RUNNER_TEMP/kit.json"
+          digest="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$RUNNER_TEMP/kit.json")"
+          sudo chown root:root /opt
+          sudo chmod go-w /opt
+          sudo install -d -m 0700 /root/ci-operator-stage
+          sudo cp -a "$RUNNER_TEMP/kit" /root/ci-operator-stage/kit
+          sudo chown -R root:root /root/ci-operator-stage/kit
+          sudo ssh-keygen -q -t ed25519 -N "" -f /root/ci-operator-stage/ephemeral-offline-fixture
+          sudo env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B /root/ci-operator-stage/kit/operator-bootstrap.py apply --commit "$GITHUB_SHA" --manifest-sha256 "$digest" --root-public-key /root/ci-operator-stage/ephemeral-offline-fixture.pub --confirm-disabled-stage "STAGE-DISABLED:$GITHUB_SHA:$digest"
+          sudo env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B ops/worker/ci_disabled_stage.py
+          if sudo env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B /root/ci-operator-stage/kit/operator-bootstrap.py apply --commit "$GITHUB_SHA" --manifest-sha256 "$digest" --root-public-key /root/ci-operator-stage/ephemeral-offline-fixture.pub --confirm-disabled-stage "STAGE-DISABLED:$GITHUB_SHA:$digest"; then exit 1; fi

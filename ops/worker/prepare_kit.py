@@ -146,7 +146,7 @@ def prepare(repo: Path, commit: str, output: Path) -> dict:
         "No installation or automatic deployment is authorized. No real keys are included.\n"
         "Independently review the exact commit and manifest digest before executing any script.\n"
         "PLAN verifies every file; PREPARE makes a new external keyless review copy.\n"
-        "APPLY/INSTALL are deliberately blocked. Never execute as root from an AI-writable checkout.\n"
+        "APPLY requires a separate explicit local root confirmation and protected non-PVE stage; it does not authorize installation. INSTALL is blocked. Never execute as root from an AI-writable checkout.\n"
         "See fixed-suite/docs/governance/SINGLE_ACCOUNT_RUNTIME_ACCEPTANCE_2026-12-02.md.\n"
     ).encode("utf-8"))
     files, dirs = bootstrap.inventory(output)
