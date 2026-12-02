@@ -43,6 +43,22 @@ jobs:
           cd "$RUNNER_TEMP/native-upload"
           python -c 'import hashlib,pathlib; p=pathlib.Path("Native-Install-Kit-REVIEW-ONLY.zip"); pathlib.Path("SHA256SUMS.txt").write_text(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name+"\n")'
           cat native-kit-result.json SHA256SUMS.txt
+      - name: Windows PowerShell read-only preflight wrapper acceptance (stub SSH only)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $pins=Get-Content -Raw "$env:RUNNER_TEMP/native-kit-result.json" | ConvertFrom-Json
+          function global:ssh {
+            $null=$input | Out-String
+            $global:LASTEXITCODE=0
+            '{"schema":"pve-deepaudit-native-preflight-v1","mode":"READ_ONLY_NO_INSTALL","checks":{},"trust_verified":false,"installation_authorized":false,"automatic_deployment_enabled":false}'
+          }
+          $out="$env:RUNNER_TEMP/preflight-fixture.json"
+          & "$env:RUNNER_TEMP/native-kit/ops/native/Invoke-NativePreflight.ps1" -Commit $pins.commit -Manifest $pins.manifest_sha256 -Target fixture -Output $out -ConfirmReadOnly
+          $result=Get-Content -Raw $out | ConvertFrom-Json
+          if ($result.mode -ne 'READ_ONLY_NO_INSTALL' -or $result.installation_authorized) { throw 'Unexpected preflight fixture' }
+          if (-not (Test-Path $out)) { throw 'Missing local preflight' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Native-Install-Kit-REVIEW-ONLY-${{ matrix.os }}

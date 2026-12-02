@@ -14,6 +14,10 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+import re
+# -I removes the script directory. Only the independently reviewed bootstrap
+# directory is added here; candidate package imports follow verification.
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 import native_kit as kit
 import native_preflight as preflight
 
@@ -26,7 +30,7 @@ def require(condition):
 
 
 def load(raw):
-    return json.loads(raw,object_pairs_hook=kit.unique)
+    return json.loads(raw,object_pairs_hook=kit.unique,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
 
 
 def private_new(path,data):
@@ -37,10 +41,25 @@ def private_new(path,data):
         os.fsync(handle.fileno())
 
 
+def protected_input(folder):
+    require(folder.is_absolute())
+    for p in (folder,*folder.parents):
+        m=p.lstat()
+        require(stat.S_ISDIR(m.st_mode) and m.st_uid==m.st_gid==0 and not m.st_mode&0o022)
+    for current,dirs,files in os.walk(folder,followlinks=False):
+        for name in dirs+files:
+            m=(Path(current)/name).lstat()
+            require((stat.S_ISDIR(m.st_mode) or (stat.S_ISREG(m.st_mode) and m.st_nlink==1))
+                    and m.st_uid==m.st_gid==0 and not m.st_mode&0o022)
+
+
 def checked_kit(folder,commit,manifest):
+    if getattr(os,"geteuid",lambda:-1)()==0:
+        protected_input(folder)
     require(kit.verify(folder,commit,manifest)["status"]=="VERIFIED_REVIEW_ONLY")
     sys.path.insert(0,str(folder/"src"))
     from pve_deepaudit import release_management as rm
+    require(Path(rm.__file__).resolve()==(folder/"src/pve_deepaudit/release_management.py").resolve())
     return rm
 
 
@@ -61,6 +80,9 @@ def preflight_ok(report):
         and checks.get("pve_major") in (8,9)
         and type(checks.get("guest_inventory_counts")) is dict
         and not any(v in ("BLOCKED","UNKNOWN") for v in checks.values() if type(v) is str))
+    counts=checks["guest_inventory_counts"]
+    require(set(counts)=={"qemu","lxc"} and all(type(v) is int and 0<=v<=4096 for v in counts.values())
+            and sum(counts.values())<=4096 and type(checks["pve_major"]) is int)
     return checks["pve_major"]
 
 
@@ -74,6 +96,11 @@ def prepare(a):
             and all(kit.sha(files[x["path"]][1])==x["sha256"] for x in manifest["files"]))
     control,release=(kit.read_file(p,8192) for p in (a.control_signers,a.release_signers))
     require(signer(control)!=signer(release) and a.control_key.resolve()!=a.release_key.resolve())
+    for key in (a.control_key,a.release_key):
+        m=key.lstat()
+        require(stat.S_ISREG(m.st_mode) and m.st_nlink==1 and m.st_uid==os.geteuid()
+                and not m.st_mode&0o077 and not key.resolve().is_relative_to(a.checkout.resolve())
+                and not key.resolve().is_relative_to(a.kit.resolve()))
     pre=kit.read_file(a.preflight,65536)
     major=preflight_ok(load(pre))
     out=a.output
@@ -95,7 +122,8 @@ def prepare(a):
     approval={"schema":SCHEMA,"commit":a.commit,"kit_manifest":a.manifest_sha256,
               "control_signers_sha256":kit.sha(control),"release_signers_sha256":kit.sha(release),
               "control_manifest_sha256":cv["manifest_sha256"],"release_manifest_sha256":rv["manifest_sha256"],
-              "preflight_sha256":kit.sha(pre),"pve_major":major,"release_id":rv["release_id"]}
+              "preflight_sha256":kit.sha(pre),"pve_major":major,"release_id":rv["release_id"],
+              "guest_tls":a.guest_tls}
     raw=kit.canonical(approval)
     private_new(out/"approval.json",raw)
     return {"status":"SIGNED_REVIEW_BUNDLES_PREPARED","commit":a.commit,
@@ -121,11 +149,21 @@ def provision_exact(rm,path,data):
         private_new(path,data)
 
 
+def bundle_matches_kit(bundle,folder):
+    signed=load(kit.read_file(bundle/"manifest.json",262144))
+    reviewed=load(kit.read_file(folder/kit.MANIFEST))
+    expected={r["path"]:(r["sha256"],r["size"]) for r in reviewed["files"] if r["path"].startswith("src/pve_deepaudit/")}
+    actual={r["path"]:(r["sha256"],r["size"]) for r in signed["files"] if r["path"]!="entrypoint.py"}
+    require(actual==expected and len(signed["files"])==len(expected)+1)
+
+
 def apply(a, resume=False):
     require(getattr(os,"geteuid",lambda:-1)()==0 and os.getegid()==0 and
             "SSH_ORIGINAL_COMMAND" not in os.environ)
     action="RESUME" if resume else "INSTALL"
     require(a.confirm==action+":"+a.commit+":"+a.approval_sha256)
+    protected_input(Path(__file__).resolve().parent)
+    protected_input(a.bundles)
     rm=checked_kit(a.kit,a.commit,a.manifest_sha256)
     rm._require_root()
     rm._root_tree(a.kit)
@@ -135,8 +173,9 @@ def apply(a, resume=False):
     approval=load(raw)
     require(set(approval)=={"schema","commit","kit_manifest","control_signers_sha256",
         "release_signers_sha256","control_manifest_sha256","release_manifest_sha256",
-        "preflight_sha256","pve_major","release_id"} and approval["schema"]==SCHEMA
-        and approval["commit"]==a.commit and approval["kit_manifest"]==a.manifest_sha256)
+        "preflight_sha256","pve_major","release_id","guest_tls"} and approval["schema"]==SCHEMA
+        and approval["commit"]==a.commit and approval["kit_manifest"]==a.manifest_sha256
+        and type(approval["guest_tls"]) is bool)
     control,release=(kit.read_file(a.bundles/(name+"-allowed-signers"),8192) for name in ("control","release"))
     require(signer(control)!=signer(release) and kit.sha(control)==approval["control_signers_sha256"]
             and kit.sha(release)==approval["release_signers_sha256"])
@@ -150,7 +189,11 @@ def apply(a, resume=False):
             and cv["manifest_sha256"]==approval["control_manifest_sha256"]
             and rv["manifest_sha256"]==approval["release_manifest_sha256"]
             and rm.native_services_inactive())
+    bundle_matches_kit(a.bundles/"control",a.kit)
+    bundle_matches_kit(a.bundles/"release",a.kit)
     rid=rv["release_id"]
+    marker=rm.NATIVE_AUDIT_ROOT.parent/("first-acceptance-"+a.commit)
+    require(not os.path.lexists(marker))
     if not resume:
         require(not os.path.lexists(rm.BASE) and not os.path.lexists(rm.CONTROL))
     # All trust writes are exact, exclusive or byte-identical; no replacement.
@@ -161,6 +204,7 @@ def apply(a, resume=False):
     provision_exact(rm,rm.CONTROL_TRUST,control)
     provision_exact(rm,rm.TRUST,release)
     provision_exact(rm,rm.CONTROL_APPROVAL,(a.commit+"\n").encode("ascii"))
+    rm._sync_directory(rm.TRUST.parent)
     if not os.path.lexists(rm.CONTROL):
         rm.native_control_stage(a.bundles/"control",a.commit,"STAGE-CONTROL:"+a.commit)
     require(rm.verify_bundle(rm.CONTROL,rm.CONTROL_TRUST,require_root_owned=True)["manifest_sha256"]==cv["manifest_sha256"])
@@ -172,16 +216,16 @@ def apply(a, resume=False):
     if current is None:
         rm.native_switch(rid,expected_current="none",confirmation="SWITCH:"+rid,action="activate")
     # One first-acceptance attempt; no silent retry/refund after failure.
-    marker=rm.NATIVE_AUDIT_ROOT.parent/("first-acceptance-"+a.commit)
     private_new(marker,(a.approval_sha256+"\n").encode("ascii"))
     rm._sync_directory(marker.parent)
-    return accept(rm,a.commit,a.guest_tls)
+    return accept(rm,a.commit,approval["guest_tls"])
 
 
 def accept(rm,commit,guest_tls):
     """Fixed transient systemd service; no timer, enablement or arbitrary argv."""
     from pve_deepaudit.verify import verify_run
     from pve_deepaudit.ai_audit_tools import _bundle
+    from pve_deepaudit.native_protocol import validate_safe_result
     from pve_deepaudit.safeio import read_regular_bounded
     properties=("Type=oneshot","User=root","Group=root","UMask=0077",
                 "TimeoutStartSec=620","TimeoutStopSec=15","KillMode=control-group",
@@ -201,14 +245,16 @@ def accept(rm,commit,guest_tls):
     require(proc.returncode==0 and len(proc.stdout)<=4096)
     result=load(proc.stdout)
     require(result["status"]=="SCAN_EXITED_ZERO" and result["commit"]==commit
-            and __import__("re").fullmatch(r"native-[0-9a-f]{32}",result["run_id"]))
+            and re.fullmatch(r"native-[0-9a-f]{32}",result["run_id"]))
     run=rm.native_audit_root()/result["run_id"]
     rm._root_tree(run)
     payload=read_regular_bounded(run/"report.json",8_000_000,require_private=True,require_single_link=True)
     require(kit.sha(payload)==result["report_sha256"])
     verdict=verify_run(run,require_native=True,expected_report=payload)
     require(verdict["ok"])
-    return {"status":"LOCAL_FIRST_AUDIT_VERIFIED","commit":commit,"safe_result":_bundle(load(payload),payload,verdict),
+    safe=_bundle(load(payload),payload,verdict)
+    validate_safe_result(safe)
+    return {"status":"LOCAL_FIRST_AUDIT_VERIFIED","commit":commit,"safe_result":safe,
             "complete_host_audit_proven":False,"automatic_deployment_enabled":False}
 
 
@@ -224,12 +270,13 @@ def main(argv=None):
         if action=="prepare":
             for name in ("checkout","output","control-key","release-key","control-signers","release-signers","preflight"):
                 p.add_argument("--"+name,type=Path,required=True)
+            p.add_argument("--guest-tls",action="store_true")
         else:
             p.add_argument("--bundles",type=Path,required=True)
             p.add_argument("--approval-sha256",required=True)
-            p.add_argument("--guest-tls",action="store_true")
     a=parser.parse_args(argv)
     try:
+        os.umask(0o077)
         require(kit.SHA40.fullmatch(a.commit) and kit.SHA64.fullmatch(a.manifest_sha256))
         result=prepare(a) if a.action=="prepare" else apply(a,resume=a.action=="resume")
         print(json.dumps(result,sort_keys=True,allow_nan=False))

@@ -54,7 +54,7 @@ def inspect():
             m=p.lstat()
             ok=stat.S_ISDIR(m.st_mode) and m.st_uid==0 and m.st_gid==0 and not m.st_mode&0o022
             ok=ok and (mode is None or stat.S_IMODE(m.st_mode)==mode)
-            ok=ok and all(stat.S_ISDIR(x.lstat().st_mode) and x.lstat().st_uid==0
+            ok=ok and all(stat.S_ISDIR(x.lstat().st_mode) and x.lstat().st_uid==0 and x.lstat().st_gid==0
                           and not x.lstat().st_mode&0o022 for x in p.parents)
             checks["directory_"+str(i)]="PASS" if ok else "BLOCKED"
         except FileNotFoundError:

@@ -302,7 +302,7 @@ def tls_transport(root):
 
 
 
-def integrated_execution(root):
+def integrated_execution(root,pbs_policy):
     """Actual signed control -> actual child scan -> mTLS -> private report -> nonroot relay.
 
     Only disposable keys/loopback connections and synthetic PVE/guest inventory.
@@ -414,6 +414,7 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
 """+f"\n_fixture_bridge.HOST_TLS_ROOT=Path({str(host_policy)!r})"
           +f"\n_fixture_bridge.CHALLENGE_ROOT=Path({str(challenge)!r})"
           +f"\n_fixture_bridge.TLS_PORT={port}"
+          +f"\nfrom . import autonomous_runtime as _fixture_ar\n_fixture_ar.NATIVE_PBS_ROOT=Path({str(pbs_policy)!r})"
           +"\n_fixture_bridge._private_endpoint=lambda address: address if address=='127.0.0.1' else (_ for _ in ()).throw(ValueError('fixture endpoint denied'))\n")
         cb,rb=folder/"control-bundle",folder/"release-bundle"
         rm.build_bundle(REPO,cb,control_sha,"0.5.43",control_key,verify_git=False)
@@ -451,7 +452,8 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
 
         unix_path=folder/"gateway.sock"
         control_code=prefix+(
-            "from pve_deepaudit import release_management as r; "
+            "from pve_deepaudit import release_management as r, autonomous_runtime as a; "
+            f"a.NATIVE_PBS_ROOT=Path({str(pbs_policy)!r}); "
             f"r.CONTROL=Path({str(control)!r}); r.BASE=Path({str(base)!r}); "
             f"r.TRUST=Path({str(release_trust)!r}); r.CONTROL_TRUST=Path({str(control_trust)!r}); "
             f"r.CONTROL_APPROVAL=Path({str(approval)!r}); r.NATIVE_AUDIT_ROOT=Path({str(audits)!r}); "
@@ -483,7 +485,7 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
                     return json.loads(_read_native_line(relay.stdout.fileno(),2_000_000,time.monotonic()+90))
                 def decide(state):
                     observed.append(state["safe_result"])
-                    return ("backup", "guests", "stop")[min(state["rounds"], 2)]
+                    return ("backup", "guests", "pbs", "stop")[min(state["rounds"], 3)]
                 if replay:
                     from pve_deepaudit.native_protocol import ProtocolDenied
                     try:
@@ -501,11 +503,12 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
                     raise RuntimeError("Fixture control failed: "+engine.stderr.read().decode()[-1600:])
                 assert relay.wait(timeout=10)==0
                 assert result["status"]=="COMPLETE_WITH_LIMITATIONS" and not result["installation_authorized"]
-                assert len(observed)==3
+                assert len(observed)==4
                 assert any(row["area"]=="autonomous-backup" for row in observed[1]["coverage"])
                 assert any(row["area"]=="guest-inventory" and row["successful"]==1 for row in observed[2]["coverage"])
+                assert any(row["area"]=="autonomous-pbs" and row["successful"]>=3 for row in observed[3]["coverage"])
                 assert not any(word in json.dumps(observed) for word in
-                               ("fixture-private-package",str(folder),"127.0.0.1"))
+                               ("fixture-private-package",str(folder),"127.0.0.1","fixture-0123456789"))
                 return result,observed[0]
             finally:
                 if relay.poll() is None:
@@ -525,12 +528,13 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
             result,safe=session_call(listener)
             assert guest.result(timeout=15)
             runs=list(audits.iterdir())
-            assert len(runs)==3 and all(run.name.startswith("native-") for run in runs)
+            assert len(runs)==4 and all(run.name.startswith("native-") for run in runs)
             full=next(run for run in runs if (run/"technical").is_dir())
             targeted=next(run for run in runs if run!=full and "autonomous-backup" in json.loads((run/"report.json").read_text())["coverage"])
-            guest_target=next(run for run in runs if run not in (full,targeted))
+            guest_target=next(run for run in runs if run not in (full,targeted) and "autonomous-guests" in json.loads((run/"report.json").read_text())["coverage"])
+            pbs_target=next(run for run in runs if run not in (full,targeted,guest_target))
             report=full/"report.json"
-            assert hashlib.sha256((guest_target/"report.json").read_bytes()).hexdigest()==result["report_sha256"]
+            assert hashlib.sha256((pbs_target/"report.json").read_bytes()).hexdigest()==result["report_sha256"]
             assert safe["source_integrity"]["report_sha256"]==hashlib.sha256(report.read_bytes()).hexdigest()
             from pve_deepaudit.verify import verify_run
             assert verify_run(full,require_native=True)["ok"]
@@ -538,6 +542,11 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
             assert not verify_run(targeted,require_native=True)["ok"]
             assert verify_run(guest_target,require_family="guests",require_guest_tls=True)["ok"]
             assert not verify_run(guest_target,require_native=True)["ok"]
+            assert verify_run(pbs_target,require_family="pbs")["ok"]
+            assert not verify_run(pbs_target,require_native=True)["ok"]
+            for run in (full,pbs_target):
+                manifest=json.loads((run/"report.json").read_text())["evidence_manifest"]
+                assert sum(row["category"]=="pbs-readonly" and row["status"]=="ok" for row in manifest)>=3
             report_data=json.loads(report.read_text())
             assert report_data["coverage"]["guest-inventory"]["successful"]==1
             assert "fixture-private-package" in (full/"technical/guests/qemu-101.json").read_text()
@@ -551,7 +560,7 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
     return {"actual_signed_control_execution":True,"actual_signed_child_scan":True,
             "actual_systemd_executor":True,"actual_nonroot_guest_tls_service":True,
             "actual_nonroot_unix_relay":True,"actual_controller_safe_result":True,"actual_targeted_family":True,
-            "actual_targeted_guest_mtls":True,"actual_session_replay_denied":True,"stopped_guest_unknown":True,
+            "actual_targeted_guest_mtls":True,"actual_fixed_pbs_full_and_family":True,"actual_session_replay_denied":True,"stopped_guest_unknown":True,
             "private_package_not_exported":True,"synthetic_pve_inventory":True,
             "loopback_fixture_only":True,"actual_ssh_network":False}
 
@@ -766,13 +775,65 @@ def ssh_socket_acceptance(root):
             Path("/run/sshd").rmdir()
 
 
+
+def pbs_fixture(root):
+    """One disposable TLS GET-only endpoint; never send production credentials."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    import ssl
+    policy=root/"pbs-fixture"
+    policy.mkdir(mode=0o700)
+    call(["/usr/bin/openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
+          "-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1",
+          "-keyout",str(policy/"server.key"),"-out",str(policy/"ca.crt")])
+    token="PBSAPIToken=fixture@pbs!audit:fixture-0123456789"
+    (policy/"token").write_text(token+"\n")
+    requests=[]
+    allowed={"admin/verify","admin/gc","admin/prune","version","admin/datastore","config/verify","config/prune"}
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args):
+            pass
+        def do_GET(self):
+            path=self.path.removeprefix("/api2/json/")
+            if self.headers.get("Authorization")!=token or path not in allowed:
+                self.send_error(403)
+                requests.append("denied")
+                return
+            requests.append(path)
+            value={"version":"4.2.0"} if path=="version" else []
+            body=json.dumps({"data":value}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length",str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(policy/"ca.crt",policy/"server.key")
+    server.socket=context.wrap_socket(server.socket,server_side=True)
+    (policy/"profile.json").write_text(json.dumps({"schema":"pve-deepaudit-native-pbs-v1",
+        "url":"https://127.0.0.1:"+str(server.server_address[1])}))
+    for name in ("profile.json","token","ca.crt","server.key"):
+        (policy/name).chmod(0o600)
+    worker=Thread(target=server.serve_forever,daemon=True)
+    worker.start()
+    try:
+        result=integrated_execution(root,policy)
+        assert "denied" not in requests and all(requests.count(path)==2 for path in allowed if path!="version")
+        assert requests.count("version")==4
+        return result
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)
+
+
 def main():
     require_ci()
     with tempfile.TemporaryDirectory(prefix="pve-native-ci-",dir="/run") as tmp:
         root=Path(tmp)
         # All signer keys are disposable CI fixtures; no production trust.
         result={"service":service(root),"lifecycle":lifecycle(root),"guest_tls":tls_transport(root),
-                "integrated_execution":integrated_execution(root), "cancellation":cancellation(root),
+                "integrated_execution":pbs_fixture(root), "cancellation":cancellation(root),
                 "ssh_socket":ssh_socket_acceptance(root),
                 "fixture_release":True,"live_pve_verified":False,
                 "installation_authorized":False,"automatic_deployment_enabled":False}
