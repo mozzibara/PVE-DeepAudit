@@ -13,8 +13,12 @@ from ops.worker import coordinator as co
 def main():
     if len(sys.argv) not in {2, 3}:
         return 2
-    policy = co.load_policy()
     role = sys.argv[1]
+    if role == "initial-worker-sign" and len(sys.argv) == 2:
+        from ops.worker import initial_stage
+        initial_stage.sign_initial()
+        return 0
+    policy = co.load_policy()
     if role in {"updater-deploy", "updater-recover", "updater-audit"}:
         if len(sys.argv) != 3 or not sys.argv[2].isdigit():
             return 2
