@@ -111,6 +111,31 @@ def build_rootfs(pythons):
     require(bool(co.rootfs_digest(root)), "rootfs reviewed inventory and digest")
 
 
+def add_fixture_tools(root):
+    # Only the real binaries needed by the synthetic Git/OpenSSH test fixtures,
+    # plus minimal shell utilities. No host /etc, home, sockets or network mount.
+    tools=["/usr/bin/git","/usr/bin/ssh-keygen","/bin/sh","/usr/bin/env",
+           "/usr/bin/true","/usr/bin/false","/usr/bin/cat","/usr/bin/bash",
+           "/usr/bin/timeout","/usr/bin/chmod","/usr/bin/readlink",
+           "/usr/bin/mkdir","/usr/bin/rm","/usr/bin/id","/usr/bin/dpkg"]
+    for elf in tools:
+        p=Path(elf)
+        copy_file(p,root/p.relative_to("/"))
+        result=execute(["/usr/bin/ldd",p],capture_output=True,text=True).stdout
+        if "not found" in result:
+            raise RuntimeError("Unresolved fixture dependency")
+        for line in result.splitlines():
+            match=re.search(r"(?:=>\s+|^\s*)(/[^\s]+)\s+\(",line)
+            if match:
+                lib=Path(match.group(1))
+                copy_file(lib,root/lib.relative_to("/"))
+    (root/"usr/bin/python3").symlink_to(sandbox.PYTHON["python311"])
+    mkdir(root/"etc")
+    write(root/"etc/passwd",b"root:x:0:0:root:/nonexistent:/bin/sh\nnobody:x:65534:65534:nobody:/tmp:/bin/sh\n")
+    write(root/"etc/group",b"root:x:0:\nnogroup:x:65534:\n")
+    protected_tree(root)
+
+
 def role_command(role, code, *args):
     uid = ROLES[role]
     prefix = "import sys;sys.path[:0]=[" + repr(str(TRUSTED / "src")) + "," + repr(str(TRUSTED)) + "];"
@@ -199,7 +224,7 @@ def prepare_candidate(repo, previous, head, key, approval_key, anchor, charter):
 
 def main():
     if (os.geteuid() != 0 or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
-            or os.environ.get("GITHUB_ACTIONS") != "true" or len(sys.argv) != 3
+            or os.environ.get("GITHUB_ACTIONS") != "true" or len(sys.argv) != 4
             or Path("/etc/pve").exists() or Path("/usr/sbin/pveversion").exists()
             or any(p.exists() or p.is_symlink() for p in (TRUSTED, ROOT, ETC, WORKER.parent))):
         raise RuntimeError("disposable clean GitHub-hosted VM required")
@@ -245,11 +270,14 @@ def main():
     shutil.copytree(REPO / "ops/worker", TRUSTED / "ops/worker", ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("role_entry.py", "operator_entry.py"):
         copy_file(REPO / "ops/worker" / name, TRUSTED / name)
-    shutil.copytree(REPO / "ops/worker/fixed_suite", sandbox.FIXED,
-                    ignore=shutil.ignore_patterns("__pycache__"))
-    mkdir(sandbox.FIXED / "src")
+    kit = Path(sys.argv[3])
+    shutil.copytree(kit / "fixed-suite", sandbox.FIXED)
     protected_tree(TRUSTED)
     build_rootfs({"python311": sys.argv[1], "python313": sys.argv[2]})
+    add_fixture_tools(sandbox.ROOTFS)
+    require(pipeline.fixed_suite_digest(sandbox.FIXED) ==
+            json.loads((kit/"pins.json").read_bytes())["fixed_suite_sha256"],
+            "actual exact full fixed suite for coordinator")
     release_key, release_pub = fixture_key("release", "release-fixture", "pve-deepaudit-release")
     approval_key, approval_pub = fixture_key("approval", "approval-fixture", gate.APPROVAL_ID)
     root_key = ROOT / "root-fixture-key"
@@ -259,6 +287,11 @@ def main():
     write(gate.RELEASE_SIGNERS, release_pub)
     write(gate.APPROVAL_SIGNERS, approval_pub)
     gate._check_signer_sets()
+    # Use actual production role paths for the coordinator test. Ephemeral
+    # keys are created only on the disposable runner and never exported.
+    release_key.rename(ROOT/"worker-release-key")
+    approval_key.rename(ROOT/"approval-key")
+    release_key, approval_key = ROOT/"worker-release-key", ROOT/"approval-key"
     for role in ROLES:
         role_command(role, "import os;from pathlib import Path;assert all(not os.access(p,os.R_OK) for p in sys.argv[1:])",
             *(str(p) for owner,p in (("release",release_key),("approval",approval_key),("root",root_key)) if owner != role))
@@ -299,6 +332,9 @@ def main():
     for role, uid in ROLES.items():
         policy[role + "_uid"] = policy[role + "_gid"] = uid
     jwrite(co.POLICY, policy)
+    jwrite(issuer.POLICY, {"schema":issuer.POLICY_SCHEMA,"enabled":True,
+        "signer_uid":ROLES["approval"],"anchor":anchor,"charter_sha256":charter,
+        "test_policy_sha256":policy["test_policy_sha256"]})
     jwrite(gate.POLICY_PATH, {"schema": gate.POLICY_SCHEMA, "enabled": True,
          "worker_root": str(WORKER), "release_signers": str(gate.RELEASE_SIGNERS),
          "approval_signers": str(gate.APPROVAL_SIGNERS), "max_level": "L2", "auto_activate": True})
@@ -367,7 +403,21 @@ def main():
         write(repo / gate.METADATA_FILE, re.sub(r'(?m)^__version__ = "[^"]+"$', '__version__ = "' + value + '"', old).encode(), 0o644)
     advance()
     head = commit(repo)
-    plan = prepare_candidate(repo, previous, head, release_key, approval_key, anchor, charter)
+    # Mock only the external network observations of this synthetic Git repo.
+    # All local package provenance, fixed tests, real role processes, receipt
+    # creation, signatures and ready-marker publication are production paths.
+    from unittest.mock import patch
+    identity = {**issuer.CI,"head_sha":head,"run_id":1,"run_attempt":1,
+                "job_ids":dict(zip(gate.CI_JOB_NAMES,(10,11)))}
+    with patch.object(co,"fetch_main",return_value=head), \
+            patch.object(pipeline,"observe_ci",return_value=identity) as observed:
+        prepared = co.prepare_release()
+    require(prepared["status"]=="SIGNED_CANDIDATE_READY" and observed.call_count==4,
+            "actual coordinator local pretest role signing and ready marker")
+    receipt = json.loads((ROOT/"ready/receipt.json").read_bytes())
+    require(receipt["ci"]==identity,"actual approval signer bound exact fixture CI identity")
+    plan = attestation_plan.plan_candidate(repo,previous,ROOT/"candidate",gate.RELEASE_SIGNERS,
+        anchor=anchor,charter_sha256=charter,expected_head=head)
     result = supervisor.supervise("deploy")
     require(result["status"] == "ACTIVATED" and result["baseline_advanced"], "real signed activation and rotation")
     require(releases.verify_bundle(previous, gate.RELEASE_SIGNERS)["commit"] == head, "new baseline verified")
@@ -406,6 +456,7 @@ def main():
         "actual_activation":True,"actual_rollback":True,"actual_baseline_rotation":True,
         "actual_pre_activation_rejection":True,"actual_interrupted_pointer_recovery":True,
         "actual_power_loss_test":False,"actual_private_report_handoff":True,
+        "actual_local_coordinator_signing":True,"remote_ci_fixture_only":True,
         "fixture_ci_claims":True,"operator_setup_verified":False,"live_host_verified":False,
         "installation_authorized":False,"predeploy_p0_complete":False}), flush=True)
 

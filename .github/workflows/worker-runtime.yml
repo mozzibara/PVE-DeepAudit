@@ -26,6 +26,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends bubblewrap openssh-client apparmor-profiles
           bwrap --version
+          python -I -B ops/worker/prepare_kit.py --repo "$GITHUB_WORKSPACE" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/kit"
           # Ubuntu 24.04 ships the scoped profile as an extra, not active
           # by default. Load only this distro-provided profile on CI.
           # Do not disable AppArmor or alter global userns sysctls.
@@ -38,4 +39,4 @@ jobs:
           PY313: ${{ steps.py313.outputs.python-path }}
         run: |
           sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-            "$PY311" -I -B ops/worker/ci_runtime_acceptance.py "$PY311" "$PY313"
+            "$PY311" -I -B ops/worker/ci_runtime_acceptance.py "$PY311" "$PY313" "$RUNNER_TEMP/kit"
