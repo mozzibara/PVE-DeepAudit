@@ -1,0 +1,8 @@
+{
+  "schema": "pve-deepaudit-attestor-policy-v1",
+  "enabled": false,
+  "signer_uid": 0,
+  "anchor": "OPERATOR_REVIEW_REQUIRED",
+  "charter_sha256": "OPERATOR_REVIEW_REQUIRED",
+  "test_policy_sha256": "OPERATOR_REVIEW_REQUIRED"
+}

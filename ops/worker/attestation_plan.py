@@ -31,7 +31,8 @@ class PlanDenied(ValueError):
 def _git(repo: Path, *args: str, limit: int = _TREE_CAP) -> bytes:
     try:
         p = subprocess.run(
-            ["/usr/bin/git", "--no-replace-objects", "-C", str(repo), *args],
+            ["/usr/bin/git", "--no-replace-objects", "-c",
+             "safe.directory=" + str(repo), "-C", str(repo), *args],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, timeout=15, check=False,
             env={"PATH": "/usr/bin:/bin", "LC_ALL": "C",

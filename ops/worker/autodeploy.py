@@ -130,6 +130,12 @@ def load_policy() -> dict:
             policy["release_signers"] != str(RELEASE_SIGNERS) or
             policy["approval_signers"] != str(APPROVAL_SIGNERS)):
         raise DeploymentDenied("Worker policy not approved")
+    _check_signer_sets()
+    return policy
+
+
+
+def _check_signer_sets() -> None:
     _trusted_root_file(ROOT_RELEASE_SIGNERS)
     _trusted_root_file(RELEASE_SIGNERS)
     _trusted_root_file(APPROVAL_SIGNERS)
@@ -162,7 +168,6 @@ def load_policy() -> dict:
             root_keys & release_keys or root_keys & approval_keys or
             release_keys & approval_keys):
         raise DeploymentDenied("Root, worker release and approval keys must differ")
-    return policy
 
 
 def _valid_path(path: str) -> bool:
@@ -538,8 +543,9 @@ def main(argv=None) -> int:
             if (args.changes is not None or
                     any(x is None for x in (args.bundle, args.receipt, args.signature))):
                 raise DeploymentDenied("Signed candidate inputs required")
-            operation = check_candidate if args.action == "check" else deploy_candidate
-            result = operation(args.bundle, args.receipt, args.signature)
+            if args.action == "deploy":
+                raise DeploymentDenied("Protected health supervisor required; direct activation disabled")
+            result = check_candidate(args.bundle, args.receipt, args.signature)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (DeploymentDenied, OSError, ValueError) as exc:

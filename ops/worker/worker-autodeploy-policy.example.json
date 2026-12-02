@@ -1,0 +1,9 @@
+{
+  "schema": "pve-deepaudit-worker-autodeploy-policy-v1",
+  "enabled": false,
+  "worker_root": "/var/lib/pve-deepaudit/worker",
+  "release_signers": "/etc/pve-deepaudit/worker-release-signers",
+  "approval_signers": "/etc/pve-deepaudit/worker-approval-signers",
+  "max_level": "L2",
+  "auto_activate": false
+}
