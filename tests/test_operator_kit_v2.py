@@ -47,3 +47,20 @@ class OperatorKitTests(unittest.TestCase):
             self.assertFalse(json.loads((out / "pipeline-policy.disabled.json").read_text())["enabled"])
             with self.assertRaises(ValueError):
                 prepare_kit.prepare(repo, head, out)
+
+    def test_windows_directory_alias_and_reserved_names_rejected(self):
+        for paths in (["A/x", "a/y"], ["docs/CON.txt"], ["docs/name."]):
+            with self.subTest(paths=paths), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                subprocess.run(["git", "-C", tmp, "init", "-b", "main"], check=True, capture_output=True)
+                for key, val in (("user.name", "Synthetic"), ("user.email", "synthetic@example.invalid")):
+                    subprocess.run(["git", "-C", tmp, "config", key, val], check=True)
+                for path in paths:
+                    f = repo / path
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_bytes(b"x")
+                subprocess.run(["git", "-C", tmp, "add", "."], check=True)
+                subprocess.run(["git", "-C", tmp, "commit", "-m", "synthetic"], check=True, capture_output=True)
+                head = subprocess.check_output(["git", "-C", tmp, "rev-parse", "HEAD"], text=True).strip()
+                with self.assertRaises(ValueError):
+                    prepare_kit._entries(repo, head)
