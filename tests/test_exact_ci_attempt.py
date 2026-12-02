@@ -78,3 +78,31 @@ class ExactAttemptTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^GitHub verification unavailable: AUTH_DENIED$"):
                 pipeline._api("/branches/main", "a"*40)
         self.assertEqual(opener.open.call_count, 1)
+
+    def test_stateless_ghs_credential_is_accepted_without_inspection(self):
+        import json
+        from unittest.mock import MagicMock
+        # Invented strings only; never decode or validate JWT contents.
+        token = "ghs_12345_" + "a"*80 + "." + "b"*350 + "." + "c"*90
+        opener = MagicMock()
+        opener.open.return_value.__enter__.return_value.read.return_value = b'{"commit":{"sha":"a"}}'
+        with patch.object(pipeline.urllib.request, "build_opener", return_value=opener):
+            self.assertEqual(pipeline._api("/branches/main",token),{"commit":{"sha":"a"}})
+            request=opener.open.call_args.args[0]
+            self.assertEqual(request.get_header("Authorization"),"Bearer "+token)
+
+    def test_credential_header_injection_denied_without_network(self):
+        for token in ("a"*40+"\r\nX-Header:bad","a"*40+" ", "a"*8193):
+            with patch.object(pipeline.urllib.request, "build_opener") as opener:
+                with self.assertRaises(ValueError):
+                    pipeline._api("/branches/main",token)
+                opener.assert_not_called()
+
+    def test_opaque_credential_envelope_and_file_transport(self):
+        from ops.worker import credentials
+        token="ghs_12345_"+"a"*80+"."+"b"*350+"."+"c"*90
+        for ending in (b"",b"\n",b"\r\n"):
+            self.assertEqual(credentials.parse(token.encode("ascii")+ending),token)
+        for raw in (b" "+token.encode(), token.encode()+b"\n\n",token.encode()+b"\x00",b"a"*8193,b"\xff"):
+            with self.assertRaises(ValueError):
+                credentials.parse(raw)

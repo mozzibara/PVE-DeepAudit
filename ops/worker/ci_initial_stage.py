@@ -58,8 +58,21 @@ def main():
     identity={**gate.CI_STATUS,"head_sha":commit,"run_id":1,"run_attempt":1,
         "job_ids":dict(zip(gate.CI_JOB_NAMES,(10,11)))}
     with patch.object(co,"fetch_main",return_value=commit),patch.object(pipeline,"observe_ci",return_value=identity) as observed:
-        ready=initial.finalize(commit,digest,rootfs,offline,
-            confirmation="PIN-INITIAL:"+commit+":"+digest+":"+rootfs)
+        try:
+            ready=initial.finalize(commit,digest,rootfs,offline,
+                confirmation="PIN-INITIAL:"+commit+":"+digest+":"+rootfs)
+        except subprocess.CalledProcessError:
+            # Only diagnostic on a failed disposable synthetic role; never
+            # accept the retry as a successful initial stage.
+            role=stage["role_ids"]["release"]
+            diag=subprocess.run(["/usr/bin/python3","-I","-B","-c",
+                "import sys,traceback;sys.path[:0]=['/opt/pve-deepaudit-trusted/src','/opt/pve-deepaudit-trusted'];from ops.worker import initial_stage;exec('try:\\n initial_stage.sign_initial()\\nexcept Exception:\\n traceback.print_exc()')"],
+                user=role["uid"],group=role["gid"],extra_groups=[],cwd="/",
+                env={"PATH":"/usr/bin:/bin","HOME":"/nonexistent","LC_ALL":"C"},
+                stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                timeout=120,check=False)
+            print("FIXTURE INITIAL ROLE DIAGNOSTIC",diag.stderr[-3000:].decode("utf-8","replace"),flush=True)
+            raise
     require(observed.call_count==3,"exact fixture CI identity checked before and after tests and signing")
     require(ready["actual_local_fixed_tests"] is True and ready["status"]=="INITIAL_BASELINES_STAGED_DISABLED",
             "actual local fixed suite and release UID signing")

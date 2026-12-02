@@ -19,7 +19,7 @@ import stat
 import subprocess
 
 from ops.worker import approval_issuer as issuer, attestation_plan as plan
-from ops.worker import autodeploy as gate, isolated_runner, pipeline, recovery
+from ops.worker import autodeploy as gate, isolated_runner, pipeline, recovery, credentials
 
 ROOT = issuer.ROOT
 POLICY = Path("/etc/pve-deepaudit/pipeline-policy.json")
@@ -115,13 +115,13 @@ def read_token() -> str | None:
     if not TOKEN.exists() and not TOKEN.is_symlink():
         return None
     info = TOKEN.lstat()
-    if (info.st_uid != 0 or info.st_gid != 0 or
-            stat.S_IMODE(info.st_mode) != 0o600):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or
+            info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
         raise gate.DeploymentDenied("Read token not root-private")
-    raw = issuer._root_bytes(TOKEN, 1024).decode("ascii").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_]{20,300}", raw):
-        raise gate.DeploymentDenied("Read token invalid")
-    return raw
+    try:
+        return credentials.parse(issuer._root_bytes(TOKEN, credentials.MAX_FILE_BYTES))
+    except ValueError:
+        raise gate.DeploymentDenied("Read token invalid") from None
 
 
 @contextmanager

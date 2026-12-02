@@ -15,7 +15,7 @@ import re
 import urllib.request
 import urllib.error
 
-from ops.worker import approval_issuer as issuer, attestation_plan as plan
+from ops.worker import approval_issuer as issuer, attestation_plan as plan, credentials
 from ops.worker import autodeploy as gate, isolated_runner
 from pve_deepaudit import release_management as releases
 
@@ -48,9 +48,10 @@ def _api(path: str, token: str | None = None) -> dict:
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "PVE-DeepAudit-protected-gate",
                "X-GitHub-Api-Version": "2022-11-28"}
     if token is not None:
-        if not re.fullmatch(r"[A-Za-z0-9_]{20,300}", token):
-            raise gate.DeploymentDenied("Invalid read credential")
-        headers["Authorization"] = "Bearer " + token
+        try:
+            headers["Authorization"] = "Bearer " + credentials.validate(token)
+        except ValueError:
+            raise gate.DeploymentDenied("Invalid read credential") from None
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
         with opener.open(urllib.request.Request(API + path, headers=headers), timeout=20) as response:
