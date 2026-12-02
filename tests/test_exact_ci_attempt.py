@@ -55,3 +55,26 @@ class ExactAttemptTests(unittest.TestCase):
         self.assertEqual(result["run_id"], RUN_ID)
         self.assertEqual(result["run_attempt"], 1)
         self.assertEqual(result["job_ids"], dict(zip(pipeline.JOBS, (10, 11))))
+
+    def test_http_error_classified_without_response_body_or_credentials(self):
+        import io
+        from urllib.error import HTTPError
+        from unittest.mock import Mock
+        opener = Mock()
+        opener.open.side_effect = HTTPError("https://example.invalid/SECRET", 403,
+            "SECRET", {"X-RateLimit-Remaining":"0"}, io.BytesIO(b"SECRET"))
+        with patch.object(pipeline.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(ValueError, "^GitHub verification unavailable: RATE_LIMIT$"):
+                pipeline._api("/branches/main", "a"*40)
+
+    def test_auth_failure_not_retried_anonymously(self):
+        import io
+        from urllib.error import HTTPError
+        from unittest.mock import Mock
+        opener = Mock()
+        opener.open.side_effect = HTTPError("https://example.invalid", 401,
+            "SECRET", {}, io.BytesIO(b"SECRET"))
+        with patch.object(pipeline.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(ValueError, "^GitHub verification unavailable: AUTH_DENIED$"):
+                pipeline._api("/branches/main", "a"*40)
+        self.assertEqual(opener.open.call_count, 1)
