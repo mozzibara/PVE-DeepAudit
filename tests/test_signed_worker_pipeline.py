@@ -130,6 +130,28 @@ class SignedPipelineTests(unittest.TestCase):
             recovery.deploy_durable(self.candidate, receipt, signature,
                                     health_check=self.healthy, root=self.worker)
 
+    def test_receipt_expiring_during_pre_activation_health_cannot_switch(self):
+        from datetime import timedelta
+        exact, receipt, signature = self.prepare()
+        clock = [datetime.now(timezone.utc)]
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock[0].astimezone(tz) if tz else clock[0].replace(tzinfo=None)
+
+        def health(rid, digest, phase):
+            if phase == "pre_activate":
+                clock[0] += timedelta(minutes=16)
+            return self.healthy(rid, digest, phase)
+
+        with patch.object(gate, "datetime", Clock):
+            result = recovery.deploy_durable(self.candidate, receipt, signature,
+                                             health_check=health, root=self.worker)
+        self.assertEqual(result["status"], "RECOVERED")
+        self.assertEqual(gate._current(self.worker), self.old_id)
+        self.assertIsNone(recovery.read_pending(self.worker))
+
     def test_post_activation_failure_restores_signed_previous(self):
         exact, receipt, signature = self.prepare()
         def health(rid, digest, phase):
