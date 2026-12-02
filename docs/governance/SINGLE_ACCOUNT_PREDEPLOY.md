@@ -1,5 +1,9 @@
 # 단일 계정 P0 사전 설치 로드맵 (2026-12-02)
 
+## 2026-12-02 운영자 최신 결정 — P0-G 폐기 (최우선)
+
+P0-G 및 독립 GitHub 거버넌스 검증 기능은 개발·설치 필수조건에서 삭제한다. Issue #79는 NOT_PLANNED로 종료하며 대체 P0-G 단계는 없다. 단일 계정의 일반 CI/PR/검증된 병합을 유지한다. 기존 Ruleset/CODEOWNERS는 선택적 방어층이며 실제 설정을 해제하거나 우회하지 않는다. P0-1~6만 활성 로드맵으로 유지하며, 실제 실행에 필요한 서명 출처·권한 분리·격리·개인정보·복구 및 최초 설치 승인은 P0-5/6(#84)의 운영 안전 계약이다. 과거 P0-G/#79 요구사항·검증 결과는 당시의 역사적 기록일 뿐이며 현재 차단 조건이 아니다. 실제 설치 및 자동 배포는 여전히 금지한다.
+
 ## 2026-12-02 후속 통합 개발 (우선 적용)
 
 [독립 Worker 통합 인수 계약](SINGLE_ACCOUNT_RUNTIME_ACCEPTANCE_2026-12-02.md). 이전 PR #103 소스 수락(각 1,870 PASS) 보존. 후속 개발은 독립 시험 실행/고정 rootfs/정확한 Git·CI 확인, Worker release 및 approval의 분리된 UID 서명, 고정 IPC supervisor, 영속 전환·회복·기준선 갱신, projected-only L1 Worker, portable Kit v2를 연결했다. 소스 검증 후보 `c1ccf6f8474de99146f62cdf83839507c86e975b`, CI #46791514867 Python 3.11/3.13 각 1,890 PASS, 21/21, AST 89/95/0. 최신 커밋과 병합 후 CI는 실시간 확인. 실제 rootfs/Bubblewrap/UID/key/transport/서비스/미니PC는 미구축·미검증이다. 자동 배포 정책 예제는 disabled; 기존 GitHub 계정 단독 유지. #79/#84 OPEN. PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED/BLOCKED. 다음 작업은 운영자 독립 검토 및 보호된 Linux 환경의 rootfs/UID/key/초기 서명 준비와 실제 격리 부정 시험이다. 실패한 준비 후보 또는 불명확한 상태는 자동 삭제/반복하지 않고 보존·차단한다.
@@ -39,4 +43,4 @@ PR #103 source candidate `b2c38f219ddc3dd949070c2c49c50d95269e55f1`: push #46787
 2. 운영자가 보호된 검증 환경 선정/고정, 세 키를 독립 생성, 초기 후보 서명 및 복구 계획 확인, Private 복귀 후 접근/CI 확인. 실제 배포 대상 SHA를 다시 확정. 운영자 초기화는 한 묶음으로 준비한다.
 3. 사전 P0 판정은 위 신뢰 기반/설치 계약 검증 후에만 true. 별도 최초 설치 승인 후 Phase A: 실제 PVE 권한/SSH/GET-only/UID/격리/복구 부정 검증; 성공 후에만 L0~L2 자동 배포 활성화. Phase B~D 기존 로드맵 유지. 새로운 진단 기능은 관찰된 결함이 있는 경우만.
 
-현재 **PREDEPLOY_P0_COMPLETE=FALSE; NOT_INSTALLED/BLOCKED; AUTOMATIC_DEPLOYMENT=DISABLED**. 기존 28개 Windows Kit 테스트는 과거 준비 자료이며 신규 구현/독립 실행 증거가 아니다. 기존 #79/#84 OPEN. 기존 GitHub 거버넌스 검증기 및 정책 예제는 역사적 신뢰 앵커를 그대로 보존하며 새 정책의 해시/앵커는 운영자 독립 검토 후 고정한다.
+현재 **PREDEPLOY_P0_COMPLETE=FALSE; NOT_INSTALLED/BLOCKED; AUTOMATIC_DEPLOYMENT=DISABLED**. 기존 28개 Windows Kit 테스트는 과거 준비 자료이며 신규 구현/독립 실행 증거가 아니다. #79 RETIRED/NOT_PLANNED; #84 OPEN. 기존 GitHub 거버넌스 검증기 및 정책 예제는 활성 소스에서 제거하고 과거 Git 이력을 보존한다.

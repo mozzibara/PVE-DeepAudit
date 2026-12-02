@@ -1,5 +1,9 @@
 # Operator Kit v2 — two consolidated operator sessions (2026-12-02)
 
+## 2026-12-02 운영자 최신 결정 — P0-G 폐기 (최우선)
+
+P0-G 및 독립 GitHub 거버넌스 검증 기능은 개발·설치 필수조건에서 삭제한다. Issue #79는 NOT_PLANNED로 종료하며 대체 P0-G 단계는 없다. 단일 계정의 일반 CI/PR/검증된 병합을 유지한다. 기존 Ruleset/CODEOWNERS는 선택적 방어층이며 실제 설정을 해제하거나 우회하지 않는다. P0-1~6만 활성 로드맵으로 유지하며, 실제 실행에 필요한 서명 출처·권한 분리·격리·개인정보·복구 및 최초 설치 승인은 P0-5/6(#84)의 운영 안전 계약이다. 과거 P0-G/#79 요구사항·검증 결과는 당시의 역사적 기록일 뿐이며 현재 차단 조건이 아니다. 실제 설치 및 자동 배포는 여전히 금지한다.
+
 ## Current decision and boundaries
 
 **REVIEW_ONLY / NOT_INSTALLATION_AUTHORIZED.** The operator requires all predevelopable work and nonproduction acceptance before the final Kit. PR #109–#113 source and bounded actual CI evidence do not establish operator independence or live PVE trust. Do not execute these sessions yet. No new provider/server/account required. Existing OCI is a candidate only if the actual AI/runner identities cannot reach root, operator keys or fixed runtime controls; Windows protected Linux is an alternative only with equivalent actual controls. Direct execution of untrusted candidates on the PVE host is not the default. Existing management sudo evidence does not prove that the AI identity is independent. Do not change any actual host, SSH, visibility, or permissions automatically.
@@ -18,4 +22,4 @@ Only after session 1 evidence, reviewed final source, exact signed immutable roo
 
 The present APPLY_DISABLED is not INSTALL and does not provision the reviewed sandbox rootfs or establish signed initial baselines; rootfs/baseline finalization and install contract must be completed and tested before the final operator kit. Co-located root-private report handoff verified in synthetic Linux; actual producer/transport from PVE and separate-host transport not selected. Local Coordinator actual tests and signer roles verified; external fetch/CI observation is a separate read-only check, not a signed end-to-end real remote candidate. Resource cgroup and abrupt interruption evidence remain bounded; physical power loss not assessed. No independent operator setup or actual live PVE verified. Source GREEN and a review ZIP are not installation authority.
 
-**Two sessions is the target number of consolidated operator interactions, not a promise of two commands regardless of failures.** No user action requested at the current gate. #79 and #84 remain OPEN. PREDEPLOY_P0_COMPLETE=FALSE; INSTALLATION_AUTHORIZED=FALSE; NOT_INSTALLED; AUTOMATIC_DEPLOYMENT=DISABLED.
+**Two sessions is the target number of consolidated operator interactions, not a promise of two commands regardless of failures.** No user action requested at the current gate. #79 is RETIRED/NOT_PLANNED; #84 remains OPEN. PREDEPLOY_P0_COMPLETE=FALSE; INSTALLATION_AUTHORIZED=FALSE; NOT_INSTALLED; AUTOMATIC_DEPLOYMENT=DISABLED.

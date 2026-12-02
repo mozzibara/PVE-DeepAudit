@@ -2,13 +2,17 @@
 
 This file records the operator's standing authorization for autonomous AI work.
 
+## 2026-12-02 운영자 최신 결정 — P0-G 폐기 (최우선)
+
+P0-G 및 독립 GitHub 거버넌스 검증 기능은 개발·설치 필수조건에서 삭제한다. Issue #79는 NOT_PLANNED로 종료하며 대체 P0-G 단계는 없다. 단일 계정의 일반 CI/PR/검증된 병합을 유지한다. 기존 Ruleset/CODEOWNERS는 선택적 방어층이며 실제 설정을 해제하거나 우회하지 않는다. P0-1~6만 활성 로드맵으로 유지하며, 실제 실행에 필요한 서명 출처·권한 분리·격리·개인정보·복구 및 최초 설치 승인은 P0-5/6(#84)의 운영 안전 계약이다. 과거 P0-G/#79 요구사항·검증 결과는 당시의 역사적 기록일 뿐이며 현재 차단 조건이 아니다. 실제 설치 및 자동 배포는 여전히 금지한다.
+
 ## 단일 계정 운영 결정 — 2026-12-02 (KST)
 
 운영자 명시 지시: 기존 GitHub 계정 하나로 자율 소스 개발/CI/PR/검증된 병합을 유지한다. 별도 개발/검증 App, 별도 GitHub 계정, 별도 서버, 유료 플랜, Ruleset 및 독립 PR 차단을 사전 설치 필수조건에서 제외한다. Ruleset/CODEOWNERS는 가능한 경우 방어층으로 유지하며 기존 설정을 해제하거나 우회하지 않는다. 동일 계정의 저장소 변경/CI 변조 위험은 남는다.
 
 **대체 필수 경계:** AI가 수정할 수 없는 운영자 고정 배포 정책/검증기, 정확한 Git SHA와 전체 diff, 고정 보안 테스트 및 격리 실행, Root/Worker release/Worker approval 세 서명 신뢰 분리, 비특권 UID 및 데이터/네트워크 격리, 고정 Root Broker/SSH/GET-only proxy, 실패 시 검증된 이전 Worker 유지. GitHub CI는 필요조건이지 독립 승인이 아니다. 자동 배포는 L0~L2만; L3/L4, 최초 설치, 보호 정책/권한 변경은 운영자 별도 승인. 실제 운영자 신뢰 기반, 서명, 격리, 복구 검증 전 자동 배포 비활성. 소스 개발이 실제 PVE 변경 권한을 부여하지 않는다.
 
-이 결정은 과거 독립 GitHub 거버넌스 요구를 대체하며 과거 소스 수락/CI/실장비 미검증 기록은 그대로 보존한다. 기존 #79/#84는 새 완료 기준을 만족할 때까지 OPEN. 상세 [단일 계정 전환 로드맵](docs/governance/SINGLE_ACCOUNT_PREDEPLOY.md).
+이 결정은 과거 독립 GitHub 거버넌스 요구를 대체하며 과거 소스 수락/CI/실장비 미검증 기록은 그대로 보존한다. #79는 폐기/종료, #84만 운영 안전 검증 추적. 상세 [단일 계정 전환 로드맵](docs/governance/SINGLE_ACCOUNT_PREDEPLOY.md).
 
 ## Mandatory objective and scope-creep gate
 
@@ -59,15 +63,12 @@ Read [docs/ROADMAP_PREDEPLOY_P0.md](docs/ROADMAP_PREDEPLOY_P0.md),
 new work session. Re-query live GitHub main/CI/PRs; these files are snapshots.
 
 Track each P0 issue and update DEVELOPMENT_STATUS.md after every validated
-source merge. Do not advance the first-install gate while the revised P0-G deployment trust acceptance or any required P0-1..P0-6 synthetic acceptance is missing. Guest identity/privileges and hardware state are EVIDENCE_DEPENDENT:
+source merge. Do not advance the first-install gate while the required P0-1..P0-6 source/synthetic acceptance, P0-5/6 runtime safety evidence, or explicit first-install approval is missing. Guest identity/privileges and hardware state are EVIDENCE_DEPENDENT:
 source-green cannot be claimed as real-device verification.
 
 The trusted charter/CODEOWNERS/broker/deployer/workflow source paths are
 operator-owned. Do not attempt to bypass GitHub required reviews, independent
-external status checks, or root-owned trust policy. The code sample in
-tools/verify_project_governance.py is *not* an independently enforced
-validator until installed and pinned outside this AI-editable repository.
-See docs/governance/SINGLE_ACCOUNT_PREDEPLOY.md and docs/governance/OPERATOR_SETUP.md. Never auto-edit the charter's mission
+external status checks, or root-owned trust policy. Independent GitHub governance verification is retired; no new external verifier is required. See docs/governance/SINGLE_ACCOUNT_PREDEPLOY.md. Never auto-edit the charter's mission
 or its protection policy to make an unauthorized change appear in scope.
 
 ## Two independent authority scopes

@@ -1,5 +1,9 @@
 # PVE DeepAudit — P0 사전 개발 완료 후 최초 미니PC 설치 로드맵
 
+## 2026-12-02 운영자 최신 결정 — P0-G 폐기 (최우선)
+
+P0-G 및 독립 GitHub 거버넌스 검증 기능은 개발·설치 필수조건에서 삭제한다. Issue #79는 NOT_PLANNED로 종료하며 대체 P0-G 단계는 없다. 단일 계정의 일반 CI/PR/검증된 병합을 유지한다. 기존 Ruleset/CODEOWNERS는 선택적 방어층이며 실제 설정을 해제하거나 우회하지 않는다. P0-1~6만 활성 로드맵으로 유지하며, 실제 실행에 필요한 서명 출처·권한 분리·격리·개인정보·복구 및 최초 설치 승인은 P0-5/6(#84)의 운영 안전 계약이다. 과거 P0-G/#79 요구사항·검증 결과는 당시의 역사적 기록일 뿐이며 현재 차단 조건이 아니다. 실제 설치 및 자동 배포는 여전히 금지한다.
+
 ## 2026-12-02 최신 사전 P0 통합 및 운영자 두 세션 (우선 적용)
 
 PR #109 CI identity v2 signed approval: RED #46798248471, GREEN #46798405798/#46798411479, merge 6b3dce16831f97373038b321f6a2bab038110b32. PR #110 exact-object review kit manifest/PLAN/PREPARE: RED #46798750136, merge b17dcd075afde7a73315179f4bce0391a02de774; main #46799420245 ZIP reverify. PR #111 full fixed suite inside real Bubblewrap both Python versions incl dpkg oracle: #46799709440/#46799715253 PASS, merge 526d82197e7ee4e343973862a7b16b61bded9440. PR #113 APPLY_DISABLED actual nonproduction Linux root staging with five nonlogin roles, two worker keys, separate offline Root public key, no enabled policies: RED #46807518580, GREEN #46807701186/#46807708189, merge 1da1d040507bc8bbf93de3b964ae62343b118d25, main #46807955114 PASS. PR #112 root-private local report handoff and real coordinator local pipeline: RED #46806809705, initial actual signer Git traversal failure #46808049773, fixed fixture-only bare root permission; exact head 562cb6794c8d6c9484f3cdf2c12e56eea24e6596, actual push #46808236495 / PR #46808242643 PASS, merge 60640cf8f51e80a35452270f8f3234ce972c4ac8. Actual local coordinator uses synthetic remote observations only. Latest main/postmerge CI must be queried live. Separate actual remote observation workflow and two-session operator acceptance plan are added for further bounded verification. See [two-session contract](governance/OPERATOR_TWO_SESSION_ACCEPTANCE.md). All historical source/CI evidence preserved. #79/#84 OPEN, PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED, automatic deployment disabled. Do not distribute a final install-authorized kit or request user execution before remaining source and trust gates; review artifact only.
@@ -29,12 +33,11 @@ PR #104 병합 기준 `ae96f92faaf20393fcd7a0cbc93b8ec8bf53359b`에서 기존 CI
 
 | Gate | 순서 | 개발·완료 항목 | 현재(2026-12-01 소스 수락 기준) |
 |---|---:|---|---|
-| P0-G | 0 | 단일 계정, 독립 배포 정책/고정 시험/서명 신뢰/격리/복구, 선택적 GitHub 보호 | PR #85 과거 검증 보존; #103 개정 소스 후보 및 WP1~9 [상태](governance/SINGLE_ACCOUNT_PREDEPLOY.md), 실제 보호 미완료 |
 | P0-1 | 1 | VM/LXC 발견→게스트별 비특권 데이터 수집→신뢰 가능한 출처·nonce·시간·버전 바인딩→중앙 EvidenceStore | **PR #87 SOURCE_READY·SYNTHETIC_VERIFIED** (오프라인 외부 키/nonce 계약만 구현, LIVE 미검증) |
 | P0-2 | 2 | OS 패키지·Python/venv·systemd·Docker/Compose/이미지/볼륨의 안전한 고정 조회 및 GET 전용 프록시, 부분 커버리지 | **PR #88 고정 수집기/GET 클라이언트 SOURCE_READY·SYNTHETIC_VERIFIED**, 실제 GET-only 프록시 강제·운영 검증은 P0-5/EVIDENCE_DEPENDENT |
 | P0-3 | 3 | 의존성·프로세스/서비스 관계·배포판별 CVE/OSV/백포트의 근거와 불확실성 판정 | **PR #90 + #92 SOURCE_READY / SYNTHETIC_VERIFIED (지원 문법 내 공식 비교·외부 SHA 고정 공지 주장)**; 미지원 비교·공식 발행자 실인증·실장비 적용은 UNKNOWN/EVIDENCE_DEPENDENT |
 | P0-4 | 4 | 전체 구성 및 분야·VM/LXC·서비스별 Markdown/JSON, 정상 항목·위험·UNKNOWN·증거 관계·다이어그램 | **PR #94 SOURCE_READY / SYNTHETIC_VERIFIED** — 운영자 전용 MD/JSON/관계도, HMAC 외부 집계, P0-1~3 UNKNOWN·증거 계약; final PR CI #44038137325 및 main #44038336349 Python 3.11/3.13 각 **1,827 PASS**, AST 86/95 미분류 0. [세부 계약](audits/P0_4_TECHNICAL_REPORT_CONTRACT.md). 실장비 EVIDENCE_DEPENDENT |
-| P0-5 | 5 | 서명된 비특권 실행 경계, 브로커·SSH·수집기·전송·개인정보 사전 투영 검증, 실패 시 차단 | PR #96 signed guest→report + PR #98 Docker GET-only 독립 요청 거부/PII 최소화 **SOURCE_READY/SYNTHETIC_VERIFIED (소스 계약)**; Python 3.11/3.13 각 1,848 PASS, main CI #44050320426. 실제 독립 root-owned upstream transport/운영 trust, P0-G는 EVIDENCE_DEPENDENT/BLOCKED |
+| P0-5 | 5 | 서명된 비특권 실행 경계, 브로커·SSH·수집기·전송·개인정보 사전 투영 검증, 실패 시 차단 | PR #96 signed guest→report + PR #98 Docker GET-only 독립 요청 거부/PII 최소화 **SOURCE_READY/SYNTHETIC_VERIFIED (소스 계약)**; Python 3.11/3.13 각 1,848 PASS, main CI #44050320426. 실제 root-owned upstream transport/운영 trust는 EVIDENCE_DEPENDENT/BLOCKED |
 | P0-6 | 6 | 모의 다중 게스트 최종 E2E: 인벤토리→수집→출처확인→정규화→진단→보고서→무결성 검사, 전체 CI/보안 부정 테스트 | **SOURCE_READY / SYNTHETIC_VERIFIED (bounded representative E2E)** PR #96/#98/#100/#101: storage/SMART/RAID, PBS denied GET, network/VLAN, signed VM/LXC, Docker/Compose, stopped/unknown, private reports/safe export; main CI #46672469088 Python 3.11/3.13 각 1,852 PASS. [수락 기록](audits/P0_PREDEPLOY_SOURCE_ACCEPTANCE_2026-12-01.md); #84 운영 trust는 OPEN |
 
 P0-1~P0-6은 source/test 독립 작업이 가능하나 선행 계약 의존성을 확인한다. **완료 선언은 각 단계에 대한 테스트·정확성·개인정보·UNKNOWN 의미 보전 증거가 있어야 한다.**
@@ -76,7 +79,7 @@ PR #88은 기존 비특권 `guest_readonly_collector.py`를 확장하고 P0-1 �
 **2026-12-01 소스 수락 기록:** 2026-12-01 KST: 기존 Private CI 러너 미할당 장애 후 운영자가 개발 기간에만 Public으로 전환. 정확한 PR #100 HEAD의 push/PR CI가 복구되었고 PR #100 및 합성 통합 검증 PR #101을 main에 병합했다. 최신 검증 소스 `6750ca9b87126806285eb55fd6e5af271a95c261`, [main CI #46672469088](https://github.com/mozzibara/PVE-DeepAudit/actions/runs/46672469088), Python 3.11/3.13 각 **1,852 PASS**, 21/21 steps/job, AST 88 modules/95 persistence sites/0 unclassified. **P0-1~P0-6의 명시된 bounded source/synthetic 계약은 수락**하되 P0-G 독립 관리자 보호 및 설치용 독립 서명/권한·복구 계약 실증은 미완료. 설치 후보는 위 소스 SHA(서명된 설치 승인은 아님); 실제 배포 대상은 최종 승인에서 별도 고정. `PREDEPLOY_P0_COMPLETE=FALSE`, `NOT_INSTALLED/BLOCKED`. [최종 소스 수락 기록](audits/P0_PREDEPLOY_SOURCE_ACCEPTANCE_2026-12-01.md). 아래 과거 PR 기록은 역사적 스냅샷이다.
 
 설치 승인 체크리스트:
-- [ ] 개정 P0-G 독립 배포 정책/서명/격리/복구 계약 확인 (별도 GitHub App/Ruleset은 필수 아님)
+- [ ] P0-5/6 운영 안전: 서명·권한·격리·복구 계약 확인 (독립 GitHub 거버넌스 제외)
 - [x] P0-1~P0-5 코드·테스트와 개인정보/UNKNOWN 회귀 모두 성공 (명시된 소스 계약, 운영 설치 아님)
 - [x] P0-6 합성 대표 E2E가 여러 게스트·서비스·디스크·백업의 보고서를 생성하고 참조 관계를 검증 (PR #96/#98/#100/#101)
 - [x] Python 3.11/3.13 CI 및 필요한 소스·정확성·보안 검사가 모두 성공 (검증 소스 6750ca9b)
