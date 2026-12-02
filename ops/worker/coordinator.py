@@ -163,7 +163,7 @@ def fetch_main(repo: Path, token: str | None) -> str:
     try:
         proc = subprocess.run(args, env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              timeout=120, check=False)
+                              timeout=120, umask=0o022, check=False)
     except (OSError, subprocess.TimeoutExpired):
         raise gate.DeploymentDenied("Protected main fetch unavailable") from None
     if proc.returncode:

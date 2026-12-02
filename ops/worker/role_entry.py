@@ -11,10 +11,18 @@ from ops.worker import coordinator as co
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in {2, 3}:
         return 2
     policy = co.load_policy()
     role = sys.argv[1]
+    if role in {"updater-deploy", "updater-recover", "updater-audit"}:
+        if len(sys.argv) != 3 or not sys.argv[2].isdigit():
+            return 2
+        from ops.worker import supervisor
+        supervisor.updater_role(policy, role[8:], int(sys.argv[2]))
+        return 0
+    if len(sys.argv) != 2:
+        return 2
     if role == "worker-sign":
         co.sign_worker_role(policy)
     elif role == "approval-sign":
