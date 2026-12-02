@@ -12,6 +12,14 @@ from ops.worker import bootstrap, coordinator, supervisor
 
 
 def main():
+    if len(sys.argv) == 7 and sys.argv[1] in {"initial-rootfs","initial-baseline"}:
+        from ops.worker import initial_stage
+        if sys.argv[1] == "initial-rootfs":
+            result=initial_stage.build(sys.argv[2],sys.argv[3],Path(sys.argv[4]),Path(sys.argv[5]),confirmation=sys.argv[6])
+        else:
+            result=initial_stage.finalize(sys.argv[2],sys.argv[3],sys.argv[4],Path(sys.argv[5]),confirmation=sys.argv[6])
+        print(json.dumps(result,sort_keys=True))
+        return 0
     if len(sys.argv) != 2:
         return 2
     action = sys.argv[1]
@@ -30,6 +38,6 @@ def main():
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, __import__('subprocess').SubprocessError):
         print('{"status":"BLOCKED","host_configuration_changed":false}')
         raise SystemExit(2)
