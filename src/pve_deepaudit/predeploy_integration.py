@@ -24,7 +24,7 @@ from .evidence import EvidenceStore
 from .guest_evidence_import import (
     COVERAGE_SCHEMA, _decode, _identity, _verify, correlate_guest_evidence,
 )
-from .technical_reports import build_technical_bundle
+from .technical_reports import build_technical_bundle, write_technical_bundle
 
 _MAX_EVIDENCE = 1_000_000
 _ID = re.compile(r"[0-9]{4,8}\Z")
@@ -223,3 +223,37 @@ def assemble_signed_reports(
                 identity in payloads):
             raise ValueError("Guest coverage and document completeness disagree")
     return detailed, minimized
+
+
+def write_native_technical(
+    collector: Collector, host_report: dict[str, Any],
+    envelopes: list[bytes], trusted_keys: Mapping[tuple[str, str], bytes],
+    challenges: Mapping[tuple[str, str], str], *, now: datetime,
+) -> dict[str, Any]:
+    """Join one live in-process Collector run with authenticated guest inputs.
+
+    This is not a transport, key issuer or permission grant. Absent inputs
+    remain unknown. Only an owner-private technical subtree is created.
+    The returned coverage row contains counts, not private guest details.
+    """
+    folder = collector.runner.store.path / "technical"
+    if folder.exists() or folder.is_symlink():
+        raise ValueError("Native technical directory already exists")
+    detailed, receipt = assemble_signed_reports(
+        collector, host_report, envelopes, trusted_keys, challenges, now=now)
+    rows = receipt["items"]
+    observed = sum(row["source_status"] == "verified" and row["status"] == "partial"
+                   for row in rows)
+    # An empty discovered inventory does not establish zero actual guests.
+    # Never promote authenticated inventory to complete in-guest coverage.
+    refs = sorted({row["inventory_source"] for row in collector.guests
+                   if isinstance(row.get("inventory_source"), str)})
+    coverage = {"status": "partial" if observed else "not-collected",
+                "attempted": len(rows) if rows else None,
+                "successful": observed, "evidence_ids": refs,
+                "scope": "authenticated-guest-inputs-only-not-complete-discovery"}
+    if any(row["status"] == "unverified" for row in rows) and not observed:
+        coverage["status"] = "unavailable"
+    folder.mkdir(mode=0o700)
+    write_technical_bundle(folder, detailed)
+    return coverage

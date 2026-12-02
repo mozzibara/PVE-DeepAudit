@@ -42,7 +42,9 @@ jobs:
       - name: Guest-local collector scoped security tests
         run: python -m unittest discover -s tests -p 'test_guest_readonly_collector_v0543.py' -v
       - name: Run tests
-        run: python -m unittest discover -s tests -v
+        run: |
+          python -m unittest discover -s tests -v
+          python -I -B tools/run_native_tests.py
       - name: Signed immutable bundle provenance and tamper smoke (CI only)
         run: |
           ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/ci-release-signing"

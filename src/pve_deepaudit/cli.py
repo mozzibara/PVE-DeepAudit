@@ -582,6 +582,12 @@ def scan(args: argparse.Namespace) -> int:
         "coverage": result["coverage"], "adapters": adapters,
         "evidence_manifest": store.manifest(),
     }
+    if getattr(args, "technical_report", False):
+        from .predeploy_integration import write_native_technical
+        # No guest credential/transport has been provisioned by this flag.
+        # Missing input is represented explicitly, never fabricated as healthy.
+        report["coverage"]["guest-inventory"] = write_native_technical(
+            collector, report, [], {}, {}, now=datetime.now(timezone.utc))
     from .privacy_projection import project_portable_report
     # Analysis uses the in-process raw view for rule compatibility, while the
     # exported report is a different, HMAC-projected object. No unprojected
@@ -590,6 +596,8 @@ def scan(args: argparse.Namespace) -> int:
         report, runner._volume_join_key, runner._privacy_values)
     write_reports(store.path, report, secret=runner._volume_join_key,
                   trusted_manifest=store.manifest())
+    if getattr(args, "technical_report", False) and not verify_run(store.path)["ok"]:
+        raise ValueError("Native portable report verification failed")
     print(json.dumps({"report_dir": str(store.path),
                       "guests": len(summary["guests"]),
                       "findings": len(report["findings"]),
@@ -651,6 +659,8 @@ def main(argv: list[str] | None = None) -> int:
     p_gaps.set_defaults(func=do_feature_gaps)
     p_scan = commands.add_parser("scan", help="Collect read-only host and guest evidence")
     p_scan.add_argument("--output", default="./audits")
+    p_scan.add_argument("--technical-report", action="store_true",
+                        help="Write private technical documents; absent signed guest inputs remain UNKNOWN")
     p_scan.add_argument("--guest-probes", action="store_true",
                         help="Opt-in fixed read-only commands in running LXC only")
     p_scan.add_argument("--adapter", action="append", default=[],

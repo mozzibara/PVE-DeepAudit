@@ -45,6 +45,13 @@ class ClassificationTests(unittest.TestCase):
                      "src/pve_deepaudit/unexpected.py"):
             self.check_level(name, "L3")
 
+    def test_native_security_modules_never_auto_promote(self):
+        for path in ("src/pve_deepaudit/predeploy_integration.py",
+                     "src/pve_deepaudit/docker_proxy_guard.py"):
+            result = gate.classify_changes([{"path": path, "status": "A"}])
+            self.assertEqual(result["level"], "L3")
+            self.assertFalse(result["automatic"])
+
     def test_03_init_is_high_risk_unless_independently_diffed(self):
         self.check_level("src/pve_deepaudit/__init__.py", "L3")
         graded = gate.classify_changes(
