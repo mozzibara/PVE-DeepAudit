@@ -561,7 +561,7 @@ def cancellation(root):
     child=folder/"child.py"
     child.write_text("import pathlib,subprocess,sys,time\np=subprocess.Popen(['/usr/bin/sleep','60'],start_new_session=True)\npathlib.Path(sys.argv[1]).write_text(str(p.pid))\ntime.sleep(60)\n")
     pidfile=folder/"pid"
-    code=("import sys,socket; sys.path.insert(0,"+repr(str(REPO/"src"))+"); "
+    code=("import sys,socket; sys.path.insert(0,"+repr(str(root/"integrated/control/src"))+"); "
           "from pve_deepaudit.release_management import _run_native_child,ReleaseDenied; "
           "from pve_deepaudit.native_protocol import _transport_input_pending; "
           "s=socket.socket(fileno=0)\n"
@@ -583,7 +583,7 @@ def cancellation(root):
             end=time.monotonic()+8
             while not pidfile.is_file() and time.monotonic()<end:
                 if engine.poll() is not None:
-                    raise RuntimeError("Cancellation fixture did not start")
+                    raise RuntimeError("Cancellation fixture did not start: "+engine.stderr.read().decode()[-1600:])
                 time.sleep(.05)
             pid=int(pidfile.read_text())
             started=time.monotonic()
