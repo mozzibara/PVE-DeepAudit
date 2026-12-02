@@ -10,6 +10,8 @@ import json
 import re
 import secrets
 import time
+import socket
+import struct
 from .autonomous_runtime import ACTIONS
 from .ai_audit_tools import _verified_report, _bundle, SAFE_COVERAGE_AREAS, SAFE_SEVERITIES, SAFE_STATUSES, EVIDENCE_ID
 from .portable_persistence import _source_rule_ids
@@ -291,3 +293,128 @@ def run_controller(exchange, expected_commit, decide, *, develop=None, verify_ca
     return {"status": status, "report_sha256": digest, "rounds": len(used),
             "candidate_commit": candidate, "automatic_deployment_enabled": False,
             "installation_authorized": False}
+
+
+def _native_peer(conn, uid):
+    if (not isinstance(conn, socket.socket) or conn.family != socket.AF_UNIX or
+            type(uid) is not int or uid < 0):
+        raise ProtocolDenied("Unix peer required")
+    peer = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    _, actual, _ = struct.unpack("3i", peer)
+    if actual != uid:
+        raise ProtocolDenied("Unauthorized local peer")
+
+
+def _native_read(conn, size, deadline):
+    buf = bytearray()
+    while len(buf) < size:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ProtocolDenied("Native frame deadline")
+        conn.settimeout(remaining)
+        data = conn.recv(min(65536, size - len(buf)))
+        if not data:
+            raise ProtocolDenied("Incomplete Native frame")
+        buf.extend(data)
+    return bytes(buf)
+
+
+def _native_frame(conn, maximum, deadline):
+    size = int.from_bytes(_native_read(conn, 4, deadline), "big")
+    if not 0 < size <= maximum:
+        raise ProtocolDenied("Native frame size denied")
+    return _native_read(conn, size, deadline)
+
+
+def native_socket_reply(conn, session: NativeSession, allowed_uid: int) -> bool:
+    """Authenticate actual Unix peer before reading or dispatching a request.
+
+    The local owner creates the socket and session. One connection carries
+    one request; the session and authorization must be kept server-side.
+    """
+    try:
+        _native_peer(conn, allowed_uid)
+        request = _native_frame(conn, 4096, time.monotonic() + 5)
+        response = session.handle_json(request)
+        conn.settimeout(5)
+        conn.sendall(len(response).to_bytes(4, "big") + response)
+        return True
+    except (ProtocolDenied, OSError, ValueError, TypeError):
+        return False
+
+
+def native_socket_request(conn, request, *, expected_uid: int):
+    """Unprivileged client side of the fixed JSON exchange, not a shell."""
+    _native_peer(conn, expected_uid)
+    raw = json.dumps(request, allow_nan=False, separators=(",", ":")).encode()
+    if not 0 < len(raw) <= 4096:
+        raise ProtocolDenied("Native request size denied")
+    conn.settimeout(5)
+    conn.sendall(len(raw).to_bytes(4, "big") + raw)
+    data = _native_frame(conn, 2_000_000, time.monotonic() + 610)
+    try:
+        reply = json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicate_keys,
+                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+    except (ValueError, UnicodeError, RecursionError):
+        raise ProtocolDenied("Invalid Native response") from None
+    if type(reply) is not dict:
+        raise ProtocolDenied("Invalid Native response")
+    return reply
+
+
+CI_PR_WORKFLOWS = tuple(".github/workflows/" + name + ".yml" for name in (
+    "tests", "full-fixed-acceptance", "worker-runtime", "operator-disabled-stage",
+    "operator-kit-review"))
+CI_MAIN_WORKFLOWS = CI_PR_WORKFLOWS + (".github/workflows/remote-main-observation.yml",)
+
+
+def verify_github_candidate(fetch, commit, pr_number, *, repository="mozzibara/PVE-DeepAudit",
+                            required_pr=CI_PR_WORKFLOWS, required_main=CI_MAIN_WORKFLOWS):
+    """External Controller verification using a trusted GitHub REST GET adapter.
+
+    fetch accepts only the relative paths constructed below, under the pinned
+    repository. No model-supplied success string, workflow name, URL or key
+    grants execution authority. Recheck current main after all observations.
+    """
+    def sha(value):
+        return type(value) is str and COMMIT.fullmatch(value) is not None
+
+    def successful(ref, branch, required, events):
+        page = fetch("/actions/runs?head_sha=" + ref + "&per_page=100")
+        rows = page["workflow_runs"]
+        if (type(rows) is not list or len(rows) != page["total_count"] or
+                not 0 < len(rows) <= 100 or not required):
+            return False
+        found = set()
+        for row in rows:
+            if row["head_sha"] != ref or row["head_branch"] != branch:
+                return False
+            if row["event"] not in events:
+                continue
+            if row["status"] != "completed" or row["conclusion"] != "success":
+                return False
+            found.add(row["path"])
+        return set(required) <= found
+
+    try:
+        if not sha(commit) or type(pr_number) is not int or pr_number <= 0:
+            return False
+        pr = fetch("/pulls/" + str(pr_number))
+        head = pr["head"]["sha"]
+        if (pr["merged"] is not True or pr["merge_commit_sha"] != commit or
+                pr["base"]["ref"] != "main" or pr["base"]["repo"]["full_name"] != repository or
+                pr["head"]["repo"]["full_name"] != repository or not sha(head)):
+            return False
+        main = fetch("/branches/main")["commit"]
+        exact = fetch("/git/commits/" + head)
+        tree = main["commit"]["tree"]["sha"]
+        if (main["sha"] != commit or exact["sha"] != head or
+                not sha(tree) or exact["tree"]["sha"] != tree):
+            return False
+        if not successful(head, pr["head"]["ref"], required_pr, {"pull_request", "push"}):
+            return False
+        if not successful(commit, "main", required_main, {"push", "workflow_run", "workflow_dispatch"}):
+            return False
+        return fetch("/branches/main")["commit"]["sha"] == commit
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+        return False

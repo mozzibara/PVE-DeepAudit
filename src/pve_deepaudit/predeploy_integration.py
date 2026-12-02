@@ -7,7 +7,7 @@ cannot establish real guest identity or correctness of operating conditions.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
@@ -16,6 +16,8 @@ from pathlib import Path
 import re
 import stat
 import secrets
+import ssl
+import time
 from typing import Any, Mapping
 
 from .collect import Collector
@@ -419,3 +421,73 @@ def authenticated_guest_envelope(ledger: GuestChallengeLedger, authenticated_gue
         raise ValueError("Authenticated guest mismatch")
     _verify(envelope, key, nonce, now)
     return payload
+
+
+def _tls_peer(conn, expected_pin: str) -> None:
+    if (not isinstance(conn, ssl.SSLSocket) or
+            conn.context.verify_mode != ssl.CERT_REQUIRED or
+            type(expected_pin) is not str or not re.fullmatch(r"[0-9a-f]{64}", expected_pin)):
+        raise ValueError("Authenticated TLS channel required")
+    certificate = conn.getpeercert(binary_form=True)
+    if not certificate or not hmac.compare_digest(hashlib.sha256(certificate).hexdigest(), expected_pin):
+        raise ValueError("Guest transport peer mismatch")
+
+
+def _tls_read(conn, size: int, deadline: float) -> bytes:
+    if not 0 < size <= MAX_BYTES:
+        raise ValueError("Invalid guest frame size")
+    buffer = bytearray()
+    while len(buffer) < size:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("Guest transport deadline")
+        conn.settimeout(left)
+        part = conn.recv(min(size - len(buffer), 65536))
+        if not part:
+            raise ValueError("Incomplete guest transport frame")
+        buffer.extend(part)
+    return bytes(buffer)
+
+
+def tls_guest_reply(conn, host_pin: str, guest, key: bytes, collect) -> None:
+    """Guest-side one-shot mTLS reply; fixed inventory callback, no remote argv.
+
+    The caller is an independently provisioned, nonroot guest service. No
+    listener, installation, key minting, or raw logging occurs here.
+    """
+    from .guest_evidence_import import seal_guest_inventory
+    _tls_peer(conn, host_pin)
+    deadline = time.monotonic() + 60
+    nonce = _tls_read(conn, 64, deadline).decode("ascii")
+    if not re.fullmatch(r"[0-9a-f]{64}", nonce):
+        raise ValueError("Invalid guest challenge")
+    kind, vmid = _identity(*guest)
+    data = seal_guest_inventory(collect(), kind=kind, vmid=vmid, nonce=nonce, key=key)
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("Guest collection deadline")
+    conn.settimeout(left)
+    conn.sendall(len(data).to_bytes(4, "big") + data)
+
+
+def request_guest_tls(conn, guest_pin: str, ledger: GuestChallengeLedger,
+                      guest, run_id: str, key: bytes) -> tuple[str, bytes]:
+    """Host-side one-shot request over an operator-authenticated TLS channel.
+
+    Return the verified signed envelope in memory only. The calling transport
+    adapter must pin the endpoint to the discovered guest before connecting.
+    """
+    _tls_peer(conn, guest_pin)
+    nonce = ledger.issue(guest, run_id, now=int(time.time()))
+    deadline = time.monotonic() + 60
+    try:
+        conn.settimeout(60)
+        conn.sendall(nonce.encode("ascii"))
+        size = int.from_bytes(_tls_read(conn, 4, deadline), "big")
+        payload = _tls_read(conn, size, deadline)
+    except (OSError, ValueError, TimeoutError):
+        # A failed transmission is not retry authorization.
+        ledger.consume(guest, run_id, nonce, now=int(time.time()))
+        raise
+    now = datetime.now(timezone.utc)
+    return nonce, authenticated_guest_envelope(ledger, guest, run_id, nonce, payload, key, now=now)
