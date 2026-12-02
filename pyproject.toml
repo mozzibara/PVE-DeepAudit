@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pve-deepaudit"
-version = "0.5.43"
+dynamic = ["version"]
 description = "Evidence-first read-only Proxmox VE host and guest audit"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,3 +19,6 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 pve_deepaudit = ["data/*.json"]
+
+[tool.setuptools.dynamic]
+version = {attr = "pve_deepaudit.__version__"}

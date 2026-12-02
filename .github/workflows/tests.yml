@@ -46,9 +46,10 @@ jobs:
           ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/ci-release-signing"
           printf 'pve-deepaudit-release %s\n' "$(cat "$RUNNER_TEMP/ci-release-signing.pub")" > "$RUNNER_TEMP/ci-release-signers"
           COMMIT="$(git rev-parse HEAD)"
+          VERSION="$(python -I -B tools/read_release_version.py)"
           pve-deepaudit release-build --source "$GITHUB_WORKSPACE" \
             --output "$RUNNER_TEMP/ci-release" --commit "$COMMIT" \
-            --version 0.5.43 --signing-key "$RUNNER_TEMP/ci-release-signing"
+            --version "$VERSION" --signing-key "$RUNNER_TEMP/ci-release-signing"
           pve-deepaudit release-verify --bundle "$RUNNER_TEMP/ci-release" \
             --trusted-signers "$RUNNER_TEMP/ci-release-signers"
           python -I -B "$RUNNER_TEMP/ci-release/entrypoint.py" --version
