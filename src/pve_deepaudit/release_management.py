@@ -680,3 +680,45 @@ def native_audit_root() -> Path:
     if stat.S_IMODE(path.lstat().st_mode) != 0o700:
         raise ReleaseDenied("Native audit directory must be private")
     return path
+
+
+CONTROL = Path("/opt/pve-deepaudit-control")
+
+
+def _verify_control_origin() -> None:
+    """Require operator-preinstalled trusted control, never active candidate."""
+    _root_tree(CONTROL)
+    expected = CONTROL / "src/pve_deepaudit/release_management.py"
+    if Path(__file__).resolve() != expected or not expected.is_file():
+        raise ReleaseDenied("Native executor requires separately trusted local control")
+
+
+def native_exec(expected_commit: str, *, guest_intake: bool = False) -> dict:
+    """Verify exact installed release before executing fixed scan as child.
+
+    Intended only for the separately reviewed control entrypoint under the
+    operator-configured systemd unit. OS-level cgroup termination and actual
+    command/device compatibility require independent acceptance.
+    """
+    _require_root()
+    _verify_control_origin()
+    with native_release_session(expected_commit) as verified:
+        root = native_audit_root()
+        path = BASE / "releases" / verified["release_id"] / "entrypoint.py"
+        argv = ["/usr/bin/python3", "-I", "-B", str(path), "scan",
+                "--output", str(root), "--technical-report"]
+        if guest_intake is True:
+            argv.extend(["--guest-intake", "/var/lib/pve-deepaudit/intake/intake.json"])
+        try:
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    shell=False, timeout=600, check=False,
+                                    env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                                         "LC_ALL": "C", "LANG": "C", "SYSTEMD_PAGER": "cat",
+                                         "PAGER": "cat"})
+        except (OSError, subprocess.TimeoutExpired):
+            raise ReleaseDenied("Native scan failed or timed out; inspect private local state") from None
+        if result.returncode != 0:
+            raise ReleaseDenied("Native scan failed; inspect private local state")
+        return {"status": "SCAN_EXITED_ZERO", "commit": expected_commit,
+                "complete_host_audit_proven": False, "automatic_deployment_enabled": False}
