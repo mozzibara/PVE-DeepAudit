@@ -1,3 +1,4 @@
+# Copy to pve-deepaudit-guest@.service only after explicit operator approval.
 # REVIEW ONLY: install no guest agent automatically.
 [Unit]
 Description=PVE DeepAudit nonroot guest inventory reply

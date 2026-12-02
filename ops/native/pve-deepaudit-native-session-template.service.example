@@ -1,3 +1,4 @@
+# Copy to pve-deepaudit-native-session@.service only after explicit operator approval.
 # REVIEW ONLY: no enablement, operator approval/policy required.
 [Unit]
 Description=PVE DeepAudit one approved Native session
