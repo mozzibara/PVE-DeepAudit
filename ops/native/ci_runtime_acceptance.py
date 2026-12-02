@@ -188,12 +188,83 @@ def lifecycle(root):
             "actual_rollback":True,"actual_deactivation":True,"concurrent_switch_denied":True,"initial_failure_cleanup":True}
 
 
+def tls_transport(root):
+    # Native actual OS test only: no openssl dependency in legacy rootfs.
+    import ssl
+    import socket
+    import hashlib
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timezone
+    from pve_deepaudit.predeploy_integration import (
+        GuestChallengeLedger, tls_guest_reply, request_guest_tls)
+    sys.path.insert(0, str(REPO / "tests"))
+    from test_guest_evidence_import_p0_1 import fixture as guest_fixture
+    folder = root / "tls-fixture"
+    folder.mkdir(mode=0o700)
+    for name in ("host", "guest"):
+        call(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048",
+            "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext",
+            "subjectAltName=DNS:localhost", "-keyout", str(folder/(name+".key")),
+            "-out", str(folder/(name+".crt"))])
+    def pin(name):
+        return hashlib.sha256(ssl.PEM_cert_to_DER_cert(
+            (folder/(name+".crt")).read_text())).hexdigest()
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.verify_mode = ssl.CERT_REQUIRED
+    server.load_cert_chain(folder/"guest.crt", folder/"guest.key")
+    server.load_verify_locations(cafile=str(folder/"host.crt"))
+    client = ssl.create_default_context(cafile=str(folder/"guest.crt"))
+    client.load_cert_chain(folder/"host.crt", folder/"host.key")
+    ledger_dir = folder/"ledger"
+    ledger_dir.mkdir(mode=0o700)
+    ledger = GuestChallengeLedger(ledger_dir, b"L"*32)
+    guest_key = b"Q"*32
+    def inventory():
+        payload = guest_fixture()
+        payload["collection_time_utc"] = datetime.now(timezone.utc).isoformat()
+        return payload
+    left, right = socket.socketpair()
+    with left, right, ThreadPoolExecutor(max_workers=1) as pool:
+        def serve():
+            with server.wrap_socket(left, server_side=True) as conn:
+                tls_guest_reply(conn, pin("host"), ("qemu","101"), guest_key, inventory)
+        task = pool.submit(serve)
+        with client.wrap_socket(right, server_hostname="localhost") as conn:
+            nonce, envelope = request_guest_tls(conn, pin("guest"), ledger,
+                ("qemu","101"), "a"*32, guest_key)
+        task.result(timeout=10)
+    assert json.loads(envelope)["guest"] == {"type":"qemu","vmid":"101"}
+    try:
+        ledger.consume(("qemu","101"), "a"*32, nonce,
+                       now=int(datetime.now(timezone.utc).timestamp()))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Consumed TLS challenge replay accepted")
+    # Wrong client certificate pin must deny before guest collection.
+    left, right = socket.socketpair()
+    with left, right, ThreadPoolExecutor(max_workers=1) as pool:
+        def deny():
+            with server.wrap_socket(left, server_side=True) as conn:
+                try:
+                    tls_guest_reply(conn, "0"*64, ("qemu","101"), guest_key,
+                                    lambda: (_ for _ in ()).throw(AssertionError("Collected without pin")))
+                except ValueError:
+                    return True
+                return False
+        task = pool.submit(deny)
+        with client.wrap_socket(right, server_hostname="localhost"):
+            assert task.result(timeout=10)
+    return {"actual_mutual_tls":True,"signed_guest_envelope":True,
+            "replay_denied":True,"wrong_client_pin_denied":True,"synthetic_inventory":True}
+
+
 def main():
     require_ci()
     with tempfile.TemporaryDirectory(prefix="pve-native-ci-",dir="/run") as tmp:
         root=Path(tmp)
         # All signer keys are disposable CI fixtures; no production trust.
-        result={"service":service(root),"lifecycle":lifecycle(root),
+        result={"service":service(root),"lifecycle":lifecycle(root),"guest_tls":tls_transport(root),
                 "fixture_release":True,"live_pve_verified":False,
                 "installation_authorized":False,"automatic_deployment_enabled":False}
         print(json.dumps(result,sort_keys=True))

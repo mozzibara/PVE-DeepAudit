@@ -196,51 +196,16 @@ class NativeContractTests(unittest.TestCase):
         rows["/actions/runs?head_sha="+merged+"&per_page=100"]["workflow_runs"][0]["conclusion"] = "failure"
         self.assertFalse(verify())
 
-    def test_actual_mutual_tls_guest_envelope_and_replay(self):
-        import ssl
+    def test_guest_transport_rejects_non_tls_before_collection(self):
         import socket
-        import subprocess
-        from concurrent.futures import ThreadPoolExecutor
-        from pve_deepaudit.predeploy_integration import (
-            GuestChallengeLedger, tls_guest_reply, request_guest_tls)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for name in ("host", "guest"):
-                subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048",
-                    "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext",
-                    "subjectAltName=DNS:localhost", "-keyout", str(root/(name+".key")),
-                    "-out", str(root/(name+".crt"))], check=True, timeout=15,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            def pin(name):
-                return hashlib.sha256(ssl.PEM_cert_to_DER_cert(
-                    (root/(name+".crt")).read_text())).hexdigest()
-            server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            server.verify_mode = ssl.CERT_REQUIRED
-            server.load_cert_chain(root/"guest.crt", root/"guest.key")
-            server.load_verify_locations(cafile=str(root/"host.crt"))
-            client = ssl.create_default_context(cafile=str(root/"guest.crt"))
-            client.load_cert_chain(root/"host.crt", root/"host.key")
-            ledger_dir = root/"ledger"
-            ledger_dir.mkdir(mode=0o700)
-            ledger = GuestChallengeLedger(ledger_dir, b"L"*32)
-            def inventory():
-                payload = guest_fixture()
-                payload["collection_time_utc"] = datetime.now(timezone.utc).isoformat()
-                return payload
-            left, right = socket.socketpair()
-            with left, right, ThreadPoolExecutor(max_workers=1) as pool:
-                def serve():
-                    with server.wrap_socket(left, server_side=True) as conn:
-                        tls_guest_reply(conn, pin("host"), ("qemu","101"), KEY_Q, inventory)
-                task = pool.submit(serve)
-                with client.wrap_socket(right, server_hostname="localhost") as conn:
-                    nonce, envelope = request_guest_tls(conn, pin("guest"), ledger,
-                        ("qemu","101"), "a"*32, KEY_Q)
-                task.result(timeout=10)
-            self.assertEqual(json.loads(envelope)["guest"], {"type":"qemu","vmid":"101"})
+        from pve_deepaudit.predeploy_integration import tls_guest_reply
+        left, right = socket.socketpair()
+        with left, right, patch("pve_deepaudit.predeploy_integration._identity") as identity:
             with self.assertRaises(ValueError):
-                ledger.consume(("qemu","101"), "a"*32, nonce,
-                               now=int(datetime.now(timezone.utc).timestamp()))
+                tls_guest_reply(left, "a"*64, ("qemu","101"), KEY_Q,
+                                lambda: self.fail("unauthenticated collection"))
+            identity.assert_not_called()
+
 
     def test_guest_intake_is_owner_only_and_one_use(self):
         with tempfile.TemporaryDirectory() as tmp:

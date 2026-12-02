@@ -379,7 +379,7 @@ def verify_github_candidate(fetch, commit, pr_number, *, repository="mozzibara/P
     def sha(value):
         return type(value) is str and COMMIT.fullmatch(value) is not None
 
-    def successful(ref, branch, required, events):
+    def successful(ref, branch, required, events, required_event=None):
         page = fetch("/actions/runs?head_sha=" + ref + "&per_page=100")
         rows = page["workflow_runs"]
         if (type(rows) is not list or len(rows) != page["total_count"] or
@@ -393,7 +393,8 @@ def verify_github_candidate(fetch, commit, pr_number, *, repository="mozzibara/P
                 continue
             if row["status"] != "completed" or row["conclusion"] != "success":
                 return False
-            found.add(row["path"])
+            if required_event is None or row["event"] == required_event:
+                found.add(row["path"])
         return set(required) <= found
 
     try:
@@ -411,7 +412,7 @@ def verify_github_candidate(fetch, commit, pr_number, *, repository="mozzibara/P
         if (main["sha"] != commit or exact["sha"] != head or
                 not sha(tree) or exact["tree"]["sha"] != tree):
             return False
-        if not successful(head, pr["head"]["ref"], required_pr, {"pull_request", "push"}):
+        if not successful(head, pr["head"]["ref"], required_pr, {"pull_request", "push"}, "pull_request"):
             return False
         if not successful(commit, "main", required_main, {"push", "workflow_run", "workflow_dispatch"}):
             return False
