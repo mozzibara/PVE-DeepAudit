@@ -357,6 +357,7 @@ def verify_bundle(bundle: Path, trusted_signers: Path, *,
             "version": manifest["version"], "commit": manifest["commit"],
             "interfaces": manifest["interfaces"],
             "files_checked": len(entries), "signature_valid": True,
+            "manifest_sha256": hashlib.sha256(raw).hexdigest(),
             "root_owned_checked": require_root_owned}
 
 
@@ -1016,7 +1017,8 @@ def native_control_transition(action: str, current: str, target: str, confirmati
                 # A previously completed stage may be resumed after review.
                 if not pending.exists() and not pending.is_symlink():
                     _stage_bundle(bundle, trust, pending, checked)
-                if verify_bundle(pending, trust, require_root_owned=True) != checked:
+                pending_verified = verify_bundle(pending, trust, require_root_owned=True)
+                if pending_verified != {**checked, "root_owned_checked": True}:
                     raise ReleaseDenied("Pending control differs from approved bundle")
             with _stage_lock(CONTROL.parent):
                 if not native_services_inactive() or old.exists() or old.is_symlink():
