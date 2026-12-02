@@ -97,3 +97,12 @@ class ExactAttemptTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     pipeline._api("/branches/main",token)
                 opener.assert_not_called()
+
+    def test_opaque_credential_envelope_and_file_transport(self):
+        from ops.worker import credentials
+        token="ghs_12345_"+"a"*80+"."+"b"*350+"."+"c"*90
+        for ending in (b"",b"\n",b"\r\n"):
+            self.assertEqual(credentials.parse(token.encode("ascii")+ending),token)
+        for raw in (b" "+token.encode(), token.encode()+b"\n\n",token.encode()+b"\x00",b"a"*8193,b"\xff"):
+            with self.assertRaises(ValueError):
+                credentials.parse(raw)
