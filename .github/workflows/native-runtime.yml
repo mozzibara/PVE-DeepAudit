@@ -14,6 +14,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Disposable runner OpenSSH server prerequisite
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -e /etc/pve
+          if [ ! -x /usr/sbin/sshd ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends openssh-server
+          fi
       - name: Actual Native service and signed lifecycle (disposable CI only)
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
