@@ -8,6 +8,7 @@ It never invokes an audit, systemctl, a privileged broker, or a shell.
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 import fcntl
@@ -132,15 +133,31 @@ def load_policy() -> dict:
     _trusted_root_file(ROOT_RELEASE_SIGNERS)
     _trusted_root_file(RELEASE_SIGNERS)
     _trusted_root_file(APPROVAL_SIGNERS)
-    def public_keys(data: bytes) -> set[str]:
+    def public_keys(data: bytes, principal: str) -> set[bytes]:
         try:
             source = data.decode("ascii")
-        except UnicodeError:
+            result = set()
+            for line in source.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                fields = line.split(maxsplit=3)
+                if (len(fields) < 3 or fields[0] != principal or
+                        fields[1] != "ssh-ed25519"):
+                    raise DeploymentDenied("Unexpected allowed-signers entry")
+                key = base64.b64decode(fields[2], validate=True)
+                if not key or base64.b64encode(key).decode("ascii") != fields[2]:
+                    raise DeploymentDenied("Noncanonical signer key")
+                result.add(key)
+            return result
+        except (UnicodeError, ValueError):
             raise DeploymentDenied("Invalid signer encoding") from None
-        return set(re.findall(r"\bssh-ed25519\s+([A-Za-z0-9+/=]+)", source))
-    release_keys = public_keys(_regular_bytes(RELEASE_SIGNERS, 32768))
-    approval_keys = public_keys(_regular_bytes(APPROVAL_SIGNERS, 32768))
-    root_keys = public_keys(_regular_bytes(ROOT_RELEASE_SIGNERS, 32768))
+    release_keys = public_keys(_regular_bytes(RELEASE_SIGNERS, 32768),
+                               "pve-deepaudit-release")
+    approval_keys = public_keys(_regular_bytes(APPROVAL_SIGNERS, 32768),
+                                APPROVAL_ID)
+    root_keys = public_keys(_regular_bytes(ROOT_RELEASE_SIGNERS, 32768),
+                            "pve-deepaudit-release")
     if (not root_keys or not release_keys or not approval_keys or
             root_keys & release_keys or root_keys & approval_keys or
             release_keys & approval_keys):
@@ -334,6 +351,8 @@ def check_candidate(bundle: Path, receipt: Path, signature: Path,
             "to": future["release_id"], "from": current,
             "changed_count": decision["changed_count"], "signed": True,
             "manifest_sha256": approval["manifest_sha256"],
+            "from_manifest_sha256": hashlib.sha256(
+                _regular_bytes(prior / "manifest.json", 262144)).hexdigest(),
             "host_or_broker_modified": False}
 
 
@@ -355,62 +374,146 @@ def _deployment_lock(root: Path):
         os.close(fd)
 
 
-def deploy_candidate(bundle: Path, receipt: Path, signature: Path,
-                     *, root: Path = WORKER_ROOT) -> dict:
-    """Stage and atomically switch ONLY worker-owned paths, without exec/restart."""
-    with _deployment_lock(root):
-        check = check_candidate(bundle, receipt, signature, root=root)
-        release_id = check["to"]
-        dest = root / "versions" / release_id
-        stage = Path(tempfile.mkdtemp(prefix=".worker-stage-", dir=root / "versions"))
-        temp_link = root / (".worker-active-" + release_id)
-        try:
-            source = Path(bundle)
-            # Candidate inventory and signatures are checked again after copying.
-            for current_dir, dirs, files in os.walk(source, followlinks=False):
-                current_rel = Path(current_dir).relative_to(source)
-                for dirname in dirs:
-                    (stage / current_rel / dirname).mkdir(mode=0o700)
-                for filename in files:
-                    rel = current_rel / filename
-                    data = _regular_bytes(source / rel, 3_000_000)
-                    target = stage / rel
-                    with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT |
-                                          os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-                                          0o600), "wb") as stream:
-                        stream.write(data)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-            verified = verify_bundle(stage, RELEASE_SIGNERS)
-            if (verified["release_id"] != release_id or
-                    hashlib.sha256(_regular_bytes(stage / "manifest.json", 262144)).hexdigest() !=
-                    check["manifest_sha256"]):
-                raise DeploymentDenied("Staged release identity or approval digest changed")
+def _verified_digest(bundle: Path, release_id: str) -> str:
+    raw = _regular_bytes(bundle / "manifest.json", 262144)
+    verified = verify_bundle(bundle, RELEASE_SIGNERS)
+    if (verified["release_id"] != release_id or
+            _regular_bytes(bundle / "manifest.json", 262144) != raw):
+        raise DeploymentDenied("Release identity changed")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _stage_switch(bundle: Path, check: dict, root: Path, before_switch=None) -> dict:
+    """Internal primitive; caller holds the exclusive deployment lock."""
+    release_id = check["to"]
+    dest = root / "versions" / release_id
+    stage = Path(tempfile.mkdtemp(prefix=".worker-stage-", dir=root / "versions"))
+    temp_link = root / (".worker-active-" + release_id)
+    try:
+        source = Path(bundle)
+        # Candidate inventory and signatures are checked again after copying.
+        for current_dir, dirs, files in os.walk(source, followlinks=False):
+            current_rel = Path(current_dir).relative_to(source)
+            for dirname in dirs:
+                (stage / current_rel / dirname).mkdir(mode=0o700)
+            for filename in files:
+                rel = current_rel / filename
+                data = _regular_bytes(source / rel, 3_000_000)
+                target = stage / rel
+                with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT |
+                                      os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                                      0o600), "wb") as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+        verified = verify_bundle(stage, RELEASE_SIGNERS)
+        if (verified["release_id"] != release_id or
+                hashlib.sha256(_regular_bytes(stage / "manifest.json", 262144)).hexdigest() !=
+                check["manifest_sha256"]):
+            raise DeploymentDenied("Staged release identity or approval digest changed")
+        for directory, dirs, files in os.walk(stage, topdown=False):
+            for file in files:
+                (Path(directory) / file).chmod(0o444)
+            for folder in dirs:
+                (Path(directory) / folder).chmod(0o555)
+        stage.chmod(0o555)
+        stage.rename(dest)
+        if before_switch is not None:
+            before_switch(release_id, check["manifest_sha256"])
+            if _verified_digest(dest, release_id) != check["manifest_sha256"]:
+                raise DeploymentDenied("Staged release changed after health check")
+        # Recheck active lease before atomic pointer replacement.
+        if _current(root) != check["from"]:
+            raise DeploymentDenied("Active release changed during deployment")
+        os.symlink("versions/" + release_id, temp_link)
+        os.replace(temp_link, root / "active")
+        return {**check, "activated": True, "service_restarted": False,
+                "host_configuration_changed": False}
+    finally:
+        if temp_link.is_symlink():
+            temp_link.unlink()
+        if stage.exists():
             for directory, dirs, files in os.walk(stage, topdown=False):
                 for file in files:
-                    (Path(directory) / file).chmod(0o444)
+                    (Path(directory) / file).chmod(0o600)
                 for folder in dirs:
-                    (Path(directory) / folder).chmod(0o555)
-            stage.chmod(0o555)
-            stage.rename(dest)
-            # Recheck active lease before atomic pointer replacement.
-            if _current(root) != check["from"]:
-                raise DeploymentDenied("Active release changed during deployment")
-            os.symlink("versions/" + release_id, temp_link)
-            os.replace(temp_link, root / "active")
-            return {**check, "activated": True, "service_restarted": False,
-                    "host_configuration_changed": False}
+                    (Path(directory) / folder).chmod(0o700)
+            stage.chmod(0o700)
+            shutil.rmtree(stage)
+
+
+def deploy_candidate(bundle: Path, receipt: Path, signature: Path,
+                     *, root: Path = WORKER_ROOT) -> dict:
+    """Legacy source primitive: no runtime supervision. Not production activation."""
+    with _deployment_lock(root):
+        check = check_candidate(bundle, receipt, signature, root=root)
+        return _stage_switch(bundle, check, root)
+
+
+def _healthy(health_check, release: str, digest: str, phase: str) -> bool:
+    # The callable must be supplied by a separately installed trusted supervisor.
+    # Candidate Python, stdout and caller-supplied PASS JSON are not that supervisor.
+    try:
+        result = health_check(release, digest, phase)
+    except Exception:
+        return False
+    return (type(result) is dict and
+            set(result) == {"release_id", "manifest_sha256", "phase", "healthy"} and
+            result["release_id"] == release and
+            result["manifest_sha256"] == digest and
+            result["phase"] == phase and result["healthy"] is True)
+
+
+def deploy_candidate_checked(bundle: Path, receipt: Path, signature: Path,
+                             *, health_check, root: Path = WORKER_ROOT) -> dict:
+    """Health-gated source contract for a pinned, isolated runtime supervisor.
+
+    The supervisor MUST drain concurrent audits, bound/contain all health
+    execution and deny untrusted runtime access to updater state. This helper
+    never executes candidate code or starts services; crash/power-loss recovery
+    requires a separate durable supervisor contract before production use.
+    """
+    with _deployment_lock(root):
+        check = check_candidate(bundle, receipt, signature, root=root)
+        old, new = check["from"], check["to"]
+        old_digest, new_digest = check["from_manifest_sha256"], check["manifest_sha256"]
+        previous = root / "versions" / old
+        if _verified_digest(previous, old) != old_digest:
+            raise DeploymentDenied("Prior signed release changed")
+        if not _healthy(health_check, old, old_digest, "baseline"):
+            raise DeploymentDenied("Previous release health is unverified")
+
+        def preactivate(release, digest):
+            if not _healthy(health_check, release, digest, "pre_activate"):
+                raise DeploymentDenied("Candidate health is unverified")
+
+        result = _stage_switch(bundle, check, root, preactivate)
+        try:
+            healthy = (_current(root) == new and
+                       _verified_digest(root / "versions" / new, new) == new_digest and
+                       _healthy(health_check, new, new_digest, "post_activate") and
+                       _current(root) == new and
+                       _verified_digest(root / "versions" / new, new) == new_digest)
+        except (OSError, ValueError):
+            healthy = False
+        if healthy:
+            return {**result, "status": "ACTIVATED", "resume_allowed": True}
+        if (_current(root) != new or
+                _verified_digest(previous, old) != old_digest):
+            raise DeploymentDenied("Recovery state untrusted; operator intervention required")
+        rollback = root / (".worker-rollback-" + old)
+        os.symlink("versions/" + old, rollback)
+        try:
+            os.replace(rollback, root / "active")
         finally:
-            if temp_link.is_symlink():
-                temp_link.unlink()
-            if stage.exists():
-                for directory, dirs, files in os.walk(stage, topdown=False):
-                    for file in files:
-                        (Path(directory) / file).chmod(0o600)
-                    for folder in dirs:
-                        (Path(directory) / folder).chmod(0o700)
-                stage.chmod(0o700)
-                shutil.rmtree(stage)
+            if rollback.is_symlink():
+                rollback.unlink()
+        recovered = (_healthy(health_check, old, old_digest, "rollback") and
+                     _current(root) == old and
+                     _verified_digest(previous, old) == old_digest)
+        return {**result, "activated": False,
+                "status": "ROLLED_BACK" if recovered else "ROLLBACK_UNHEALTHY",
+                "resume_allowed": recovered}
 
 
 def main(argv=None) -> int:
