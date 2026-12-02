@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Portable review-only Operator Kit v2 extractor. No host actions, no keys."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+SHA = re.compile(r"[a-f0-9]{40}\Z")
+SAFE = re.compile(r"[A-Za-z0-9_.-]+\Z")
+MAX_FILE = 3_000_000
+MAX_TOTAL = 64_000_000
+MAX_FILES = 5000
+ROLES = ("test", "runtime", "release", "approval", "updater")
+ENTRYPOINTS = ("operator_entry.py", "role_entry.py", "git-askpass")
+FIXED_SCRIPTS = ("run_fixed.py", "security_fixed.py", "probe_fixed.py",
+                 "health_fixed.py", "runtime_fixed.py")
+
+
+def _git(repo: Path, *args: str, cap: int = 1_000_000) -> bytes:
+    git = shutil.which("git")
+    if not git:
+        raise ValueError("Git required")
+    env = dict(os.environ)
+    for key in list(env):
+        if key.startswith("GIT_"):
+            env.pop(key)
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
+    result = subprocess.run([git, "--no-replace-objects", "-C", str(repo), *args],
+                            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=20, check=False)
+    if result.returncode or len(result.stdout) > cap:
+        raise ValueError("Exact Git object unavailable")
+    return result.stdout
+
+
+def _entries(repo: Path, commit: str) -> dict[str, tuple[str, bytes]]:
+    if not SHA.fullmatch(commit) or _git(repo, "cat-file", "-t", commit, cap=32) != b"commit\n":
+        raise ValueError("Exact commit required")
+    raw = _git(repo, "ls-tree", "-r", "-z", "--full-tree", commit)
+    if not raw.endswith(b"\0"):
+        raise ValueError("Incomplete Git inventory")
+    entries = raw[:-1].split(b"\0")
+    if not 0 < len(entries) <= MAX_FILES:
+        raise ValueError("Git inventory exceeds budget")
+    found = {}
+    total = 0
+    for entry in entries:
+        header, name = entry.split(b"\t", 1)
+        mode, kind, oid = header.decode("ascii").split(" ")
+        path = name.decode("ascii")
+        if (mode not in {"100644", "100755"} or kind != "blob" or
+                not SHA.fullmatch(oid) or path in found or
+                len(path) > 200 or any(not SAFE.fullmatch(p) or p in {".", ".."}
+                                       for p in path.split("/"))):
+            raise ValueError("Unsupported Git entry")
+        size = int(_git(repo, "cat-file", "-s", oid, cap=32))
+        if not 0 <= size <= MAX_FILE or total + size > MAX_TOTAL:
+            raise ValueError("Source exceeds review budget")
+        data = _git(repo, "cat-file", "blob", oid, cap=MAX_FILE)
+        if len(data) != size:
+            raise ValueError("Incomplete Git blob")
+        total += size
+        found[path] = (mode, data)
+    # Windows case-insensitive path collisions must not silently overwrite.
+    if len({p.casefold() for p in found}) != len(found):
+        raise ValueError("Case-folded source path collision")
+    return found
+
+
+def _write(path: Path, data: bytes, mode: str = "100644") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("xb") as handle:
+        handle.write(data)
+    if os.name == "posix":
+        path.chmod(0o755 if mode == "100755" else 0o644)
+
+
+def _json(path: Path, value: dict) -> None:
+    _write(path, (json.dumps(value, sort_keys=True, indent=2) + "\n").encode("ascii"))
+
+
+def _digest(records: dict[str, tuple[str, bytes]]) -> str:
+    entries = [(path, hashlib.sha256(data).hexdigest())
+               for path, (_, data) in sorted(records.items())]
+    return hashlib.sha256(json.dumps(entries, separators=(",", ":")).encode()).hexdigest()
+
+
+def prepare(repo: Path, commit: str, output: Path) -> dict:
+    repo, output = repo.resolve(), output.absolute()
+    if (output.exists() or output.is_symlink() or
+            output.resolve().is_relative_to(repo)):
+        raise ValueError("New external review directory required")
+    records = _entries(repo, commit)
+    charter = hashlib.sha256(records["docs/PROJECT_CHARTER.md"][1]).hexdigest()
+    trusted = {p: v for p, v in records.items()
+               if p.startswith("src/") or p.startswith("ops/worker/")}
+    suite = {p: v for p, v in records.items() if not p.startswith("src/")}
+    for name in ENTRYPOINTS:
+        trusted[name] = records["ops/worker/" + name]
+    for name in FIXED_SCRIPTS:
+        suite[name] = records["ops/worker/fixed_suite/" + name]
+    output.mkdir(parents=False, exist_ok=False)
+    for name, inventory in (("trusted", trusted), ("fixed-suite", suite)):
+        for path, (mode, data) in inventory.items():
+            _write(output / name / path, data, mode)
+    (output / "fixed-suite" / "src").mkdir()
+    pins = {"schema": "pve-deepaudit-operator-kit-review-v2", "commit": commit,
+            "charter_sha256": charter, "fixed_suite_sha256": _digest(suite),
+            "trusted_review_sha256": _digest(trusted),
+            "source_files": len(records), "independent_approval": False,
+            "installation_authorized": False, "predeploy_p0_complete": False,
+            "github_ci_verified": False}
+    _json(output / "pins.json", pins)
+    test = {"schema": "pve-deepaudit-fixed-test-policy-v1",
+            "fixed_suite_sha256": pins["fixed_suite_sha256"],
+            "rootfs_sha256": "OPERATOR_REVIEW_REQUIRED"}
+    _json(output / "test-policy.disabled.json", test)
+    policy = {"schema": "pve-deepaudit-pipeline-policy-v1", "enabled": False,
+              "anchor": commit, "charter_sha256": charter,
+              "test_policy_sha256": "OPERATOR_REVIEW_REQUIRED"}
+    for role in ROLES:
+        policy[role + "_uid"] = policy[role + "_gid"] = 0
+    _json(output / "pipeline-policy.disabled.json", policy)
+    _json(output / "attestor-policy.disabled.json", {
+        "schema": "pve-deepaudit-attestor-policy-v1", "enabled": False,
+        "signer_uid": 0, "anchor": commit, "charter_sha256": charter,
+        "test_policy_sha256": "OPERATOR_REVIEW_REQUIRED"})
+    _json(output / "worker-autodeploy-policy.disabled.json", {
+        "schema": "pve-deepaudit-worker-autodeploy-policy-v1", "enabled": False,
+        "worker_root": "/var/lib/pve-deepaudit/worker",
+        "release_signers": "/etc/pve-deepaudit/worker-release-signers",
+        "approval_signers": "/etc/pve-deepaudit/worker-approval-signers",
+        "max_level": "L2", "auto_activate": False})
+    return pins
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Read-only single-account Operator Kit v2")
+    p.add_argument("--repo", type=Path, required=True)
+    p.add_argument("--commit", required=True)
+    p.add_argument("--output", type=Path, required=True)
+    a = p.parse_args(argv)
+    try:
+        print(json.dumps(prepare(a.repo, a.commit, a.output), sort_keys=True, indent=2))
+        return 0
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        print('{"status":"BLOCKED","installation_authorized":false}')
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

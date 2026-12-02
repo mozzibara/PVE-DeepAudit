@@ -1,0 +1,19 @@
+# Example only. Do not enable until operator accepts Phase A containment.
+[Unit]
+Description=PVE DeepAudit protected Worker candidate preparation
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I -B /opt/pve-deepaudit-trusted/operator_entry.py prepare
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/pve-deepaudit-attestor
+TasksMax=128
+MemoryMax=2G
+CPUQuota=200%
+TimeoutStartSec=1800

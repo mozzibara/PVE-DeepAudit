@@ -1,0 +1,49 @@
+"""Portable kit reads only Git objects and emits disabled review artifacts."""
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from ops.worker import prepare_kit
+
+
+@unittest.skipUnless(shutil.which("git"), "Git required")
+class OperatorKitTests(unittest.TestCase):
+    def test_exact_object_kit_does_not_use_dirty_checkout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo = root / "repo"
+            repo.mkdir()
+            def git(*args):
+                return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                                      capture_output=True, text=True).stdout.strip()
+            git("init", "-b", "main")
+            git("config", "user.name", "Synthetic")
+            git("config", "user.email", "synthetic@example.invalid")
+            contents = {"docs/PROJECT_CHARTER.md": b"read-only\n",
+                        "src/pve_deepaudit/__init__.py": b'__version__ = "0.5.43"\n'}
+            for name in prepare_kit.ENTRYPOINTS:
+                contents["ops/worker/" + name] = b"trusted-role\n"
+            for name in prepare_kit.FIXED_SCRIPTS:
+                contents["ops/worker/fixed_suite/" + name] = b"fixed-test\n"
+            for name, data in contents.items():
+                p = repo / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            git("add", ".")
+            git("commit", "-m", "synthetic")
+            head = git("rev-parse", "HEAD")
+            (repo / "docs/PROJECT_CHARTER.md").write_bytes(b"dirty\n")
+            out = root / "review"
+            pins = prepare_kit.prepare(repo, head, out)
+            self.assertEqual(pins["charter_sha256"], hashlib.sha256(b"read-only\n").hexdigest())
+            self.assertFalse(pins["installation_authorized"])
+            self.assertFalse(pins["github_ci_verified"])
+            self.assertEqual((out / "fixed-suite/docs/PROJECT_CHARTER.md").read_bytes(), b"read-only\n")
+            self.assertEqual((out / "trusted/role_entry.py").read_bytes(), b"trusted-role\n")
+            self.assertFalse(json.loads((out / "pipeline-policy.disabled.json").read_text())["enabled"])
+            with self.assertRaises(ValueError):
+                prepare_kit.prepare(repo, head, out)

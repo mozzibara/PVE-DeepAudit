@@ -1,5 +1,9 @@
 # PVE DeepAudit — P0 사전 개발 완료 후 최초 미니PC 설치 로드맵
 
+## 2026-12-02 후속 통합 개발 (우선 적용)
+
+[독립 Worker 통합 인수 계약](governance/SINGLE_ACCOUNT_RUNTIME_ACCEPTANCE_2026-12-02.md). 이전 PR #103 소스 수락(각 1,870 PASS) 보존. 후속 개발은 독립 시험 실행/고정 rootfs/정확한 Git·CI 확인, Worker release 및 approval의 분리된 UID 서명, 고정 IPC supervisor, 영속 전환·회복·기준선 갱신, projected-only L1 Worker, portable Kit v2를 연결했다. 소스 검증 후보 `c1ccf6f8474de99146f62cdf83839507c86e975b`, CI #46791514867 Python 3.11/3.13 각 1,890 PASS, 21/21, AST 89/95/0. 최신 커밋과 병합 후 CI는 실시간 확인. 실제 rootfs/Bubblewrap/UID/key/transport/서비스/미니PC는 미구축·미검증이다. 자동 배포 정책 예제는 disabled; 기존 GitHub 계정 단독 유지. #79/#84 OPEN. PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED/BLOCKED. 다음 작업은 운영자 독립 검토 및 보호된 Linux 환경의 rootfs/UID/key/초기 서명 준비와 실제 격리 부정 시험이다. 실패한 준비 후보 또는 불명확한 상태는 자동 삭제/반복하지 않고 보존·차단한다.
+
 적용일: 2026-11-17. 기준 버전: v0.5.43.
 상위 기준: [최종 구현 목표](PROJECT_CHARTER.md) · [현재 상태](DEVELOPMENT_STATUS.md) · [새 채팅 인계](NEXT_CHAT_HANDOFF.md).
 

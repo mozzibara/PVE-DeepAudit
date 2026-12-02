@@ -1,5 +1,9 @@
 # PVE DeepAudit — 현재 개발 상태 및 후속 작업 추적
 
+## 2026-12-02 후속 통합 개발 (우선 적용)
+
+[독립 Worker 통합 인수 계약](governance/SINGLE_ACCOUNT_RUNTIME_ACCEPTANCE_2026-12-02.md). 이전 PR #103 소스 수락(각 1,870 PASS) 보존. 후속 개발은 독립 시험 실행/고정 rootfs/정확한 Git·CI 확인, Worker release 및 approval의 분리된 UID 서명, 고정 IPC supervisor, 영속 전환·회복·기준선 갱신, projected-only L1 Worker, portable Kit v2를 연결했다. 소스 검증 후보 `c1ccf6f8474de99146f62cdf83839507c86e975b`, CI #46791514867 Python 3.11/3.13 각 1,890 PASS, 21/21, AST 89/95/0. 최신 커밋과 병합 후 CI는 실시간 확인. 실제 rootfs/Bubblewrap/UID/key/transport/서비스/미니PC는 미구축·미검증이다. 자동 배포 정책 예제는 disabled; 기존 GitHub 계정 단독 유지. #79/#84 OPEN. PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED/BLOCKED. 다음 작업은 운영자 독립 검토 및 보호된 Linux 환경의 rootfs/UID/key/초기 서명 준비와 실제 격리 부정 시험이다. 실패한 준비 후보 또는 불명확한 상태는 자동 삭제/반복하지 않고 보존·차단한다.
+
 ## 2026-12-02 단일 계정 전환 — 우선 적용
 
 운영자 승인으로 #79의 독립 GitHub 계정/App/Ruleset 필수조건을 독립 배포 통제로 대체한다. [WP1~WP9 및 정확한 게이트](governance/SINGLE_ACCOUNT_PREDEPLOY.md). 기존 2026-12-01 소스/합성 수락 및 역사적 이력은 유지한다. 신규 소스 후보의 Git 객체 검증·세 서명 신뢰 분리·보호된 승인 발행 계약·건강/복구 helper의 합성 테스트가 통과했다. PR #103 source candidate `b2c38f219ddc3dd949070c2c49c50d95269e55f1`: push #46787545628 and PR #46787552459 GREEN, Python 3.11/3.13 each 1,870 PASS, each 21 steps, persistence unclassified/stale 0. RED #46785976402 (trust/classification), #46786538463 (missing exact-object planner), #46786999344 (health-gated activation). Actual deployment remains disabled. 독립 시험 실행자, Worker release 발행, 실제 OS 격리, durable crash recovery, 운영자 통합 초기화 및 설치 후보 서명은 미완료. #79/#84 OPEN, PREDEPLOY_P0_COMPLETE=FALSE, NOT_INSTALLED/BLOCKED. 과거 문서의 독립 GitHub 보호 필수/다음 작업 문구는 역사적 기록으로만 읽는다.
