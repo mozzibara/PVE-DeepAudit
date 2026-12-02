@@ -34,3 +34,18 @@ class ProjectedWorkerTests(unittest.TestCase):
         forged["text"] = "untrusted"
         with self.assertRaises(ValueError):
             bridge.validate_advice(forged, data)
+
+    def test_root_private_handoff_rejects_world_readable_run(self):
+        import tempfile
+        import os
+        from ops.worker import supervisor
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "private-run"
+            run.mkdir()
+            run.chmod(0o755)
+            with patch.object(supervisor.issuer, "_protected_dir"), \
+                    patch.object(supervisor.os, "geteuid", return_value=0), \
+                    patch.object(bridge, "project_for_worker") as projector:
+                with self.assertRaises(ValueError):
+                    supervisor.project_private_run(run)
+                projector.assert_not_called()
