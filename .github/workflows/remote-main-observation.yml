@@ -21,8 +21,10 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.event.workflow_run.head_sha }}
           EXPECTED_RUN: ${{ github.event.workflow_run.id }}
+          OBSERVE_READ_TOKEN: ${{ github.token }}
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+          set +x
+          printf '%s\n' "$OBSERVE_READ_TOKEN" | sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             /usr/bin/python3 -I -B ops/worker/ci_remote_observation.py "$EXPECTED_HEAD" "$EXPECTED_RUN"
