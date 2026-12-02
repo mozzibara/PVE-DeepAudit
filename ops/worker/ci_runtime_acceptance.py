@@ -202,6 +202,19 @@ def main():
             or Path("/etc/pve").exists() or Path("/usr/sbin/pveversion").exists()
             or any(p.exists() or p.is_symlink() for p in (TRUSTED, ROOT, ETC, WORKER.parent))):
         raise RuntimeError("disposable clean GitHub-hosted VM required")
+    # Hosted toolcache images can grant runner write ownership on /opt.
+    # Tighten this ancestor only on the explicitly disposable VM, never
+    # relax the protected runtime verifier or modify production paths.
+    for parent in (Path("/"), Path("/opt"), Path("/var"), Path("/var/lib"), Path("/etc")):
+        meta = parent.lstat()
+        print("CI ancestor", str(parent), "uid", meta.st_uid,
+              "mode", oct(stat.S_IMODE(meta.st_mode)), flush=True)
+        if not stat.S_ISDIR(meta.st_mode):
+            raise RuntimeError("CI protected ancestor not a directory")
+        if parent == Path("/opt") and (meta.st_uid != 0 or meta.st_mode & 0o022):
+            os.chown(parent, 0, 0)
+            parent.chmod(stat.S_IMODE(meta.st_mode) & ~0o022)
+        issuer._protected_dir(parent)
     for uid in ROLES.values():
         import pwd, grp
         for lookup in (pwd.getpwuid, grp.getgrgid):
