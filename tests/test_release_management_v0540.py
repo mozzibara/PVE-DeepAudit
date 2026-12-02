@@ -337,6 +337,27 @@ class ImmutableReleaseTests(unittest.TestCase):
                 plan_switch(target, "activate", self.signers, base=base)
 
 
+    def test_native_control_stages_only_pinned_signed_commit(self):
+        from pve_deepaudit import release_management as rm
+        control = self.root / "control"
+        with (patch.object(rm, "CONTROL", control),
+              patch.object(rm, "_require_root"),
+              patch.object(rm, "_control_anchor", return_value=(self.signers, SHA)),
+              patch.object(rm, "_protected_parent"),
+              patch.object(rm, "_root_tree")):
+            with self.assertRaises(ReleaseDenied):
+                rm.native_control_stage(self.bundle, SHA, "wrong")
+            self.assertFalse(control.exists())
+            with self.assertRaises(ReleaseDenied):
+                rm.native_control_stage(self.bundle, "d"*40, "STAGE-CONTROL:"+"d"*40)
+            self.assertFalse(control.exists())
+            result = rm.native_control_stage(self.bundle, SHA, "STAGE-CONTROL:"+SHA)
+            self.assertTrue(result["staged"])
+            self.assertFalse(result["service_restarted"])
+            self.assertEqual(verify_bundle(control, self.signers)["commit"], SHA)
+            with self.assertRaises(ReleaseDenied):
+                rm.native_control_stage(self.bundle, SHA, "STAGE-CONTROL:"+SHA)
+
     def test_23_concurrent_root_switch_lock_fails_closed(self):
         from pve_deepaudit.release_management import _operator_lock
         base = self._base()
