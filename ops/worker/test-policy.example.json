@@ -1,0 +1,5 @@
+{
+  "schema": "pve-deepaudit-fixed-test-policy-v1",
+  "fixed_suite_sha256": "OPERATOR_REVIEW_REQUIRED",
+  "rootfs_sha256": "OPERATOR_REVIEW_REQUIRED"
+}

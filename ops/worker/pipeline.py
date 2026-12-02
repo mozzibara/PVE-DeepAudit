@@ -330,3 +330,10 @@ def seal_bundle(source: Path, destination: Path, signers: Path) -> dict:
         raise gate.DeploymentDenied("Snapshot release changed")
     issuer._protected_dir(destination, recursive=True)
     return second
+
+
+def package_digest(source: Path) -> str:
+    found = releases._files(source, bundle=False)
+    records = [(path, hashlib.sha256(releases.read_regular_bounded(
+        found[path], releases.MAX_FILE)).hexdigest()) for path in sorted(found)]
+    return hashlib.sha256(json.dumps(records, separators=(",", ":")).encode("ascii")).hexdigest()

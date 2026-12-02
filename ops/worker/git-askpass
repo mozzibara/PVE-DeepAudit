@@ -1,0 +1,22 @@
+#!/usr/bin/python3
+"""Root-owned, fixed Git HTTPS credential helper; never logs the token."""
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+p = Path("/etc/pve-deepaudit/github-read-token")
+if os.geteuid() != 0 or len(sys.argv) != 2:
+    raise SystemExit(2)
+prompt = sys.argv[1]
+if not re.fullmatch(r"(?:Username|Password) for 'https://(?:x-access-token@)?github\.com':\s*", prompt):
+    raise SystemExit(2)
+info = p.lstat()
+if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or
+        stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 1024):
+    raise SystemExit(2)
+token = p.read_text(encoding="ascii").strip()
+if not re.fullmatch(r"[A-Za-z0-9_]{20,300}", token):
+    raise SystemExit(2)
+print("x-access-token" if prompt.startswith("Username") else token)
