@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from ops.worker import prepare_kit
+from ops.worker import prepare_kit, operator_bootstrap
 
 
 @unittest.skipUnless(shutil.which("git"), "Git required")
@@ -25,6 +25,7 @@ class OperatorKitTests(unittest.TestCase):
             git("config", "user.email", "synthetic@example.invalid")
             contents = {"docs/PROJECT_CHARTER.md": b"read-only\n",
                         "src/pve_deepaudit/__init__.py": b'__version__ = "0.5.43"\n'}
+            contents["ops/worker/operator_bootstrap.py"] = Path(operator_bootstrap.__file__).read_bytes()
             for name in prepare_kit.ENTRYPOINTS:
                 contents["ops/worker/" + name] = b"trusted-role\n"
             for name in prepare_kit.FIXED_SCRIPTS:
@@ -45,6 +46,17 @@ class OperatorKitTests(unittest.TestCase):
             self.assertEqual((out / "fixed-suite/docs/PROJECT_CHARTER.md").read_bytes(), b"read-only\n")
             self.assertEqual((out / "trusted/role_entry.py").read_bytes(), b"trusted-role\n")
             self.assertFalse(json.loads((out / "pipeline-policy.disabled.json").read_text())["enabled"])
+            digest = pins["manifest_sha256"]
+            self.assertEqual(operator_bootstrap.plan(out, head, digest)["status"], "VERIFIED_REVIEW_ONLY")
+            stage = root / "stage"
+            self.assertEqual(operator_bootstrap.prepare(out, head, digest, stage)["status"], "REVIEW_STAGE_VERIFIED")
+            self.assertFalse(operator_bootstrap.plan(stage, head, digest)["installation_authorized"])
+            with self.assertRaises(ValueError):
+                operator_bootstrap.prepare(out, head, digest, stage)
+            self.assertEqual(operator_bootstrap.main(["apply","--kit",str(out),"--commit",head,"--manifest-sha256",digest]), 2)
+            (out / "trusted/role_entry.py").write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                operator_bootstrap.plan(out, head, digest)
             with self.assertRaises(ValueError):
                 prepare_kit.prepare(repo, head, out)
 
