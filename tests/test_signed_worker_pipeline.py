@@ -87,7 +87,8 @@ class SignedPipelineTests(unittest.TestCase):
         with patch.object(co.os, "geteuid", return_value=0), \
                 patch.object(issuer, "_protected_dir"), \
                 patch.object(co, "verify_test_policy", return_value={"fixed": "pinned"}), \
-                patch.object(pipeline, "observe_ci", return_value=dict(issuer.CI)), \
+                patch.object(pipeline, "observe_ci", return_value={**issuer.CI, "head_sha": self.head, "run_id": 1, "run_attempt": 1,
+                     "job_ids": dict(zip(gate.CI_JOB_NAMES, (10, 11)))}), \
                 patch.object(co.isolated_runner, "run_fixed", return_value=ok) as run:
             result = co.run_pretest(self.policy, self.repo, self.old, self.source, self.head, None)
             self.assertEqual(run.call_count, 8)

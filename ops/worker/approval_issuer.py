@@ -22,8 +22,8 @@ from ops.worker import attestation_plan, autodeploy as gate
 ROOT = Path("/var/lib/pve-deepaudit-attestor")
 POLICY = Path("/etc/pve-deepaudit/attestor-policy.json")
 POLICY_SCHEMA = "pve-deepaudit-attestor-policy-v1"
-EVIDENCE_SCHEMA = "pve-deepaudit-protected-test-evidence-v1"
-CI = {"python311": "success", "python313": "success", "security": "success"}
+EVIDENCE_SCHEMA = "pve-deepaudit-protected-test-evidence-v2"
+CI = dict(gate.CI_STATUS)
 EVIDENCE_CAP = 65536
 SANDBOX = {
     "separate_runtime_uid": True, "separate_test_uid": True,
@@ -78,10 +78,11 @@ def compose_receipt(plan: dict, evidence: dict, policy_digest: str,
             raise gate.DeploymentDenied("Independent evidence identity mismatch")
     if (evidence["schema"] != EVIDENCE_SCHEMA or
             evidence["test_policy_sha256"] != policy_digest or
-            evidence["github_ci"] != CI or evidence["fixed_tests"] != CI or
+            evidence["fixed_tests"] != CI or
             type(evidence["sandbox"]) is not dict or set(evidence["sandbox"]) != set(SANDBOX) or
             any(value is not True for value in evidence["sandbox"].values())):
         raise gate.DeploymentDenied("Required independent evidence missing")
+    gate.validate_ci_identity(evidence["github_ci"], plan["candidate_commit"])
     tested = gate._utc(evidence["tested_at"])
     if now.tzinfo is None or not now - timedelta(hours=1) <= tested <= now:
         raise gate.DeploymentDenied("Independent evidence stale or future-dated")
@@ -100,7 +101,7 @@ def compose_receipt(plan: dict, evidence: dict, policy_digest: str,
     return (json.dumps({
         "schema": gate.SCHEMA, "from_release": old, "to_release": new,
         "manifest_sha256": plan["manifest_sha256"], "changes": plan["changes"],
-        "ci": dict(CI), "issued_at": now.strftime(fmt),
+        "ci": evidence["github_ci"], "issued_at": now.strftime(fmt),
         "expires_at": (now + timedelta(minutes=15)).strftime(fmt),
     }, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
 
@@ -157,7 +158,7 @@ def issue_from_protected_snapshot() -> tuple[bytes, bytes]:
     key = ROOT / "approval-key"
     info = key.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
-            stat.S_IMODE(info.st_mode) not in {0o400, 0o600}):
+            info.st_nlink != 1 or stat.S_IMODE(info.st_mode) not in {0o400, 0o600}):
         raise gate.DeploymentDenied("Approval key not signer-private")
     if attestation_plan._git(repo, "rev-parse", "--verify", "refs/heads/main",
                              limit=64).decode("ascii").strip() != head:

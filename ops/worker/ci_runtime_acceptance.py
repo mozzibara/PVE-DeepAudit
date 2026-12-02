@@ -179,7 +179,8 @@ def prepare_candidate(repo, previous, head, key, approval_key, anchor, charter):
     evidence = {"schema": issuer.EVIDENCE_SCHEMA,
                 "base_commit": plan["base_commit"], "candidate_commit": head,
                 "manifest_sha256": plan["manifest_sha256"],
-                "test_policy_sha256": "d" * 64, "github_ci": issuer.CI,
+                "test_policy_sha256": "d" * 64, "github_ci": {**issuer.CI, "head_sha": head, "run_id": 1, "run_attempt": 1,
+                     "job_ids": dict(zip(gate.CI_JOB_NAMES, (10, 11)))},
                 "fixed_tests": issuer.CI, "sandbox": issuer.SANDBOX,
                 "tested_at": now.strftime(co.FMT)}
     raw = issuer.compose_receipt(plan, evidence, "d" * 64, now=now)

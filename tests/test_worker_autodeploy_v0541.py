@@ -201,8 +201,8 @@ class SignedWorkerTests(unittest.TestCase):
                 (self.candidate / "manifest.json").read_bytes()).hexdigest(),
             "changes": [{"path": gate.METADATA_FILE, "status": "M"},
                         {"path": "src/pve_deepaudit/worker_probe_zfs.py", "status": "A"}],
-            "ci": {"python311": "success", "python313": "success",
-                   "security": "success"},
+            "ci": {**gate.CI_STATUS, "head_sha": NEXT_SHA, "run_id": 1, "run_attempt": 1,
+                   "job_ids": dict(zip(gate.CI_JOB_NAMES, (10, 11)))},
             "issued_at": (now - timedelta(minutes=2)).strftime(fmt),
             "expires_at": (now + timedelta(minutes=13)).strftime(fmt),
         }
@@ -238,6 +238,16 @@ class SignedWorkerTests(unittest.TestCase):
         self.assertEqual(result["level"], "L2")
         self.assertEqual(result["to"], self.next_id)
         self.assertFalse(result["host_or_broker_modified"])
+
+    def test_signed_status_only_and_foreign_ci_denied(self):
+        original = dict(self.receipt_data["ci"])
+        for ci in (dict(gate.CI_STATUS), {**original, "head_sha": "f" * 40},
+                   {**original, "run_attempt": True},
+                   {**original, "job_ids": dict.fromkeys(gate.CI_JOB_NAMES, 10)}):
+            self.receipt_data["ci"] = ci
+            self.sign_receipt()
+            with self.assertRaises(gate.DeploymentDenied):
+                self.check()
 
     def test_12_signed_missing_true_change_rejected(self):
         self.receipt_data["changes"] = [{"path": gate.METADATA_FILE, "status": "M"}]

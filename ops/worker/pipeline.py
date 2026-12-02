@@ -21,7 +21,7 @@ from pve_deepaudit import release_management as releases
 
 REPO = "mozzibara/PVE-DeepAudit"
 API = "https://api.github.com/repos/" + REPO
-JOBS = ("Python unittest (3.11)", "Python unittest (3.13)")
+JOBS = gate.CI_JOB_NAMES
 STEPS = (
     "Install local package", "Compile source and check installed dependencies",
     "Static source function and branch inventory",
@@ -124,7 +124,11 @@ def observe_ci(sha: str, *, token: str | None = None) -> dict:
     # run may move while we read it. Refuse ambiguous or changed observations.
     if read_run() != run or main_sha() != sha:
         raise gate.DeploymentDenied("Remote main or workflow attempt moved during verification")
-    return ci
+    identity = {**ci, "head_sha": sha, "run_id": run["id"],
+                "run_attempt": run["run_attempt"],
+                "job_ids": {job["name"]: job["id"] for job in jobs}}
+    gate.validate_ci_identity(identity, sha)
+    return identity
 
 
 def materialize_package(repo: Path, commit: str, destination: Path) -> dict:

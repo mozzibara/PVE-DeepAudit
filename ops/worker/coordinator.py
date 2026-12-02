@@ -29,7 +29,7 @@ TOKEN = Path("/etc/pve-deepaudit/github-read-token")
 ASKPASS = TRUSTED / "git-askpass"
 SCHEMA = "pve-deepaudit-pipeline-policy-v1"
 TEST_SCHEMA = "pve-deepaudit-fixed-test-policy-v1"
-PRETEST_SCHEMA = "pve-deepaudit-pre-sign-test-v1"
+PRETEST_SCHEMA = "pve-deepaudit-pre-sign-test-v2"
 ROLES = ("test", "runtime", "release", "approval", "updater")
 FMT = "%Y-%m-%dT%H:%M:%SZ"
 URL = "https://github.com/mozzibara/PVE-DeepAudit.git"
@@ -248,10 +248,11 @@ def validate_pretest(pre: dict, *, base: str, head: str, package: str,
             pre["schema"] != PRETEST_SCHEMA or
             pre["base_commit"] != base or pre["candidate_commit"] != head or
             pre["package_sha256"] != package or pre["test_policy_sha256"] != policy_digest or
-            pre["github_ci"] != issuer.CI or pre["fixed_tests"] != issuer.CI or
+            pre["fixed_tests"] != issuer.CI or
             type(pre["sandbox"]) is not dict or set(pre["sandbox"]) != set(issuer.SANDBOX) or
             any(v is not True for v in pre["sandbox"].values())):
         raise gate.DeploymentDenied("Pre-sign evidence mismatch")
+    gate.validate_ci_identity(pre["github_ci"], head)
     tested = gate._utc(pre["tested_at"])
     if not now - timedelta(hours=1) <= tested <= now:
         raise gate.DeploymentDenied("Pre-sign evidence expired")
@@ -368,7 +369,9 @@ def prepare_release() -> dict:
         if (receipt["manifest_sha256"] != exact["manifest_sha256"] or
                 receipt["from_release"] != exact["from_release"] or
                 receipt["to_release"] != exact["to_release"] or
-                receipt["changes"] != exact["changes"]):
+                receipt["changes"] != exact["changes"] or
+                receipt["ci"] != pre["github_ci"] or receipt["schema"] != gate.SCHEMA or
+                pipeline.observe_ci(head, token=token) != pre["github_ci"]):
             raise gate.DeploymentDenied("Approval not bound to prepared candidate")
         write_new(ready / "complete.json", _json_bytes({
             "schema": "pve-deepaudit-ready-candidate-v1",
