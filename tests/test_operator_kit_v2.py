@@ -47,6 +47,19 @@ class OperatorKitTests(unittest.TestCase):
             self.assertEqual((out / "trusted/role_entry.py").read_bytes(), b"trusted-role\n")
             self.assertFalse(json.loads((out / "pipeline-policy.disabled.json").read_text())["enabled"])
             digest = pins["manifest_sha256"]
+            manifest = json.loads((out / "kit-manifest.json").read_text())
+            files = {item["path"]: item for item in manifest["files"]}
+            for name in ("operator-plan.ps1", "operator-setup.sh"):
+                self.assertIn(name, files)
+                self.assertEqual(files[name]["sha256"], hashlib.sha256((out / name).read_bytes()).hexdigest())
+            self.assertEqual(files["operator-setup.sh"]["mode"], "100755")
+            if shutil.which("sh") and shutil.which("python3"):
+                planned = subprocess.run(["sh", str(out / "operator-setup.sh"), "plan", head, digest],
+                                         check=True, capture_output=True, text=True)
+                self.assertEqual(json.loads(planned.stdout)["status"], "VERIFIED_REVIEW_ONLY")
+                blocked = subprocess.run(["sh", str(out / "operator-setup.sh"), "install", head, digest],
+                                         capture_output=True, text=True)
+                self.assertNotEqual(blocked.returncode, 0)
             self.assertEqual(operator_bootstrap.plan(out, head, digest)["status"], "VERIFIED_REVIEW_ONLY")
             stage = root / "stage"
             self.assertEqual(operator_bootstrap.prepare(out, head, digest, stage)["status"], "REVIEW_STAGE_VERIFIED")
