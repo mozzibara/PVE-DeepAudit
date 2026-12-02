@@ -1,7 +1,7 @@
 name: Actual full fixed suite
 on:
   push:
-    branches: ["feat/p0-full-fixed-suite"]
+    branches: ["main", "feat/**"]
   pull_request:
     branches: ["main"]
 permissions:
@@ -26,7 +26,6 @@ jobs:
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           python -I -B ops/worker/prepare_kit.py --repo "$GITHUB_WORKSPACE" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/kit"
-          cp ops/worker/ci-full-suite-diagnostic.py "$RUNNER_TEMP/kit/fixed-suite/ci-full-suite-diagnostic.py"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends bubblewrap openssh-client apparmor-profiles
           sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict

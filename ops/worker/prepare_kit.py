@@ -10,6 +10,10 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import operator_bootstrap as bootstrap
 
 SHA = re.compile(r"[a-f0-9]{40}\Z")
 SAFE = re.compile(r"[A-Za-z0-9_.-]+\Z")
@@ -64,13 +68,11 @@ def _entries(repo: Path, commit: str) -> dict[str, tuple[str, bytes]]:
         if not 0 <= size <= MAX_FILE or total + size > MAX_TOTAL:
             raise ValueError("Source exceeds review budget")
         data = _git(repo, "cat-file", "blob", oid, cap=MAX_FILE)
-        if len(data) != size:
-            raise ValueError("Incomplete Git blob")
+        if (len(data) != size or hashlib.sha1(b"blob " + str(size).encode("ascii") + b"\0" + data).hexdigest() != oid):
+            raise ValueError("Incomplete or mismatched Git blob")
         total += size
         found[path] = (mode, data)
-    # Windows case-insensitive path collisions must not silently overwrite.
-    if len({p.casefold() for p in found}) != len(found):
-        raise ValueError("Case-folded source path collision")
+    bootstrap.portable_paths(found)
     return found
 
 
@@ -138,7 +140,31 @@ def prepare(repo: Path, commit: str, output: Path) -> dict:
         "release_signers": "/etc/pve-deepaudit/worker-release-signers",
         "approval_signers": "/etc/pve-deepaudit/worker-approval-signers",
         "max_level": "L2", "auto_activate": False})
-    return pins
+    _write(output / "operator-bootstrap.py", records["ops/worker/operator_bootstrap.py"][1], "100755")
+    _write(output / "OPERATOR-README.md", (
+        "# Operator Kit v2 — REVIEW ONLY\n\n"
+        "No installation or automatic deployment is authorized. No real keys are included.\n"
+        "Independently review the exact commit and manifest digest before executing any script.\n"
+        "PLAN verifies every file; PREPARE makes a new external keyless review copy.\n"
+        "APPLY/INSTALL are deliberately blocked. Never execute as root from an AI-writable checkout.\n"
+        "See fixed-suite/docs/governance/SINGLE_ACCOUNT_RUNTIME_ACCEPTANCE_2026-12-02.md.\n"
+    ).encode("utf-8"))
+    files, dirs = bootstrap.inventory(output)
+    bootstrap.portable_paths([*files, bootstrap.MANIFEST])
+    modes = {"trusted/" + path: mode for path,(mode,_) in trusted.items()}
+    modes.update({"fixed-suite/" + path: mode for path,(mode,_) in suite.items()})
+    modes["operator-bootstrap.py"] = "100755"
+    manifest = {"schema": bootstrap.SCHEMA, "commit": commit,
+                "installation_authorized": False, "directories": sorted(dirs), "files": []}
+    for path in sorted(files):
+        data = bootstrap.read_file(output/path, MAX_FILE)
+        manifest["files"].append({"path": path, "mode": modes.get(path, "100644"),
+                                  "size": len(data), "sha256": bootstrap.sha(data)})
+    raw = bootstrap.canonical(manifest)
+    _write(output / bootstrap.MANIFEST, raw)
+    digest = bootstrap.sha(raw)
+    bootstrap.verify(output, commit, digest)
+    return {**pins, "manifest_sha256": digest}
 
 
 def main(argv=None):

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Non-production attempt of the entire pinned fixed suite; fail closed."""
 import os
+import json
 from pathlib import Path
 import re
 import shutil
@@ -38,7 +39,7 @@ def main():
     shutil.copytree(kit/"fixed-suite",sandbox.FIXED)
     source=co.ROOT/"source"
     ci.mkdir(source)
-    shutil.copytree(REPO/"src",source/"src",ignore=shutil.ignore_patterns("__pycache__","*.egg-info"))
+    shutil.copytree(kit/"trusted/src",source/"src")
     ci.protected_tree(co.TRUSTED)
     ci.protected_tree(source)
     ci.build_rootfs({"python311":sys.argv[1],"python313":sys.argv[2]})
@@ -48,7 +49,7 @@ def main():
     tools=["/usr/bin/git","/usr/bin/ssh-keygen","/bin/sh","/usr/bin/env",
            "/usr/bin/true","/usr/bin/false","/usr/bin/cat","/usr/bin/bash",
            "/usr/bin/timeout","/usr/bin/chmod","/usr/bin/readlink",
-           "/usr/bin/mkdir","/usr/bin/rm","/usr/bin/id"]
+           "/usr/bin/mkdir","/usr/bin/rm","/usr/bin/id","/usr/bin/dpkg"]
     for elf in tools:
         p=Path(elf)
         ci.copy_file(p,root/p.relative_to("/"))
@@ -66,7 +67,7 @@ def main():
     ci.write(root/"etc/group",b"root:x:0:\nnogroup:x:65534:\n")
     ci.protected_tree(root)
     ci.require(bool(co.rootfs_digest(root)),"closed full-suite rootfs digest")
-    ci.require(bool(pipeline.fixed_suite_digest(sandbox.FIXED)),"complete pinned fixed-suite digest")
+    ci.require(pipeline.fixed_suite_digest(sandbox.FIXED) == json.loads((kit/"pins.json").read_bytes())["fixed_suite_sha256"],"complete exact pinned fixed-suite digest")
     for interp in sandbox.PYTHON:
         ci.run_probe(source,interp,"test","probe")
         for action in ("security","tests"):
@@ -76,7 +77,7 @@ def main():
                 # no alternative execution outside containment.
                 argv=sandbox.sandbox_command(root,source,sandbox.FIXED,interp,action)
                 if action=="tests":
-                    argv[-1]="/fixed/ci-full-suite-diagnostic.py"
+                    argv[-1]="/fixed/ops/worker/ci-full-suite-diagnostic.py"
                 result=subprocess.run(argv,user=UID,group=UID,extra_groups=[],cwd="/",
                     env={"PATH":"/usr/bin:/bin","LC_ALL":"C"},stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=180)
