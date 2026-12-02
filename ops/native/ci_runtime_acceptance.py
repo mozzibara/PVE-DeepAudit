@@ -552,13 +552,75 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
             "loopback_fixture_only":True,"actual_ssh_network":False}
 
 
+
+def cancellation(root):
+    """Actual connection-close cancellation under systemd, including detached child."""
+    import socket
+    folder=root/"cancel-fixture"
+    folder.mkdir(mode=0o700)
+    child=folder/"child.py"
+    child.write_text("import pathlib,subprocess,sys,time\np=subprocess.Popen(['/usr/bin/sleep','60'],start_new_session=True)\npathlib.Path(sys.argv[1]).write_text(str(p.pid))\ntime.sleep(60)\n")
+    pidfile=folder/"pid"
+    code=("import sys,socket; sys.path.insert(0,"+repr(str(REPO/"src"))+"); "
+          "from pve_deepaudit.release_management import _run_native_child,ReleaseDenied; "
+          "from pve_deepaudit.native_protocol import _transport_input_pending; "
+          "s=socket.socket(fileno=0)\n"
+          "try:\n _run_native_child(['/usr/bin/python3','-I','-B',"+repr(str(child))+","+repr(str(pidfile))+"],30,lambda:_transport_input_pending(s.fileno()))\n"
+          "except ReleaseDenied:\n raise SystemExit(2)\n"
+          "raise SystemExit(0)\n")
+    name="pve-native-cancel-"+secrets.token_hex(6)
+    props=dict(POLICY)
+    props["ReadWritePaths"]=str(folder)
+    left,right=socket.socketpair()
+    engine=None
+    try:
+        with left,right:
+            argv=["/usr/bin/systemd-run","--unit="+name,"--wait","--collect","--pipe"]
+            argv+=["--property="+k+"="+v for k,v in props.items()]
+            engine=subprocess.Popen(argv+["/usr/bin/python3","-I","-B","-c",code],
+                stdin=left,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+            left.close()
+            end=time.monotonic()+8
+            while not pidfile.is_file() and time.monotonic()<end:
+                if engine.poll() is not None:
+                    raise RuntimeError("Cancellation fixture did not start")
+                time.sleep(.05)
+            pid=int(pidfile.read_text())
+            started=time.monotonic()
+            right.close()
+            assert engine.wait(timeout=10)!=0
+            assert time.monotonic()-started<10
+            end=time.monotonic()+5
+            # A zombie is terminated, not a surviving active process.
+            while time.monotonic()<end:
+                status=Path("/proc")/str(pid)/"status"
+                if not status.exists():
+                    break
+                try:
+                    if any(line.startswith("State:") and "\tZ" in line for line in status.read_text().splitlines()):
+                        break
+                except FileNotFoundError:
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError("Detached child survived cancellation")
+    finally:
+        if engine is not None and engine.poll() is None:
+            call(["/usr/bin/systemctl","stop",name+".service"],check=False)
+            engine.kill()
+            engine.wait(timeout=10)
+    return {"actual_transport_disconnect_cancellation":True,
+            "actual_detached_descendant_terminated":True,
+            "remote_pid_selection":False}
+
+
 def main():
     require_ci()
     with tempfile.TemporaryDirectory(prefix="pve-native-ci-",dir="/run") as tmp:
         root=Path(tmp)
         # All signer keys are disposable CI fixtures; no production trust.
         result={"service":service(root),"lifecycle":lifecycle(root),"guest_tls":tls_transport(root),
-                "integrated_execution":integrated_execution(root),
+                "integrated_execution":integrated_execution(root), "cancellation":cancellation(root),
                 "fixture_release":True,"live_pve_verified":False,
                 "installation_authorized":False,"automatic_deployment_enabled":False}
         print(json.dumps(result,sort_keys=True))

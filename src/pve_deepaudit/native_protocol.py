@@ -323,25 +323,39 @@ def _native_peer(conn, uid):
         raise ProtocolDenied("Unauthorized local peer")
 
 
-def _native_read(conn, size, deadline):
+def _transport_input_pending(fd):
+    """Disconnect or unsolicited pipelined input ends the one-request stream."""
+    poller = select.poll()
+    poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR | select.POLLNVAL)
+    return bool(poller.poll(0))
+
+
+def _native_read(conn, size, deadline, cancelled=None):
     buf = bytearray()
     while len(buf) < size:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ProtocolDenied("Native frame deadline")
-        conn.settimeout(remaining)
-        data = conn.recv(min(65536, size - len(buf)))
+        if cancelled is not None and cancelled():
+            raise ProtocolDenied("Native transport closed or pipelined")
+        conn.settimeout(min(remaining, 0.25) if cancelled is not None else remaining)
+        try:
+            data = conn.recv(min(65536, size - len(buf)))
+        except socket.timeout:
+            if cancelled is not None:
+                continue
+            raise
         if not data:
             raise ProtocolDenied("Incomplete Native frame")
         buf.extend(data)
     return bytes(buf)
 
 
-def _native_frame(conn, maximum, deadline):
-    size = int.from_bytes(_native_read(conn, 4, deadline), "big")
+def _native_frame(conn, maximum, deadline, cancelled=None):
+    size = int.from_bytes(_native_read(conn, 4, deadline, cancelled), "big")
     if not 0 < size <= maximum:
         raise ProtocolDenied("Native frame size denied")
-    return _native_read(conn, size, deadline)
+    return _native_read(conn, size, deadline, cancelled)
 
 
 def native_socket_reply(conn, session: NativeSession, allowed_uid: int) -> bool:
@@ -362,7 +376,7 @@ def native_socket_reply(conn, session: NativeSession, allowed_uid: int) -> bool:
         return False
 
 
-def native_socket_request(conn, request, *, expected_uid: int):
+def native_socket_request(conn, request, *, expected_uid: int, cancelled=None):
     """Unprivileged client side of the fixed JSON exchange, not a shell."""
     _native_peer(conn, expected_uid)
     raw = json.dumps(request, allow_nan=False, separators=(",", ":")).encode()
@@ -370,7 +384,7 @@ def native_socket_request(conn, request, *, expected_uid: int):
         raise ProtocolDenied("Native request size denied")
     conn.settimeout(5)
     conn.sendall(len(raw).to_bytes(4, "big") + raw)
-    data = _native_frame(conn, 2_000_000, time.monotonic() + 610)
+    data = _native_frame(conn, 2_000_000, time.monotonic() + 610, cancelled)
     try:
         reply = json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicate_keys,
                            parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
@@ -548,7 +562,8 @@ def native_gateway_stdio() -> bool:
                     parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
             except (ValueError, RecursionError):
                 raise ProtocolDenied("Malformed Native request") from None
-            reply = native_socket_request(conn, request, expected_uid=0)
+            reply = native_socket_request(conn, request, expected_uid=0,
+                                          cancelled=lambda: _transport_input_pending(sys.stdin.fileno()))
             print(json.dumps(reply, separators=(",", ":"), allow_nan=False), flush=True)
             if request["operation"] == "STOP":
                 return True

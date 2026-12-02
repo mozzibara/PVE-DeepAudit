@@ -804,8 +804,43 @@ def _verify_control_origin() -> None:
         raise ReleaseDenied("Installed control differs from independent approval")
 
 
+def _run_native_child(argv, timeout, cancelled):
+    """Only the trusted executor supplies argv. No remote process selector.
+
+    Cancel only the direct child we created. The enclosing approved systemd
+    service owns the entire cgroup and terminates detached descendants when
+    this session exits. Never signal a caller-supplied PID or host service.
+    """
+    options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+               "stderr": subprocess.DEVNULL, "shell": False,
+               "env": {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C",
+                       "LANG": "C", "SYSTEMD_PAGER": "cat", "PAGER": "cat"}}
+    if cancelled is None:
+        return subprocess.run(argv, timeout=timeout, check=False, **options).returncode
+    if cancelled():
+        raise ReleaseDenied("Native transport closed before scan")
+    deadline = time.monotonic() + timeout
+    child = subprocess.Popen(argv, **options)
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or cancelled():
+                raise ReleaseDenied("Native transport closed or collection deadline reached")
+            try:
+                code = child.wait(timeout=min(remaining, 0.25))
+            except subprocess.TimeoutExpired:
+                continue
+            if cancelled():
+                raise ReleaseDenied("Native transport closed during scan")
+            return code
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+
+
 def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: bool = False,
-                family: str | None = None, timeout: float = 600) -> dict:
+                family: str | None = None, timeout: float = 600, cancelled=None) -> dict:
     """Verify exact installed release before executing fixed scan as child.
 
     Intended only for the separately reviewed control entrypoint under the
@@ -837,15 +872,10 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
         if guest_intake is True:
             argv.extend(["--guest-intake", "/var/lib/pve-deepaudit/intake/intake.json"])
         try:
-            result = subprocess.run(argv, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    shell=False, timeout=timeout, check=False,
-                                    env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
-                                         "LC_ALL": "C", "LANG": "C", "SYSTEMD_PAGER": "cat",
-                                         "PAGER": "cat"})
+            returncode = _run_native_child(argv, timeout, cancelled)
         except (OSError, subprocess.TimeoutExpired):
             raise ReleaseDenied("Native scan failed or timed out; inspect private local state") from None
-        if result.returncode != 0:
+        if returncode != 0:
             raise ReleaseDenied("Native scan failed; inspect private local state")
         # No "latest" lookup or trust in a child-reported path. Verify only
         # this exclusive run identity while still holding the release lock.
@@ -866,7 +896,7 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
                 "complete_host_audit_proven": False, "automatic_deployment_enabled": False}
 
 
-def native_executor_session(expected_commit: str, *, guest_tls: bool = False):
+def native_executor_session(expected_commit: str, *, guest_tls: bool = False, cancelled=None):
     """Bind protocol to fixed trusted control, not caller paths or callbacks.
 
     Full scan and bounded targeted portable observations are distinct scopes.
@@ -881,7 +911,8 @@ def native_executor_session(expected_commit: str, *, guest_tls: bool = False):
         if remaining <= 0:
             raise ReleaseDenied("Native session budget exhausted")
         result = native_exec(expected_commit, guest_tls=guest_tls and family is None,
-                             family=family, timeout=min(remaining, 600 if family is None else 120))
+                             family=family, timeout=min(remaining, 600 if family is None else 120),
+                             cancelled=cancelled)
         digest = result["report_sha256"]
         if result["commit"] != expected_commit or not re.fullmatch(r"native-[0-9a-f]{32}", result["run_id"]):
             raise ReleaseDenied("Invalid verified executor result")
@@ -954,7 +985,7 @@ def native_session_stdio() -> bool:
     The reviewed systemd service supplies the socket and hard cgroup deadline.
     Root owns the approval and ledger; no caller-supplied UID, commit or path.
     """
-    from .native_protocol import _native_peer, serve_native_session
+    from .native_protocol import _native_peer, serve_native_session, _transport_input_pending
     _require_root()
     _verify_control_origin()
     policy = _load_native_session_policy()
@@ -966,7 +997,8 @@ def native_session_stdio() -> bool:
         # Observe exact active release before advertising its capabilities.
         with native_release_session(policy["commit"], base=BASE, trusted_signers=TRUST):
             pass
-        session = native_executor_session(policy["commit"], guest_tls=policy["guest_tls"])
+        session = native_executor_session(policy["commit"], guest_tls=policy["guest_tls"],
+                                          cancelled=lambda: _transport_input_pending(conn.fileno()))
         return serve_native_session(conn, session, policy["uid"])
 
 
