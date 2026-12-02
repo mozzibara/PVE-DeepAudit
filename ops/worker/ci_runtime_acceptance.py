@@ -313,6 +313,8 @@ def main():
     anchor = commit(repo)
     base_source = ROOT / "baseline-source"
     info = pipeline.materialize_package(repo, anchor, base_source)
+    from ops.worker import ci_service_acceptance
+    ci_service_acceptance.run()
     baseline_out = ROOT / "worker-outbox" / "baseline"
     meta = sign_bundle(base_source, baseline_out, anchor, info["version"], release_key)
     previous = ROOT / "previous"
