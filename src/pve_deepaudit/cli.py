@@ -55,7 +55,7 @@ from .schedule_execution_assurance import schedule_execution_assurance
 from .smart_model_assurance import smart_model_assurance
 from .ai_audit_tools import plan_scan, export_safe_bundle, invoke_read_tool, TOOL_NAMES
 from .autonomous_probes import get_probe_catalog, run_probe_batch
-from .autonomous_runtime import run_autonomous_audit, load_operator_pbs_config, work_safe_completion, read_model_json_line
+from .autonomous_runtime import ACTIONS as NATIVE_ACTIONS, run_autonomous_audit, load_operator_pbs_config, work_safe_completion, read_model_json_line
 from .ssh_gateway import ssh_gateway_main
 from .privileged_broker import serve_broker
 from .release_management import (build_bundle, verify_bundle, stage_release,
@@ -964,6 +964,15 @@ def main(argv: list[str] | None = None) -> int:
     p_release_switch.set_defaults(func=lambda a: print(json.dumps(
         switch_release(a.target, expected_current=a.expected_current,
                        confirmation=a.confirm, action=a.action))) or 0)
+    p_family = commands.add_parser("native-family-scan", help="Bounded local targeted observation, not full technical audit")
+    p_family.add_argument("--family", required=True, choices=NATIVE_ACTIONS)
+    p_family.add_argument("--output", required=True, type=Path)
+    p_family.add_argument("--native-run-id", required=True)
+    def do_native_family(a):
+        from .autonomous_runtime import run_native_family
+        run = run_native_family(a.output, a.family, a.native_run_id)
+        return 0 if verify_run(run, require_family=a.family)["ok"] else 2
+    p_family.set_defaults(func=do_native_family)
     p_native = commands.add_parser("native-exec", help="Trusted local control only: execute verified active root release")
     p_native.add_argument("--expected-commit", required=True)
     p_native.add_argument("--guest-tls", action="store_true", help="Use fixed trusted host TLS policy")
@@ -1008,6 +1017,17 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(native_control_stage(a.bundle, a.expected_commit, a.confirm)))
         return 0
     p_control.set_defaults(func=do_native_control)
+    p_transition = commands.add_parser("native-control-transition", help="Independent offline operator control replacement/recovery")
+    p_transition.add_argument("--action", required=True, choices=("replace", "restore", "retire"))
+    p_transition.add_argument("--expected-current", required=True)
+    p_transition.add_argument("--target", required=True)
+    p_transition.add_argument("--confirm", required=True)
+    p_transition.add_argument("--bundle", type=Path)
+    def do_control_transition(a):
+        from .release_management import native_control_transition
+        print(json.dumps(native_control_transition(a.action, a.expected_current, a.target, a.confirm, a.bundle)))
+        return 0
+    p_transition.set_defaults(func=do_control_transition)
     p_initial = commands.add_parser("native-stage-initial", help="Local operator only: stage first signed release, no activation")
     p_initial.add_argument("--bundle", type=Path, required=True)
     p_initial.add_argument("--expected-commit", required=True)

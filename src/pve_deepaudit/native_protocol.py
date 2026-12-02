@@ -39,12 +39,14 @@ class ProtocolDenied(ValueError):
 
 
 class NativeSession:
-    def __init__(self, commit, collect, read, *, clock=time.monotonic, families=ACTIONS):
+    def __init__(self, commit, collect, read, *, clock=time.monotonic, families=ACTIONS, scoped_families=False):
         if type(commit) is not str or not COMMIT.fullmatch(commit):
             raise ProtocolDenied("Invalid approved commit")
         if type(families) is not tuple or len(set(families)) != len(families) or any(f not in ACTIONS for f in families):
             raise ProtocolDenied("Invalid Native family registry")
         self.allowed_families = families
+        self.scoped_families = scoped_families
+        self.result_family = None
         self.commit, self.collect, self.read = commit, collect, read
         self.session = secrets.token_hex(16)
         self.seen, self.families = set(), set()
@@ -103,7 +105,9 @@ class NativeSession:
                     run = self.read(self.digest)
                     if not isinstance(run, Path):
                         raise ProtocolDenied("Trusted run registry required")
-                    report, payload, verified = _verified_report(run, require_native=True)
+                    scope = self.result_family if self.scoped_families else None
+                    report, payload, verified = _verified_report(run, require_native=scope is None,
+                                                                 require_family=scope)
                     safe = validate_safe_result(_bundle(report, payload, verified), self.digest)
                     if self.clock() >= self.deadline:
                         raise ProtocolDenied("Result verification expired")
@@ -123,6 +127,7 @@ class NativeSession:
                     self.clock() >= self.deadline):
                 raise ProtocolDenied("Invalid or expired collection result")
             self.digest = digest
+            self.result_family = family
             return {"status": "COMPLETE_WITH_LIMITATIONS", "report_sha256": digest}
         except Exception:
             self.stopped = True

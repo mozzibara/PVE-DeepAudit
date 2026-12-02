@@ -55,7 +55,7 @@ def main() -> int:
     included, excluded = partition(ROOT)
     with tempfile.TemporaryDirectory(prefix="pve-native-test-") as temp:
         stage = Path(temp)
-        for name in ("src", "tools", "docs", "ops/preflight", "ops/broker", "ops/ssh"):
+        for name in ("src", "tools", "docs", "ops/preflight", "ops/broker", "ops/ssh", "ops/native"):
             shutil.copytree(ROOT / name, stage / name,
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         for name in ("pyproject.toml", "README.md", ".github/workflows/tests.yml"):

@@ -676,7 +676,7 @@ def native_initial_stage(bundle: Path, expected_commit: str, confirmation: str) 
 
 def native_services_inactive() -> bool:
     """Read-only status of both project units; absent or inactive only."""
-    for name in (SERVICE, "pve-deepaudit-native.service"):
+    for name in (SERVICE, "pve-deepaudit-native.service", "pve-deepaudit-native.socket"):
         try:
             status = subprocess.run(
                 ["/usr/bin/systemctl", "show", name, "--no-pager",
@@ -689,6 +689,15 @@ def native_services_inactive() -> bool:
         if (status.returncode != 0 or fields.get("LoadState") not in {"loaded", "not-found"}
                 or fields.get("ActiveState") != "inactive"):
             return False
+    try:
+        instances = subprocess.run(["/usr/bin/systemctl", "list-units", "--all", "--plain",
+            "--no-legend", "--no-pager", "pve-deepaudit-native-session@*.service"],
+            capture_output=True, text=True, check=False, timeout=5)
+        if instances.returncode != 0 or any(len(line.split()) < 3 or line.split()[2] != "inactive"
+                for line in instances.stdout.splitlines() if line.strip()):
+            return False
+    except (OSError, subprocess.TimeoutExpired):
+        return False
     return True
 
 
@@ -794,7 +803,8 @@ def _verify_control_origin() -> None:
         raise ReleaseDenied("Installed control differs from independent approval")
 
 
-def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: bool = False) -> dict:
+def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: bool = False,
+                family: str | None = None, timeout: float = 600) -> dict:
     """Verify exact installed release before executing fixed scan as child.
 
     Intended only for the separately reviewed control entrypoint under the
@@ -803,6 +813,10 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
     """
     _require_root()
     _verify_control_origin()
+    from .autonomous_runtime import ACTIONS
+    if ((family is not None and (family not in ACTIONS or guest_intake or guest_tls)) or
+            type(timeout) not in (int, float) or not 0 < timeout <= 600):
+        raise ReleaseDenied("Invalid Native collection scope or budget")
     if type(guest_intake) is not bool or type(guest_tls) is not bool or (guest_intake and guest_tls):
         raise ReleaseDenied("Choose one operator-approved guest mode")
     with native_release_session(expected_commit, base=BASE, trusted_signers=TRUST) as verified:
@@ -814,6 +828,9 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
         path = BASE / "releases" / verified["release_id"] / "entrypoint.py"
         argv = ["/usr/bin/python3", "-I", "-B", str(path), "scan",
                 "--output", str(root), "--technical-report", "--native-run-id", run_id]
+        if family is not None:
+            argv = ["/usr/bin/python3", "-I", "-B", str(path), "native-family-scan",
+                    "--family", family, "--output", str(root), "--native-run-id", run_id]
         if guest_tls:
             argv.append("--guest-tls")
         if guest_intake is True:
@@ -821,7 +838,7 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
         try:
             result = subprocess.run(argv, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    shell=False, timeout=600, check=False,
+                                    shell=False, timeout=timeout, check=False,
                                     env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
                                          "LC_ALL": "C", "LANG": "C", "SYSTEMD_PAGER": "cat",
                                          "PAGER": "cat"})
@@ -838,7 +855,8 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
                 raise ValueError("Private run required")
             payload = read_regular_bounded(run / "report.json", 8_000_000,
                                            require_private=True, require_single_link=True)
-            if not verify_run(run, require_native=True, expected_report=payload)["ok"]:
+            if not verify_run(run, require_native=family is None, expected_report=payload,
+                              require_family=family)["ok"]:
                 raise ValueError("Unverified Native report")
         except (OSError, ValueError, TypeError):
             raise ReleaseDenied("Native scan result verification failed") from None
@@ -850,23 +868,27 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
 def native_executor_session(expected_commit: str, *, guest_tls: bool = False):
     """Bind protocol to fixed trusted control, not caller paths or callbacks.
 
-    Full scan only until an independently verified family-to-Native report
-    adapter exists. Do not mislabel a full rescan as targeted progress.
+    Full scan and bounded targeted portable observations are distinct scopes.
     """
     _require_root()
     _verify_control_origin()
     from .native_protocol import NativeSession
+    from .autonomous_runtime import ACTIONS
     registry = {}
     def collect(family):
-        if family is not None:
-            raise ReleaseDenied("Targeted Native collection unavailable")
-        result = native_exec(expected_commit, guest_tls=guest_tls)
+        remaining = session.deadline - session.clock()
+        if remaining <= 0:
+            raise ReleaseDenied("Native session budget exhausted")
+        result = native_exec(expected_commit, guest_tls=guest_tls and family is None,
+                             family=family, timeout=min(remaining, 600 if family is None else 120))
         digest = result["report_sha256"]
         if result["commit"] != expected_commit or not re.fullmatch(r"native-[0-9a-f]{32}", result["run_id"]):
             raise ReleaseDenied("Invalid verified executor result")
         registry[digest] = native_audit_root() / result["run_id"]
         return digest
-    return NativeSession(expected_commit, collect, registry.__getitem__, families=())
+    session = NativeSession(expected_commit, collect, registry.__getitem__, families=ACTIONS,
+                            scoped_families=True)
+    return session
 
 
 def _load_native_session_policy():
@@ -945,3 +967,67 @@ def native_session_stdio() -> bool:
             pass
         session = native_executor_session(policy["commit"], guest_tls=policy["guest_tls"])
         return serve_native_session(conn, session, policy["uid"])
+
+
+def native_control_transition(action: str, current: str, target: str, confirmation: str,
+                              bundle: Path | None = None) -> dict:
+    """Independent offline operator bootstrap only, all Native services stopped.
+
+    Old signed control is retained under an exact fixed sibling. A crash after
+    retirement but before replacement leaves no executable control; recover
+    only after independently pinning the desired retained signed commit.
+    """
+    _require_root()
+    trust, approved = _control_anchor()
+    if (action not in {"replace", "restore", "retire"} or
+            type(target) is not str or not SHA40.fullmatch(target) or target != approved or
+            type(current) is not str or (current != "none" and not SHA40.fullmatch(current)) or
+            confirmation != "CONTROL:" + action + ":" + current + ":" + target or
+            (action == "replace" and (current in {"none", target} or bundle is None)) or
+            (action == "restore" and (current != "none" or bundle is not None)) or
+            (action == "retire" and (current != target or bundle is not None))):
+        raise ReleaseDenied("Exact independent control transition approval required")
+    _protected_parent(CONTROL.parent)
+    retained = CONTROL.parent / (CONTROL.name + "-retained-" + target)
+    with _operator_lock(BASE):
+        if not native_services_inactive():
+            raise ReleaseDenied("All Native and Legacy audit services must be inactive")
+        if action == "restore":
+            if CONTROL.exists() or CONTROL.is_symlink():
+                raise ReleaseDenied("Restore requires absent active control")
+            if verify_bundle(retained, trust, require_root_owned=True)["commit"] != target:
+                raise ReleaseDenied("Retained control identity mismatch")
+            with _stage_lock(CONTROL.parent):
+                if CONTROL.exists() or CONTROL.is_symlink():
+                    raise ReleaseDenied("Concurrent control collision")
+                retained.rename(CONTROL)
+                _sync_directory(CONTROL.parent)
+        else:
+            if verify_bundle(CONTROL, trust, require_root_owned=True)["commit"] != current:
+                raise ReleaseDenied("Current control identity mismatch")
+            old = CONTROL.parent / (CONTROL.name + "-retained-" + current)
+            if old.exists() or old.is_symlink():
+                raise ReleaseDenied("Retained control collision")
+            pending = CONTROL.parent / (CONTROL.name + "-pending-" + target)
+            if action == "replace":
+                checked = verify_bundle(bundle, trust)
+                if checked["commit"] != target:
+                    raise ReleaseDenied("Replacement control identity mismatch")
+                # A previously completed stage may be resumed after review.
+                if not pending.exists() and not pending.is_symlink():
+                    _stage_bundle(bundle, trust, pending, checked)
+                if verify_bundle(pending, trust, require_root_owned=True) != checked:
+                    raise ReleaseDenied("Pending control differs from approved bundle")
+            with _stage_lock(CONTROL.parent):
+                if not native_services_inactive() or old.exists() or old.is_symlink():
+                    raise ReleaseDenied("Control transition no longer safe")
+                CONTROL.rename(old)
+                _sync_directory(CONTROL.parent)
+                if action == "replace":
+                    pending.rename(CONTROL)
+                    _sync_directory(CONTROL.parent)
+        if action != "retire" and verify_bundle(CONTROL, trust, require_root_owned=True)["commit"] != target:
+            raise ReleaseDenied("Published control failed verification; operator recovery required")
+    return {"status": "CONTROL_RETIRED" if action == "retire" else "CONTROL_SELECTED",
+            "previous_retained": action != "restore", "service_restarted": False,
+            "automatic_deployment_enabled": False}

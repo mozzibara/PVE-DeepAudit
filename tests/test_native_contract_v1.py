@@ -403,13 +403,14 @@ class NativeContractTests(unittest.TestCase):
                 with self.assertRaises(ReleaseDenied):
                     native_exec("a"*40)
 
-    def test_executor_session_never_advertises_unwired_family(self):
+    def test_executor_session_advertises_registered_scoped_families(self):
         from pve_deepaudit.release_management import native_executor_session
         with patch("pve_deepaudit.release_management._verify_control_origin"), patch(
                 "pve_deepaudit.release_management._require_root"):
             session = native_executor_session("a"*40)
         caps = session.handle({"schema":SCHEMA,"operation":"CAPABILITIES","request_id":"00000001"})
-        self.assertEqual(caps["families"], [])
+        from pve_deepaudit.autonomous_runtime import ACTIONS
+        self.assertEqual(caps["families"], list(ACTIONS))
 
     def test_operator_session_claim_is_durable_one_use(self):
         from pve_deepaudit.release_management import _claim_native_session

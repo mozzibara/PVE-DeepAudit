@@ -225,8 +225,9 @@ class _Session:
                  allow_lxc_processes: bool = False,
                  include_volume_metadata: bool = True,
                  pbs_config: dict[str, Any] | None = None,
-                 privileged_broker: Path | None = None) -> None:
-        self.store = EvidenceStore(root)
+                 privileged_broker: Path | None = None,
+                 native_run_id: str | None = None) -> None:
+        self.store = EvidenceStore(root, native_run_id=native_run_id)
         self.runner = SafeRunner(self.store, guest_enabled=allow_lxc_processes, timeout=8)
         if privileged_broker is not None:
             self.runner.privileged_capture = BrokerClient(privileged_broker).capture
@@ -764,3 +765,49 @@ def work_safe_completion(result: dict[str, Any]) -> dict[str, Any]:
         "run_path_disclosed": False,
         "safe_export_status": "separate-operator-handoff-required",
     }
+
+
+NATIVE_FAMILY_DEPENDENCIES = frozenset({"guests", "smart-raid", "storage", "network"})
+
+
+def run_native_family(output: Path, family: str, native_run_id: str) -> Path:
+    """Bounded targeted portable observation; never a complete technical scan.
+
+    No guest exec, disk wake override, volume content, or new PBS credentials.
+    Inventory is freshly observed only when necessary to derive safe selectors.
+    """
+    if (type(family) is not str or family not in ACTIONS or
+            type(native_run_id) is not str or not re.fullmatch(r"native-[0-9a-f]{32}", native_run_id)):
+        raise ValueError("Registered Native family and exact run identity required")
+    session = _Session(Path(output), include_volume_metadata=False,
+                       native_run_id=native_run_id)
+    rows = []
+    if family in NATIVE_FAMILY_DEPENDENCIES:
+        rows.append(session.act("inventory"))
+    rows.append(session.act(family))
+    findings = list(session.analysis_findings)
+    domains = {}
+    for row in rows:
+        domains["autonomous-" + row["action"]] = {
+            "status": row["status"], "attempted": row["attempted"],
+            "successful": row["successful"], "evidence_ids": row["evidence_ids"]}
+        if row["status"] != "complete":
+            findings.append({"rule_id": "AUTONOMOUS_PROBE_UNAVAILABLE",
+                "severity": "unknown", "title": "Autonomous read-only audit domain is incomplete",
+                "detail": "Unavailable, skipped or truncated observations are not proof of health",
+                "evidence_ids": row["evidence_ids"], "source": "native:autonomous-readonly"})
+    succeeded = sum(row["successful"] for row in rows)
+    report = {"schema_version": "1", "tool_version": __version__,
+              "read_only_policy": True, "summary": {"guests": []},
+              "findings": findings, "coverage": {
+                  "autonomous-readonly": {"status": "partial" if succeeded else "unavailable",
+                      "attempted": sum(row["attempted"] for row in rows),
+                      "successful": succeeded,
+                      "evidence_ids": [eid for row in rows for eid in row["evidence_ids"]]},
+                  **domains},
+              "metrics": session.analysis_metrics, "topology": {},
+              "network_topology": {}, "adapters": [],
+              "evidence_manifest": session.store.manifest()}
+    write_reports(session.store.path, report, secret=session.runner._volume_join_key,
+                  trusted_manifest=session.store.manifest())
+    return session.store.path
