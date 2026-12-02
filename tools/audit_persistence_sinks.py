@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 108
+EXPECTED_CALLSITES = 115
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -78,10 +78,24 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("operator-private-ledger", "file and directory durability", "no additional data", "installation"),
     ("predeploy_integration", "load_guest_intake", "os.open"):
         ("operator-private-one-use-marker", "owner-only intake/consumed", "0600/O_EXCL", "one-batch"),
-    ("release_management", "native_initial_stage", "BASE.mkdir"):
-        ("operator-approved-layout", "/opt/pve-deepaudit", "0755/root", "installation"),
+    ("release_management", "native_initial_stage", "tempfile.mkdtemp"):
+        ("operator-approved-private-layout", "new private sibling of fixed Native base", "0700/root", "staging"),
     ("release_management", "native_initial_stage", "mkdir"):
-        ("operator-approved-layout", "/opt/pve-deepaudit/releases", "0755/root", "installation"),
+        ("operator-approved-layout", "private staged releases directory", "0755/root", "installation"),
+    ("release_management", "native_initial_stage", "staging.chmod"):
+        ("operator-approved-layout", "verified new Native layout", "0755/root", "installation"),
+    ("release_management", "native_initial_stage", "staging.rename"):
+        ("operator-approved-layout", "atomic publication of new Native base", "root-only", "installation"),
+    ("release_management", "native_initial_stage", "shutil.rmtree"):
+        ("operator-private-failure-cleanup", "only newly created staging sibling", "root-only", "failed-stage"),
+    ("release_management", "_stage_lock", "os.open"):
+        ("operator-directory-lock", "protected parent directory descriptor", "read-only", "stage"),
+    ("release_management", "_stage_lock", "fcntl.flock"):
+        ("operator-directory-lock", "exclusive stage serialization", "no data", "stage"),
+    ("release_management", "_sync_directory", "os.open"):
+        ("operator-durability", "protected directory descriptor", "read-only", "operation"),
+    ("release_management", "_sync_directory", "os.fsync"):
+        ("operator-durability", "directory metadata sync", "no new data", "operation"),
     ("release_management", "native_exec", "subprocess.run"):
         ("operator-approved-root-audit-child", "verified immutable active release/fixed scan argv", "fixed env/no shell/no captured raw output", "one scan"),
     ("release_management", "native_services_inactive", "subprocess.run"):

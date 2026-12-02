@@ -160,6 +160,15 @@ def lifecycle(root):
             pass
         else:
             raise AssertionError("Control overwrite accepted")
+        with patch.object(rm,"stage_release",side_effect=rm.ReleaseDenied("fixture interruption")):
+            try:
+                rm.native_initial_stage(first,first_sha,"STAGE-NATIVE:"+first_sha)
+            except rm.ReleaseDenied:
+                pass
+            else:
+                raise AssertionError("Injected initial stage failure accepted")
+        assert not rm.BASE.exists()
+        assert not list(root.glob(".native-initial-*"))
         assert rm.native_initial_stage(first,first_sha,"STAGE-NATIVE:"+first_sha)["staged"]
         assert not (rm.BASE/"active").is_symlink()
         assert rm.native_switch(rid1,expected_current="none",confirmation="SWITCH:"+rid1,action="activate")["active"]==rid1
@@ -176,7 +185,7 @@ def lifecycle(root):
         assert rm.native_deactivate(rid1,"DEACTIVATE:"+rid1)["active"]=="none"
         assert (rm.BASE/"releases"/rid1).is_dir()
     return {"actual_signed_control":True,"actual_signed_initial":True,"actual_update":True,
-            "actual_rollback":True,"actual_deactivation":True,"concurrent_switch_denied":True}
+            "actual_rollback":True,"actual_deactivation":True,"concurrent_switch_denied":True,"initial_failure_cleanup":True}
 
 
 def main():
