@@ -1,5 +1,8 @@
 """Regression: full-scan two-stage projection must preserve store equality links."""
 import json
+import contextlib
+import io
+from pve_deepaudit import cli
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,6 +19,31 @@ from pve_deepaudit.native_protocol import validate_safe_result
 
 
 class ManifestProjectionV0545(unittest.TestCase):
+    def test_actual_cli_native_scan_with_static_label_collision(self):
+        def inert(runner, category, name, args):
+            hostname = name == "hostname"
+            row = runner.store.record(category, name, ["synthetic-inert-source"],
+                                      "ok" if hostname else "unavailable",
+                                      "", "", 0 if hostname else None, 0.0, 8192,
+                                      probe_type="hostname" if hostname else "unknown",
+                                      failure_kind="none" if hostname else "unavailable")
+            if hostname:
+                row["_stdout"] = "host"
+            return row
+        with tempfile.TemporaryDirectory() as tmp:
+            with (patch.object(SafeRunner, "run", inert),
+                  patch("subprocess.Popen", side_effect=AssertionError("No host execution")),
+                  patch("socket.create_connection", side_effect=AssertionError("No network")),
+                  contextlib.redirect_stdout(io.StringIO()),
+                  contextlib.redirect_stderr(io.StringIO()) as errors):
+                rc = cli.main(["scan", "--output", tmp, "--technical-report",
+                               "--native-run-id", "native-" + "a" * 32])
+            run = Path(tmp) / ("native-" + "a" * 32)
+            self.assertTrue((run / "report.json").is_file())
+            verdict = verify_run(run, require_native=True)
+            self.assertEqual(rc, 0, (errors.getvalue(), verdict["problems"]))
+            self.assertTrue(verdict["ok"], verdict["problems"])
+
     def test_full_scan_projection_collision(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
