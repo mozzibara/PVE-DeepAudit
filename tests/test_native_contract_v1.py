@@ -102,6 +102,138 @@ class NativeContractTests(unittest.TestCase):
             self.assertTrue(all(r["vmid"].startswith("id-hmac:")
                                 for r in receipt["items"]))
             self.assertEqual(detailed["external_summary"]["guests_with_private_detail"], 9)
+    def test_integrated_guest_root_policy_file_rejects_untrusted_metadata(self):
+        import stat
+        from types import SimpleNamespace
+        from pve_deepaudit import predeploy_integration as bridge
+        path = bridge.GUEST_COLLECTION_POLICY
+        payload = json.dumps({"schema":"pve-deepaudit-guest-collection-policy-v1",
+            "python_roots":[], "docker_inventory":False}).encode()
+        def info(p):
+            return SimpleNamespace(st_mode=(stat.S_IFREG | 0o644) if p == path
+                                   else (stat.S_IFDIR | 0o755), st_uid=0, st_nlink=1)
+        with patch.object(Path, "lstat", autospec=True, side_effect=info), patch.object(
+                bridge, "read_regular_bounded", return_value=payload) as read:
+            self.assertEqual(bridge._guest_collection_policy(), ([], False))
+            read.assert_called_once_with(path, 16384, min_bytes=1, require_single_link=True)
+        for mode, uid, links in ((stat.S_IFLNK|0o777,0,1), (stat.S_IFREG|0o666,0,1),
+                                 (stat.S_IFREG|0o644,1000,1), (stat.S_IFREG|0o644,0,2)):
+            def bad(p):
+                if p == path:
+                    return SimpleNamespace(st_mode=mode, st_uid=uid, st_nlink=links)
+                return info(p)
+            with self.subTest(mode=mode,uid=uid,links=links), patch.object(
+                    Path,"lstat",autospec=True,side_effect=bad), patch.object(
+                    bridge,"read_regular_bounded") as read:
+                with self.assertRaises(ValueError):
+                    bridge._guest_collection_policy()
+                read.assert_not_called()
+        def absent(p):
+            if p == path:
+                raise FileNotFoundError
+            return info(p)
+        with patch.object(Path,"lstat",autospec=True,side_effect=absent):
+            self.assertEqual(bridge._guest_collection_policy(), ([], False))
+
+    def test_integrated_guest_parallel_challenge_replay_guard(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from pve_deepaudit import predeploy_integration as bridge
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = bridge.GuestChallengeLedger(Path(tmp), b"L"*32)
+            ids = [("qemu",str(300+i)) for i in range(12)]
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                nonces = list(pool.map(lambda ident: ledger.issue(
+                    ident,"a"*32,now=100), ids))
+                self.assertEqual(len(set(nonces)),12)
+                def consume(pair):
+                    ident, nonce = pair
+                    try:
+                        ledger.consume(ident,"a"*32,nonce,now=101)
+                        return True
+                    except ValueError:
+                        return False
+                pairs = list(zip(ids,nonces))*2
+                self.assertEqual(sum(pool.map(consume,pairs)),12)
+            self.assertEqual(len(list(Path(tmp).glob("*.issued"))),12)
+            self.assertEqual(len(list(Path(tmp).glob("*.used"))),12)
+
+    def test_integrated_guest_full_native_multi_guest_receipt_and_bundle(self):
+        import time
+        from threading import Lock
+        from pve_deepaudit import predeploy_integration as bridge
+        guests = [{"type":"qemu" if i%2 else "lxc","vmid":200+i,
+                   "status":"stopped" if i==12 else "running"} for i in range(14)]
+        config = {(g["type"],str(g["vmid"])):
+                  {"key":bytes([i+1])*32,"address":"192.168.1."+str(20+i),
+                   "pin":"a"*64} for i,g in enumerate(guests) if i!=13}
+        def capture(argv, timeout, cap):
+            command = (Path(argv[0]).name,*argv[1:])
+            if command == ("hostname",):
+                return "test-pve\n","",0,False,False
+            if command[:3] == ("pvesh","get","/nodes"):
+                return '[{"node":"test-pve"}]',"",0,False,False
+            if command[:3] == ("pvesh","get","/cluster/resources"):
+                return json.dumps(guests),"",0,False,False
+            if command == ("qm","list"):
+                return "VMID NAME STATUS\n","",0,False,False
+            if command == ("pct","list"):
+                return "VMID Status Lock Name\n","",0,False,False
+            return "","",127,False,False
+        active = peak = 0
+        attempted = []
+        lock = Lock()
+        def request(endpoint, ledger, context, ident, run_id, deadline):
+            nonlocal active,peak
+            with lock:
+                active += 1
+                peak = max(peak,active)
+                attempted.append(ident)
+            try:
+                time.sleep(0.02)
+                if ident[1] == "200":
+                    raise TimeoutError("PRIVATE_FIXTURE_TIMEOUT")
+                if ident[1] == "201":
+                    raise bridge.GuestTLSRejected("PRIVATE_FIXTURE_TLS")
+                if ident[1] == "202":
+                    raise ValueError("PRIVATE_FIXTURE_ENVELOPE")
+                nonce = "b"*60+format(int(ident[1]),"04x")
+                payload = guest_fixture(when=datetime.now(timezone.utc))
+                payload["os"]["packages"][0]["name"] = "fixture-private-package"
+                return nonce,seal_guest_inventory(payload,kind=ident[0],vmid=ident[1],
+                                                  nonce=nonce,key=endpoint["key"])
+            finally:
+                with lock:
+                    active -= 1
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_id = "native-"+"c"*32
+            with patch("pve_deepaudit.command.bounded_capture",side_effect=capture), patch(
+                    "pve_deepaudit.command.shutil.which",side_effect=lambda name,**kw:"/usr/bin/"+name), patch.object(
+                    bridge,"_host_tls_policy",return_value=(config,object(),object())), patch.object(
+                    bridge,"_request_endpoint",side_effect=request), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["scan","--output",tmp,"--technical-report",
+                                           "--guest-tls","--native-run-id",run_id]),0)
+            self.assertEqual(len(set(attempted)),12)
+            self.assertEqual(len(attempted),12)
+            self.assertGreater(peak,1)
+            self.assertLessEqual(peak,4)
+            run = root/run_id
+            self.assertTrue(verify_run(run,require_native=True)["ok"])
+            report = json.loads((run/"report.json").read_text())
+            self.assertEqual(report["coverage"]["guest-inventory"]["attempted"],12)
+            self.assertEqual(report["coverage"]["guest-inventory"]["successful"],9)
+            receipt = json.loads((run/"metadata/guest-import.json").read_text())
+            self.assertEqual(len(receipt["items"]),14)
+            self.assertEqual(sum(r["transport_attempted"] for r in receipt["items"]),12)
+            self.assertNotIn("fixture-private-package",json.dumps(receipt))
+            self.assertNotIn("PRIVATE_FIXTURE",json.dumps(receipt))
+            dest = root/"safe"
+            dest.mkdir(mode=0o700)
+            export_safe_bundle(run,dest)
+            self.assertNotIn("fixture-private-package",(dest/"ai-safe-bundle.json").read_text())
+            (run/"metadata/guest-import.json").write_text("{}")
+            self.assertFalse(verify_run(run,require_native=True)["ok"])
+
     def test_technical_integrity_detects_tampering_and_refuses_export(self):
         def inert(self, category, name, args):
             return self.store.record(category, name, ["synthetic-inert-collector"],
