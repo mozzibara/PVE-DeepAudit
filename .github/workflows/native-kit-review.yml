@@ -82,6 +82,24 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONPATH="$GITHUB_WORKSPACE/src" python -B tests/ci_universal_offline.py "$RUNNER_TEMP/native-kit" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/native-kit-result.json"
+          PYTHONPATH="$GITHUB_WORKSPACE/src" python -B tests/ci_universal_deployment.py "$RUNNER_TEMP/native-kit" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/native-kit-result.json"
+      - name: Fixed Universal WSL route wrapper (stub WSL only)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          function global:wsl.exe {
+            $global:captured=@($args)
+            $global:LASTEXITCODE=0
+          }
+          & "$env:RUNNER_TEMP/native-kit/ops/native/Invoke-UniversalRoute.ps1" -Distribution 'Fixture Linux' -User operator -ReviewedBootstrap '/home/operator/native_deployment.py' -Profile '/home/operator/profile.json' -Preflight '/home/operator/preflight.json'
+          $expected=@('--distribution','Fixture Linux','--user','operator','--exec','/usr/bin/python3','-I','-B','/home/operator/native_deployment.py','host-route','--profile','/home/operator/profile.json','--preflight','/home/operator/preflight.json')
+          if (($global:captured -join '|') -cne ($expected -join '|')) { throw 'Unexpected WSL arguments' }
+          $blocked=$false
+          try {
+            & "$env:RUNNER_TEMP/native-kit/ops/native/Invoke-UniversalRoute.ps1" -Distribution 'Fixture Linux' -User root -ReviewedBootstrap '/home/operator/native_deployment.py' -Profile '/home/operator/profile.json' -Preflight '/home/operator/preflight.json'
+          } catch { $blocked=$true }
+          if (-not $blocked) { throw 'Root WSL operator accepted' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Native-Install-Kit-REVIEW-ONLY-${{ matrix.os }}

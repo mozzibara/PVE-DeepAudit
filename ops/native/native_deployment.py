@@ -55,7 +55,8 @@ def host_route(profile, preflight, observation=None):
 def host_prepare(profile, preflight_path, observation, update_plan, output, confirmation):
     """Explicit local signing preparation only; reuse Native gates, never install."""
     u.verified_source(profile)
-    pre = u.read_private(str(preflight_path))
+    pre_raw = u.read_private_bytes(str(preflight_path),65536)
+    pre = op.load(pre_raw)
     route = host_route(profile, pre, observation)
     gate = route["gate"]
     require(gate in ("FIRST_INSTALL_PREPARE", "UPDATE_REVIEW"))
@@ -86,7 +87,11 @@ def host_prepare(profile, preflight_path, observation, update_plan, output, conf
         confirm="PREPARE:"+source["commit"], **signing)
     # The original verified signing implementation checks the exact source,
     # separate anchors/keys and new directory. Actual signer use is operator-only.
-    return {**op.prepare(args, update_plan=update_digest), **FLAGS}
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        snapshot=Path(tmp)/"preflight.json"
+        op.private_new(snapshot,pre_raw)
+        args.preflight=snapshot
+        return {**op.prepare(args, update_plan=update_digest), **FLAGS}
 
 
 def policy_documents(plan):
@@ -160,21 +165,6 @@ def guest_package_binding(plan, kind, vmid, verified, signer_sha, *, now):
             "release_signers_sha256":signer_sha,"type":kind,"vmid":vmid,**FLAGS}
 
 
-def guest_review_bytes(plan, kind, vmid):
-    # Reuse exact existing renderer and fixed service templates.
-    docs=u.render_guest_review(plan,kind,vmid,plan["intent"]["host_certificate_sha256"])
-    row=next(r["next"] for r in plan["intent"]["actions"] if en.identity(r)==(kind,vmid))
-    payloads={name:kit.canonical(doc) for name,doc in docs.items()}
-    root=Path(plan["profile"]["kit"])/"ops/native"
-    for name,placeholder,value in (
-        ("pve-deepaudit-guest-template.service.example","OPERATOR_GUEST_USER",row["user"]),
-        ("pve-deepaudit-guest.socket.example","OPERATOR_GUEST_IPV4",row["address"])):
-        raw=kit.read_file(root/name,8192).decode("ascii")
-        require(raw.count(placeholder)==1)
-        payloads[name]=raw.replace(placeholder,value).encode("ascii")
-    return payloads
-
-
 def release_payloads(bundle, manifest_sha):
     require(not any(p.is_symlink() for p in (bundle,*bundle.parents)))
     raw=kit.read_file(bundle/"manifest.json",262144)
@@ -226,7 +216,7 @@ def guest_package(plan, folder, bundle, signer_sha, kind, vmid, confirmation, *,
                 u.plan_digest(plan)+":"+kind+":"+vmid+":"+verified["manifest_sha256"])
         payloads={"release/"+name:data for name,data in release_payloads(
                    source,verified["manifest_sha256"]).items()}
-        payloads.update({"review/"+name:data for name,data in guest_review_bytes(plan,kind,vmid).items()})
+        payloads.update({"review/"+name:data for name,data in u.guest_review_payloads(plan,kind,vmid).items()})
         manifest=package_manifest(binding,payloads)
         expected={**payloads,"deployment-manifest.json":kit.canonical(manifest)}
         if not verify:
@@ -245,7 +235,7 @@ def guest_package(plan, folder, bundle, signer_sha, kind, vmid, confirmation, *,
         require(files==set(expected) and dirs=={p.as_posix() for name in expected
                 for p in Path(name).parents if p!=Path(".")})
         for name,data in expected.items():
-            require(u.read_private_bytes(folder/name)==data)
+            require(u.read_private_bytes(folder/name,kit.MAX_FILE)==data)
         for directory in dirs:
             en.protected_workspace(folder/directory)
         dest=rm.verify_bundle(folder/"release",anchor_path)
@@ -286,21 +276,25 @@ def fixture_stage(folder, plan, approval_digest, *, now):
 
 def fixture_commit(folder, plan, approval_digest, confirmation, *, now):
     folder=fixture_root(folder)
-    approved=validate_transaction(plan,u.read_private(folder/"state.json"),
-                                  u.read_private(folder/"inventory.json"),approval_digest,now=now)
-    require(confirmation=="COMMIT-FIXTURE:"+approval_digest)
+    approved=transaction_intent(plan)
+    require(type(now) is int and plan["issued"]<=now<=plan["expires"] and
+            digest(approved)==approval_digest and confirmation=="COMMIT-FIXTURE:"+approval_digest)
     stem="generation-"+str(approved["generation"])
     require(u.read_private(folder/(stem+".reserved.json"))==approved)
+    # Consume the explicit commit attempt before checking fresh scope or staged
+    # bytes. Drift/tamper cannot be corrected and silently retried.
+    op.private_new(folder/(stem+".commit-started.json"),kit.canonical(approved))
+    en.sync(folder)
+    validate_transaction(plan,u.read_private(folder/"state.json"),
+                         u.read_private(folder/"inventory.json"),approval_digest,now=now)
     stage=folder/(stem+".staged")
     en.protected_workspace(stage)
     docs={**policy_documents(plan),"candidate-state.json":plan["candidate_state"],
           "deployment-intent.json":approved}
     require(kit._inventory(stage)==(set(docs),set()))
     require(all(u.read_private_bytes(stage/name)==kit.canonical(doc) for name,doc in docs.items()))
-    # Mark before the atomic fixture state replacement. Interrupted transition
-    # cannot be replayed; retain reservation and candidate for manual inspection.
-    op.private_new(folder/(stem+".commit-started.json"),kit.canonical(approved))
-    en.sync(folder)
+    # Interrupted transition cannot be replayed. Keep the reservation,
+    # commit-start marker and staged candidate for manual inspection.
     require(u.read_private(folder/"state.json")==plan["prior"] and
             u.read_private(folder/"inventory.json")==plan["inventory"])
     next_state=folder/(stem+".next.json")
@@ -318,6 +312,7 @@ def main(argv=None):
     fields={
         "host-route":("profile","preflight"),
         "prepare-host":("profile","preflight","output","confirm"),
+        "review-transaction":("plan",),
         "stage-policy":("plan","output","confirm"),
         "stage-guest":("plan","output","bundle","signer-sha256","type","vmid","confirm"),
         "verify-guest":("plan","output","signer-sha256","type","vmid","confirm"),
@@ -357,7 +352,12 @@ def main(argv=None):
                         u.read_private(a.update_plan) if a.update_plan else None,Path(a.output),a.confirm)
             else:
                 plan=u.read_private(a.plan)
-                if a.action=="stage-policy":
+                if a.action=="review-transaction":
+                    approved=transaction_intent(plan)
+                    require(plan["issued"]<=now<=plan["expires"])
+                    u.verified_source(plan["profile"])
+                    result={"status":"DEPLOYMENT_INTENT_REVIEW_ONLY","transaction_sha256":digest(approved),**FLAGS}
+                elif a.action=="stage-policy":
                     result=stage_policy(plan,Path(a.output),a.confirm,now=now)
                 else:
                     result=guest_package(plan,Path(a.output),getattr(a,"bundle",None),

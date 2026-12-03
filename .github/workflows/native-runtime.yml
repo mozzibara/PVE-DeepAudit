@@ -36,3 +36,8 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             /usr/bin/python3 -I -B ops/native/ci_runtime_acceptance.py
+      - name: Protected Universal policy state transaction (disposable fixture only)
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -e /etc/pve
+          sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -I -B tests/ci_universal_deployment.py --fixture
