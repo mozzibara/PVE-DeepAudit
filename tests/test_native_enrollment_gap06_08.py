@@ -105,3 +105,63 @@ class NativeUpdatePlanTests(unittest.TestCase):
             self.assertTrue(audit.is_file())
             with self.assertRaises((OSError,ValueError)):
                 en.consume_audit(root,plan,"6"*64)
+
+
+    def test_exact_enrollment_proposal_does_not_grant_execution(self):
+        import native_enrollment as en
+        ob=fixture()
+        existing={**ob["guest_transport"]["bindings"][0],"collection_policy_sha256":"9"*64}
+        new={"type":"lxc","vmid":"103","address":"192.168.77.10",
+             "certificate_sha256":"a"*64,"collection_policy_sha256":"b"*64}
+        intent={"schema":"pve-deepaudit-native-enrollment-intent-v1",
+                "guests":[existing,new],"pbs_profile_sha256":ob["pbs"]["profile_sha256"]}
+        proposal=en.enrollment_proposal(ob,intent)
+        digest=en.proposal_digest(proposal)
+        self.assertEqual({r["vmid"]:r["action"] for r in proposal["targets"]},
+                         {"101":"REUSE_EXISTING","103":"MANUAL_ENROLL"})
+        with self.assertRaises(ValueError):
+            en.review_proposal(proposal,"wrong")
+        result=en.review_proposal(proposal,"PROVISION:"+"b"*40+":"+digest)
+        self.assertFalse(result["provisioning_authorized"])
+        for replacement in ([new], [{**existing,"address":"192.168.77.99"},new],
+                            [existing,{**new,"vmid":"999"}],
+                            [existing,{**new,"certificate_sha256":existing["certificate_sha256"]}]):
+            with self.assertRaises(ValueError):
+                en.enrollment_proposal(ob,{**intent,"guests":replacement})
+
+    def test_changed_credential_metadata_and_new_active_release_are_distinct(self):
+        import native_enrollment as en
+        ob=fixture()
+        plan=en.make_plan(ob,allow_limited=True)
+        after=fixture()
+        after["installed"].update(commit="b"*40,release_id="v0.5.46-"+"b"*12,
+                                  control_manifest="4"*64,release_manifest="5"*64)
+        en.check_scope(plan,after,after=True)
+        after["guest_transport"]["local_binding_sha256"]="0"*64
+        with self.assertRaises(ValueError):
+            en.check_scope(plan,after,after=True)
+        after=fixture()
+        after["installed"]["release_signers"]="a"*64
+        with self.assertRaises(ValueError):
+            en.check_scope(plan,after)
+
+    def test_plan_cli_creates_only_private_and_safe_metadata(self):
+        import native_enrollment as en
+        import contextlib
+        import io
+        import stat
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/"observation.json"
+            source.write_text(json.dumps(fixture()))
+            output=root/"plan"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(en.main(["plan","--observation",str(source),
+                    "--output",str(output),"--allow-limited"]),0)
+                self.assertEqual(en.main(["plan","--observation",str(source),
+                    "--output",str(output),"--allow-limited"]),2)
+            self.assertEqual(set(p.name for p in output.iterdir()),
+                {"enrollment-plan.private.json","enrollment-preflight.safe.json","preflight.json"})
+            self.assertEqual(stat.S_IMODE(output.stat().st_mode),0o700)
+            self.assertTrue(all(stat.S_IMODE(p.stat().st_mode)==0o600 for p in output.iterdir()))
+            self.assertNotIn("192.168.77.9",(output/"enrollment-preflight.safe.json").read_text())
