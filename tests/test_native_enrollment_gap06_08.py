@@ -165,3 +165,48 @@ class NativeUpdatePlanTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(output.stat().st_mode),0o700)
             self.assertTrue(all(stat.S_IMODE(p.stat().st_mode)==0o600 for p in output.iterdir()))
             self.assertNotIn("192.168.77.9",(output/"enrollment-preflight.safe.json").read_text())
+
+
+    def test_reserve_and_audit_cli_denies_drift_then_consumes_before_execution(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        import native_enrollment as en
+        ob=fixture()
+        plan=en.make_plan(ob,allow_limited=True)
+        digest=en.plan_digest(plan)
+        approval={"release_id":"v0.5.46-"+"b"*12,
+                  "control_manifest_sha256":"4"*64,"release_manifest_sha256":"5"*64}
+        after=fixture()
+        after["installed"].update(commit="b"*40,release_id=approval["release_id"],
+                                  control_manifest="4"*64,release_manifest="5"*64)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            audit=root/"audits"
+            audit.mkdir()
+            path=root/"plan.json"
+            path.write_bytes(en.kit.canonical(plan))
+            rm=SimpleNamespace(native_audit_root=lambda:audit,_protected_parent=lambda _:None,
+                               _version_tuple=lambda x:tuple(map(int,x[1:].split("-")[0].split("."))))
+            args=["--kit",tmp,"--commit","b"*40,"--manifest-sha256","c"*64,
+                  "--plan",str(path),"--plan-sha256",digest,"--bundles",tmp,
+                  "--bundle-approval-sha256","6"*64]
+            reserve=["reserve-update",*args,"--confirm","UPDATE_AND_AUDIT:"+"a"*40+":"+"b"*40+":"+digest]
+            execute=["audit-update",*args,"--confirm","AUDIT:"+"b"*40+":"+digest]
+            with patch.object(en.os,"geteuid",return_value=0),patch.object(
+                    en.os,"getegid",return_value=0),patch.object(
+                    en,"protected_workspace"),patch.object(en.op,"protected_input"),patch.object(
+                    en.op,"checked_kit",return_value=rm),patch.object(
+                    en,"verify_update_bundles",return_value=approval),patch.object(
+                    en,"observe",return_value=ob) as observe,patch.object(
+                    en.op,"accept",side_effect=RuntimeError("fixture failure")) as accept,contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(en.main(reserve),0)
+                self.assertEqual(en.main(reserve),2)
+                self.assertEqual(en.main(execute),2)
+                accept.assert_not_called()
+                observe.return_value=after
+                self.assertEqual(en.main(execute),2)
+                accept.assert_called_once_with(rm,"b"*40,True)
+                self.assertTrue((root/("integration-update-"+"b"*40+".audit-consumed")).is_file())
+                self.assertEqual(en.main(execute),2)
+                accept.assert_called_once()
