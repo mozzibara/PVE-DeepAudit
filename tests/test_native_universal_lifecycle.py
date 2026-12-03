@@ -46,7 +46,8 @@ def guest(b,*,status="running",python=True):
 
 def intent(*actions,pbs_action="KEEP",pbs_profile=None):
     return {"schema":P+"intent-v1","actions":list(actions),
-            "pbs_action":pbs_action,"pbs_profile":pbs_profile}
+            "pbs_action":pbs_action,"pbs_profile":pbs_profile,
+            "host_certificate_sha256":"e"*64}
 
 def action(name,b,new=None):
     return {"action":name,"type":b["type"],"vmid":b["vmid"],"next":new}
@@ -198,6 +199,7 @@ class UniversalOfflineTests(unittest.TestCase):
         p=plan(root,state(),inventory(guest(g)),intent(action("ADD",g,g)))
         files=u.render_guest_review(p,g["type"],g["vmid"],"e"*64)
         self.assertEqual(files["guest.json"]["host_certificate_sha256"],"e"*64)
+        with self.assertRaises(ValueError):u.render_guest_review(p,g["type"],g["vmid"],"f"*64)
         self.assertEqual(files["host-binding.json"]["certificate_sha256"],g["certificate_sha256"])
         self.assertNotIn("guest.key",files)
         self.assertFalse(files["review.json"]["installation_authorized"])
