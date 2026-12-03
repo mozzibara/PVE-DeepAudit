@@ -275,6 +275,10 @@ class NativeContractTests(unittest.TestCase):
                 self.assertEqual(detail["transport"]["status"],"verified-partial")
             self.assertLessEqual(max(p.stat().st_size for p in
                 (store.path/"technical").rglob("*") if p.is_file()),20_000_000)
+            system["guests"]["qemu:300"]["document"] = "guests/qemu-301.json"
+            (store.path/"technical/system.json").write_text(json.dumps(system))
+            with self.assertRaises(ValueError):
+                technical_digest(store.path)
 
     def test_integrated_guest_aggregate_package_cap_matches_assurance(self):
         from pve_deepaudit.guest_evidence_import import _summarize
@@ -326,6 +330,61 @@ class NativeContractTests(unittest.TestCase):
             self.assertEqual(outcomes[identities[4]],"response-budget-exceeded")
             self.assertEqual(outcomes[identities[5]],"verified-partial")
             self.assertTrue(all(outcomes[ident]=="budget-exhausted" for ident in identities[6:]))
+
+    def test_integrated_guest_wave_deadlines_and_later_attempts(self):
+        from threading import Lock
+        from pve_deepaudit import predeploy_integration as bridge
+        from pve_deepaudit.collect import Collector
+        from pve_deepaudit.evidence import EvidenceStore
+        from test_predeploy_p0_5_6 import host_document
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            host = host_document(store)
+            collector = Collector(SafeRunner(store))
+            source = host["summary"]["guests"][0]["inventory_source"]
+            identities = [("qemu",str(500+i)) for i in range(12)]
+            collector.guests = [{"type":k,"vmid":v,"status":"running",
+                                 "inventory_source":source} for k,v in identities]
+            host["summary"]["guests"] = collector.guests
+            config = {ident:{"key":bytes([i+1])*32} for i,ident in enumerate(identities)}
+            lock = Lock()
+            clock = [0.0]
+            deadlines = {}
+            def request(endpoint,ledger,context,ident,run_id,deadline):
+                with lock:
+                    deadlines[ident] = deadline
+                    if int(ident[1]) % 4 == 0:
+                        clock[0] = deadline
+                        raise TimeoutError("synthetic slow target")
+                return "a"*64,b"x"
+            outcomes = {}
+            with patch.object(bridge.time,"monotonic",side_effect=lambda:clock[0]), patch.object(
+                    bridge,"_host_tls_policy",return_value=(config,object(),object())), patch.object(
+                    bridge,"_request_endpoint",side_effect=request) as called:
+                bridge.collect_guest_tls_batch(collector,host,outcomes=outcomes)
+            self.assertEqual(called.call_count,12)
+            self.assertEqual([deadlines[i] for i in identities],[40.0]*4+[80.0]*4+[120.0]*4)
+            self.assertEqual(sum(code=="collection-timeout" for code in outcomes.values()),3)
+
+    def test_integrated_guest_envelope_limit_rejects_oversize_mixed_inventory(self):
+        from pve_deepaudit import predeploy_integration as bridge
+        from pve_deepaudit.guest_evidence_import import MAX_BYTES, _verify
+        now = datetime.now(timezone.utc)
+        payload = guest_fixture(when=now)
+        small = seal_guest_inventory(payload,kind="qemu",vmid="101",nonce="a"*64,key=b"Q"*32)
+        self.assertLess(len(small),MAX_BYTES)
+        self.assertEqual(_verify(json.loads(small),b"Q"*32,"a"*64,now)[1],2)
+        payload["os"]["packages"] = [
+            {"ecosystem":"deb","environment":"os","name":f"p{i:05d}"+"x"*190,
+             "version":"1"+"v"*199,"dependencies":["d"+str(j)+"x"*195 for j in range(4)]}
+            for i in range(9999)]
+        with self.assertRaises(ValueError):
+            seal_guest_inventory(payload,kind="qemu",vmid="101",nonce="b"*64,key=b"Q"*32)
+        from unittest.mock import Mock
+        conn = Mock()
+        with self.assertRaises(ValueError):
+            bridge._tls_read(conn,MAX_BYTES+1,0)
+        conn.recv.assert_not_called()
 
     def test_technical_integrity_detects_tampering_and_refuses_export(self):
         def inert(self, category, name, args):
