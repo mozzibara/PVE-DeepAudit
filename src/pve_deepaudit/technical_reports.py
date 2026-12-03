@@ -47,7 +47,18 @@ def _label(value: Any) -> str:
     return value
 
 
-def _entries(values: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
+def _package_name(value: Any) -> str:
+    # Private, structured package identifiers already passed P0-1/P0-3
+    # validation. A normal package may contain "secret" or "token".
+    # Do not extend this exception to arbitrary labels, paths, or values
+    # with credential delimiters. External summaries remain count/HMAC only.
+    if type(value) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+~-]{0,199}", value):
+        return value
+    return _label(value)
+
+
+def _entries(values: Any, keys: tuple[str, ...], *,
+             package_names: bool = False) -> list[dict[str, Any]]:
     """Keep reviewed P0-2 semantic fields only, not arbitrary raw metadata."""
     if type(values) is not list:
         raise ValueError("Expected verified bounded inventory list")
@@ -61,7 +72,7 @@ def _entries(values: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
                 value = record[name]
                 if type(value) is not str:
                     raise ValueError("Unreviewed technical value")
-                row[name] = _label(value)
+                row[name] = _package_name(value) if package_names and name == "name" else _label(value)
         rows.append(row)
     return rows
 
@@ -197,7 +208,7 @@ def _guest_detail(key: str, kind: str, vmid: str, state: str,
     rows = assessment["packages"]
     for row in rows:
         for field in ("ecosystem", "environment", "name", "installed_version"):
-            _label(row[field])
+            (_package_name if field == "name" else _label)(row[field])
     systemd = payload["systemd"]
     docker = payload["docker"]
     py = payload["python"]
@@ -209,7 +220,7 @@ def _guest_detail(key: str, kind: str, vmid: str, state: str,
     doc["os_platform"] = {k: _label(v) if v is not None else None
                           for k, v in payload["os"]["platform"].items()} if "platform" in payload["os"] else None
     doc["os_package_inventory"] = _entries(payload["os"]["packages"],
-        ("ecosystem", "environment", "name", "version", "architecture"))
+        ("ecosystem", "environment", "name", "version", "architecture"), package_names=True)
     doc["inventory_complete"] = False
     doc["package_assurance"] = {
         "vulnerability_status": assessment["vulnerability_status"],
@@ -227,7 +238,7 @@ def _guest_detail(key: str, kind: str, vmid: str, state: str,
             {"environment": _label(env["environment"]),
              "status": _label(env["status"]),
              "packages": _entries(env["packages"],
-                                  ("ecosystem", "environment", "name", "version"))}
+                                  ("ecosystem", "environment", "name", "version"), package_names=True)}
             for env in py["environments"]],
     }
     doc["systemd"] = {

@@ -1,5 +1,9 @@
 # PVE DeepAudit — P0 사전 개발 완료 후 최초 미니PC 설치 로드맵
 
+## 2026-12-03 — UVE 범용 운영자 도구 (최신 개발 우선순위)
+
+운영자 결정에 따라 현재 미니PC 맞춤 등록에서 환경 독립적 단일 노드 PVE 설치·등록·재구축으로 전환한다. [UVE-01~19 상세 개발 계약 및 T01~T15 인수검증](governance/UNIVERSAL_OPERATOR_CONTRACT.md)이 최신 로드맵이다. UVE-01/02 실제 재현 결함부터 RED/GREEN → UVE-03/04 범용 실행 및 설치 모드 → UVE-05/06 게스트 준비 → UVE-07/08/09 증분/회전/버전 → UVE-10/11 PBS/복구 → UVE-12/13 재구축/통합 CI. P1 UVE-14~19는 명시된 범위 및 증거 조건으로만 진행한다. 기존 P0-1~6 및 GAP 기록은 역사적 근거로 보존. #84 OPEN, P0-G retired. Source readiness is not installation authorization. v0.5.45 installed 유지, v0.5.46 frozen historical baseline 보존, v0.5.47 candidate only. 실제 배포·권한 변경·등록·서명·감사 자동화 금지.
+
 ## 2026-12-02/03 — R-01~06 Native preinstall closure (PR #134 candidate)
 
 PR #133 exact head `a985d34095369c61d7a7617dcc8100bb98c64515` 14/14 PASS, merged main `f3a11d406f3744d97cacd3b6318ca5cc5729a305` 10/10 main CI PASS; [#84 evidence](https://github.com/mozzibara/PVE-DeepAudit/issues/84#issuecomment-7345116782). User supplied a matching local Windows ZIP SHA-256 and VERIFIED_REVIEW_ONLY JSON for that exact commit, 111 files. That historical verification is not transferable to PR #134 or later kits.

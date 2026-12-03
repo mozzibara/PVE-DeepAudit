@@ -49,18 +49,33 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $pins=Get-Content -Raw "$env:RUNNER_TEMP/native-kit-result.json" | ConvertFrom-Json
+          $global:fixturePbsCount='0'
           function global:ssh {
             $null=$input | Out-String
             $global:LASTEXITCODE=0
-            '{"schema":"pve-deepaudit-native-preflight-v1","mode":"READ_ONLY_NO_INSTALL","checks":{"directory_0":"MISSING","directory_1":"MISSING","directory_2":"MISSING","directory_3":"MISSING","directory_4":"MISSING","directory_5":"MISSING","trust_metadata_0":"MISSING","trust_metadata_1":"MISSING","trust_metadata_2":"MISSING","pve_marker_present":true,"fixed_binaries_present":true,"python_supported":true,"root_observation":true,"protected_install_parents":true,"optional_tools":{"smartctl":true,"nvme":true,"qm":true,"pct":true,"mdadm":false},"pve_major":9,"guest_inventory_counts":{"qemu":1,"lxc":1},"project_services_inactive":true,"audit_space_at_least_1gib":true},"trust_verified":false,"live_pve_acceptance_complete":false,"installation_authorized":false,"automatic_deployment_enabled":false,"status":"OPERATOR_REVIEW_REQUIRED"}'
+            '{"schema":"pve-deepaudit-native-preflight-v1","mode":"READ_ONLY_NO_INSTALL","checks":{"directory_0":"MISSING","directory_1":"MISSING","directory_2":"MISSING","directory_3":"MISSING","directory_4":"MISSING","directory_5":"MISSING","trust_metadata_0":"MISSING","trust_metadata_1":"MISSING","trust_metadata_2":"MISSING","pve_marker_present":true,"fixed_binaries_present":true,"python_supported":true,"root_observation":true,"protected_install_parents":true,"optional_tools":{"smartctl":true,"nvme":true,"qm":true,"pct":true,"mdadm":false},"pve_major":9,"guest_inventory_counts":{"qemu":1,"lxc":1},"pbs_storage_count":PBS_COUNT_FIXTURE,"project_services_inactive":true,"audit_space_at_least_1gib":true},"trust_verified":false,"live_pve_acceptance_complete":false,"installation_authorized":false,"automatic_deployment_enabled":false,"status":"OPERATOR_REVIEW_REQUIRED"}' -replace 'PBS_COUNT_FIXTURE', $global:fixturePbsCount
           }
           $out="$env:RUNNER_TEMP/preflight-fixture.json"
           & "$env:RUNNER_TEMP/native-kit/ops/native/Invoke-NativePreflight.ps1" -Commit $pins.commit -Manifest $pins.manifest_sha256 -Target fixture -Output $out -ConfirmReadOnly
           $result=Get-Content -Raw $out | ConvertFrom-Json
           if ($result.mode -ne 'READ_ONLY_NO_INSTALL' -or $result.installation_authorized) { throw 'Unexpected preflight fixture' }
           if (-not (Test-Path $out)) { throw 'Missing local preflight' }
-          & python -I -B -c "import json,sys; d=json.load(open(sys.argv[1],encoding='utf-8')); assert d['checks']['pve_major']==9" $out
+          & python -I -B -c "import json,sys; d=json.load(open(sys.argv[1],encoding='utf-8')); assert d['checks']['pve_major']==9 and type(d['checks']['pbs_storage_count']) is int and d['checks']['pbs_storage_count']==0" $out
           if ($LASTEXITCODE -ne 0) { throw 'Invalid Python JSON interchange' }
+          $global:fixturePbsCount='null'
+          $unknown="$env:RUNNER_TEMP/preflight-unknown-pbs.json"
+          & "$env:RUNNER_TEMP/native-kit/ops/native/Invoke-NativePreflight.ps1" -Commit $pins.commit -Manifest $pins.manifest_sha256 -Target fixture -Output $unknown -ConfirmReadOnly
+          if ($null -ne (Get-Content -Raw $unknown | ConvertFrom-Json).checks.pbs_storage_count) { throw 'Unknown PBS count was changed' }
+          $global:fixturePbsCount='true'
+          $bad="$env:RUNNER_TEMP/preflight-invalid-pbs.json"
+          $rejected=$false
+          try {
+            & "$env:RUNNER_TEMP/native-kit/ops/native/Invoke-NativePreflight.ps1" -Commit $pins.commit -Manifest $pins.manifest_sha256 -Target fixture -Output $bad -ConfirmReadOnly
+          } catch {
+            if ($_.Exception.Message -notmatch 'Invalid PBS storage count metadata') { throw }
+            $rejected=$true
+          }
+          if (-not $rejected -or (Test-Path $bad)) { throw 'Malformed PBS count was accepted' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Native-Install-Kit-REVIEW-ONLY-${{ matrix.os }}
