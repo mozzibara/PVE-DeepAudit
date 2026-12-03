@@ -14,6 +14,7 @@ import time
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"ops/native"))
 sys.path.insert(0,str(ROOT/"src"))
+sys.path.insert(0,str(ROOT/"tests"))  # -I intentionally removes script directory
 from test_native_universal_lifecycle import binding, guest, profile, state, inventory, intent, action
 from test_native_enrollment_gap06_08 import fixture as old_observation
 import native_deployment as d
@@ -73,19 +74,48 @@ def offline(kit, checkout, pins_path):
             "--confirm","PREPARE-HOST:"+route["route_sha256"]+":FIRST")
         assert (output/"control/manifest.sig").is_file() and (output/"release/manifest.sig").is_file()
         assert not (output/"control.key").exists()
+        # Existing-install routing and actual Native update bundle preparation;
+        # installed metadata is synthetic, not a live installation observation.
+        ob=old_observation()
+        ob["reviewed_commit"]=pins["commit"]
+        ob["kit_manifest"]=pins["manifest_sha256"]
+        for name in ("control","release"):
+            ob["installed"][name+"_signers"]=hashlib.sha256(
+                Path(p["signing"][name+"_signers"]).read_bytes()).hexdigest()
+        checks=ob["preflight"]["checks"]
+        checks.update({f"directory_{i}":"PASS" for i in range(6)})
+        checks.update({f"trust_metadata_{i}":"PASS" for i in range(3)})
+        obpath=save(root/"existing-observation.json",ob)
+        existingpre=save(root/"existing-preflight.json",ob["preflight"])
+        nativeplan=d.en.make_plan(ob,allow_limited=True)
+        updateplan=save(root/"native-update-plan.json",nativeplan)
+        update_route=run(script,"host-route","--profile",prof,"--preflight",existingpre,
+                         "--observation",obpath)
+        assert update_route["gate"]=="UPDATE_REVIEW"
+        update_out=work/"update-bundles"
+        run(script,"prepare-host","--profile",prof,"--preflight",existingpre,
+            "--observation",obpath,"--update-plan",updateplan,"--output",update_out,
+            "--confirm","PREPARE-HOST:"+update_route["route_sha256"]+":"+d.en.plan_digest(nativeplan))
+        update_approval=json.loads((update_out/"approval.json").read_bytes())
+        assert update_approval["schema"]=="pve-deepaudit-native-update-bundles-v1"
+        assert update_approval["plan_sha256"]==d.en.plan_digest(nativeplan)
         g=binding(commit=pins["commit"])
+        collection={"schema":"pve-deepaudit-guest-collection-policy-v1","python_roots":[],
+                    "docker_inventory":False}
+        collection_path=save(root/"collection.json",collection)
+        g["collection_policy_sha256"]=hashlib.sha256(Path(collection_path).read_bytes()).hexdigest()
         old=save(root/"prior.json",state(commit=pins["commit"]))
         inv=save(root/"inventory.json",inventory(guest(g)))
         want=save(root/"intent.json",intent(action("ADD",g,g)))
         plan=work/"plan.json"
         summary=run(universal,"plan","--profile",prof,"--prior",old,"--inventory",inv,
                     "--intent",want,"--output",plan)
-        review=run(script,"review-transaction","--plan",plan)
+        review=run(script,"review-transaction","--plan",plan,"--preflight",pre)
         policy=work/"policy"
-        run(script,"stage-policy","--plan",plan,"--output",policy,
+        run(script,"stage-policy","--plan",plan,"--preflight",pre,"--output",policy,
             "--confirm","STAGE-POLICY:"+review["transaction_sha256"])
         assert json.loads((policy/"host.json").read_text())["guests"][0]["vmid"]==g["vmid"]
-        run(script,"stage-policy","--plan",plan,"--output",policy,
+        run(script,"stage-policy","--plan",plan,"--preflight",pre,"--output",policy,
             "--confirm","STAGE-POLICY:"+review["transaction_sha256"],ok=False)
         release=output/"release"
         release_manifest=hashlib.sha256((release/"manifest.json").read_bytes()).hexdigest()
@@ -93,15 +123,20 @@ def offline(kit, checkout, pins_path):
         guestdir=work/"guest-package"
         args=("--plan",plan,"--output",guestdir,"--signer-sha256",signer,"--type","lxc","--vmid",g["vmid"])
         suffix=summary["plan_sha256"]+":lxc:"+g["vmid"]+":"+release_manifest
-        got=run(script,"stage-guest",*args,"--bundle",release,"--confirm","STAGE-GUEST:"+suffix)
+        run(script,"stage-guest",*args,"--bundle",release,"--confirm","STAGE-GUEST:"+suffix,ok=False)
+        assert not guestdir.exists()
+        got=run(script,"stage-guest",*args,"--bundle",release,"--collection-policy",collection_path,
+                "--confirm","STAGE-GUEST:"+suffix)
         assert got["status"]=="SIGNED_GUEST_PACKAGE_VERIFIED_REVIEW_ONLY"
         assert (guestdir/"release/manifest.sig").read_bytes()==(release/"manifest.sig").read_bytes()
+        assert (guestdir/"review/collection.json").read_bytes()==Path(collection_path).read_bytes()
         assert run(script,"verify-guest",*args,"--confirm","VERIFY-GUEST:"+suffix)==got
-        run(script,"stage-guest",*args,"--bundle",release,"--confirm","STAGE-GUEST:"+suffix,ok=False)
+        run(script,"stage-guest",*args,"--bundle",release,"--collection-policy",collection_path,
+            "--confirm","STAGE-GUEST:"+suffix,ok=False)
         (guestdir/"review/guest.json").write_bytes(b"{}")
         run(script,"verify-guest",*args,"--confirm","VERIFY-GUEST:"+suffix,ok=False)
         print(json.dumps({"actual_offline_deployment_cli":True,"ephemeral_native_dual_signer_prepare":True,
-            "signed_guest_package_verified":True,"tamper_denied":True,"exclusive_policy_stage":True,
+            "native_update_prepare":True,"signed_guest_package_verified":True,"collection_policy_pin_verified":True,"tamper_denied":True,"exclusive_policy_stage":True,
             "production_signing":False,"live_pve_verified":False}))
 
 

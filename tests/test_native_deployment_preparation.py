@@ -81,6 +81,27 @@ class DeploymentPreparationTests(unittest.TestCase):
               (prior,inv,"f"*64,1100),(prior,inv,digest,1301)):
             with self.assertRaises(ValueError):d.validate_transaction(plan,old,scope,approval,now=now)
 
+    def test_first_install_policy_scope_and_collection_policy(self):
+        import native_universal as u
+        import native_deployment as d
+        p=profile(Path("/tmp/fixture-deploy"))
+        g=binding()
+        raw=u.kit.canonical({"schema":"pve-deepaudit-guest-collection-policy-v1",
+                             "python_roots":["/srv/app"],"docker_inventory":False})
+        g["collection_policy_sha256"]=u.kit.sha(raw)
+        plan=u.make_plan(p,state(),inventory(guest(g)),intent(action("ADD",g,g)),issued=1000,expires=1300)
+        pre=copy.deepcopy(observation()["preflight"])
+        pre["checks"].update({f"directory_{i}":"MISSING" for i in range(6)})
+        pre["checks"].update({f"trust_metadata_{i}":"MISSING" for i in range(3)})
+        pre["checks"].update(guest_inventory_counts={"qemu":0,"lxc":1},pbs_storage_count=0)
+        result=d.policy_preparation_intent(plan,pre,now=1100)
+        self.assertFalse(result["live_scope_verified"])
+        self.assertEqual(d.collection_policy_bytes(plan,"lxc","101",raw),{"collection.json":raw})
+        for bad in (None,b"{}",raw+b" "):
+            with self.assertRaises(ValueError):d.collection_policy_bytes(plan,"lxc","101",bad)
+        pre["checks"]["pbs_storage_count"]=None
+        with self.assertRaises(ValueError):d.policy_preparation_intent(plan,pre,now=1100)
+
     def test_fixture_transaction_no_unprotected_or_production_root(self):
         import native_deployment as d
         with tempfile.TemporaryDirectory() as td:

@@ -137,10 +137,36 @@ def write_documents(folder, docs):
     en.sync(folder.parent)
 
 
-def stage_policy(plan, folder, confirmation, *, now):
+def policy_preparation_intent(plan, preflight, observation=None, receipt=None, pbs_raw=None, *, now):
+    approved=transaction_intent(plan)
+    require(type(now) is int and plan["issued"]<=now<=plan["expires"])
+    mode=u.install_mode(preflight,observation)["mode"]
+    if mode=="ABSENT":
+        require(receipt is None and pbs_raw is None and
+                plan["prior"]["generation"]==0 and not plan["prior"]["bindings"] and
+                plan["prior"]["pbs_profile_sha256"] is None and
+                plan["prior"]["active_commit"]==plan["profile"]["source"]["commit"])
+        checks=preflight["checks"]
+        rows=plan["inventory"]["guests"]
+        require(checks["guest_inventory_counts"]=={k:sum(row["type"]==k for row in rows)
+                    for k in ("qemu","lxc")} and
+                checks.get("pbs_storage_count") is not None and
+                checks["pbs_storage_count"]==plan["inventory"]["pbs_storage_count"])
+    elif mode=="INSTALLED_OBSERVATION_REPORTED":
+        require(receipt is not None)
+        u.recheck_observation(receipt,plan,observation,pbs_raw=pbs_raw,now=now)
+    else:
+        raise ValueError("Unresolved installation scope")
+    return {"schema":P+"policy-preparation-v1","transaction":approved,"mode":mode,
+            "preflight_sha256":digest(preflight),
+            "observation_sha256":None if observation is None else digest(observation),
+            "review_receipt_sha256":None if receipt is None else digest(receipt),
+            "signature_verified":False,"live_scope_verified":False,**FLAGS}
+
+
+def stage_policy(plan, folder, confirmation, *, now, preflight, observation=None, receipt=None, pbs_raw=None):
     u.verified_source(plan["profile"])
-    approved=validate_transaction(plan,plan["prior"],plan["inventory"],
-                                  digest(transaction_intent(plan)),now=now)
+    approved=policy_preparation_intent(plan,preflight,observation,receipt,pbs_raw,now=now)
     require(confirmation=="STAGE-POLICY:"+digest(approved))
     folder=u.path_value(str(folder))
     require(folder.parent==Path(plan["profile"]["workspace"]))
@@ -188,7 +214,31 @@ def package_manifest(binding, payloads):
                                for name,data in sorted(payloads.items())]}
 
 
-def guest_package(plan, folder, bundle, signer_sha, kind, vmid, confirmation, *, now, verify=False):
+def collection_policy_bytes(plan, kind, vmid, raw):
+    row=next(r["next"] for r in plan["intent"]["actions"] if en.identity(r)==(kind,vmid))
+    expected=row["collection_policy_sha256"]
+    if expected is None:
+        require(raw is None)
+        return {}
+    require(type(raw) is bytes and 0<len(raw)<=16384 and kit.sha(raw)==expected)
+    policy=op.load(raw)
+    en.exact(policy,"schema python_roots docker_inventory")
+    require(policy["schema"]=="pve-deepaudit-guest-collection-policy-v1" and
+            type(policy["docker_inventory"]) is bool and type(policy["python_roots"]) is list and
+            len(policy["python_roots"])<=8)
+    roots=[]
+    for value in policy["python_roots"]:
+        require(type(value) is str and len(value)<=1024)
+        path=u.path_value(value)
+        require(not any(u.overlap(path,other) for other in roots))
+        roots.append(path)
+    # Workstation cannot establish the guest user's home or target symlink
+    # safety. The original guest-local policy parser remains mandatory.
+    return {"collection.json":raw}
+
+
+def guest_package(plan, folder, bundle, signer_sha, kind, vmid, confirmation, *, now, verify=False,
+                  collection_raw=None):
     u.verified_source(plan["profile"])
     root=Path(plan["profile"]["kit"])
     rm=op.checked_kit(root,plan["profile"]["source"]["commit"],
@@ -217,6 +267,11 @@ def guest_package(plan, folder, bundle, signer_sha, kind, vmid, confirmation, *,
         payloads={"release/"+name:data for name,data in release_payloads(
                    source,verified["manifest_sha256"]).items()}
         payloads.update({"review/"+name:data for name,data in u.guest_review_payloads(plan,kind,vmid).items()})
+        if verify:
+            policy_path=folder/"review/collection.json"
+            collection_raw=u.read_private_bytes(policy_path,16384) if os.path.lexists(policy_path) else None
+        payloads.update({"review/"+name:data for name,data in collection_policy_bytes(
+                        plan,kind,vmid,collection_raw).items()})
         manifest=package_manifest(binding,payloads)
         expected={**payloads,"deployment-manifest.json":kit.canonical(manifest)}
         if not verify:
@@ -312,8 +367,8 @@ def main(argv=None):
     fields={
         "host-route":("profile","preflight"),
         "prepare-host":("profile","preflight","output","confirm"),
-        "review-transaction":("plan",),
-        "stage-policy":("plan","output","confirm"),
+        "review-transaction":("plan","preflight"),
+        "stage-policy":("plan","preflight","output","confirm"),
         "stage-guest":("plan","output","bundle","signer-sha256","type","vmid","confirm"),
         "verify-guest":("plan","output","signer-sha256","type","vmid","confirm"),
         "fixture-stage":("plan","fixture","approval-sha256"),
@@ -326,6 +381,11 @@ def main(argv=None):
             p.add_argument("--observation")
         if action=="prepare-host":
             p.add_argument("--update-plan")
+        if action in ("review-transaction","stage-policy"):
+            for name in ("observation","receipt","pbs-profile"):
+                p.add_argument("--"+name)
+        if action=="stage-guest":
+            p.add_argument("--collection-policy")
     a=parser.parse_args(argv)
     try:
         os.umask(0o077)
@@ -352,16 +412,22 @@ def main(argv=None):
                         u.read_private(a.update_plan) if a.update_plan else None,Path(a.output),a.confirm)
             else:
                 plan=u.read_private(a.plan)
-                if a.action=="review-transaction":
-                    approved=transaction_intent(plan)
-                    require(plan["issued"]<=now<=plan["expires"])
-                    u.verified_source(plan["profile"])
-                    result={"status":"DEPLOYMENT_INTENT_REVIEW_ONLY","transaction_sha256":digest(approved),**FLAGS}
-                elif a.action=="stage-policy":
-                    result=stage_policy(plan,Path(a.output),a.confirm,now=now)
+                if a.action in ("review-transaction","stage-policy"):
+                    scope={"preflight":u.read_private(a.preflight),
+                           "observation":u.read_private(a.observation) if a.observation else None,
+                           "receipt":u.read_private(a.receipt) if a.receipt else None,
+                           "pbs_raw":u.read_private_bytes(a.pbs_profile,4096) if a.pbs_profile else None}
+                    if a.action=="review-transaction":
+                        u.verified_source(plan["profile"])
+                        approved=policy_preparation_intent(plan,now=now,**scope)
+                        result={"status":"DEPLOYMENT_INTENT_REVIEW_ONLY","transaction_sha256":digest(approved),**FLAGS}
+                    else:
+                        result=stage_policy(plan,Path(a.output),a.confirm,now=now,**scope)
                 else:
+                    policy=getattr(a,"collection_policy",None)
                     result=guest_package(plan,Path(a.output),getattr(a,"bundle",None),
-                        a.signer_sha256,a.type,a.vmid,a.confirm,now=now,verify=a.action=="verify-guest")
+                        a.signer_sha256,a.type,a.vmid,a.confirm,now=now,verify=a.action=="verify-guest",
+                        collection_raw=u.read_private_bytes(policy,16384) if policy else None)
         print(kit.canonical(result).decode("ascii"),end="")
         return 0
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,AttributeError,RecursionError,subprocess.SubprocessError):
