@@ -86,7 +86,7 @@ def preflight_ok(report):
     return checks["pve_major"]
 
 
-def prepare(a):
+def prepare(a, *, update_plan=None):
     require(getattr(os,"geteuid",lambda:0)()!=0 and not Path("/etc/pve").exists()
             and a.confirm=="PREPARE:"+a.commit)
     rm=checked_kit(a.kit,a.commit,a.manifest_sha256)
@@ -129,6 +129,9 @@ def prepare(a):
               "control_manifest_sha256":cv["manifest_sha256"],"release_manifest_sha256":rv["manifest_sha256"],
               "preflight_sha256":kit.sha(pre),"pve_major":major,"release_id":rv["release_id"],
               "guest_tls":a.guest_tls}
+    if update_plan is not None:
+        approval["schema"]="pve-deepaudit-native-update-bundles-v1"
+        approval["plan_sha256"]=update_plan
     raw=kit.canonical(approval)
     private_new(out/"approval.json",raw)
     return {"status":"SIGNED_REVIEW_BUNDLES_PREPARED","commit":a.commit,
