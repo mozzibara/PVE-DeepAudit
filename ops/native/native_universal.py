@@ -310,6 +310,60 @@ def plan_digest(plan):
     return kit.sha(kit.canonical(plan))
 
 
+def reconcile_observation(plan, ob, *, now, pbs_raw=None):
+    """Compare existing Native observation metadata, not its provenance or freshness."""
+    digest = plan_digest(plan)
+    require(type(now) is int and plan["issued"] <= now <= plan["expires"])
+    en.validate_observation(ob)
+    require(install_mode(ob["preflight"], ob)["mode"] == "INSTALLED_OBSERVATION_REPORTED")
+    source = plan["profile"]["source"]
+    prior = plan["prior"]
+    require(ob["reviewed_commit"] == source["commit"] and
+            ob["kit_manifest"] == source["manifest_sha256"] and
+            ob["installed"]["commit"] == prior["active_commit"])
+    observed = {identity(row): row["state"] for row in ob["guests"]}
+    declared = validate_inventory(plan["inventory"])
+    require(len({vmid for _, vmid in observed}) == len(observed) and
+            observed == {ident: row["state"] for ident, row in declared.items()})
+    checks = ob["preflight"]["checks"]
+    require("pbs_storage_count" in checks and
+            checks["pbs_storage_count"] == plan["inventory"]["pbs_storage_count"])
+    gt = ob["guest_transport"]
+    require(gt["status"] != "BLOCKED")
+    fields = ("address", "certificate_sha256")
+    require({identity(row): tuple(row[k] for k in fields) for row in gt["bindings"]} ==
+            {identity(row): tuple(row[k] for k in fields) for row in prior["bindings"]})
+    pbs = ob["pbs"]
+    require(pbs["status"] != "BLOCKED")
+    if pbs["status"] == "MISSING":
+        require(pbs_raw is None and prior["pbs_profile_sha256"] is None)
+    else:
+        # Native observes exact file bytes; the Universal state binds a canonical
+        # schema-validated document. Both are necessary, even for whitespace drift.
+        require(type(pbs_raw) is bytes and 0 < len(pbs_raw) <= 4096 and
+                kit.sha(pbs_raw) == pbs["profile_sha256"])
+        doc = op.load(pbs_raw)
+        require(pbs_digest(doc) == prior["pbs_profile_sha256"] and
+                len(doc.get("snapshot_targets", ())) == pbs["scope_count"] and
+                doc.get("namespace_children", False) is pbs["namespace_children"])
+    return {"schema": P+"native-observation-review-v1", "plan_sha256": digest,
+            "observation_sha256": kit.sha(kit.canonical(ob)), "recorded_at": now,
+            "status": "NATIVE_OBSERVATION_RECONCILED_REVIEW_ONLY",
+            "discovered": len(observed), "registered": len(gt["bindings"]),
+            "pbs_storage_count": checks["pbs_storage_count"], "pbs_status": pbs["status"],
+            "signature_verified": False, "independent_freshness_verified": False,
+            "live_guest_verified": False, "live_pbs_verified": False, **FLAGS}
+
+
+def recheck_observation(receipt, plan, ob, *, now, pbs_raw=None):
+    """Reject drift and expired local review; never authorize a remote action."""
+    require(type(receipt) is dict and type(receipt.get("recorded_at")) is int and
+            type(now) is int and receipt["recorded_at"] <= now <= plan["expires"])
+    expected = reconcile_observation(plan, ob, now=receipt["recorded_at"], pbs_raw=pbs_raw)
+    require(kit.canonical(receipt) == kit.canonical(expected))
+    return expected
+
+
 def safe_plan(plan):
     digest=plan_digest(plan)
     counts={action:sum(r["action"]==action for r in plan["intent"]["actions"])
@@ -393,12 +447,16 @@ def render_guest_review(plan,kind,vmid,host_pin):
                            "status":"REVIEW_ONLY_NO_KEYS_OR_SERVICE",**FLAGS}}
 
 
-def read_private(path):
+def read_private_bytes(path, cap=MAX_INPUT):
     p=path_value(str(path))
     en.protected_workspace(p.parent)
     m=p.lstat()
     require(stat.S_ISREG(m.st_mode) and stat.S_IMODE(m.st_mode)==0o600 and m.st_uid==os.geteuid())
-    return op.load(kit.read_file(p,MAX_INPUT))
+    return kit.read_file(p,cap)
+
+
+def read_private(path):
+    return op.load(read_private_bytes(path))
 
 
 def new_private(path,value):
@@ -451,7 +509,9 @@ def main(argv=None):
         "review":("plan",),"record-review":("plan","prior","inventory","ledger","confirm"),
         "record-outcome":("plan","ledger","outcome","confirm"),
         "rebuild":("prior","new-installation-id","commit","output","confirm"),
-        "render-guest":("plan","output","type","vmid","confirm")}
+        "render-guest":("plan","output","type","vmid","confirm"),
+        "reconcile-observation":("plan","observation","output"),
+        "recheck-observation":("plan","observation","receipt")}
     for action,names in fields.items():
         p=sub.add_parser(action)
         for name in names:
@@ -460,6 +520,8 @@ def main(argv=None):
             p.add_argument("--observation")
         if action=="record-outcome":
             p.add_argument("--evidence-sha256")
+        if action in ("reconcile-observation","recheck-observation"):
+            p.add_argument("--pbs-profile")
         if action=="plan":
             p.add_argument("--ttl",type=int,default=900)
     a=parser.parse_args(argv)
@@ -493,6 +555,16 @@ def main(argv=None):
                 result=safe_plan(plan)
             elif a.action=="render-guest":
                 result=stage_guest_review(plan,Path(a.output),a.type,a.vmid,a.confirm)
+            elif a.action in ("reconcile-observation","recheck-observation"):
+                ob=read_private(a.observation)
+                raw=read_private_bytes(a.pbs_profile,4096) if a.pbs_profile else None
+                if a.action=="reconcile-observation":
+                    require(Path(a.output).parent==Path(plan["profile"]["workspace"]))
+                    receipt=reconcile_observation(plan,ob,now=now,pbs_raw=raw)
+                    new_private(a.output,receipt)
+                else:
+                    receipt=recheck_observation(read_private(a.receipt),plan,ob,now=now,pbs_raw=raw)
+                result={k:v for k,v in receipt.items() if k not in ("plan_sha256","observation_sha256","recorded_at")}
             else:
                 ledger=Path(a.ledger)
                 require(ledger==Path(plan["profile"]["workspace"])/"ledger")
