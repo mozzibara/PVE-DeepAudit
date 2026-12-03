@@ -22,6 +22,86 @@ from pve_deepaudit import guest_readonly_collector as guest_collector
 
 
 class NativeContractTests(unittest.TestCase):
+
+    def test_integrated_guest_policy_root_scope_and_legacy_default(self):
+        from pve_deepaudit import predeploy_integration as bridge
+        policy = {"schema": "pve-deepaudit-guest-collection-policy-v1",
+                  "python_roots": ["/opt/fixture/venvs", "/srv/fixture/pipx/venvs",
+                                   "/var/lib/fixture/conda"],
+                  "docker_inventory": True}
+        with patch.object(guest_collector, "_approved_root", return_value=True):
+            self.assertEqual(bridge._parse_guest_collection_policy(policy),
+                             ([Path(x) for x in policy["python_roots"]], True))
+            for roots, docker in ((["/opt/../etc"], False),
+                                  (["/opt/a", "/opt/a"], False),
+                                  (["/opt/a", "/opt/a/b"], False),
+                                  (["/opt/" + str(i) for i in range(9)], False),
+                                  (["/opt/a"], 1),
+                                  (["relative"], False)):
+                with self.subTest(roots=roots, docker=docker):
+                    with self.assertRaises(ValueError):
+                        bridge._parse_guest_collection_policy({
+                            **policy, "python_roots": roots, "docker_inventory": docker})
+        with patch.object(guest_collector, "_approved_root", return_value=False):
+            with self.assertRaises(ValueError):
+                bridge._parse_guest_collection_policy(policy)
+
+    def test_integrated_guest_batch_preserves_all_outcomes(self):
+        from pve_deepaudit import predeploy_integration as bridge
+        from pve_deepaudit.collect import Collector
+        from pve_deepaudit.evidence import EvidenceStore
+        from test_predeploy_p0_5_6 import host_document
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            host = host_document(store)
+            collector = Collector(SafeRunner(store))
+            source = next(r["id"] for r in store.manifest()
+                          if r["name"] == "resources" and r["status"] == "ok")
+            collector.guests = [
+                {"type": "qemu" if i % 2 else "lxc", "vmid": str(200+i),
+                 "status": "stopped" if i == 12 else "running",
+                 "inventory_source": source}
+                for i in range(14)]
+            host["summary"]["guests"] = collector.guests
+            config = {(g["type"], g["vmid"]):
+                      {"key": bytes([i+1])*32, "address": "192.168.1."+str(i+10),
+                       "pin": "a"*64}
+                      for i, g in enumerate(collector.guests) if i != 13}
+            outcomes = {}
+            def request(endpoint, ledger, context, ident, run_id, deadline):
+                if ident[1] == "200":
+                    raise TimeoutError("PRIVATE_FIXTURE_TIMEOUT")
+                if ident[1] == "201":
+                    raise OSError("PRIVATE_FIXTURE_CONNECT")
+                if ident[1] == "202":
+                    raise ValueError("PRIVATE_FIXTURE_ENVELOPE")
+                nonce = ("a"*60)+format(int(ident[1]), "04x")
+                payload = seal_guest_inventory(guest_fixture(), kind=ident[0],
+                    vmid=ident[1], nonce=nonce, key=endpoint["key"])
+                return nonce, payload
+            with patch.object(bridge, "_host_tls_policy",
+                              return_value=(config, object(), object())), patch.object(
+                                  bridge, "_request_endpoint", side_effect=request) as called:
+                batch = bridge.collect_guest_tls_batch(collector, host, outcomes=outcomes)
+            self.assertEqual(called.call_count, 12)
+            self.assertEqual(len(batch[0]), 9)
+            self.assertEqual(len(outcomes), 14)
+            self.assertEqual(outcomes[("lxc","200")], "collection-timeout")
+            self.assertEqual(outcomes[("qemu","201")], "connect-unavailable")
+            self.assertEqual(outcomes[("lxc","202")], "envelope-rejected")
+            self.assertEqual(outcomes[("lxc","212")], "not-running")
+            self.assertEqual(outcomes[("qemu","213")], "not-enrolled")
+            detailed, receipt = bridge.assemble_signed_reports(
+                collector, host, *batch, now=datetime.now(timezone.utc),
+                transport_outcomes=outcomes)
+            self.assertEqual(len(receipt["items"]), 14)
+            self.assertEqual(sum(r["transport_attempted"] for r in receipt["items"]), 12)
+            self.assertEqual(sum(r["transport_status"] == "verified-partial"
+                                 for r in receipt["items"]), 9)
+            self.assertNotIn("PRIVATE_FIXTURE", json.dumps(receipt))
+            self.assertTrue(all(r["vmid"].startswith("id-hmac:")
+                                for r in receipt["items"]))
+            self.assertEqual(detailed["external_summary"]["guests_with_private_detail"], 9)
     def test_technical_integrity_detects_tampering_and_refuses_export(self):
         def inert(self, category, name, args):
             return self.store.record(category, name, ["synthetic-inert-collector"],
