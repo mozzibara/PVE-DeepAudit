@@ -86,8 +86,47 @@ def main():
                 "--output",str(rebuilt),"--confirm","REBUILD-REVIEW:"+hashlib.sha256(canonical).hexdigest()+":"+newid+":"+pins["commit"])
             assert json.loads(rebuilt.read_text())["bindings"]==[]
             assert g["credential_id"] in json.loads(rebuilt.read_text())["retired_credentials"]
+            # Exact installed observation reconciliation: simulated Native JSON,
+            # actual reviewed Kit CLI and protected local receipt, not host proof.
+            native=old_observation()
+            native["reviewed_commit"]=pins["commit"]
+            native["kit_manifest"]=pins["manifest_sha256"]
+            native["installed"].update(commit=pins["commit"],release_id="v0.5.47-"+pins["commit"][:12])
+            checks=native["preflight"]["checks"]
+            checks.update({f"directory_{i}":"PASS" for i in range(6)})
+            checks.update({f"trust_metadata_{i}":"PASS" for i in range(3)})
+            checks.update(guest_inventory_counts={"qemu":0,"lxc":1},pbs_storage_count=1)
+            native["guests"]=[{"type":"lxc","vmid":vmid,"state":"running"}]
+            selected_plan=plan
+            extra=()
+            if index==0:
+                native["guest_transport"]={"status":"MISSING","profile_sha256":None,"local_binding_sha256":None,"bindings":[]}
+                native["pbs"]={"status":"MISSING","profile_sha256":None,"local_binding_sha256":None,"scope_count":0,"namespace_children":False}
+            else:
+                native["guest_transport"]["bindings"]=[{k:g[k] for k in ("type","vmid","address","certificate_sha256")}]
+                pbs_path=save("observed-pbs.json",pbs)
+                native["pbs"]["profile_sha256"]=hashlib.sha256(Path(pbs_path).read_bytes()).hexdigest()
+                extra=("--pbs-profile",pbs_path)
+                selected_plan=work/"keep-plan.json"
+                keep=save("keep-intent.json",intent())
+                run("plan","--profile",prof,"--prior",oldstate,"--inventory",obs,
+                    "--intent",keep,"--output",str(selected_plan))
+            observed=save(f"native-observed{index}.json",native)
+            receipt=work/f"native-receipt{index}.json"
+            args=("--plan",str(selected_plan),"--observation",observed,*extra)
+            result=run("reconcile-observation",*args,"--output",str(receipt))
+            assert result["status"]=="NATIVE_OBSERVATION_RECONCILED_REVIEW_ONLY"
+            assert result["signature_verified"] is False and result["independent_freshness_verified"] is False
+            assert "observation_sha256" not in result
+            run("reconcile-observation",*args,"--output",str(receipt),ok=False)
+            run("recheck-observation",*args,"--receipt",str(receipt))
+            native["installed"]["release_manifest"]="a"*64
+            drift=save(f"native-drift{index}.json",native)
+            run("recheck-observation","--plan",str(selected_plan),"--observation",drift,*extra,
+                "--receipt",str(receipt),ok=False)
         print(json.dumps({"actual_offline_cli":True,"distinct_environment_fixtures":2,
               "actual_exact_kit_checkout_verification":True,"review_template_materialization":True,
               "review_receipt_replay_denied":True,"rebuild_retired_credentials":True,
+              "native_observation_reconciled":True,"native_observation_drift_denied":True,
               "production_provisioning_authorized":False,"live_pve_verified":False}))
 if __name__=="__main__":main()
