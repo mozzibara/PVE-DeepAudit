@@ -112,7 +112,7 @@ class UniversalOfflineTests(unittest.TestCase):
         p=plan(root,state([g]),inventory(),intent(action("REVOKE",g)))
         self.assertEqual(p["candidate_state"]["bindings"],[])
         self.assertIn(g["certificate_sha256"],p["candidate_state"]["retired_certificates"])
-        new=binding(incarnation="4"*64,pin="5"*64,key_id="6"*64",address="172.20.0.9")
+        new=binding(incarnation="4"*64,pin="5"*64,key_id="6"*64,address="172.20.0.9")
         with self.assertRaises(ValueError):plan(root,state([g]),inventory(guest(new)),intent())
         replaced=plan(root,state([g]),inventory(guest(new)),intent(action("REPLACE",g,new)))
         self.assertIn(g["credential_id"],replaced["candidate_state"]["retired_credentials"])
