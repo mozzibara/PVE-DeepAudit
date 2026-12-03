@@ -210,3 +210,22 @@ class NativeUpdatePlanTests(unittest.TestCase):
                 self.assertTrue((root/("integration-update-"+"b"*40+".audit-consumed")).is_file())
                 self.assertEqual(en.main(execute),2)
                 accept.assert_called_once()
+
+
+    def test_guest_preflight_nonroot_absence_and_no_false_live_claim(self):
+        import native_enrollment as en
+        from pve_deepaudit import predeploy_integration as bridge
+        with patch.object(en.os,"geteuid",return_value=0):
+            with self.assertRaises(ValueError):
+                en.observe_guest()
+        with patch.object(en.os,"geteuid",return_value=65534),patch.object(
+                en.os.path,"lexists",return_value=False),patch.object(
+                bridge,"_guest_collection_policy",return_value=([],False)),patch.object(
+                bridge,"_private_transport_file") as read:
+            report=en.observe_guest()
+            read.assert_not_called()
+            self.assertEqual(report["transport_status"],"MISSING")
+            self.assertEqual(report["collection_policy_status"],"MISSING")
+            self.assertFalse(report["live_identity_verified"])
+            self.assertFalse(report["live_proxy_verified"])
+            self.assertFalse(report["provisioning_authorized"])
