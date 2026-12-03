@@ -82,12 +82,13 @@ def validate_observation(ob):
         ids.add(ident)
     require(checks["guest_inventory_counts"]=={kind:sum(i[0]==kind for i in ids) for kind in ("qemu","lxc")})
     gt=ob["guest_transport"]
-    exact(gt,"status profile_sha256 bindings")
+    exact(gt,"status profile_sha256 local_binding_sha256 bindings")
     require(gt["status"] in STATUS and type(gt["bindings"]) is list and len(gt["bindings"])<=32)
     if gt["status"]=="CONFIGURED_UNVERIFIED":
         pin(gt["profile_sha256"])
+        pin(gt["local_binding_sha256"])
     else:
-        require(gt["profile_sha256"] is None and not gt["bindings"])
+        require(gt["profile_sha256"] is None and gt["local_binding_sha256"] is None and not gt["bindings"])
     enrolled=set()
     addresses=set()
     pins=set()
@@ -105,13 +106,14 @@ def validate_observation(ob):
         addresses.add(addr)
         pins.add(cert)
     pbs=ob["pbs"]
-    exact(pbs,"status profile_sha256 scope_count namespace_children")
+    exact(pbs,"status profile_sha256 local_binding_sha256 scope_count namespace_children")
     require(pbs["status"] in STATUS and type(pbs["scope_count"]) is int and
             0<=pbs["scope_count"]<=8 and type(pbs["namespace_children"]) is bool)
     if pbs["status"]=="CONFIGURED_UNVERIFIED":
         pin(pbs["profile_sha256"])
+        pin(pbs["local_binding_sha256"])
     else:
-        require(pbs["profile_sha256"] is None and pbs["scope_count"]==0 and not pbs["namespace_children"])
+        require(pbs["profile_sha256"] is None and pbs["local_binding_sha256"] is None and pbs["scope_count"]==0 and not pbs["namespace_children"])
     require(not pbs["namespace_children"] or pbs["scope_count"]>0)
     return enrolled
 
@@ -139,7 +141,8 @@ def make_plan(ob, *, allow_limited=False):
     require(ob["guest_transport"]["status"]!="BLOCKED" and ob["pbs"]["status"]!="BLOCKED")
     guest_tls=ob["guest_transport"]["status"]=="CONFIGURED_UNVERIFIED" and bool(enrolled)
     pbs_enabled=ob["pbs"]["status"]=="CONFIGURED_UNVERIFIED"
-    limited=(not guest_tls or not pbs_enabled or any(
+    limited=(not guest_tls or not pbs_enabled or not any(
+        row["state"]=="running" and identity(row) in enrolled for row in ob["guests"]) or any(
         row["state"]=="running" and identity(row) not in enrolled for row in ob["guests"]))
     require(not limited or allow_limited)
     targets=[]
@@ -217,6 +220,22 @@ def consume_audit(folder,plan,bundle_digest):
     return marker
 
 
+def binding_metadata(directory,names):
+    """Private change detector, never a digest of secret credential content.
+
+    Root-owned fixed inputs are still separately validated by the existing
+    TLS/PBS loaders. This is not proof of remote trust or token authority.
+    """
+    values=[]
+    for name in sorted(names):
+        meta=(directory/name).lstat()
+        require(stat.S_ISREG(meta.st_mode) and meta.st_uid==0 and
+                stat.S_IMODE(meta.st_mode)==0o600 and meta.st_nlink==1)
+        values.append([name,meta.st_dev,meta.st_ino,meta.st_size,
+                       meta.st_mtime_ns,meta.st_ctime_ns])
+    return kit.sha(kit.canonical(values))
+
+
 def observe(rm,commit,manifest):
     """Read only: no challenge issue, secret output or remote guest/PBS request."""
     rm._require_root()
@@ -229,6 +248,7 @@ def observe(rm,commit,manifest):
     control=rm.verify_bundle(rm.CONTROL,trust,require_root_owned=True)
     release=rm.verify_bundle(rm.BASE/"releases"/current,rm.TRUST,require_root_owned=True)
     require(control["commit"]==release["commit"]==approved and release["release_id"]==current)
+    require(op.signer(kit.read_file(trust,8192))!=op.signer(kit.read_file(rm.TRUST,8192)))
     installed={"commit":approved,"release_id":current,
                "control_manifest":control["manifest_sha256"],"release_manifest":release["manifest_sha256"],
                "control_signers":kit.sha(kit.read_file(trust,8192)),
@@ -246,30 +266,41 @@ def observe(rm,commit,manifest):
     guests.sort(key=identity)
     from pve_deepaudit import predeploy_integration as bridge
     from pve_deepaudit import autonomous_runtime as runtime
-    gt={"status":"MISSING","profile_sha256":None,"bindings":[]}
+    gt={"status":"MISSING","profile_sha256":None,"local_binding_sha256":None,"bindings":[]}
     if os.path.lexists(bridge.HOST_TLS_ROOT):
         try:
             bridge._protected_transport_dir(bridge.HOST_TLS_ROOT,0)
             before=bridge._private_transport_file(bridge.HOST_TLS_ROOT/"host.json",0,32768)
+            profile=op.load(before)
+            names=["host.json","ledger.key","guest-ca.crt","client.crt","client.key"]
+            require(type(profile.get("guests")) is list and len(profile["guests"])<=32)
+            for row in profile["guests"]:
+                ident=bridge._identity(row["type"],row["vmid"])
+                names.append("-".join(ident)+".key")
+            binding=binding_metadata(bridge.HOST_TLS_ROOT,names)
             endpoints,_,_=bridge._host_tls_policy()
-            require(before==bridge._private_transport_file(bridge.HOST_TLS_ROOT/"host.json",0,32768))
-            gt={"status":"CONFIGURED_UNVERIFIED","profile_sha256":kit.sha(before),
+            require(binding==binding_metadata(bridge.HOST_TLS_ROOT,names) and
+                    before==bridge._private_transport_file(bridge.HOST_TLS_ROOT/"host.json",0,32768))
+            gt={"status":"CONFIGURED_UNVERIFIED","profile_sha256":kit.sha(before),"local_binding_sha256":binding,
                 "bindings":[{"type":k,"vmid":v,"address":endpoint["address"],
                              "certificate_sha256":endpoint["pin"]}
                             for (k,v),endpoint in sorted(endpoints.items())]}
-        except (OSError,ValueError,TypeError,RuntimeError):
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError):
             gt["status"]="BLOCKED"
-    pbs={"status":"MISSING","profile_sha256":None,"scope_count":0,"namespace_children":False}
+    pbs={"status":"MISSING","profile_sha256":None,"local_binding_sha256":None,"scope_count":0,"namespace_children":False}
     if os.path.lexists(runtime.NATIVE_PBS_ROOT):
         try:
             bridge._protected_transport_dir(runtime.NATIVE_PBS_ROOT,0)
             before=bridge._private_transport_file(runtime.NATIVE_PBS_ROOT/"profile.json",0,4096)
+            names=["profile.json","token","ca.crt"]
+            binding=binding_metadata(runtime.NATIVE_PBS_ROOT,names)
             config=runtime.load_native_pbs_config()
-            require(before==bridge._private_transport_file(runtime.NATIVE_PBS_ROOT/"profile.json",0,4096))
-            pbs={"status":"CONFIGURED_UNVERIFIED","profile_sha256":kit.sha(before),
+            require(binding==binding_metadata(runtime.NATIVE_PBS_ROOT,names) and
+                    before==bridge._private_transport_file(runtime.NATIVE_PBS_ROOT/"profile.json",0,4096))
+            pbs={"status":"CONFIGURED_UNVERIFIED","profile_sha256":kit.sha(before),"local_binding_sha256":binding,
                  "scope_count":len(config.get("snapshot_targets",())),
                  "namespace_children":config.get("namespace_children",False)}
-        except (OSError,ValueError,TypeError,RuntimeError):
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError):
             pbs["status"]="BLOCKED"
     ob={"schema":OBS,"reviewed_commit":commit,"kit_manifest":manifest,"installed":installed,
         "preflight":report,"guests":guests,"guest_transport":gt,"pbs":pbs}
