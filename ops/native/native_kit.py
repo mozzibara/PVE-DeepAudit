@@ -33,6 +33,8 @@ EXPLICIT=frozenset({
     "ops/native/Invoke-NativePreflight.ps1","ops/native/native_operator.py",
     "ops/native/native_enrollment.py","ops/native/native_universal.py",
     "docs/governance/NATIVE_FINAL_GATES.md",
+    "docs/governance/UNIVERSAL_OPERATOR_CONTRACT.md",
+    "docs/governance/UNIVERSAL_OFFLINE_WORKFLOW.md",
     "ops/native/pve-deepaudit-native.service.example",
     "ops/native/pve-deepaudit-native.socket.example",
     "ops/native/pve-deepaudit-native-session-template.service.example",
