@@ -38,18 +38,8 @@ SAFE_STATUSES = frozenset({
 })
 # Exact source-verified static diagnostic section identifiers. Unrecognized
 # dynamic keys do not earn trust merely by having a plausible spelling.
-SAFE_COVERAGE_AREAS = frozenset({
-    "pve-guest-pending-runtime", "pve-storage-detail-status",
-    "network-vlan-runtime", "network-topology", "resilience",
-    "p0-storage-correlation", "p0-volume-references", "p0-network-policy",
-    "p0-backup-proof", "p0-backup-schedule", "p0-smart-model",
-    "p0-task-continuity", "p1-vzdump-guest-log-samples",
-    "pve-backup-job-detail", "official-backup-disk-inclusion",
-    "official-storage-plugin-scope", "autonomous-readonly",
-    "autonomous-inventory", "autonomous-guests", "autonomous-smart-raid",
-    "autonomous-docker", "autonomous-storage", "autonomous-backup",
-    "autonomous-network", "autonomous-pbs", "guest-inventory",
-})
+from .diagnostic_labels import COVERAGE_AREAS as SAFE_COVERAGE_AREAS
+from .diagnostic_labels import safe_probe_type, valid_probe_type, valid_failure_kind, fallback_failure
 
 
 def _bounded_limit(limit: int) -> int:

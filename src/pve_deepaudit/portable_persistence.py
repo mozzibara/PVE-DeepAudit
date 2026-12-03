@@ -21,6 +21,7 @@ from typing import Any
 from .direct_evidence import SAFE_FIELDS, SAFE_STRINGS, ProjectionFailure
 from .semantic_registry import source_fields
 from .report_contract_v0534 import TOP_LEVEL_NAMES, envelope_fields
+from .diagnostic_labels import COVERAGE_AREAS, RULE_EMITTERS, FINITE_RULES, valid_probe_type, valid_failure_kind
 
 MAX_NODES = 50000
 MAX_DEPTH = 28
@@ -200,21 +201,28 @@ def _source_rule_ids() -> frozenset[str]:
     it is safe; it must match a constant from this audited source tree.
     Generated/dynamic IDs remain HMAC tokens unless separately registered.
     """
-    codes: set[str] = set()
+    codes: set[str] = set(FINITE_RULES)
+
+    def literals(node):
+        if isinstance(node, ast.Constant) and type(node.value) is str and RULE_CODE.fullmatch(node.value):
+            return {node.value}
+        if isinstance(node, ast.IfExp):
+            return literals(node.body) | literals(node.orelse)
+        return set()
+
     root = Path(__file__).resolve().parent
     for path in sorted(root.glob("*.py")):
         if path.is_symlink():
             raise ProjectionFailure("Untrusted source symlink in rule catalog")
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Dict):
-                continue
-            for key, value in zip(node.keys, node.values):
-                if (isinstance(key, ast.Constant) and key.value == "rule_id" and
-                        isinstance(value, ast.Constant) and
-                        isinstance(value.value, str) and
-                        RULE_CODE.fullmatch(value.value)):
-                    codes.add(value.value)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (
+                    node.func.id == RULE_EMITTERS.get(path.stem)) and node.args:
+                codes.update(literals(node.args[0]))
+            if isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values):
+                    if isinstance(key, ast.Constant) and key.value == "rule_id":
+                        codes.update(literals(value))
     if not codes:
         raise ProjectionFailure("No source-verified rule identifiers available")
     return frozenset(codes)
@@ -433,7 +441,9 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
                                 (source.startswith("metrics.") and
                                  key in SOURCE_METRIC_FIELDS.get(source[8:], ())) or
                                 envelope_field or guest_ref_field)
-                stored_key = key if (key in REPORT_FIELDS or source_root or
+                coverage_label = (source == "coverage" and field == "coverage" and
+                                  depth == 1 and key in COVERAGE_AREAS)
+                stored_key = key if (coverage_label or key in REPORT_FIELDS or source_root or
                     graph_root or envelope_root or source_field or (
                     field == "ata_attributes" and key.isascii() and
                     key.isdecimal() and 1 <= int(key) <= 255) or (
@@ -465,6 +475,12 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
                 if not isinstance(value, str) or len(value) > 512:
                     raise ProjectionFailure("Invalid trusted evidence metadata")
                 saved[field] = value
+            if "probe_type" in original or "failure_kind" in original:
+                if not (valid_probe_type(original.get("probe_type")) and
+                        valid_failure_kind(original.get("failure_kind"))):
+                    raise ProjectionFailure("Invalid trusted diagnostic metadata")
+                saved["probe_type"] = original["probe_type"]
+                saved["failure_kind"] = original["failure_kind"]
     # Bound the actual serialized artifact, including generated HMAC labels.
     body = json.dumps(projected, ensure_ascii=False, allow_nan=False)
     if len(body.encode("utf-8")) > MAX_BYTES:
