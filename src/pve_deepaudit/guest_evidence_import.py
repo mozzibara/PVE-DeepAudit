@@ -27,6 +27,10 @@ COVERAGE_SCHEMA = "pve-deepaudit-guest-import-coverage-v1"
 MAX_BYTES = 8_000_000
 GUEST_ID = re.compile(r"[1-9][0-9]{1,9}\Z")
 NONCE = re.compile(r"[a-f0-9]{32,64}\Z")
+TRANSPORT_ATTEMPTED = frozenset({"verified-partial", "connect-unavailable", "tls-rejected",
+                                 "collection-timeout", "envelope-rejected", "response-budget-exceeded"})
+TRANSPORT_STATUSES = TRANSPORT_ATTEMPTED | frozenset({"not-running", "not-enrolled",
+    "host-inventory-unverified", "budget-exhausted", "policy-blocked"})
 SOURCES = ("guest-os", "guest-python", "guest-systemd", "guest-docker",
            "guest-docker-images", "guest-docker-containers",
            "guest-docker-volumes", "guest-docker-networks")
@@ -307,6 +311,7 @@ def correlate_guest_evidence(
     trusted_keys: Mapping[tuple[str, str], bytes],
     challenges: Mapping[tuple[str, str], str],
     store: EvidenceStore, *, now: datetime | None = None,
+    transport_outcomes: Mapping[tuple[str, str], str] | None = None,
 ) -> dict[str, Any]:
     """Bind externally authenticated guest evidence to Collector.scan guests.
 
@@ -329,6 +334,11 @@ def correlate_guest_evidence(
         if identity in guests:
             raise ValueError("Duplicate authoritative host guest identity")
         guests[identity] = raw
+
+    if transport_outcomes is not None and (not isinstance(transport_outcomes, Mapping) or
+            set(transport_outcomes) != set(guests) or any(type(code) is not str or
+                code not in TRANSPORT_STATUSES for code in transport_outcomes.values())):
+        raise ValueError("Invalid guest transport outcome map")
 
     indexed: dict[tuple[str, str], list[dict[str, Any]]] = {}
     invalid_kinds: set[str] = set()
@@ -402,6 +412,14 @@ def correlate_guest_evidence(
                 for name, check in zip(SOURCES, checks)
             ],
         }
+        if transport_outcomes is not None:
+            code = transport_outcomes[(kind, vmid)]
+            if source_status == "verified" and code != "verified-partial":
+                raise ValueError("Guest transport outcome contradicts verified receipt")
+            if code == "verified-partial" and source_status != "verified":
+                code = "envelope-rejected"
+            row["transport_status"] = code
+            row["transport_attempted"] = code in TRANSPORT_ATTEMPTED
         if digest is not None:
             row["source_sha256"] = digest
         rows.append(row)

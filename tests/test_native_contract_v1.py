@@ -76,7 +76,7 @@ class NativeContractTests(unittest.TestCase):
                 if ident[1] == "202":
                     raise ValueError("PRIVATE_FIXTURE_ENVELOPE")
                 nonce = ("a"*60)+format(int(ident[1]), "04x")
-                payload = seal_guest_inventory(guest_fixture(), kind=ident[0],
+                payload = seal_guest_inventory(guest_fixture(when=datetime.now(timezone.utc)), kind=ident[0],
                     vmid=ident[1], nonce=nonce, key=endpoint["key"])
                 return nonce, payload
             with patch.object(bridge, "_host_tls_policy",

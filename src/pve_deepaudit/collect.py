@@ -183,6 +183,7 @@ class Collector:
     def import_guest_local_evidence(
         self, envelopes: list[bytes], trusted_keys: dict[tuple[str, str], bytes],
         challenges: dict[tuple[str, str], str], *, now: Any = None,
+        transport_outcomes: dict | None = None,
     ) -> dict[str, Any]:
         """Offline, out-of-band import against the current PVE guest inventory.
 
@@ -193,7 +194,7 @@ class Collector:
         from .guest_evidence_import import correlate_guest_evidence
         return correlate_guest_evidence(
             {"guests": self.guests}, envelopes, trusted_keys, challenges,
-            self.runner.store, now=now)
+            self.runner.store, now=now, transport_outcomes=transport_outcomes)
 
     def take(self, key: str, args: tuple[str, ...], category: str = "host") -> dict[str, Any]:
         rec = self.runner.run(category, key, args)
