@@ -125,7 +125,7 @@ class UniversalOfflineTests(unittest.TestCase):
     def test_duplicate_and_retired_identity_rejection(self):
         root=Path("/tmp/fixture-universal")
         g=binding()
-        h=binding("102",incarnation="4"*64,pin="5"*64,key_id="6"*64",address="10.2.0.6")
+        h=binding("102",incarnation="4"*64,pin="5"*64,key_id="6"*64,address="10.2.0.6")
         for attr in ("address","certificate_sha256","credential_id","incarnation"):
             bad={**h,attr:g[attr]}
             with self.assertRaises(ValueError):
