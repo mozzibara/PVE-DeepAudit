@@ -54,6 +54,15 @@ class SignedAuthorityTests(unittest.TestCase):
             with self.assertRaises(ValueError):n.selected_binding(p,*ident)
         with self.assertRaises(ValueError):n.selected_binding(self.plan(want=intent()),"lxc","101")
 
+    def test_keyed_credential_identity_is_stable_and_domain_separated(self):
+        import native_provisioning as n
+        index=b"I"*32
+        key=b"K"*32
+        self.assertEqual(n.credential_id(index,key),n.credential_id(index,key))
+        self.assertNotEqual(n.credential_id(index,key),n.credential_id(index,b"L"*32))
+        self.assertNotEqual(n.credential_id(index,key),n.credential_id(b"J"*32,key))
+        with self.assertRaises(ValueError):n.credential_id(index,index)
+
     def test_pbs_preparation_requires_explicit_candidate(self):
         import native_provisioning as n
         pb={"schema":"pve-deepaudit-native-pbs-v2","url":"https://pbs.example.test:8007",

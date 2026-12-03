@@ -94,7 +94,7 @@ def guest_material(plan,kind,vmid,folder,*,now):
     context.minimum_version=ssl.TLSVersion.TLSv1_2
     context.verify_mode=ssl.CERT_REQUIRED
     context.load_verify_locations(cafile=str(folder/"host-ca.crt"))
-    context.load_cert_chain(folder/"server.crt",folder/"server.key")
+    context.load_cert_chain(folder/"server.crt",folder/"server.key",password=lambda:b"")
     verify_cert(folder/"server.crt",folder/"guest-ca.crt","sslserver",row["address"])
     verify_cert(folder/"host-client.crt",folder/"host-ca.crt","sslclient")
     return {"schema":P+"guest-material-review-v1","binding_sha256":d.digest(row),
@@ -104,7 +104,13 @@ def guest_material(plan,kind,vmid,folder,*,now):
             "service_installed":False,**FLAGS}
 
 
-def host_material(plan,folder,*,now):
+def credential_id(index,key):
+    import hmac
+    require(type(index) is bytes and len(index)==32 and type(key) is bytes and len(key)==32 and index!=key)
+    return hmac.new(index,b"pve-deepaudit-universal-credential-v1\\0"+key,hashlib.sha256).hexdigest()
+
+
+def host_material(plan,folder,*,now,index=None):
     """Validate candidate host transport files without copying or emitting keys."""
     u.plan_digest(plan)
     require(type(now) is int and plan["issued"]<=now<=plan["expires"])
@@ -116,18 +122,54 @@ def host_material(plan,folder,*,now):
     ledger=u.read_private_bytes(folder/"ledger.key",32)
     require(len(ledger)==32)
     seen={ledger}
+    if index is not None:
+        require(type(index) is bytes and len(index)==32 and index!=ledger)
+        seen.add(index)
     for row in rows:
         key=u.read_private_bytes(folder/("-".join(en.identity(row))+".key"),32)
         require(len(key)==32 and key not in seen)
+        if index is not None:
+            require(row["credential_id"]==credential_id(index,key))
         seen.add(key)
     require(cert_pin(folder/"client.crt")==plan["intent"]["host_certificate_sha256"])
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_verify_locations(cafile=str(folder/"guest-ca.crt"))
-    context.load_cert_chain(folder/"client.crt",folder/"client.key")
+    context.load_cert_chain(folder/"client.crt",folder/"client.key",password=lambda:b"")
     return {"schema":P+"host-material-review-v1","plan_sha256":u.plan_digest(plan),
             "candidate_binding_count":len(rows),"distinct_current_hmac_keys":True,
-            "client_key_pair_verified":True,"historical_key_reuse_verified":False,
+            "client_key_pair_verified":True,"credential_ids_key_bound":index is not None,
+            "historical_key_reuse_verified":False,
             "remote_hmac_pair_verified":False,"runtime_policy_applied":False,**FLAGS}
+
+
+def guest_ready(plan,kind,vmid,folder,package,root,source,package_sha,signer,signer_sha,*,now):
+    row=selected_binding(plan,kind,vmid)
+    material=guest_material(plan,kind,vmid,folder,now=now)
+    received=d.verify_transferred_guest(root,source["commit"],source["manifest_sha256"],
+                                        package,package_sha,signer,signer_sha,kind,vmid)
+    manifest=op.load(u.read_private_bytes(package/"deployment-manifest.json",262144))
+    require(manifest["plan_sha256"]==u.plan_digest(plan))
+    require(op.load(u.read_private_bytes(package/"review/guest.json",4096))==
+            op.load(u.read_private_bytes(folder/"guest.json",4096)))
+    binding=op.load(u.read_private_bytes(package/"review/host-binding.json",4096))
+    require(binding=={k:row[k] for k in ("type","vmid","address","certificate_sha256")})
+    service=u.read_private_bytes(package/"review/pve-deepaudit-guest-template.service.example",8192)
+    require(("User="+row["user"]+"\\n").encode("ascii") in service)
+    from pve_deepaudit import predeploy_integration as bridge
+    policy=package/"review/collection.json"
+    raw=u.read_private_bytes(policy,16384) if os.path.lexists(policy) else None
+    d.validated_collection_bytes(row["collection_policy_sha256"],raw)
+    if raw is not None:
+        bridge._parse_guest_collection_policy(op.load(raw))
+    # Fixed paths only; do not inspect secret contents or mutate services.
+    paths=(Path("/opt/pve-deepaudit-guest"),Path("/var/lib/pve-deepaudit-guest/transport"),
+           Path("/etc/pve-deepaudit-guest/collection.json"),
+           Path("/etc/systemd/system/pve-deepaudit-guest.socket"),
+           Path("/etc/systemd/system/pve-deepaudit-guest@.service"))
+    layout="ABSENT" if not any(os.path.lexists(p) for p in paths) else "EXISTING_REVIEW_REQUIRED"
+    return {**material,"schema":P+"guest-local-preparation-v1","package_sha256":received["manifest_sha256"],
+            "local_collection_policy_checked":True,"fixed_layout":layout,
+            "effective_privileges_proven":False,"service_installed":False}
 
 
 def pbs_material(plan,folder,*,now,probe=False):
@@ -189,7 +231,7 @@ def pbs_material(plan,folder,*,now,probe=False):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command",choices=("guest-material","host-material","pbs-material"))
+    p.add_argument("command",choices=("guest-material","guest-ready","host-material","pbs-material"))
     p.add_argument("--plan",required=True)
     p.add_argument("--material",required=True)
     p.add_argument("--kit",required=True)
@@ -198,6 +240,11 @@ def main(argv=None):
     p.add_argument("--type")
     p.add_argument("--vmid")
     p.add_argument("--probe-confirm")
+    p.add_argument("--package")
+    p.add_argument("--package-manifest-sha256")
+    p.add_argument("--release-signers")
+    p.add_argument("--signer-sha256")
+    p.add_argument("--credential-index")
     a=p.parse_args(argv)
     try:
         os.umask(0o077)
@@ -211,12 +258,32 @@ def main(argv=None):
         folder=u.path_value(a.material)
         require(not u.overlap(folder,root))
         now=int(time.time())
-        if a.command=="guest-material":
+        package_args=(a.package,a.package_manifest_sha256,a.release_signers,a.signer_sha256)
+        require(a.command=="guest-ready" or not any(x is not None for x in package_args))
+        require(a.command=="host-material" or a.credential_index is None)
+        if a.command in ("guest-material","guest-ready"):
             require(a.type is not None and a.vmid is not None and a.probe_confirm is None)
-            result=guest_material(plan,a.type,a.vmid,folder,now=now)
+            if a.command=="guest-ready":
+                require(all(x is not None for x in package_args))
+                result=guest_ready(plan,a.type,a.vmid,folder,Path(a.package),root,source,
+                       a.package_manifest_sha256,Path(a.release_signers),a.signer_sha256,now=now)
+            else:
+                result=guest_material(plan,a.type,a.vmid,folder,now=now)
         elif a.command=="host-material":
             require(a.type is None and a.vmid is None and a.probe_confirm is None)
-            result=host_material(plan,folder,now=now)
+            index=None
+            if a.credential_index is not None:
+                from native_authority import private_root_file
+                require(os.geteuid()==0)
+                index_path=u.path_value(a.credential_index)
+                require(not u.overlap(index_path,folder) and not u.overlap(index_path,root))
+                # Root owner/private index file, separately held from material.
+                for pth in index_path.parents:
+                    m=pth.lstat()
+                    import stat
+                    require(stat.S_ISDIR(m.st_mode) and m.st_uid==m.st_gid==0 and not m.st_mode&0o022)
+                index=private_root_file(index_path,32)
+            result=host_material(plan,folder,now=now,index=index)
         else:
             require(a.type is None and a.vmid is None)
             require(a.probe_confirm is None or a.probe_confirm=="PROBE-PBS:"+u.plan_digest(plan))

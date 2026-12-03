@@ -199,7 +199,7 @@ def verify_signature(folder,raw,sigpath):
     require(p.returncode==0)
 
 
-def inbox(folder,trust,*,now):
+def review_inbox(folder,trust,*,now):
     root=folder/"inbox"
     en.protected_workspace(root)
     plan=read_doc(root/"plan.json")
@@ -208,11 +208,34 @@ def inbox(folder,trust,*,now):
     require(plan["profile"]["source"]==trust["source"] and
             plan["prior"]["installation_id"]==trust["installation_id"])
     expected=approval_document(plan,prior,evidence,d.digest(trust),trust["approval_signer_sha256"],now=now)
+    return plan,evidence,prior,expected
+
+
+def authenticate_approval(folder,trust,*,now):
+    root=folder/"inbox"
+    en.protected_workspace(root)
     raw=private_root_file(root/"approval.json",8192)
-    require(raw==kit.canonical(expected))
+    doc=op.load(raw)
+    en.exact(doc,"schema operation installation_id generation source plan_sha256 prior_snapshot_sha256 candidate_snapshot_sha256 evidence_sha256 trust_sha256 signer_sha256 issued expires")
+    require(raw==kit.canonical(doc) and doc["schema"]==P+"signed-policy-approval-v1" and
+            doc["operation"]=="COMMIT_DESIRED_POLICY" and doc["installation_id"]==trust["installation_id"] and
+            doc["source"]==trust["source"] and doc["trust_sha256"]==d.digest(trust) and
+            doc["signer_sha256"]==trust["approval_signer_sha256"] and
+            type(doc["generation"]) is int and 1<=doc["generation"]<=u.MAX_GENERATION and
+            type(doc["issued"]) is int and type(doc["expires"]) is int and
+            doc["issued"]<=now<=doc["expires"]<=doc["issued"]+3600)
+    for k in ("plan_sha256","prior_snapshot_sha256","candidate_snapshot_sha256","evidence_sha256"):
+        en.pin(doc[k])
     sig=root/"approval.sig"
     verify_signature(folder,raw,sig)
-    return plan,evidence,prior,expected,private_root_file(sig,32768)
+    return doc,private_root_file(sig,32768)
+
+
+def inbox(folder,trust,*,now):
+    approval,sig=authenticate_approval(folder,trust,now=now)
+    plan,evidence,prior,expected=review_inbox(folder,trust,now=now)
+    require(approval==expected)
+    return plan,evidence,prior,expected,sig
 
 
 def stage_files(plan,evidence,prior,approval,sig):
@@ -259,14 +282,51 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
                 last="generation-"+str(active["state"]["generation"])
                 try:
                     old=read_doc(folder/(last+".committed.json"),8192)
-                    require(old["candidate_snapshot_sha256"]==d.digest(active))
+                    stage=folder/(last+".staged")
+                    en.protected_workspace(stage)
+                    require(old["candidate_snapshot_sha256"]==d.digest(active) and
+                            read_doc(folder/(last+".reserved.json"),8192)==old and
+                            read_doc(folder/(last+".started.json"),8192)==old)
+                    plan=read_doc(stage/"plan.json")
+                    evidence=read_doc(stage/"evidence.json")
+                    prior=read_doc(stage/"prior.json")
+                    # Historical proof: expiry prevents new execution, not
+                    # verification of an already committed snapshot.
+                    expected=approval_document(plan,prior,evidence,old["trust_sha256"],
+                        old["signer_sha256"],now=evidence["observed_at"])
+                    require(old==expected and old["trust_sha256"]==d.digest(trust) and
+                            old["signer_sha256"]==trust["approval_signer_sha256"])
+                    verify_signature(folder,kit.canonical(old),stage/"approval.sig")
+                    stage_matches(stage,stage_files(plan,evidence,prior,old,
+                                                  private_root_file(stage/"approval.sig",32768)))
                 except (OSError,ValueError,TypeError,KeyError):
                     status="RECOVERY_REQUIRED"
             return {"status":status,"generation":active["state"]["generation"],
                     "runtime_policy_applied":False,**FLAGS}
+        if command=="review":
+            plan,evidence,prior,approval=review_inbox(folder,trust,now=now)
+            require(confirmation=="REVIEW:"+u.plan_digest(plan))
+            # Unsigned bytes for the independently held operator signer.
+            # Never call a private key or turn a review into an approval.
+            op.private_new(folder/"inbox"/"unsigned-approval.json",kit.canonical(approval))
+            en.sync(folder/"inbox")
+            return {"status":"UNSIGNED_APPROVAL_REVIEW_ONLY","approval_sha256":d.digest(approval),
+                    "runtime_policy_applied":False,**FLAGS}
+        require(command in ("verify","stage","commit"))
+        if command=="commit":
+            # Authenticate the exact signed intent without trusting current
+            # observations yet. Consume an authenticated attempt before
+            # checking drift or staged bytes; a restored file cannot replay it.
+            signed,_=authenticate_approval(folder,trust,now=now)
+            signed_sha=d.digest(signed)
+            require(confirmation=="COMMIT:"+signed_sha)
+            stem="generation-"+str(signed["generation"])
+            require(read_doc(folder/(stem+".reserved.json"),8192)==signed and
+                    not os.path.lexists(folder/(stem+".committed.json")))
+            op.private_new(folder/(stem+".started.json"),kit.canonical(signed))
+            en.sync(folder)
         plan,evidence,prior,approval,sig=inbox(folder,trust,now=now)
         sha=d.digest(approval)
-        require(command in ("verify","stage","commit"))
         if command=="verify":
             return {"status":"INDEPENDENT_SIGNATURE_VERIFIED","approval_sha256":sha,
                     "runtime_policy_applied":False,**FLAGS}
@@ -295,9 +355,8 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
                 stage_matches(stage,expected)
                 return {"status":"SIGNED_GENERATION_STAGED","approval_sha256":sha,
                         "runtime_policy_applied":False,**FLAGS}
-            require(read_doc(reserved,8192)==approval and not os.path.lexists(committed))
-            op.private_new(started,kit.canonical(approval))
-            en.sync(folder)
+            require(read_doc(reserved,8192)==approval and read_doc(started,8192)==approval and
+                    not os.path.lexists(committed))
             stage_matches(stage,expected)
             # Refresh protected source, exact signature, evidence and active
             # state immediately before the single atomic desired-state commit.
@@ -316,7 +375,7 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command",choices=("verify","stage","commit","status"))
+    p.add_argument("command",choices=("review","verify","stage","commit","status"))
     p.add_argument("--confirm")
     p.add_argument("--fixture")
     a=p.parse_args(argv)

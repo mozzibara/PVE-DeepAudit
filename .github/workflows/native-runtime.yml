@@ -13,6 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Disposable runner OpenSSH server prerequisite
         run: |
@@ -41,3 +42,13 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test ! -e /etc/pve
           sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -I -B tests/ci_universal_deployment.py --fixture
+      - name: Build exact Native Kit for independently signed authority test
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -e /etc/pve
+          python3 -I -B ops/native/native_kit.py build --repo "$GITHUB_WORKSPACE" --commit "$(git rev-parse HEAD)" --output "$RUNNER_TEMP/authority-kit" > "$RUNNER_TEMP/authority-kit-pins.json"
+      - name: Independent signed authority and local credential preparation (disposable only)
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -e /etc/pve
+          sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -I -B tests/ci_universal_authority.py "$RUNNER_TEMP/authority-kit" "$RUNNER_TEMP/authority-kit-pins.json"
