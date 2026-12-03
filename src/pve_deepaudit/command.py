@@ -21,6 +21,23 @@ OUTPUT_LIMIT = 120_000
 BRIDGE_VLAN_CAPTURE_LIMIT = 480_000
 RRD_CAPTURE_LIMIT = 480_000
 NFT_RULESET_CAPTURE_LIMIT = 960_000
+# Exact existing nonroot guest-local commands; not part of host allowed().
+GUEST_LOCAL_CAPTURE_LIMIT = 4_000_000
+GUEST_LOCAL_COMMANDS = frozenset({
+        ("/usr/bin/dpkg-query", "-W",
+         "-f=${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${Depends}\n"),
+        ("/usr/bin/rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"),
+        ("/bin/rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"),
+        ("/sbin/apk", "info", "-v"), ("/usr/sbin/apk", "info", "-v"),
+        ("/usr/bin/systemctl", "list-unit-files", "--type=service", "--all",
+         "--no-legend", "--no-pager", "--plain"),
+        ("/usr/bin/systemctl", "list-units", "--type=service", "--all",
+         "--no-legend", "--no-pager", "--plain"),
+        ("/usr/bin/systemctl", "list-unit-files", "--type=timer", "--all",
+         "--no-legend", "--no-pager", "--plain"),
+        ("/usr/bin/systemctl", "list-units", "--type=timer", "--all",
+         "--no-legend", "--no-pager", "--plain"),
+    })
 
 class _PrivacyBudgetExceeded(ValueError):
     """No portable report can be trusted after an identifier budget overflow."""
@@ -383,14 +400,20 @@ def _source_null(raw: str, *, qga: bool) -> bool:
         return False
 
 
-def bounded_capture(argv: list[str], timeout: int, cap: int = OUTPUT_LIMIT) -> tuple[str, str, int | None, bool, bool]:
+def bounded_capture(argv: list[str], timeout: int, cap: int = OUTPUT_LIMIT, *, guest_local: bool = False) -> tuple[str, str, int | None, bool, bool]:
     """Read both pipes incrementally. Kill the entire command process group on limit/timeout.
 
     Never spool unbounded command output to disk or RAM. argv is expected to
     have already passed allowed(); this function itself is not an exposed tool.
     """
     normalized = (os.path.basename(argv[0]), *argv[1:]) if argv else ()
-    budget = max(4096, min(cap, _capture_ceiling(normalized)))
+    ceiling = _capture_ceiling(normalized)
+    if guest_local:
+        if (tuple(argv) not in GUEST_LOCAL_COMMANDS or os.geteuid() == 0 or
+                "SSH_ORIGINAL_COMMAND" in os.environ):
+            raise ValueError("Invalid nonroot guest-local capture")
+        ceiling = GUEST_LOCAL_CAPTURE_LIMIT
+    budget = max(4096, min(cap, ceiling))
     chunks: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
     overflow = False
     expired = False

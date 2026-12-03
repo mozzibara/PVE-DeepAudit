@@ -12,6 +12,60 @@ from pve_deepaudit import guest_readonly_collector as c
 
 
 class GuestLocalCollectorTests(unittest.TestCase):
+
+    @unittest.skipUnless(os.name == "posix", "bounded pipe capture requires POSIX")
+    def test_fixed_guest_capture_stdout_and_stderr_contract(self):
+        import subprocess
+        import sys
+
+        argv = ("/usr/bin/dpkg-query", "-W",
+                "-f=${binary:Package}\\t${Version}\\t${Architecture}\\t${db:Status-Abbrev}\\t${Depends}\\n")
+        # Match the actual fixed argv's literal tab/newline characters.
+        argv = (argv[0], argv[1], argv[2].replace("\\t", "\t").replace("\\n", "\n"))
+        real_popen = subprocess.Popen
+        for pipe, size, expected in (
+            ("stdout", 150000, "observed"),
+            ("stdout", c.MAX_OUTPUT, "observed"),
+            ("stdout", c.MAX_OUTPUT + 1, "truncated"),
+            ("stderr", 150000, "truncated"),
+        ):
+            with self.subTest(pipe=pipe, size=size):
+                def child(unused, **kwargs):
+                    return real_popen(
+                        [sys.executable, "-c", f"import sys; sys.{pipe}.write('x'*{size})"],
+                        **kwargs)
+                with patch.object(c.os, "geteuid", return_value=1000), \
+                     patch("pve_deepaudit.command.subprocess.Popen", side_effect=child):
+                    output, status = c._fixed_run(argv)
+                self.assertEqual(status, expected)
+                if expected == "observed":
+                    self.assertEqual(len(output), size)
+                else:
+                    self.assertIsNone(output)
+    @unittest.skipUnless(os.name == "posix", "bounded pipe capture requires POSIX")
+    def test_guest_capture_does_not_expand_host_or_root_authority(self):
+        import subprocess
+        import sys
+        from pve_deepaudit import command as cmd
+
+        argv = next(a for a in cmd.GUEST_LOCAL_COMMANDS if a[0] == "/usr/bin/dpkg-query")
+        real_popen = subprocess.Popen
+        with patch("pve_deepaudit.command.subprocess.Popen",
+                   side_effect=lambda unused, **kw: real_popen(
+                       [sys.executable, "-c", "print('x'*150000)"], **kw)):
+            self.assertTrue(cmd.bounded_capture(list(argv), 5, c.MAX_OUTPUT)[3])
+        with patch("pve_deepaudit.command.subprocess.Popen") as popen:
+            with patch.object(cmd.os, "geteuid", return_value=1000):
+                with self.assertRaises(ValueError):
+                    cmd.bounded_capture(["/bin/sh", "-c", "id"], 5, c.MAX_OUTPUT, guest_local=True)
+                with patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "test"}):
+                    with self.assertRaises(ValueError):
+                        cmd.bounded_capture(list(argv), 5, c.MAX_OUTPUT, guest_local=True)
+            with patch.object(cmd.os, "geteuid", return_value=0):
+                with self.assertRaises(ValueError):
+                    cmd.bounded_capture(list(argv), 5, c.MAX_OUTPUT, guest_local=True)
+            popen.assert_not_called()
+
     def test_01_cmd_allowlist_rejects_shell_or_arbitrary_binary(self):
         with self.assertRaises(ValueError):
             c._fixed_run(("/bin/sh", "-c", "id"))

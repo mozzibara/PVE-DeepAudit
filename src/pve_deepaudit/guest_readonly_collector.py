@@ -20,11 +20,11 @@ import stat
 import sys
 from typing import Any
 
-from .command import bounded_capture
+from .command import GUEST_LOCAL_CAPTURE_LIMIT, GUEST_LOCAL_COMMANDS, bounded_capture
 
 SCHEMA = "pve-deepaudit-guest-readonly-inventory-v1"
 IMAGE_SOCKET = Path("/run/pve-deepaudit/docker-readonly.sock")
-MAX_OUTPUT = 4_000_000
+MAX_OUTPUT = GUEST_LOCAL_CAPTURE_LIMIT
 MAX_PACKAGES = 10000
 MAX_DIST = 5000
 MAX_VENVS = 16
@@ -49,25 +49,11 @@ def _binary(*paths: str) -> str | None:
 
 def _fixed_run(argv: tuple[str, ...]) -> tuple[str | None, str]:
     # Do not expose this as a generic argv tool. Only exact hardcoded callers.
-    if argv not in {
-        ("/usr/bin/dpkg-query", "-W",
-         "-f=${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${Depends}\n"),
-        ("/usr/bin/rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"),
-        ("/bin/rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"),
-        ("/sbin/apk", "info", "-v"), ("/usr/sbin/apk", "info", "-v"),
-        ("/usr/bin/systemctl", "list-unit-files", "--type=service", "--all",
-         "--no-legend", "--no-pager", "--plain"),
-        ("/usr/bin/systemctl", "list-units", "--type=service", "--all",
-         "--no-legend", "--no-pager", "--plain"),
-        ("/usr/bin/systemctl", "list-unit-files", "--type=timer", "--all",
-         "--no-legend", "--no-pager", "--plain"),
-        ("/usr/bin/systemctl", "list-units", "--type=timer", "--all",
-         "--no-legend", "--no-pager", "--plain"),
-    }:
+    if argv not in GUEST_LOCAL_COMMANDS:
         raise ValueError("Unregistered guest command")
     try:
         stdout, _stderr, code, truncated, timed_out = bounded_capture(
-            list(argv), timeout=8, cap=MAX_OUTPUT)
+            list(argv), timeout=8, cap=MAX_OUTPUT, guest_local=True)
     except OSError:
         return None, "unavailable"
     if timed_out:
