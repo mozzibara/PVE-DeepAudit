@@ -175,6 +175,65 @@ def check_scope(plan,ob,*,after=False):
             {k:v for k,v in expected.items() if k!="installed"})
 
 
+def enrollment_proposal(ob,intent):
+    """Plan exact manual enrollment of known guests only. No authority to apply."""
+    enrolled=validate_observation(ob)
+    require(ob["reviewed_commit"]!=ob["installed"]["commit"])
+    require(ob["guest_transport"]["status"]!="BLOCKED" and ob["pbs"]["status"]!="BLOCKED")
+    exact(intent,"schema guests pbs_profile_sha256")
+    require(intent["schema"]=="pve-deepaudit-native-enrollment-intent-v1" and
+            type(intent["guests"]) is list and len(intent["guests"])<=32)
+    ids={identity(row) for row in ob["guests"]}
+    existing={identity(row):row for row in ob["guest_transport"]["bindings"]}
+    targets=[]
+    used=set()
+    addresses=set()
+    pins=set()
+    for row in intent["guests"]:
+        exact(row,"type vmid address certificate_sha256 collection_policy_sha256")
+        ident=identity(row)
+        require(ident in ids and ident not in used and type(row["address"]) is str)
+        address=ipaddress.IPv4Address(row["address"])
+        require(str(address)==row["address"] and address not in addresses and any(
+            address in ipaddress.IPv4Network(n) for n in
+            ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")))
+        cert=row["certificate_sha256"]
+        pin(cert)
+        require(cert not in pins)
+        if row["collection_policy_sha256"] is not None:
+            pin(row["collection_policy_sha256"])
+        if ident in enrolled:
+            require(all(row[k]==existing[ident][k] for k in ("address","certificate_sha256")))
+        targets.append({**row,"action":"REUSE_EXISTING" if ident in enrolled else "MANUAL_ENROLL"})
+        used.add(ident)
+        addresses.add(address)
+        pins.add(cert)
+    # No silent removal or rotation of an already approved endpoint.
+    require(enrolled<=used)
+    pbs=intent["pbs_profile_sha256"]
+    if pbs is not None:
+        pin(pbs)
+    if ob["pbs"]["status"]=="CONFIGURED_UNVERIFIED":
+        require(pbs==ob["pbs"]["profile_sha256"])
+    return {"schema":"pve-deepaudit-native-enrollment-proposal-v1",
+            "observation":ob,"intent":intent,"targets":sorted(targets,key=identity),
+            "manual_identity_and_acl_review_required":True,
+            "provisioning_authorized":False,"automatic_deployment_enabled":False}
+
+
+def proposal_digest(proposal):
+    require(type(proposal) is dict and proposal==enrollment_proposal(
+        proposal["observation"],proposal["intent"]))
+    return kit.sha(kit.canonical(proposal))
+
+
+def review_proposal(proposal,confirmation):
+    digest=proposal_digest(proposal)
+    require(confirmation=="PROVISION:"+proposal["observation"]["reviewed_commit"]+":"+digest)
+    return {"status":"ENROLLMENT_PROPOSAL_REVIEWED_ONLY","proposal_sha256":digest,
+            "provisioning_authorized":False,"automatic_deployment_enabled":False}
+
+
 def protected_workspace(folder):
     require(folder.is_absolute() and not any(p.is_symlink() for p in (folder,*folder.parents)))
     meta=folder.lstat()
@@ -335,13 +394,20 @@ def verify_update_bundles(rm,a,plan):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
-    for action in ("observe","plan","prepare-update","reserve-update","audit-update"):
+    for action in ("observe","plan","propose","review-proposal","prepare-update","reserve-update","audit-update"):
         p=sub.add_parser(action)
-        if action!="plan":
+        if action not in ("plan","propose","review-proposal"):
             p.add_argument("--kit",type=Path,required=True)
             p.add_argument("--commit",required=True)
             p.add_argument("--manifest-sha256",required=True)
         if action=="observe":
+            p.add_argument("--confirm",required=True)
+        elif action=="propose":
+            p.add_argument("--observation",type=Path,required=True)
+            p.add_argument("--intent",type=Path,required=True)
+            p.add_argument("--output",type=Path,required=True)
+        elif action=="review-proposal":
+            p.add_argument("--proposal",type=Path,required=True)
             p.add_argument("--confirm",required=True)
         elif action=="plan":
             p.add_argument("--observation",type=Path,required=True)
@@ -360,7 +426,19 @@ def main(argv=None):
     a=parser.parse_args(argv)
     try:
         os.umask(0o077)
-        if a.action=="plan":
+        if a.action=="propose":
+            ob=op.load(kit.read_file(a.observation,2_000_000))
+            intent=op.load(kit.read_file(a.intent,65536))
+            proposal=enrollment_proposal(ob,intent)
+            require(a.output.is_absolute())
+            protected_workspace(a.output.parent)
+            op.private_new(a.output,kit.canonical(proposal))
+            result={"status":"PRIVATE_ENROLLMENT_PROPOSAL_REVIEW_REQUIRED",
+                    "proposal_sha256":proposal_digest(proposal),"provisioning_authorized":False}
+        elif a.action=="review-proposal":
+            proposal=op.load(kit.read_file(a.proposal,2_000_000))
+            result=review_proposal(proposal,a.confirm)
+        elif a.action=="plan":
             ob=op.load(kit.read_file(a.observation,2_000_000))
             plan=make_plan(ob,allow_limited=a.allow_limited)
             require(a.output.is_absolute() and not os.path.lexists(a.output)
