@@ -367,6 +367,67 @@ def observe(rm,commit,manifest):
     return ob
 
 
+def observe_guest():
+    """Run only via an existing trusted nonroot guest path; private result.
+
+    No remote request, guest package command, key creation, Docker daemon
+    access, or enrollment. Local claims still need host-side mTLS verification.
+    """
+    import hashlib
+    import ssl
+    from pve_deepaudit import predeploy_integration as bridge
+    uid=os.geteuid()
+    require(uid!=0 and "SSH_ORIGINAL_COMMAND" not in os.environ)
+    report={"schema":"pve-deepaudit-native-guest-preflight-private-v1",
+            "transport_status":"MISSING","identity":None,"certificate_sha256":None,
+            "host_certificate_sha256":None,"collection_policy_status":"UNKNOWN",
+            "collection_policy_sha256":None,"python_roots":None,"docker_inventory":None,
+            "python_supported":sys.version_info[:2]>=(3,11),
+            "systemd_tool_present":Path("/usr/bin/systemctl").is_file(),
+            "docker_proxy_socket_present":False,"live_identity_verified":False,
+            "live_proxy_verified":False,"provisioning_authorized":False}
+    try:
+        roots,docker=bridge._guest_collection_policy()
+        report["collection_policy_status"]="CONFIGURED_UNVERIFIED" if os.path.lexists(
+            bridge.GUEST_COLLECTION_POLICY) else "MISSING"
+        if report["collection_policy_status"]=="CONFIGURED_UNVERIFIED":
+            report["collection_policy_sha256"]=kit.sha(kit.read_file(bridge.GUEST_COLLECTION_POLICY,16384))
+        report["python_roots"]=[str(p) for p in roots]
+        report["docker_inventory"]=docker
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+        report["collection_policy_status"]="BLOCKED"
+    try:
+        m=Path("/run/pve-deepaudit/docker-readonly.sock").lstat()
+        report["docker_proxy_socket_present"]=stat.S_ISSOCK(m.st_mode)
+    except OSError:
+        pass
+    root=bridge.GUEST_TLS_ROOT
+    if not os.path.lexists(root):
+        return report
+    try:
+        bridge._protected_transport_dir(root,uid)
+        profile=op.load(bridge._private_transport_file(root/"guest.json",uid,4096))
+        exact(profile,"schema type vmid host_certificate_sha256")
+        require(profile["schema"]=="pve-deepaudit-guest-tls-v1")
+        ident=bridge._identity(profile["type"],profile["vmid"])
+        pin(profile["host_certificate_sha256"])
+        require(len(bridge._private_transport_file(root/"guest.key",uid,32))==32)
+        for name in ("host-ca.crt","server.crt","server.key"):
+            bridge._private_transport_file(root/name,uid)
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version=ssl.TLSVersion.TLSv1_2
+        context.verify_mode=ssl.CERT_REQUIRED
+        context.load_verify_locations(cafile=str(root/"host-ca.crt"))
+        context.load_cert_chain(root/"server.crt",root/"server.key")
+        cert=bridge._private_transport_file(root/"server.crt",uid).decode("ascii")
+        digest=hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()
+        report.update(transport_status="CONFIGURED_UNVERIFIED",identity={"type":ident[0],"vmid":ident[1]},
+                      certificate_sha256=digest,host_certificate_sha256=profile["host_certificate_sha256"])
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+        report["transport_status"]="BLOCKED"
+    return report
+
+
 def verify_update_bundles(rm,a,plan):
     ob=plan["observation"]
     op.protected_input(a.bundles)
@@ -394,13 +455,13 @@ def verify_update_bundles(rm,a,plan):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
-    for action in ("observe","plan","propose","review-proposal","prepare-update","reserve-update","audit-update"):
+    for action in ("observe","observe-guest","plan","propose","review-proposal","prepare-update","reserve-update","audit-update"):
         p=sub.add_parser(action)
         if action not in ("plan","propose","review-proposal"):
             p.add_argument("--kit",type=Path,required=True)
             p.add_argument("--commit",required=True)
             p.add_argument("--manifest-sha256",required=True)
-        if action=="observe":
+        if action in ("observe","observe-guest"):
             p.add_argument("--confirm",required=True)
         elif action=="propose":
             p.add_argument("--observation",type=Path,required=True)
@@ -452,10 +513,10 @@ def main(argv=None):
         else:
             pin(a.commit,kit.SHA40)
             pin(a.manifest_sha256)
-            if a.action=="observe":
-                require(a.confirm=="OBSERVE:"+a.commit)
+            if a.action in ("observe","observe-guest"):
+                require(a.confirm==("OBSERVE:" if a.action=="observe" else "OBSERVE-GUEST:")+a.commit)
                 rm=op.checked_kit(a.kit,a.commit,a.manifest_sha256)
-                result=observe(rm,a.commit,a.manifest_sha256)
+                result=observe(rm,a.commit,a.manifest_sha256) if a.action=="observe" else observe_guest()
             else:
                 plan=op.load(kit.read_file(a.plan,2_000_000))
                 require(plan_digest(plan)==a.plan_sha256)
