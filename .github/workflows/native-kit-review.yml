@@ -76,6 +76,12 @@ jobs:
             $rejected=$true
           }
           if (-not $rejected -or (Test-Path $bad)) { throw 'Malformed PBS count was accepted' }
+      - name: Universal offline operator CLI acceptance (Linux review workstation only)
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$GITHUB_WORKSPACE/src" python -B tests/ci_universal_offline.py "$RUNNER_TEMP/native-kit" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/native-kit-result.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Native-Install-Kit-REVIEW-ONLY-${{ matrix.os }}

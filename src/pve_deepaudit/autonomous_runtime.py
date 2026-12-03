@@ -90,17 +90,9 @@ def load_operator_pbs_config(path: Path | None) -> dict[str, Any] | None:
 NATIVE_PBS_ROOT = Path("/etc/pve-deepaudit/pbs-readonly")
 
 
-def load_native_pbs_config() -> dict[str, Any]:
-    """Fixed root-owned private policy. No caller-controlled credential paths."""
-    from .predeploy_integration import _protected_transport_dir, _private_transport_file
-    from .direct_evidence import _no_duplicate_keys
-    from .pbs_readonly import TARGET, _origin, _token
-    if os.geteuid() != 0:
-        raise ValueError("Native PBS requires local root")
-    root = NATIVE_PBS_ROOT
-    _protected_transport_dir(root, 0)
-    data = json.loads(_private_transport_file(root / "profile.json", 0, 4096),
-                      object_pairs_hook=_no_duplicate_keys)
+def parse_native_pbs_profile(data):
+    """Validate public policy shape only; actual token/CA checks remain local."""
+    from .pbs_readonly import TARGET, _origin
     if type(data) is not dict or type(data.get("url")) is not str:
         raise ValueError("Invalid Native PBS policy")
     schema = data.get("schema")
@@ -120,7 +112,21 @@ def load_native_pbs_config() -> dict[str, Any]:
         scope = {"snapshot_targets": tuple(targets), "namespace_children": children}
     else:
         raise ValueError("Invalid Native PBS policy")
-    url = _origin(data["url"])
+    return _origin(data["url"]), scope
+
+
+def load_native_pbs_config() -> dict[str, Any]:
+    """Fixed root-owned private policy. No caller-controlled credential paths."""
+    from .predeploy_integration import _protected_transport_dir, _private_transport_file
+    from .direct_evidence import _no_duplicate_keys
+    from .pbs_readonly import _token
+    if os.geteuid() != 0:
+        raise ValueError("Native PBS requires local root")
+    root = NATIVE_PBS_ROOT
+    _protected_transport_dir(root, 0)
+    data = json.loads(_private_transport_file(root / "profile.json", 0, 4096),
+                      object_pairs_hook=_no_duplicate_keys)
+    url, scope = parse_native_pbs_profile(data)
     _private_transport_file(root / "token", 0, 1024)
     _token(root / "token")
     _private_transport_file(root / "ca.crt", 0, 128000)
