@@ -234,6 +234,99 @@ class NativeContractTests(unittest.TestCase):
             (run/"metadata/guest-import.json").write_text("{}")
             self.assertFalse(verify_run(run,require_native=True)["ok"])
 
+    def test_integrated_guest_large_report_respects_native_verifier_caps(self):
+        from pve_deepaudit import predeploy_integration as bridge
+        from pve_deepaudit.collect import Collector
+        from pve_deepaudit.evidence import EvidenceStore
+        from pve_deepaudit.technical_reports import technical_digest
+        from test_predeploy_p0_5_6 import host_document
+        now = datetime.now(timezone.utc)
+        payload = guest_fixture(when=now)
+        payload["os"]["packages"] = [
+            {"ecosystem":"deb","environment":"os","name":"fixture-pkg-"+str(i),
+             "version":"1.0","architecture":"amd64","dependencies":[],
+             "direct_install":"unknown"} for i in range(4000)]
+        payload["python"]["environments"] = []
+        payload["systemd"] = {"status":"observed","installed":[],"runtime":[]}
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            host = host_document(store)
+            collector = Collector(SafeRunner(store))
+            source = host["summary"]["guests"][0]["inventory_source"]
+            identities = [("qemu",str(300+i)) for i in range(12)]
+            collector.guests = [{"type":k,"vmid":v,"status":"running",
+                                 "inventory_source":source} for k,v in identities]
+            host["summary"]["guests"] = collector.guests
+            keys = {ident:bytes([i+1])*32 for i,ident in enumerate(identities)}
+            challenges = {ident:"a"*60+format(i,"04x") for i,ident in enumerate(identities)}
+            envelopes = [seal_guest_inventory(payload,kind=k,vmid=v,
+                          key=keys[(k,v)],nonce=challenges[(k,v)]) for k,v in identities]
+            self.assertLess(sum(map(len,envelopes)),32_000_000)
+            coverage = bridge.write_native_technical(
+                collector,host,envelopes,keys,challenges,now=now,
+                transport_outcomes={ident:"verified-partial" for ident in identities})
+            self.assertEqual(coverage["successful"],12)
+            self.assertEqual(coverage["source_sha256"],technical_digest(store.path))
+            system = json.loads((store.path/"technical/system.json").read_text())
+            self.assertEqual(system["document_layout"],"indexed-guest-service-details-v1")
+            for k,v in identities:
+                detail = json.loads((store.path/"technical/guests"/(k+"-"+v+".json")).read_text())
+                self.assertEqual(len(detail["packages"]),4000)
+                self.assertEqual(detail["transport"]["status"],"verified-partial")
+            self.assertLessEqual(max(p.stat().st_size for p in
+                (store.path/"technical").rglob("*") if p.is_file()),20_000_000)
+
+    def test_integrated_guest_aggregate_package_cap_matches_assurance(self):
+        from pve_deepaudit.guest_evidence_import import _summarize
+        now = datetime.now(timezone.utc)
+        payload = guest_fixture(when=now)
+        payload["os"]["packages"] = [
+            {"ecosystem":"deb","environment":"os","name":"fixture-pkg-"+str(i),
+             "version":"1.0"} for i in range(10000)]
+        with self.assertRaises(ValueError):
+            _summarize(payload,now=now)
+        with patch.object(guest_collector.os,"geteuid",return_value=1000), patch.object(
+                guest_collector,"os_packages",return_value=payload["os"]), patch.object(
+                guest_collector,"python_environments",return_value=payload["python"]), patch.object(
+                guest_collector,"systemd_services",return_value=payload["systemd"]), patch.object(
+                guest_collector,"docker_inventory",return_value=payload["docker"]):
+            bounded = guest_collector.collect_guest([])
+        self.assertEqual(_summarize(bounded,now=now)[1],10000)
+        self.assertEqual(bounded["python"]["status"],"partial:aggregate-package-cap")
+        self.assertEqual(bounded["python"]["environments"][0]["status"],"partial:package-cap")
+
+    def test_integrated_guest_batch_byte_budget_and_unattempted_targets(self):
+        from pve_deepaudit import predeploy_integration as bridge
+        from pve_deepaudit.collect import Collector
+        from pve_deepaudit.evidence import EvidenceStore
+        from test_predeploy_p0_5_6 import host_document
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EvidenceStore(Path(tmp))
+            host = host_document(store)
+            collector = Collector(SafeRunner(store))
+            source = host["summary"]["guests"][0]["inventory_source"]
+            identities = [("qemu",str(400+i)) for i in range(12)]
+            collector.guests = [{"type":k,"vmid":v,"status":"running",
+                                 "inventory_source":source} for k,v in identities]
+            host["summary"]["guests"] = collector.guests
+            config = {ident:{"key":bytes([i+1])*32} for i,ident in enumerate(identities)}
+            outcomes = {}
+            def request(endpoint,ledger,context,ident,run_id,deadline):
+                length = 7 if int(ident[1]) < 404 else 8 if ident[1]=="404" else 4
+                return "a"*64,b"x"*length
+            # Scaled synthetic byte budgets exercise the same scheduling branches.
+            with patch.object(bridge,"MAX_BYTES",8), patch.object(
+                    bridge,"GUEST_BATCH_BYTES",32), patch.object(
+                    bridge,"_host_tls_policy",return_value=(config,object(),object())), patch.object(
+                    bridge,"_request_endpoint",side_effect=request) as called:
+                payloads,keys,challenges = bridge.collect_guest_tls_batch(
+                    collector,host,outcomes=outcomes)
+            self.assertEqual(called.call_count,6)
+            self.assertEqual(sum(map(len,payloads)),32)
+            self.assertEqual(outcomes[identities[4]],"response-budget-exceeded")
+            self.assertEqual(outcomes[identities[5]],"verified-partial")
+            self.assertTrue(all(outcomes[ident]=="budget-exhausted" for ident in identities[6:]))
+
     def test_technical_integrity_detects_tampering_and_refuses_export(self):
         def inert(self, category, name, args):
             return self.store.record(category, name, ["synthetic-inert-collector"],
