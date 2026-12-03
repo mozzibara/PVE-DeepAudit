@@ -64,10 +64,13 @@ def validate_observation(ob):
     required={"pve_marker_present","fixed_binaries_present","python_supported","root_observation",
               "project_services_inactive","audit_space_at_least_1gib","protected_install_parents",
               "pve_major","guest_inventory_counts"}
-    optional={"optional_tools"}|{"directory_"+str(i) for i in range(6)}|{"trust_metadata_"+str(i) for i in range(3)}
+    optional={"optional_tools","pbs_storage_count"}|{"directory_"+str(i) for i in range(6)}|{"trust_metadata_"+str(i) for i in range(3)}
     require(required<=set(checks)<=required|optional)
     for name in set(checks)&optional:
-        if name=="optional_tools":
+        if name=="pbs_storage_count":
+            count=checks[name]
+            require(count is None or (type(count) is int and 0<=count<=4096))
+        elif name=="optional_tools":
             exact(checks[name],"smartctl nvme qm pct mdadm")
             require(all(type(v) is bool for v in checks[name].values()))
         else:
@@ -121,7 +124,14 @@ def validate_observation(ob):
 def safe_observation(ob):
     enrolled=validate_observation(ob)
     rows=ob["guests"]
+    pbs_count=ob["preflight"]["checks"].get("pbs_storage_count")
     return {"schema":"pve-deepaudit-native-update-preflight-safe-v1",
+            "pve_pbs_storage_count":pbs_count,
+            "guest_applicability":("NOT_APPLICABLE" if not rows else
+                 "UNKNOWN" if any(row["state"]=="unknown" for row in rows) else
+                 "APPLICABLE" if any(row["state"]=="running" for row in rows) else "NOT_ASSESSED"),
+            "pbs_applicability":("APPLICABLE" if ob["pbs"]["status"]!="MISSING" or (pbs_count is not None and pbs_count>0) else
+                 "NOT_APPLICABLE_TO_DISCOVERED_PVE_SCOPE" if pbs_count==0 else "UNKNOWN"),
             "reviewed_commit":ob["reviewed_commit"],"installed_commit":ob["installed"]["commit"],
             "discovered":len(rows),"registered":len(enrolled),
             "running_registered":sum(row["state"]=="running" and identity(row) in enrolled for row in rows),
@@ -144,6 +154,15 @@ def make_plan(ob, *, allow_limited=False):
     limited=(not guest_tls or not pbs_enabled or not any(
         row["state"]=="running" and identity(row) in enrolled for row in ob["guests"]) or any(
         row["state"]=="running" and identity(row) not in enrolled for row in ob["guests"]))
+    # New observations bind an explicit bounded PVE storage inventory count.
+    # Legacy v1 observations retain their conservative plan/digest semantics.
+    checks=ob["preflight"]["checks"]
+    if "pbs_storage_count" in checks:
+        guest_limited=any(row["state"]=="unknown" or
+            (row["state"]=="running" and identity(row) not in enrolled)
+            for row in ob["guests"])
+        pbs_limited=not pbs_enabled and checks["pbs_storage_count"]!=0
+        limited=guest_limited or pbs_limited
     require(not limited or allow_limited)
     targets=[]
     for row in sorted(ob["guests"],key=identity):

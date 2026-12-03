@@ -46,6 +46,44 @@ def bounded_fixed(argv,cap=131072):
 
 
 
+def pbs_storage_count(raw):
+    """Count configured PBS entries, including disabled ones; unknown != zero.
+
+    The bounded fixed PVE inventory is not a discovery of external PBS servers.
+    No storage names, endpoints, raw responses or credentials are returned.
+    """
+    def unique(pairs):
+        obj={}
+        for key,value in pairs:
+            if key in obj:
+                raise ValueError("Duplicate storage field")
+            obj[key]=value
+        return obj
+
+    if type(raw) is not bytes or len(raw)>2_000_000:
+        return None
+    try:
+        rows=json.loads(raw,object_pairs_hook=unique,
+                        parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+        if type(rows) is not list or len(rows)>4096:
+            return None
+        seen=set()
+        count=0
+        for row in rows:
+            if type(row) is not dict:
+                return None
+            name,kind=row.get("storage"),row.get("type")
+            if (type(name) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",name)
+                    or name in seen or type(kind) is not str
+                    or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}",kind)):
+                return None
+            seen.add(name)
+            count+=kind=="pbs"
+        return count
+    except (ValueError,TypeError,RecursionError,UnicodeError):
+        return None
+
+
 def inspect():
     checks={}
     for i,(path,mode) in enumerate(sorted(DIRS.items())):
@@ -83,6 +121,7 @@ def inspect():
     checks["optional_tools"]={name:Path(path).is_file() for name,path in OPTIONAL.items()}
     checks["pve_major"]=None
     checks["guest_inventory_counts"]=None
+    checks["pbs_storage_count"]=None
     checks["project_services_inactive"]=None
     checks["audit_space_at_least_1gib"]=None
     if checks["pve_marker_present"] and checks["fixed_binaries_present"]:
@@ -94,6 +133,9 @@ def inspect():
             rows=json.loads(data) if data else None
             if type(rows) is list and len(rows)<=4096 and all(type(x) is dict and x.get("type") in ("qemu","lxc") for x in rows):
                 checks["guest_inventory_counts"]={kind:sum(x["type"]==kind for x in rows) for kind in ("qemu","lxc")}
+            # Reuse the existing fixed cluster-storage-config read-only API.
+            checks["pbs_storage_count"]=pbs_storage_count(bounded_fixed(
+                ["/usr/bin/pvesh","get","/storage","--output-format","json"],2_000_000))
             states=[]
             for name in SERVICES:
                 state=bounded_fixed(["/usr/bin/systemctl","show","--property=ActiveState","--value",name],256)
