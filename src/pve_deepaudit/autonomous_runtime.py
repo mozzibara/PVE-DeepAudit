@@ -142,7 +142,6 @@ def _targeted_guest_coverage(session):
         batch = collect_guest_tls_batch(collector, snapshot, outcomes=outcomes)
     except (OSError, ValueError, TypeError, RuntimeError):
         batch, outcomes = ([], {}, {}), None
-    # Compatibility for a legacy empty mocked transport in existing tests.
     receipt = collector.import_guest_local_evidence(*batch, now=datetime.now(timezone.utc),
                                                    transport_outcomes=outcomes)
     rows = receipt["items"]

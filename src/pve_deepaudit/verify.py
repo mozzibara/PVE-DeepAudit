@@ -277,15 +277,28 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
         problems.append("Required targeted guest receipt missing")
     if targeted_guest:
         try:
-            from .guest_evidence_import import COVERAGE_SCHEMA
+            from .guest_evidence_import import COVERAGE_SCHEMA, TRANSPORT_STATUSES, TRANSPORT_ATTEMPTED
             raw = read_regular_bounded(root / "metadata/guest-import.json", 8_000_000,
                                        require_private=True, require_single_link=True)
             receipt = json.loads(raw)
             rows = receipt["items"]
+            if type(rows) is not list or len(rows) > 4096 or any(type(row) is not dict for row in rows):
+                raise ValueError("Invalid targeted guest rows")
             observed = sum(row["status"] == "partial" and row["source_status"] == "verified" for row in rows)
+            attempted = len(rows)
+            if any("transport_status" in row or "transport_attempted" in row for row in rows):
+                for row in rows:
+                    code = row.get("transport_status")
+                    if (type(code) is not str or code not in TRANSPORT_STATUSES or
+                            type(row.get("transport_attempted")) is not bool or
+                            row["transport_attempted"] != (code in TRANSPORT_ATTEMPTED) or
+                            (code == "verified-partial") != (row["status"] == "partial" and
+                                                              row["source_status"] == "verified")):
+                        raise ValueError("Invalid targeted transport outcome")
+                attempted = sum(row["transport_attempted"] for row in rows)
             if (receipt["schema"] != COVERAGE_SCHEMA or len(rows)>4096 or
                     hashlib.sha256(raw).hexdigest() != native["source_sha256"] or
-                    native["successful"] != observed or native["attempted"] != (len(rows) if rows else None) or
+                    native["successful"] != observed or native["attempted"] != (attempted if rows else None) or
                     native["status"] != ("partial" if observed else "not-collected")):
                 raise ValueError("Targeted guest receipt mismatch")
         except (OSError, ValueError, TypeError, KeyError, RecursionError):

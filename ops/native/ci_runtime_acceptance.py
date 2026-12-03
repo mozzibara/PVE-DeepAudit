@@ -380,6 +380,12 @@ def integrated_execution(root,pbs_policy):
     inventory["os"]["packages"][0]["name"]="fixture-private-package"
     put(guest_policy,"fixture.json",json.dumps(inventory).encode(),uid)
     os.chown(guest_policy,uid,uid)
+    # Independently root-owned fixed collection scope, readable by guest UID.
+    collection_policy = folder/"collection.json"
+    roots = ["/opt/fixture/venvs", "/srv/fixture/pipx/venvs", "/var/lib/fixture/conda"]
+    collection_policy.write_text(json.dumps({"schema":"pve-deepaudit-guest-collection-policy-v1",
+        "python_roots":roots,"docker_inventory":True}))
+    collection_policy.chmod(0o644)
 
     # A real signed fixture child runs the production scan/report path, with
     # only the existing capture boundary replaced by a deterministic fixture.
@@ -433,10 +439,13 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
             "import os,json; from datetime import datetime,timezone; "
             "from pve_deepaudit import predeploy_integration as g, guest_readonly_collector as collector; "
             f"g.GUEST_TLS_ROOT=Path({str(guest_policy)!r}); "
+            f"g.GUEST_COLLECTION_POLICY=Path({str(collection_policy)!r}); "
             "g._private_endpoint=lambda address: address if address=='127.0.0.1' else (_ for _ in ()).throw(ValueError()); "
             "payload=json.loads((g.GUEST_TLS_ROOT/'fixture.json').read_text()); "
             "payload['collection_time_utc']=datetime.now(timezone.utc).isoformat(); "
-            "assert os.geteuid()==65534; collector.collect_guest=lambda *a,**k:payload; "
+            "assert os.geteuid()==65534; "
+            f"expected=[Path(p) for p in {roots!r}]; "
+            "collector.collect_guest=lambda roots,docker: payload if roots==expected and docker is True else (_ for _ in ()).throw(ValueError('fixture scope mismatch')); "
             "g.guest_tls_stdio()")
         def guest_worker():
             for _ in range(2):
@@ -560,7 +569,7 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
     return {"actual_signed_control_execution":True,"actual_signed_child_scan":True,
             "actual_systemd_executor":True,"actual_nonroot_guest_tls_service":True,
             "actual_nonroot_unix_relay":True,"actual_controller_safe_result":True,"actual_targeted_family":True,
-            "actual_targeted_guest_mtls":True,"actual_fixed_pbs_full_and_family":True,"actual_session_replay_denied":True,"stopped_guest_unknown":True,
+            "actual_fixed_guest_scope_forwarded":True,"actual_targeted_guest_mtls":True,"actual_fixed_pbs_full_and_family":True,"actual_session_replay_denied":True,"stopped_guest_unknown":True,
             "private_package_not_exported":True,"synthetic_pve_inventory":True,
             "loopback_fixture_only":True,"actual_ssh_network":False}
 
