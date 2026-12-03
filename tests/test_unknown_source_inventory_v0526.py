@@ -43,7 +43,7 @@ guest_evidence_import technical_reports predeploy_integration
 
 INFRASTRUCTURE = frozenset("""
 __init__ __main__ ai attest collect command evidence evidence_routes portable_persistence diagnostic_labels feature_gaps
-feature_priority heartbeat management_remote_tls safeio semantic_registry report_contract_v0534 ai_audit_tools autonomous_probes autonomous_runtime ssh_gateway privileged_broker release_management docker_proxy_guard tls_probe verify native_protocol
+feature_priority heartbeat management_remote_tls safeio semantic_registry report_contract_v0534 ai_audit_tools autonomous_probes autonomous_runtime ssh_gateway privileged_broker release_management docker_proxy_guard tls_probe verify native_protocol policy_generation
 """.split())
 
 
@@ -57,7 +57,7 @@ class UnknownScopeInventory(unittest.TestCase):
         src = Path(__file__).resolve().parents[1] / "src" / "pve_deepaudit"
         actual = {p.stem for p in src.glob("*.py")}
         groups = (DIRECT, UNTRUSTED_IMPORTS, CROSS_LAYER, INFRASTRUCTURE, OFFLINE_GUEST_ANALYZERS, GUEST_LOCAL_COLLECTORS, PROJECTED_WORKER_ADVISORS)
-        self.assertEqual(len(actual), 91)
+        self.assertEqual(len(actual), 92)
         self.assertEqual(actual, set().union(*groups))
         for i, group in enumerate(groups):
             for other in groups[i + 1:]:

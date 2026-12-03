@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"ops/native"))
@@ -121,7 +122,7 @@ def main(kit_source,pins_path):
             return [{"type":r["type"],"vmid":r["vmid"],"binding_sha256":d.digest(r["next"]),
                      "package_sha256":"a"*64,"local_preparation_sha256":"b"*64}
                     for r in plan["intent"]["actions"] if r["next"] is not None]
-        def prepare(folder,plan,*,key="approval"):
+        def prepare(folder,plan,*,key="approval",guest_ready=None,pbs_ready=None):
             inbox=folder/"inbox"
             # Test simulates the operator supplying a new exact inbox after a
             # successful generation; never touches any reservation or ledger.
@@ -131,7 +132,8 @@ def main(kit_source,pins_path):
             write(inbox/"plan.json",plan)
             pb=None if plan["intent"]["pbs_action"] not in ("REGISTER","REPLACE") else {
                 "profile_sha256":plan["candidate_state"]["pbs_profile_sha256"],"local_preparation_sha256":"c"*64}
-            ev=a.evidence_for_review(plan,int(time.time()),readiness(plan),pb)
+            ev=a.evidence_for_review(plan,int(time.time()),readiness(plan) if guest_ready is None else guest_ready,
+                                     pb if pbs_ready is None else pbs_ready)
             write(folder/"evidence.json",ev)
             receipt=cli(folder,"review","--confirm","REVIEW:"+u.plan_digest(plan))
             approval=inbox/"unsigned-approval.json"
@@ -273,6 +275,199 @@ def main(kit_source,pins_path):
             revoke=make(keep["candidate_state"],inventory(),intent(pbs_action="REVOKE"))
             sha,_=prepare(pf,revoke);cli(pf,"stage","--confirm","STAGE:"+sha);cli(pf,"commit","--confirm","COMMIT:"+sha)
             assert json.loads((pf/"active.json").read_bytes())["pbs_profile"] is None
+            # Actual separate signed runtime publication and read-only loader.
+            from pve_deepaudit import policy_generation as pg,predeploy_integration as bridge
+            from pve_deepaudit import autonomous_runtime as ar,release_management as rm,__version__
+            from pve_deepaudit import pbs_readonly as pbs_reader
+            import native_activation as activation
+            from concurrent.futures import ThreadPoolExecutor
+            from datetime import datetime,timezone
+            from test_guest_evidence_import_p0_1 import fixture as guest_fixture
+            import socket
+
+            collection=kit.canonical({"schema":"pve-deepaudit-guest-collection-policy-v1",
+                                      "python_roots":[],"docker_inventory":False})
+            g={**g,"collection_policy_sha256":kit.sha(collection)}
+            want={**intent(action("ADD",g,g),pbs_action="REGISTER",pbs_profile=pb),
+                  "host_certificate_sha256":pin(tls/"host.crt")}
+            combined=make(initial,inventory(guest(g),pbs_count=1),want)
+            write(guest_root/"plan.json",combined,user.pw_uid,user.pw_gid)
+            write(local/"server.key",(tls/"guest.key").read_bytes(),user.pw_uid,user.pw_gid)
+            # Build the ephemeral signed release from the exact independently
+            # verified Kit, then render the same deployment package bytes.
+            release=root/"guest-release"
+            rm.build_bundle(bootstrap,release,source["commit"],__version__,keys/"release",verify_git=False)
+            d.op.bundle_matches_kit(release,bootstrap)
+            anchor=guest_root/"release-allowed-signers"
+            write(anchor,anchors["release"],user.pw_uid,user.pw_gid)
+            verify_anchor=keys/"release-allowed-signers"
+            write(verify_anchor,anchors["release"])
+            verified=rm.verify_bundle(release,verify_anchor)
+            pkg=directory(guest_root/"package",uid=user.pw_uid,gid=user.pw_gid)
+            payloads={"release/"+k:v for k,v in d.release_payloads(release,verified["manifest_sha256"]).items()}
+            payloads.update({"review/"+k:v for k,v in u.guest_review_payloads(combined,"lxc","101").items()})
+            payloads["review/collection.json"]=collection
+            binding_doc=d.guest_package_binding(combined,"lxc","101",verified,kit.sha(anchors["release"]),now=int(time.time()))
+            manifest=d.package_manifest(binding_doc,payloads)
+            payloads["deployment-manifest.json"]=kit.canonical(manifest)
+            dirs={Path(name).parent for name in payloads if Path(name).parent!=Path(".")}
+            dirs|={p for name in payloads for p in Path(name).parents if p!=Path(".")}
+            for subdir in sorted(dirs,key=lambda p:(len(p.parts),str(p))):
+                directory(pkg/subdir,uid=user.pw_uid,gid=user.pw_gid)
+            for name,raw in payloads.items():write(pkg/name,raw,user.pw_uid,user.pw_gid)
+            guest_args=list(args);guest_args[4]="guest-ready"
+            guest_args+=["--package",pkg,"--package-manifest-sha256",d.digest(manifest),
+                         "--release-signers",anchor,"--signer-sha256",kit.sha(anchors["release"])]
+            ready=json.loads(run(guest_args,uid=user.pw_uid,gid=user.pw_gid))
+            assert ready["local_collection_policy_checked"] and ready["package_sha256"]==d.digest(manifest)
+            assert ready["service_installed"] is False and ready["hmac_pair_verified"] is False
+            write(pkg/"review/collection.json",b"{}",user.pw_uid,user.pw_gid)
+            run(guest_args,uid=user.pw_uid,gid=user.pw_gid,ok=False)
+            write(pkg/"review/collection.json",collection,user.pw_uid,user.pw_gid)
+            write(pbdir/"token",(token+"\\n").encode());write(pbdir/"ca.crt",(tls/"pbs.crt").read_bytes())
+            pbready=n.pbs_material(combined,pbdir,now=int(time.time()),probe=True)
+            assert pbready["token_scope"]=="REQUESTED_BASELINE_GETS_OK"
+            root_store,rt=setup(a.snapshot(initial,None))
+            ainbox=directory(root_store/"activation-inbox")
+            cfg=root_store/"runtime-config.json"
+            write(root_store/"credential-index.key",index)
+            write(cfg,{"schema":u.P+"runtime-config-v1","installation_id":rt["installation_id"],
+                       "trust_sha256":d.digest(rt),"approval_signer_sha256":rt["approval_signer_sha256"],
+                       "index_tag":pg.index_tag(index)})
+            def desired_commit(plan,**kwargs):
+                sha,_=prepare(root_store,plan,**kwargs)
+                cli(root_store,"stage","--confirm","STAGE:"+sha)
+                cli(root_store,"commit","--confirm","COMMIT:"+sha)
+            def materials(plan,guest_key,guest_cert,pbs_profile=None):
+                gen=plan["candidate_state"]["generation"]
+                base=directory(root_store/("material-generation-"+str(gen)))
+                hd=directory(base/"guest-transport")
+                rows=plan["candidate_state"]["bindings"]
+                for name,data in {"host.json":d.policy_documents(plan)["host.json"],
+                    "ledger.key":b"L"*32,"guest-ca.crt":guest_cert.read_bytes(),
+                    "client.crt":(tls/"host.crt").read_bytes(),"client.key":(tls/"host.key").read_bytes()}.items():write(hd/name,data)
+                if rows:write(hd/"lxc-101.key",guest_key)
+                if pbs_profile is not None:
+                    pd=directory(base/"pbs-readonly")
+                    write(pd/"profile.json",pbs_profile)
+                    write(pd/"token",(token+"\\n").encode())
+                    write(pd/"ca.crt",(tls/"pbs.crt").read_bytes())
+                return base
+            def ac(command,*args,ok=True):
+                out=run(["/usr/bin/python3","-I","-B",bootstrap/"ops/native/native_activation.py",
+                         command,"--fixture",root_store,*args],ok=ok)
+                value=json.loads(out)
+                assert value["installation_authorized"] is False and value["automatic_deployment_enabled"] is False
+                return value
+            def activation_review(*,wrong_namespace=False):
+                for f in ("unsigned-activation.json","activation.json","activation.sig"):
+                    if (ainbox/f).exists():(ainbox/f).unlink()
+                active=a.read_doc(root_store/"active.json")
+                review=ac("review","--confirm","REVIEW:"+d.digest(active))
+                raw=(ainbox/"unsigned-activation.json").read_bytes()
+                def sign_with(namespace):
+                    msg=keys/("activation-"+secrets.token_hex(6))
+                    write(msg,raw)
+                    system(["/usr/bin/ssh-keygen","-Y","sign","-f",keys/"approval","-n",namespace,msg])
+                    write(ainbox/"activation.json",raw)
+                    write(ainbox/"activation.sig",Path(str(msg)+".sig").read_bytes())
+                if wrong_namespace:
+                    sign_with(a.NAMESPACE)
+                    ac("verify",ok=False)
+                sign_with(activation.NAMESPACE)
+                assert ac("verify")["approval_sha256"]==review["approval_sha256"]
+                return review["approval_sha256"]
+            def publish(sha):
+                ac("stage","--confirm","STAGE:"+sha)
+                ac("commit","--confirm","COMMIT:"+sha)
+                ac("commit","--confirm","COMMIT:"+sha,ok=False)
+            def blocked(fn):
+                try:fn()
+                except (OSError,ValueError,RuntimeError):return
+                raise AssertionError("unsafe runtime generation accepted")
+            desired_commit(combined,guest_ready=[{"type":"lxc","vmid":"101","binding_sha256":d.digest(g),
+                "package_sha256":ready["package_sha256"],"local_preparation_sha256":d.digest(ready)}],
+                pbs_ready={"profile_sha256":u.pbs_digest(pb),"local_preparation_sha256":d.digest(pbready)})
+            mat=materials(combined,key,tls/"guest.crt",pb)
+            with patch.object(pg,"AUTHORITY_ROOT",root_store),patch.object(pg,"RUNTIME_CONFIG",cfg):
+                blocked(lambda:pg.resolve_roots(root/"legacy-host",root/"legacy-pbs"))
+                publish(activation_review(wrong_namespace=True))
+                gen1=(root_store/"runtime-active.json").read_bytes()
+                assert ac("status")["generation"]==1
+                assert pg.resolve_roots(None,None)==(mat/"guest-transport",mat/"pbs-readonly")
+                # Real host loader uses signed generation, actual mutual TLS
+                # and HMAC envelope exchange over local socketpair.
+                challenge=directory(root/"challenges")
+                with patch.object(bridge,"CHALLENGE_ROOT",challenge):
+                    endpoints,ledger,client=bridge._host_tls_policy()
+                    ep=endpoints[("lxc","101")]
+                    assert ep["pin"]==g["certificate_sha256"] and ep["key"]==key
+                    guest_context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    guest_context.verify_mode=ssl.CERT_REQUIRED
+                    guest_context.load_verify_locations(cafile=str(tls/"host.crt"))
+                    guest_context.load_cert_chain(tls/"guest.crt",tls/"guest.key")
+                    left,right=socket.socketpair()
+                    with left,right,ThreadPoolExecutor(max_workers=1) as pool:
+                        def serve():
+                            with guest_context.wrap_socket(left,server_side=True) as conn:
+                                bridge.tls_guest_reply(conn,pin(tls/"host.crt"),("lxc","101"),key,
+                                    lambda:guest_fixture(when=datetime.now(timezone.utc)))
+                        job=pool.submit(serve)
+                        with client.wrap_socket(right,server_hostname=g["address"]) as conn:
+                            nonce,envelope=bridge.request_guest_tls(conn,ep["pin"],ledger,("lxc","101"),"a"*32,ep["key"])
+                        job.result(timeout=15)
+                    assert json.loads(envelope)["guest"]=={"type":"lxc","vmid":"101"}
+                config=ar.load_native_pbs_config()
+                assert config["token_file"]==str(mat/"pbs-readonly/token")
+                ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx.load_verify_locations(cafile=config["ca_file"])
+                data,_=pbs_reader._get_json(config["url"],"version",pbs_reader._token(Path(config["token_file"])),ctx,5)
+                assert data["version"]=="4.2.15"
+                write(mat/"guest-transport/lxc-101.key",b"Z"*32)
+                blocked(lambda:pg.resolve_roots(None,None))
+                write(mat/"guest-transport/lxc-101.key",key)
+                cert(tls,"rotated","serverAuth","10.2.0.6")
+                key2=b"R"*32
+                g2={**g,"address":"10.2.0.6","certificate_sha256":pin(tls/"rotated.crt"),
+                    "credential_id":pg.credential_id(index,key2)}
+                change=make(combined["candidate_state"],inventory(guest(g2),pbs_count=1),
+                      {**intent(action("ROTATE",g,g2)),"host_certificate_sha256":pin(tls/"host.crt")})
+                desired_commit(change)
+                mat2=materials(change,key2,tls/"rotated.crt",pb)
+                publish(activation_review())
+                assert ac("status")["generation"]==2
+                gen2=(root_store/"runtime-active.json").read_bytes()
+                write(root_store/"runtime-active.json",gen1)
+                blocked(lambda:pg.resolve_roots(None,None))
+                write(root_store/"runtime-active.json",gen2)
+                rev=make(change["candidate_state"],inventory(),
+                    {**intent(action("REVOKE",g2),pbs_action="REVOKE"),"host_certificate_sha256":pin(tls/"host.crt")})
+                desired_commit(rev)
+                mat3=materials(rev,None,tls/"rotated.crt")
+                publish(activation_review())
+                assert ac("status")["generation"]==3
+                assert pg.resolve_roots(root/"legacy-host",root/"legacy-pbs")== (mat3/"guest-transport",None)
+                with patch.object(bridge,"CHALLENGE_ROOT",challenge):
+                    assert bridge._host_tls_policy()[0]=={}
+                blocked(ar.load_native_pbs_config)
+                with patch.object(pg,"RUNTIME_CONFIG",root/"missing-config"):
+                    blocked(lambda:pg.resolve_roots(root/"legacy-host",root/"legacy-pbs"))
+                # Reused raw HMAC under a new declared ID fails keyed material
+                # validation; prior verified generation is preserved.
+                reused={**g,"incarnation":"7"*64,"certificate_sha256":"8"*64,
+                         "credential_id":"f"*64}
+                new=make(rev["candidate_state"],inventory(guest(reused)),
+                      {**intent(action("ADD",reused,reused)),"host_certificate_sha256":pin(tls/"host.crt")})
+                desired_commit(new)
+                materials(new,key,tls/"guest.crt")
+                ac("review","--confirm","REVIEW:"+d.digest(a.read_doc(root_store/"active.json")),ok=False)
+                assert ac("status")["generation"]==3
+            print(json.dumps({"actual_signed_runtime_publication":True,"runtime_generations_committed":3,
+                   "actual_runtime_guest_loader_and_mtls":True,"actual_runtime_pbs_loader_and_get":True,
+                   "actual_guest_ready_package_and_credentials":True,"wrong_namespace_denied":True,
+                   "active_material_tamper_denied":True,"prior_pointer_restore_denied":True,
+                   "revocation_no_legacy_fallback":True,"retired_raw_hmac_reuse_denied":True,
+                   "production_runtime_policy_applied":False,"live_pve_verified":False}))
         finally:
             server.shutdown();server.server_close();thread.join(timeout=5)
         print(json.dumps({"actual_independent_ed25519_approval":True,"wrong_signer_denied":True,

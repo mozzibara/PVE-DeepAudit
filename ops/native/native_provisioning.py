@@ -105,9 +105,8 @@ def guest_material(plan,kind,vmid,folder,*,now):
 
 
 def credential_id(index,key):
-    import hmac
-    require(type(index) is bytes and len(index)==32 and type(key) is bytes and len(key)==32 and index!=key)
-    return hmac.new(index,b"pve-deepaudit-universal-credential-v1\\0"+key,hashlib.sha256).hexdigest()
+    from pve_deepaudit.policy_generation import credential_id as key_id
+    return key_id(index,key)
 
 
 def host_material(plan,folder,*,now,index=None):
