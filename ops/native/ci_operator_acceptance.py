@@ -58,8 +58,38 @@ def prepare(output):
             "approval_sha256":result2["approval_sha256"]}))
     # No private fixture keys may enter the transport directory.
     assert set(p.name for p in (output/"bundles").iterdir())=={"control","release","control-allowed-signers","release-allowed-signers","approval.json","preflight.json"}
+    # Independently signed update-only approval, using the same fixture anchors.
+    import native_enrollment as en
+    old="0"*40
+    ob={"schema":en.OBS,"reviewed_commit":commit,"kit_manifest":result["manifest_sha256"],
+        "installed":{"commit":old,"release_id":"v0.5.45-"+old[:12],
+            "control_manifest":"1"*64,"release_manifest":"2"*64,
+            "control_signers":kit.sha((keys/"control-allowed").read_bytes()),
+            "release_signers":kit.sha((keys/"release-allowed").read_bytes())},
+        "preflight":fixture_preflight(),
+        "guests":[{"type":"lxc","vmid":"102","state":"stopped"},
+                  {"type":"qemu","vmid":"101","state":"running"}],
+        "guest_transport":{"status":"MISSING","profile_sha256":None,
+                           "local_binding_sha256":None,"bindings":[]},
+        "pbs":{"status":"MISSING","profile_sha256":None,"local_binding_sha256":None,
+               "scope_count":0,"namespace_children":False}}
+    plan=en.make_plan(ob,allow_limited=True)
+    digest=en.plan_digest(plan)
+    (output/"update-plan.json").write_bytes(kit.canonical(plan))
+    args[3]=str(output/"kit/ops/native/native_enrollment.py")
+    args[4]="prepare-update"
+    args[args.index("--output")+1]=str(output/"update-bundles")
+    args[args.index("--confirm")+1]="SIGN:"+commit+":"+digest
+    args+=["--plan",str(output/"update-plan.json"),"--plan-sha256",digest]
+    update=json.loads(call(args))
+    assert update["status"]=="SIGNED_REVIEW_BUNDLES_PREPARED"
+    approval=json.loads((output/"update-bundles/approval.json").read_text())
+    assert approval["schema"]=="pve-deepaudit-native-update-bundles-v1"
+    assert approval["plan_sha256"]==digest
+    (output/"update-pins.json").write_text(json.dumps({"plan_sha256":digest,
+        "approval_sha256":update["approval_sha256"]}))
     shutil.rmtree(keys)
-    print('{"actual_offline_distinct_signatures":true,"fixture_only":true}')
+    print('{"actual_offline_distinct_signatures":true,"actual_update_plan_bound_signatures":true,"fixture_only":true}')
 
 def root_accept(source):
     assert os.geteuid()==0 and Path("/proc/1/comm").read_text().strip()=="systemd"
@@ -68,15 +98,18 @@ def root_accept(source):
     assert all(not os.path.lexists(p) for p in fixed)
     with tempfile.TemporaryDirectory(prefix="native-operator-ci-",dir="/run") as tmp:
         root=Path(tmp)
-        for name in ("kit","bundles"):
+        for name in ("kit","bundles","update-bundles"):
             shutil.copytree(source/name,root/name)
+        shutil.copyfile(source/"update-plan.json",root/"update-plan.json")
+        (root/"update-plan.json").chmod(0o600)
         # Independent reviewed bootstrap copies in separate root-protected dir.
         bootstrap=root/"bootstrap"
         bootstrap.mkdir(mode=0o700)
-        for name in ("native_operator.py","native_kit.py","native_preflight.py"):
+        for name in ("native_operator.py","native_kit.py","native_preflight.py","native_enrollment.py"):
             shutil.copyfile(root/"kit/ops/native"/name,bootstrap/name)
             (bootstrap/name).chmod(0o600)
         pins=json.loads((source/"pins.json").read_text())
+        update_pins=json.loads((source/"update-pins.json").read_text())
         code=(
             "import sys,json; from pathlib import Path; from types import SimpleNamespace; "
             "from unittest.mock import patch; sys.path.insert(0,"+repr(str(bootstrap))+"); "
@@ -103,7 +136,28 @@ def root_accept(source):
             " assert result['safe_result']['source_integrity']['verified'] and not result['complete_host_audit_proven']\n"
             " a.confirm='RESUME:'+a.commit+':'+a.approval_sha256\n"
             " try:\n  op.apply(a,resume=True)\n except ValueError:\n  pass\n else:\n  raise AssertionError('Consumed first acceptance replayed')\n"
-            "print(json.dumps({'actual_operator_install':True,'actual_signed_bundle_tamper_denied':True,'actual_partial_stage_resume':True,'actual_transient_first_audit':True,'actual_non_pve_denied':True,'actual_first_acceptance_replay_denied':True,'fixture_only':True}))")
+            " import native_enrollment as en\n"
+            " plan=json.loads(Path("+repr(str(root/"update-plan.json"))+").read_bytes())\n"
+            " a.bundles=Path("+repr(str(root/"update-bundles"))+")\n"
+            " a.bundle_approval_sha256="+repr(update_pins["approval_sha256"])+"\n"
+            " approved=en.verify_update_bundles(r,a,plan)\n"
+            " assert approved['plan_sha256']==en.plan_digest(plan)\n"
+            " # The old installation is synthetic in this fixture; never claim a real update.\n"
+            " en.reserve_attempt(r.native_audit_root().parent,plan,a.bundle_approval_sha256,"
+            "'UPDATE_AND_AUDIT:'+plan['observation']['installed']['commit']+':'+a.commit+':'+en.plan_digest(plan))\n"
+            " args=['audit-update','--kit',str(a.kit),'--commit',a.commit,'--manifest-sha256',a.manifest_sha256,"
+            "'--plan',"+repr(str(root/"update-plan.json"))+",'--plan-sha256',en.plan_digest(plan),"
+            "'--bundles',str(a.bundles),'--bundle-approval-sha256',a.bundle_approval_sha256,"
+            "'--confirm','AUDIT:'+a.commit+':'+en.plan_digest(plan)]\n"
+            " from contextlib import redirect_stdout\n"
+            " import io\n"
+            " with patch.object(en.preflight,'bounded_fixed',return_value=b'[{\"type\":\"qemu\",\"vmid\":101,\"status\":\"running\"},{\"type\":\"lxc\",\"vmid\":102,\"status\":\"stopped\"}]'):\n"
+            "  with redirect_stdout(io.StringIO()) as capture:\n"
+            "   assert en.main(args)==0\n"
+            "  assert json.loads(capture.getvalue())['status']=='LOCAL_INTEGRATED_AUDIT_VERIFIED'\n"
+            "  with redirect_stdout(io.StringIO()):\n"
+            "   assert en.main(args)==2\n"
+            "print(json.dumps({'actual_update_signature_gate':True,'actual_update_audit_marker_and_transient_scan':True,'synthetic_prior_update_observation':True,'actual_operator_install':True,'actual_signed_bundle_tamper_denied':True,'actual_partial_stage_resume':True,'actual_transient_first_audit':True,'actual_non_pve_denied':True,'actual_first_acceptance_replay_denied':True,'fixture_only':True}))")
         # Hosted runner /opt can be group-writable; preserve and restore its
         # metadata in this disposable fixture. Never change real-host parents.
         opt=Path("/opt")
