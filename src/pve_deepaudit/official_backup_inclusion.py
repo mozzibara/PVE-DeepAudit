@@ -65,6 +65,10 @@ def project_included_volumes(raw: str, secret: bytes) -> str | None:
                 if not marker.startswith(prefix) or not SLOT.fullmatch(marker[len(prefix):]):
                     return None
                 state = disk.get("included")
+                # PVE's Perl get_backup_volumes emits scalar 0/1 as well as
+                # JSON booleans. Do not use truthiness or accept strings/floats.
+                if type(state) is int and state in (0, 1):
+                    state = bool(state)
                 if state is True:
                     included += 1
                 elif state is False:

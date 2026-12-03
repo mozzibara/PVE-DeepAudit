@@ -124,13 +124,18 @@ class PrivacyProjectorMatrix(unittest.TestCase):
 
 class CompleteFunctionShapeInventory(unittest.TestCase):
     def test_all_named_functions_in_high_risk_modules_are_enumerated(self):
-        expected = {"command.py": 21, "privacy_projection.py": 25}
+        expected = {"command.py": 23, "privacy_projection.py": 25}
         for module, count in expected.items():
             with self.subTest(module=module):
                 tree = ast.parse((SOURCE / module).read_text(encoding="utf-8"))
                 fns = [node for node in ast.walk(tree)
                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
                 self.assertEqual(len(fns), count)
+                if module == "command.py":
+                    # Reviewed v0.5.46 helpers: fixed local capture ceilings
+                    # and exact null classification. Preserve the count gate.
+                    self.assertTrue({"_capture_ceiling", "_source_null"}.issubset(
+                        {x.name for x in fns}))
                 self.assertEqual(len(set((x.name, x.lineno) for x in fns)), count)
                 self.assertTrue(all(x.end_lineno and x.end_lineno >= x.lineno
                                     for x in fns))

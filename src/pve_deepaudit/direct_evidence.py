@@ -296,7 +296,7 @@ def record_direct(store: Any, category: str, name: str, argv: list[str],
                   rc: int | None, elapsed: float, cap: int) -> dict[str, Any]:
     """Require a strict read-only evidence provenance projection before write.
 
-    Source bytes are kept in the return object's in-process \`_stdout\` only;
+    Source bytes are kept in the return object's in-process `_stdout` only;
     the EvidenceStore file and manifest never receive the raw source values.
     """
     if category not in CATEGORIES:
