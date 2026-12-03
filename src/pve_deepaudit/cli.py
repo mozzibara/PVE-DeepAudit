@@ -66,11 +66,18 @@ def scan(args: argparse.Namespace) -> int:
     tls = getattr(args, "guest_tls", False)
     if getattr(args, "native_pbs", False):
         from .autonomous_runtime import load_native_pbs_config
-        if not getattr(args, "native_run_id", None) or args.pbs_url or args.pbs_token_file or args.pbs_ca_file:
+        if (not getattr(args, "native_run_id", None) or args.pbs_url or
+                args.pbs_token_file or args.pbs_ca_file or
+                getattr(args, "pbs_snapshot_target", ()) or
+                getattr(args, "pbs_namespace_children", False) or
+                getattr(args, "pbs_inventory", False) or
+                getattr(args, "pbs_job_config", False)):
             raise ValueError("Native PBS requires fixed policy only")
         config = load_native_pbs_config()
         args.pbs_url, args.pbs_token_file, args.pbs_ca_file = (config[k] for k in ("url", "token_file", "ca_file"))
         args.pbs_inventory = args.pbs_job_config = True
+        args.pbs_snapshot_target = config.get("snapshot_targets", ())
+        args.pbs_namespace_children = config.get("namespace_children", False)
     native_run_id = getattr(args, "native_run_id", None)
     if (tls or native_run_id is not None) and not getattr(args, "technical_report", False):
         raise ValueError("Native transport/run identity requires technical report")

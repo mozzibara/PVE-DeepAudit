@@ -66,6 +66,79 @@ class FinalNativeGates(unittest.TestCase):
                     self.assertTrue(verify_run(Path(tmp)/run_id,require_family=family)["ok"])
                     self.assertFalse(verify_run(Path(tmp)/run_id,require_native=True)["ok"])
 
+    def test_native_pbs_v2_operator_metadata_scope(self):
+        from pve_deepaudit import autonomous_runtime as ar
+        policy = {"schema": "pve-deepaudit-native-pbs-v2",
+                  "url": "https://pbs.example:8007",
+                  "snapshot_targets": ["fixture-store/fixture-ns"],
+                  "namespace_children": True}
+        with patch.object(ar.os, "geteuid", return_value=0), patch(
+                "pve_deepaudit.predeploy_integration._protected_transport_dir"), patch(
+                "pve_deepaudit.predeploy_integration._private_transport_file",
+                side_effect=[json.dumps(policy).encode(), b"fixture", b"fixture"]), patch(
+                "pve_deepaudit.pbs_readonly._token", return_value="not-returned"):
+            config = ar.load_native_pbs_config()
+        self.assertEqual(config["snapshot_targets"], ("fixture-store/fixture-ns",))
+        self.assertIs(config["namespace_children"], True)
+
+    def test_native_pbs_v2_rejects_unapproved_metadata_scope(self):
+        from pve_deepaudit import autonomous_runtime as ar
+        base = {"schema": "pve-deepaudit-native-pbs-v2", "url": "https://pbs.example:8007"}
+        for targets, children in (
+                ([], False), (["store/../bad"], False), (["store"] * 2, False),
+                (["store"], True), (["store/ns"], 1),
+                (["store/" + "/".join(["a" * 64] * 4)], False),
+                (["store-" + str(i) for i in range(9)], False)):
+            policy = {**base, "snapshot_targets": targets, "namespace_children": children}
+            with self.subTest(targets=targets, children=children), patch.object(
+                    ar.os, "geteuid", return_value=0), patch(
+                    "pve_deepaudit.predeploy_integration._protected_transport_dir"), patch(
+                    "pve_deepaudit.predeploy_integration._private_transport_file",
+                    return_value=json.dumps(policy).encode()), patch(
+                    "pve_deepaudit.pbs_readonly._token") as token:
+                with self.assertRaises(ValueError):
+                    ar.load_native_pbs_config()
+                token.assert_not_called()
+
+    def test_native_pbs_full_and_scoped_use_same_fixed_metadata_scope(self):
+        import argparse
+        from unittest.mock import MagicMock
+        from pve_deepaudit import autonomous_runtime as ar
+        config = {"url": "https://pbs.example:8007", "token_file": "/unused/token",
+                  "ca_file": "/unused/ca.crt", "snapshot_targets": ("store/ns",),
+                  "namespace_children": True}
+        args = argparse.Namespace(native_pbs=True, native_run_id="native-" + "a" * 32,
+                                  pbs_url=None, pbs_token_file=None, pbs_ca_file=None,
+                                  technical_report=True, output="/unused")
+        with patch.object(ar, "load_native_pbs_config", return_value=config), patch.object(
+                cli, "EvidenceStore", side_effect=RuntimeError("stop before audit")):
+            with self.assertRaisesRegex(RuntimeError, "stop before audit"):
+                cli.scan(args)
+        self.assertEqual(args.pbs_snapshot_target, config["snapshot_targets"])
+        self.assertIs(args.pbs_namespace_children, True)
+        session = MagicMock()
+        session.pbs_config = config
+        session.store.manifest.return_value = []
+        with patch("pve_deepaudit.pbs_readonly.collect_pbs_readonly",
+                   return_value=({"status": "complete"}, [])) as collect:
+            ar._Session._pbs(session)
+        self.assertEqual(collect.call_args.kwargs["snapshot_targets"], args.pbs_snapshot_target)
+        self.assertIs(collect.call_args.kwargs["namespace_children"], True)
+
+    def test_native_pbs_rejects_caller_scope_overrides(self):
+        import argparse
+        from pve_deepaudit import autonomous_runtime as ar
+        for name, value in (("pbs_snapshot_target", ["other"]),
+                            ("pbs_namespace_children", True),
+                            ("pbs_inventory", True), ("pbs_job_config", True)):
+            args = argparse.Namespace(native_pbs=True, native_run_id="native-" + "a" * 32,
+                                      pbs_url=None, pbs_token_file=None, pbs_ca_file=None,
+                                      **{name: value})
+            with self.subTest(name=name), patch.object(ar, "load_native_pbs_config") as load:
+                with self.assertRaises(ValueError):
+                    cli.scan(args)
+                load.assert_not_called()
+
     def test_native_pbs_policy_fixed_paths_and_no_credential_return(self):
         from pve_deepaudit import autonomous_runtime as ar
         from unittest.mock import patch
