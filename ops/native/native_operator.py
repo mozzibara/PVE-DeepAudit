@@ -80,6 +80,8 @@ def preflight_ok(report):
         and checks.get("pve_major") in (8,9)
         and type(checks.get("guest_inventory_counts")) is dict
         and not any(v in ("BLOCKED","UNKNOWN") for v in checks.values() if type(v) is str))
+    pbs_count=checks.get("pbs_storage_count")
+    require(pbs_count is None or (type(pbs_count) is int and 0<=pbs_count<=4096))
     counts=checks["guest_inventory_counts"]
     require(set(counts)=={"qemu","lxc"} and all(type(v) is int and 0<=v<=4096 for v in counts.values())
             and sum(counts.values())<=4096 and type(checks["pve_major"]) is int)

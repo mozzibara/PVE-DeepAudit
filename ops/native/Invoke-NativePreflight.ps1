@@ -27,7 +27,14 @@ if ($report.live_pve_acceptance_complete -ne $false -or $report.status -ne 'OPER
 $boolKeys=@('pve_marker_present','fixed_binaries_present','python_supported','root_observation','protected_install_parents')
 $nullableBool=@('project_services_inactive','audit_space_at_least_1gib')
 $metaKeys=@('directory_0','directory_1','directory_2','directory_3','directory_4','directory_5','trust_metadata_0','trust_metadata_1','trust_metadata_2')
-Assert-Keys $report.checks ($boolKeys+$nullableBool+$metaKeys+@('optional_tools','pve_major','guest_inventory_counts'))
+$checkKeys=$boolKeys+$nullableBool+$metaKeys+@('optional_tools','pve_major','guest_inventory_counts')
+# Accept exact legacy fixture or exact extended schema; no other fields.
+if ($report.checks.PSObject.Properties.Name -ccontains 'pbs_storage_count') {
+    $checkKeys+=@('pbs_storage_count')
+    $pbsCount=$report.checks.pbs_storage_count
+    if ($null -ne $pbsCount -and (($pbsCount -isnot [int] -and $pbsCount -isnot [long]) -or $pbsCount -lt 0 -or $pbsCount -gt 4096)) { throw 'Invalid PBS storage count metadata' }
+}
+Assert-Keys $report.checks $checkKeys
 foreach ($k in $boolKeys) { if ($report.checks.$k -isnot [bool]) { throw 'Invalid Boolean preflight check' } }
 foreach ($k in $nullableBool) { if ($null -ne $report.checks.$k -and $report.checks.$k -isnot [bool]) { throw 'Invalid nullable preflight check' } }
 foreach ($k in $metaKeys) { if ($report.checks.$k -cnotin @('PASS','MISSING','BLOCKED','UNKNOWN')) { throw 'Invalid metadata preflight check' } }

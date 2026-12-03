@@ -134,8 +134,11 @@ def inspect():
             if type(rows) is list and len(rows)<=4096 and all(type(x) is dict and x.get("type") in ("qemu","lxc") for x in rows):
                 checks["guest_inventory_counts"]={kind:sum(x["type"]==kind for x in rows) for kind in ("qemu","lxc")}
             # Reuse the existing fixed cluster-storage-config read-only API.
-            checks["pbs_storage_count"]=pbs_storage_count(bounded_fixed(
-                ["/usr/bin/pvesh","get","/storage","--output-format","json"],2_000_000))
+            try:
+                checks["pbs_storage_count"]=pbs_storage_count(bounded_fixed(
+                    ["/usr/bin/pvesh","get","/storage","--output-format","json"],2_000_000))
+            except (OSError,ValueError,subprocess.SubprocessError):
+                pass  # Unknown PBS scope must not erase other independent checks.
             states=[]
             for name in SERVICES:
                 state=bounded_fixed(["/usr/bin/systemctl","show","--property=ActiveState","--value",name],256)
