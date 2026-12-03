@@ -324,7 +324,7 @@ def main(kit_source,pins_path):
             write(pkg/"review/collection.json",b"{}",user.pw_uid,user.pw_gid)
             run(guest_args,uid=user.pw_uid,gid=user.pw_gid,ok=False)
             write(pkg/"review/collection.json",collection,user.pw_uid,user.pw_gid)
-            write(pbdir/"token",(token+"\\n").encode());write(pbdir/"ca.crt",(tls/"pbs.crt").read_bytes())
+            write(pbdir/"token",(token+"\n").encode());write(pbdir/"ca.crt",(tls/"pbs.crt").read_bytes())
             pbready=n.pbs_material(combined,pbdir,now=int(time.time()),probe=True)
             assert pbready["token_scope"]=="REQUESTED_BASELINE_GETS_OK"
             root_store,rt=setup(a.snapshot(initial,None))
@@ -350,7 +350,7 @@ def main(kit_source,pins_path):
                 if pbs_profile is not None:
                     pd=directory(base/"pbs-readonly")
                     write(pd/"profile.json",pbs_profile)
-                    write(pd/"token",(token+"\\n").encode())
+                    write(pd/"token",(token+"\n").encode())
                     write(pd/"ca.crt",(tls/"pbs.crt").read_bytes())
                 return base
             def ac(command,*args,ok=True):

@@ -153,7 +153,7 @@ def guest_ready(plan,kind,vmid,folder,package,root,source,package_sha,signer,sig
     binding=op.load(u.read_private_bytes(package/"review/host-binding.json",4096))
     require(binding=={k:row[k] for k in ("type","vmid","address","certificate_sha256")})
     service=u.read_private_bytes(package/"review/pve-deepaudit-guest-template.service.example",8192)
-    require(("User="+row["user"]+"\\n").encode("ascii") in service)
+    require(("User="+row["user"]+"\n").encode("ascii") in service)
     from pve_deepaudit import predeploy_integration as bridge
     policy=package/"review/collection.json"
     raw=u.read_private_bytes(policy,16384) if os.path.lexists(policy) else None
