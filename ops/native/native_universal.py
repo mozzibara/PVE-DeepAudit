@@ -477,9 +477,7 @@ def verified_source(profile):
     return result
 
 
-def stage_guest_review(plan,folder,kind,vmid,confirmation):
-    require(confirmation=="RENDER:"+plan_digest(plan))
-    verified_source(plan["profile"])
+def guest_review_payloads(plan,kind,vmid):
     files=render_guest_review(plan,kind,vmid,plan["intent"]["host_certificate_sha256"])
     row=next(r["next"] for r in plan["intent"]["actions"] if identity(r)==(kind,vmid))
     root=Path(plan["profile"]["kit"])/"ops/native"
@@ -490,6 +488,13 @@ def stage_guest_review(plan,folder,kind,vmid,confirmation):
         raw=kit.read_file(root/name,8192).decode("ascii")
         require(raw.count(placeholder)==1)
         payloads[name]=raw.replace(placeholder,value).encode("ascii")
+    return payloads
+
+
+def stage_guest_review(plan,folder,kind,vmid,confirmation):
+    require(confirmation=="RENDER:"+plan_digest(plan))
+    verified_source(plan["profile"])
+    payloads=guest_review_payloads(plan,kind,vmid)
     require(folder.is_absolute() and folder.parent==Path(plan["profile"]["workspace"]))
     en.protected_workspace(folder.parent)
     folder.mkdir(mode=0o700)
