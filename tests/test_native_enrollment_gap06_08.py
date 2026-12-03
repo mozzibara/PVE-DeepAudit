@@ -29,10 +29,10 @@ def fixture():
         "guests":[{"type":"qemu","vmid":"101","state":"running"},
                   {"type":"qemu","vmid":"102","state":"stopped"},
                   {"type":"lxc","vmid":"103","state":"running"}],
-        "guest_transport":{"status":"CONFIGURED_UNVERIFIED","profile_sha256":"1"*64,
+        "guest_transport":{"status":"CONFIGURED_UNVERIFIED","profile_sha256":"1"*64,"local_binding_sha256":"7"*64,
                            "bindings":[{"type":"qemu","vmid":"101",
                                         "address":"192.168.77.9","certificate_sha256":"2"*64}]},
-        "pbs":{"status":"CONFIGURED_UNVERIFIED","profile_sha256":"3"*64,
+        "pbs":{"status":"CONFIGURED_UNVERIFIED","profile_sha256":"3"*64,"local_binding_sha256":"8"*64,
                "scope_count":1,"namespace_children":False},
     }
 
