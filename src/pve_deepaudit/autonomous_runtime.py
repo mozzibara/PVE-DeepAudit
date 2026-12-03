@@ -94,33 +94,14 @@ def load_native_pbs_config() -> dict[str, Any]:
     """Fixed root-owned private policy. No caller-controlled credential paths."""
     from .predeploy_integration import _protected_transport_dir, _private_transport_file
     from .direct_evidence import _no_duplicate_keys
-    from .pbs_readonly import TARGET, _origin, _token
+    from .pbs_readonly import parse_native_profile, _token
     if os.geteuid() != 0:
         raise ValueError("Native PBS requires local root")
     root = NATIVE_PBS_ROOT
     _protected_transport_dir(root, 0)
     data = json.loads(_private_transport_file(root / "profile.json", 0, 4096),
                       object_pairs_hook=_no_duplicate_keys)
-    if type(data) is not dict or type(data.get("url")) is not str:
-        raise ValueError("Invalid Native PBS policy")
-    schema = data.get("schema")
-    scope = {}
-    if schema == "pve-deepaudit-native-pbs-v1" and set(data) == {"schema", "url"}:
-        pass
-    elif (schema == "pve-deepaudit-native-pbs-v2" and
-          set(data) == {"schema", "url", "snapshot_targets", "namespace_children"}):
-        targets = data["snapshot_targets"]
-        children = data["namespace_children"]
-        if (type(targets) is not list or not 1 <= len(targets) <= 8 or
-                any(type(t) is not str or not TARGET.fullmatch(t) or
-                    len(t.partition("/")[2]) > 240 for t in targets) or
-                len(set(targets)) != len(targets) or type(children) is not bool or
-                (children and not any("/" in t for t in targets))):
-            raise ValueError("Invalid Native PBS metadata scope")
-        scope = {"snapshot_targets": tuple(targets), "namespace_children": children}
-    else:
-        raise ValueError("Invalid Native PBS policy")
-    url = _origin(data["url"])
+    url, scope = parse_native_profile(data)
     _private_transport_file(root / "token", 0, 1024)
     _token(root / "token")
     _private_transport_file(root / "ca.crt", 0, 128000)

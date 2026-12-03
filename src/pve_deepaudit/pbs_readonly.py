@@ -53,6 +53,30 @@ def _origin(text: str) -> str:
     return f"https://{url.hostname if ':' not in url.hostname else '['+url.hostname+']'}:{port}"
 
 
+def parse_native_profile(data):
+    """Validate public policy shape only; actual token/CA checks remain local."""
+    if type(data) is not dict or type(data.get("url")) is not str:
+        raise ValueError("Invalid Native PBS policy")
+    schema = data.get("schema")
+    scope = {}
+    if schema == "pve-deepaudit-native-pbs-v1" and set(data) == {"schema", "url"}:
+        pass
+    elif (schema == "pve-deepaudit-native-pbs-v2" and
+          set(data) == {"schema", "url", "snapshot_targets", "namespace_children"}):
+        targets = data["snapshot_targets"]
+        children = data["namespace_children"]
+        if (type(targets) is not list or not 1 <= len(targets) <= 8 or
+                any(type(t) is not str or not TARGET.fullmatch(t) or
+                    len(t.partition("/")[2]) > 240 for t in targets) or
+                len(set(targets)) != len(targets) or type(children) is not bool or
+                (children and not any("/" in t for t in targets))):
+            raise ValueError("Invalid Native PBS metadata scope")
+        scope = {"snapshot_targets": tuple(targets), "namespace_children": children}
+    else:
+        raise ValueError("Invalid Native PBS policy")
+    return _origin(data["url"]), scope
+
+
 def _token(path: Path) -> str:
     content = read_regular_bounded(path, 1024, min_bytes=20, require_private=True)
     try:
