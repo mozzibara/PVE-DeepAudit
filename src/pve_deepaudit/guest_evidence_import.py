@@ -190,6 +190,8 @@ def _summarize(payload: Any, *, now: datetime) -> tuple[list[str], int]:
         env_names.add(label)
         _source_status(env)
         count += _packages(env.get("packages"), MAX_DIST, seen)
+        if count > MAX_PACKAGES:
+            raise ValueError("Guest package inventory exceeds aggregate assurance cap")
     for field in ("installed", "runtime", "timers", "timer_runtime"):
         records = systemd.get(field, [])
         if type(records) is not list or len(records) > 5000:

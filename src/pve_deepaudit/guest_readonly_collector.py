@@ -612,6 +612,16 @@ def collect_guest(roots: list[Path], *, docker: bool = False) -> dict[str, Any]:
             "Guest connection provenance must be verified by the operator",
         ],
     }
+    # The downstream package assurance contract accepts at most MAX_PACKAGES
+    # across OS and every Python environment. Keep the source claim partial
+    # rather than sending a structurally valid but unreportable inventory.
+    remaining = MAX_PACKAGES - len(result["os"]["packages"])
+    for env in result["python"]["environments"]:
+        if len(env["packages"]) > remaining:
+            env["packages"] = env["packages"][:remaining]
+            env["status"] = "partial:package-cap"
+            result["python"]["status"] = "partial:aggregate-package-cap"
+        remaining -= len(env["packages"])
     return result
 
 

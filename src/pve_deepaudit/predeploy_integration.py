@@ -232,6 +232,9 @@ def assemble_signed_reports(
         if (by_ref[(identity[0], expected)]["details"] == "observed-partial") != (
                 identity in payloads):
             raise ValueError("Guest coverage and document completeness disagree")
+        if transport_outcomes is not None:
+            detailed["guests"][identity[0] + ":" + identity[1]]["transport"] = {
+                "status": item["transport_status"], "attempted": item["transport_attempted"]}
     return detailed, minimized
 
 

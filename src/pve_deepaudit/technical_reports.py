@@ -26,7 +26,9 @@ from .reports import _markdown
 SCHEMA = "pve-deepaudit-technical-bundle-v1"
 DOCUMENT = "pve-deepaudit-technical-document-v1"
 MAX_GUESTS = 4096
-MAX_OUTPUT = 32_000_000
+MAX_OUTPUT = 20_000_000  # Same as the bounded Native reader.
+MAX_BUNDLE_OUTPUT = 126_000_000  # Reserve 2 MB of the 128 MB verifier cap for receipt.
+SYSTEM_INDEX_LAYOUT = "indexed-guest-service-details-v1"
 FORBIDDEN = re.compile(
     r"password|passwd|secret|token|credential|private.?key|api.?key|authorization",
     re.IGNORECASE,
@@ -411,9 +413,14 @@ def render_technical_markdown(doc: dict[str, Any]) -> str:
                          _markdown(detail["reported_state"]) +
                          " (reported; package usage unverified)")
         _json_section(lines, "Reference graph and source semantics", doc["diagram"])
-        lines.extend(["Complete machine-readable host configuration and all guest "
-                      "details are in system.json; host and per-component files "
-                      "retain their separate evidence fields.", ""])
+        if doc.get("document_layout") == SYSTEM_INDEX_LAYOUT:
+            lines.extend(["system.json contains the bounded topology and document index; "
+                          "exact guest and service details are in the referenced component "
+                          "JSON and Markdown files.", ""])
+        else:
+            lines.extend(["Complete machine-readable host configuration and all guest "
+                          "details are in system.json; host and per-component files "
+                          "retain their separate evidence fields.", ""])
     elif kind == "host":
         _json_section(lines, "Host coverage and observation scope", doc["coverage"])
         _json_section(lines, "Host configuration and measured diagnostic fields",
@@ -432,6 +439,8 @@ def render_technical_markdown(doc: dict[str, Any]) -> str:
                       doc["pve_inventory"])
         _json_section(lines, "Per-source coverage (missing is not zero)",
                       doc["coverage"])
+        if "transport" in doc:
+            _json_section(lines, "Authenticated transport outcome", doc["transport"])
         lines.extend(["", "## Exact installed package versions", ""])
         if doc["packages"] is None:
             lines.append("UNKNOWN / not-collected (not an empty inventory).")
@@ -504,8 +513,29 @@ def write_technical_bundle(folder: Path, bundle: dict[str, Any]) -> None:
     info = folder.stat()
     if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise PermissionError("Technical reports require owner-only 0700 directory")
+    # The existing embedded layout remains the default. For large audits,
+    # remove only redundant copies of the already separate component documents.
+    # Their exact data and the entire topology are retained, not truncated.
+    system_doc = bundle
+    system_body = json.dumps(bundle, ensure_ascii=False, indent=2, allow_nan=False)
+    if len(system_body.encode("utf-8")) > MAX_OUTPUT:
+        system_body = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    if len(system_body.encode("utf-8")) > MAX_OUTPUT:
+        system_doc = {**bundle, "document_layout": SYSTEM_INDEX_LAYOUT,
+                      "guests": {}, "services": {}}
+        for key, detail in bundle["guests"].items():
+            item = {"state": detail["state"], "coverage": detail["coverage"],
+                    "document": "guests/" + key.replace(":", "-") + ".json"}
+            if "transport" in detail:
+                item["transport"] = detail["transport"]
+            system_doc["guests"][key] = item
+        for key, detail in bundle["services"].items():
+            slug = re.sub(r"[^A-Za-z0-9-]+", "-", key).strip("-")
+            system_doc["services"][key] = {"reported_state": detail["reported_state"],
+                                           "document": "services/" + slug + ".json"}
+        system_body = json.dumps(system_doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     docs: list[tuple[str, str, dict[str, Any]]] = [
-        ("system", "system", bundle),
+        ("system", "system", system_doc),
         ("host", "host", bundle["host"]),
     ]
     docs.extend(("guests", key.replace(":", "-"), value)
@@ -518,11 +548,16 @@ def write_technical_bundle(folder: Path, bundle: dict[str, Any]) -> None:
         names.add(slug)
         docs.append(("services", slug, value))
     prepared: list[tuple[Path, str]] = []
+    total = 0
     for section, name, doc in docs:
         directory = folder if section in ("system", "host") else folder / section
-        for ext, body in (("json", json.dumps(doc, ensure_ascii=False,
-                                             indent=2, allow_nan=False)),
+        for ext, body in (("json", system_body if section == "system" else json.dumps(
+                              doc, ensure_ascii=False, indent=2, allow_nan=False)),
                           ("md", render_technical_markdown(doc))):
+            size = len(body.encode("utf-8"))
+            total += size
+            if size > MAX_OUTPUT or total > MAX_BUNDLE_OUTPUT:
+                raise ValueError("Private technical report exceeds verifier size budget")
             path = directory / (name + "." + ext)
             if path.exists() or path.is_symlink():
                 raise FileExistsError("Technical report would overwrite existing file")
@@ -569,6 +604,10 @@ def technical_digest(run: Path) -> str:
     if (type(system) is not dict or system.get("schema") != SCHEMA or
             type(system.get("guests")) is not dict or type(system.get("services")) is not dict):
         raise ValueError("Malformed Native technical inventory")
+    layout = system.get("document_layout")
+    if layout not in (None, SYSTEM_INDEX_LAYOUT):
+        raise ValueError("Unknown Native technical document layout")
+    index = {}
     expected = {"metadata/guest-import.json", "technical/system.json",
                 "technical/system.md", "technical/host.json", "technical/host.md"}
     for kind, keys in (("guests", system["guests"]), ("services", system["services"])):
@@ -576,6 +615,16 @@ def technical_digest(run: Path) -> str:
             slug = key.replace(":", "-") if kind == "guests" else re.sub(r"[^A-Za-z0-9-]+", "-", key).strip("-")
             if not re.fullmatch(r"[A-Za-z0-9-]{1,240}", slug):
                 raise ValueError("Invalid private report name")
+            if layout == SYSTEM_INDEX_LAYOUT:
+                detail = keys[key]
+                fields = {"state", "coverage"} if kind == "guests" else {"reported_state"}
+                if kind == "guests" and type(detail) is dict and "transport" in detail:
+                    fields.add("transport")
+                reference = kind + "/" + slug + ".json"
+                if (type(detail) is not dict or set(detail) != fields | {"document"} or
+                        detail["document"] != reference):
+                    raise ValueError("Invalid indexed technical document reference")
+                index["technical/" + reference] = (detail, fields)
             for ext in ("json", "md"):
                 name = "technical/" + kind + "/" + slug + "." + ext
                 if name in expected:
@@ -593,6 +642,11 @@ def technical_digest(run: Path) -> str:
         if total > 128_000_000:
             raise ValueError("Native report verification size budget exceeded")
         data = read_regular_bounded(path, 20_000_000, require_private=True, require_single_link=True)
-        rows.append((path.relative_to(run).as_posix(), len(data),
-                     hashlib.sha256(data).hexdigest()))
+        relative = path.relative_to(run).as_posix()
+        if relative in index:
+            summary, fields = index[relative]
+            detail = json.loads(data)
+            if type(detail) is not dict or any(detail.get(field) != summary[field] for field in fields):
+                raise ValueError("Indexed technical summary differs from component")
+        rows.append((relative, len(data), hashlib.sha256(data).hexdigest()))
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
