@@ -68,8 +68,10 @@ def scan(args: argparse.Namespace) -> int:
         from .autonomous_runtime import load_native_pbs_config
         if (not getattr(args, "native_run_id", None) or args.pbs_url or
                 args.pbs_token_file or args.pbs_ca_file or
-                any(getattr(args, name, False) for name in (
-                    "pbs_snapshot_target", "pbs_namespace_children", "pbs_inventory", "pbs_job_config"))):
+                getattr(args, "pbs_snapshot_target", ()) or
+                getattr(args, "pbs_namespace_children", False) or
+                getattr(args, "pbs_inventory", False) or
+                getattr(args, "pbs_job_config", False)):
             raise ValueError("Native PBS requires fixed policy only")
         config = load_native_pbs_config()
         args.pbs_url, args.pbs_token_file, args.pbs_ca_file = (config[k] for k in ("url", "token_file", "ca_file"))
