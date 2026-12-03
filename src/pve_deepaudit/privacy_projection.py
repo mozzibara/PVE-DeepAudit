@@ -688,13 +688,26 @@ def _mask_string(value: str, secret: bytes) -> str:
 
 
 def project_portable_report(report: dict[str, Any], secret: bytes,
-                            sensitive_values: dict[str, str] | None = None) -> dict[str, Any]:
+                            sensitive_values: dict[str, str] | None = None,
+                            *, trusted_manifest: list[dict[str, Any]] | None = None
+                            ) -> dict[str, Any]:
     """Project derived report paths/IDs without modifying live scan analysis.
 
     Raw runtime records are discarded when the process exits; only this
     privacy-reduced report and source-specific projected evidence persist.
     """
+    # The in-process EvidenceStore manifest is already source-minimized.
+    # A private selector can coincidentally equal a static evidence label.
+    # Never run broad selector substitution over that equality link.
+    # Only the exact, separate store snapshot supplied by the producer is
+    # eligible; an untrusted report alone cannot request this exemption.
+    if trusted_manifest is not None and (
+            not isinstance(trusted_manifest, list) or
+            report.get("evidence_manifest") != trusted_manifest):
+        raise ValueError("Trusted manifest differs before privacy projection")
     result = copy.deepcopy(report)
+    if trusted_manifest is not None:
+        result.pop("evidence_manifest")
     identity_substitutions: dict[str, str] = {}
     # Hostnames appear both in the command collection view and in derived
     # topology/findings. They must not re-enter the portable report merely
@@ -823,6 +836,11 @@ def project_portable_report(report: dict[str, Any], secret: bytes,
                 "Portable report contains unminimized sensitive selector at " +
                 leaked_path + " category=" +
                 str(label.split("-hmac:", 1)[0])[:40])
+    if trusted_manifest is not None:
+        # Restore the verified source snapshot only after all broad masking
+        # and leak checks. The final writer independently rechecks equality
+        # and validates diagnostic enums; other report fields remain covered.
+        result["evidence_manifest"] = copy.deepcopy(trusted_manifest)
     result["privacy_projection"] = {
         "mode": "pre-persistence-allowlist-and-per-run-hmac",
         "source_evidence_minimized": [

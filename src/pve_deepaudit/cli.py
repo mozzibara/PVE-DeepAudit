@@ -613,10 +613,12 @@ def scan(args: argparse.Namespace) -> int:
     # Analysis uses the in-process raw view for rule compatibility, while the
     # exported report is a different, HMAC-projected object. No unprojected
     # guest configuration, raw disk serial, WWN or job selector is written.
+    trusted_manifest = store.manifest()
     report = project_portable_report(
-        report, runner._volume_join_key, runner._privacy_values)
+        report, runner._volume_join_key, runner._privacy_values,
+        trusted_manifest=trusted_manifest)
     write_reports(store.path, report, secret=runner._volume_join_key,
-                  trusted_manifest=store.manifest())
+                  trusted_manifest=trusted_manifest)
     if getattr(args, "technical_report", False) and not verify_run(store.path, require_native=True)["ok"]:
         raise ValueError("Native portable report verification failed")
     print(json.dumps({"report_dir": str(store.path),

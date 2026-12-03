@@ -31,10 +31,19 @@ class ScheduleTests(unittest.TestCase):
     def test_invalid_evidence_cannot_satisfy_scheduler(self):
         with tempfile.TemporaryDirectory() as d:
             s = EvidenceStore(Path(d))
-            s.json("report.json", {"evidence_manifest": [{
-                "id": "0001", "path": "evidence/0001.json",
-                "sha256": "0" * 64}]})
-            self.assertEqual(schedule_status(s.path, 24)["state"], "unknown")
+            forged = {"created_at": datetime.now(timezone.utc).isoformat(),
+                      "evidence_manifest": [{"id": "0001", "path": "evidence/0001.json",
+                                             "sha256": "0" * 64}]}
+            # The production writer now rejects a mismatching manifest before
+            # persistence. Also simulate external on-disk tampering separately:
+            # the scheduler must still reject the corrupted existing report.
+            with self.assertRaises(ValueError):
+                s.json("report.json", forged)
+            self.assertFalse((s.path / "report.json").exists())
+            (s.path / "report.json").write_text(json.dumps(forged))
+            verdict = schedule_status(s.path, 24)
+            self.assertEqual(verdict["state"], "unknown")
+            self.assertEqual(verdict["reason"], "saved-evidence-integrity-failed")
             with self.assertRaises(ValueError):
                 schedule_status(s.path, 0)
 
