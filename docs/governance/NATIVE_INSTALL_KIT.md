@@ -71,3 +71,57 @@ Use absolute paths; the new transfer directory must not exist. Optional `--guest
 It provisions only its fixed project paths, verifies/stages control and release, activates the exact release, and performs one resource-limited transient audit. No timer, service enablement, automatic remote SSH setup, PBS or guest policy creation, auto repair or automatic deployment. `LOCAL_FIRST_AUDIT_VERIFIED` is a local report integrity result, not whole-system normality. Return the minimized safe result and keep the private technical report on PVE. If interrupted before the first-acceptance marker exists, a separately approved `resume` command with the same pins and `RESUME:$COMMIT:$APPROVAL` may continue exact already-staged state. Once the marker is consumed, no automatic rerun; inspect local state and independently authorize further audit or exact native-deactivate/recovery. Never erase trust/ledger files to force a retry.
 
 Live guest mTLS and PBS require separate operator-provisioned policies with real identities, endpoints, read-only authority, CA and protected credentials; do not assume or create them in the installer. The fixed PBS profile format and targeted guest receipt scope are in [NATIVE_FINAL_GATES.md](NATIVE_FINAL_GATES.md). An unconfigured/inaccessible target remains UNKNOWN. SSH remote Controller deployment remains an optional operator-reviewed live step; the baseline first audit uses a transient local service. All N-10~12 evidence and final installation authorization are still required.
+
+
+## 6. Existing installation: one reviewed update and integrated audit (GAP-06–08)
+
+Do **not** invoke the initial-install or resume command for an installed host. Keep the existing control/release signer keys and retained releases. All commands below are operator-only; use independently reviewed exact-commit kit and bootstrap copies in protected local locations. The new tool does not create guest keys/accounts/ACLs, provision trust, repin control approval, start persistent sockets, or change a release pointer.
+
+**U-1: observe and plan.** On the existing PVE local root operator console, use a verified, root-protected kit and independent reviewed bootstrap. Redirect stdout to a NEW owner-private file outside the kit (umask 077, shell noclobber). Example, with independently obtained `KIT`, `BOOTSTRAP`, `NEW`, `MANIFEST` and private output path:
+
+```bash
+umask 077
+set -o noclobber
+python3 -I -B "$BOOTSTRAP/native_enrollment.py" observe \
+  --kit "$KIT" --commit "$NEW" --manifest-sha256 "$MANIFEST" \
+  --confirm "OBSERVE:$NEW" > "$PRIVATE_OBSERVATION"
+```
+
+Bootstrap includes independently reviewed native_enrollment.py, native_operator.py, native_kit.py and native_preflight.py. Review actual old control and release signature, installed manifests, signer anchors, all discovered VM/LXC identities and states, local transport profile and PBS metadata policy. The observation is **private** (raw structural guest IDs, private IPs, public certificate pins); never send it to GitHub/AI. Local protected credential metadata is fingerprinted for change detection; no credential content or credential-content hash is exported. No network probe, live guest identity, PBS version/ACL or Docker daemon availability is established. Use an already trusted nonroot guest access path to run `observe-guest` with the same kit pins and `--confirm OBSERVE-GUEST:$NEW` on each accessible guest, with private stdout. Unreachable guests remain UNKNOWN. Confirm guest identity/pin, local scope, UID, Python roots and proxy status independently. A socket being present does not prove proxy authorization.
+
+Use nonroot Linux/WSL for preparation (from PowerShell, launch existing Ubuntu WSL; keep private output on its Linux filesystem, not unprotected shared folders). Transfer only private observation through an existing trusted operator channel. `plan` emits `enrollment-plan.private.json`, `enrollment-preflight.safe.json`, and `preflight.json` in a new 0700 directory; files are 0600. Return only the safe JSON if assistance is needed.
+
+```bash
+python3 -I -B "$KIT/ops/native/native_enrollment.py" plan \
+  --observation "$PRIVATE_OBSERVATION" --output "$NEW_PLAN_DIR"
+```
+
+Missing guest/PBS configuration or running unregistered guests requires explicit `--allow-limited`; a malformed or stale binding blocks. No subset of already registered guests is silently selected. For planned manual enrollment, create an operator-private intent with schema `pve-deepaudit-native-enrollment-intent-v1`, `guests` rows containing exactly type, vmid, address, certificate_sha256, collection_policy_sha256 (null for explicit legacy default), and `pbs_profile_sha256` (null for absent PBS). Use only independently verified discovered identities, expected public cert pins and exact reviewed fixed policy-file digests. Existing endpoint rotation/removal or configured PBS scope change is outside this minimal tool. Do not include keys or tokens. Run `propose --observation ... --intent ... --output NEW_PRIVATE_FILE`, then `review-proposal --proposal ... --confirm PROVISION:NEW:PROPOSAL_SHA256`. This is a review-only record, not execution authority. Separately approve actual targeted changes, try one representative guest, then remaining explicitly approved targets; no arbitrary guest exec, Docker group membership, direct daemon socket, elevated PBS roles or auto-generated trust. Repeat observe and plan after manual provisioning so update scope reflects actual local state.
+
+**U-2: sign once.** On WSL, use a clean exact detached checkout and existing independently protected distinct signing keys/allowed signers; current anchor bytes must match the observation. Use the final plan digest from plan output. The update-only approval schema is not accepted by initial install.
+
+```bash
+python3 -I -B "$KIT/ops/native/native_enrollment.py" prepare-update \
+  --kit "$KIT" --commit "$NEW" --manifest-sha256 "$MANIFEST" \
+  --plan "$PLAN" --plan-sha256 "$PLAN_SHA" --confirm "SIGN:$NEW:$PLAN_SHA" \
+  --checkout "$CHECKOUT" --output "$NEW_TRANSFER_DIR" \
+  --control-key "$CONTROL_PRIVATE" --release-key "$RELEASE_PRIVATE" \
+  --control-signers "$CONTROL_ALLOWED" --release-signers "$RELEASE_ALLOWED" \
+  --preflight "$PLAN_DIR/preflight.json"
+```
+
+Transfer only verified kit, private plan, and signed transfer directory (no private signing keys) to protected root locations. On PVE, after operator independently approves exact old/new/plan and bundle approval digest, run:
+
+```bash
+python3 -I -B "$BOOTSTRAP/native_enrollment.py" reserve-update \
+  --kit "$KIT" --commit "$NEW" --manifest-sha256 "$MANIFEST" \
+  --plan "$PLAN" --plan-sha256 "$PLAN_SHA" --bundles "$BUNDLES" \
+  --bundle-approval-sha256 "$BUNDLE_APPROVAL" \
+  --confirm "UPDATE_AND_AUDIT:$OLD:$NEW:$PLAN_SHA"
+```
+
+The command re-observes current signed installed source and local profiles, verifies both new signatures against unchanged installed trust anchors, compares signed file contents to the reviewed kit and reserves one attempt for the exact new commit in the existing root-private ledger parent. No actual update occurs. Under exclusive operator maintenance (no concurrent changes), use existing independently reviewed primitives: stage signed release; review release plan; separately pin exact new approved control SHA using operator's independently protected procedure; invoke native-control-transition replace with exact old/new confirmation and signed control; invoke native-switch activate with exact previous/current release IDs. See §4 and the verified CLI help. Do not invoke candidate root scripts merely because they are in a review kit; use protected independently reviewed bootstrap, and retain existing trust anchors and old releases. The tool does not automate repinning or transition; no automatic rollback.
+
+**U-3: one integrated audit.** When exact signed control and release are both active, and guest/PBS local scope remains unchanged, run the same arguments as reserve-update but use `audit-update` and `--confirm "AUDIT:$NEW:$PLAN_SHA"`. Before launch it re-verifies signatures, manifests, reservation and observed scope, then exclusively consumes the per-commit audit marker. Existing transient Native service performs the full audit (guest TLS if selected, fixed PBS if configured), verifies Manifest and private technical digest, and returns only validated safe result. A failure consumes the attempt; no marker deletion, auto retry, auto repair or auto rollback. Stop and review retained local evidence. A new operator-authorized recovery is separate from this one-use workflow.
+
+The plan digest binds the observed host scope, not a remote guest's mutable state; independently verify guest policies and actual endpoint identities at the operator-controlled boundary. Host-local file metadata checks are change detectors, not remote authority proofs. A verified report can contain UNKNOWN/partial outcomes; check actual PVE, guest and PBS coverage before final acceptance. No claim of successful restore without an authorized real restore test. Never treat this document or passing CI as production approval.

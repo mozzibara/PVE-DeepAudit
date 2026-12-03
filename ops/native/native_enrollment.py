@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+"""Private installed-update plan and attempt ledger, no automatic provisioning."""
+from __future__ import annotations
+import argparse
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import subprocess
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import native_operator as op
+import native_kit as kit
+import native_preflight as preflight
+
+OBS="pve-deepaudit-native-update-observation-v1"
+PLAN="pve-deepaudit-native-update-plan-v1"
+ATTEMPT="pve-deepaudit-native-update-attempt-v1"
+STATUS={"CONFIGURED_UNVERIFIED","MISSING","BLOCKED"}
+STATES={"running","stopped","paused","suspended","unknown"}
+RELEASE=re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{12}\Z")
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Native integration contract rejected")
+
+
+def exact(value, fields):
+    require(type(value) is dict and set(value)==set(fields.split()))
+
+
+def pin(value, pattern=kit.SHA64):
+    require(type(value) is str and pattern.fullmatch(value) is not None)
+
+
+def identity(row):
+    require(row["type"] in ("qemu","lxc") and type(row["vmid"]) is str
+            and re.fullmatch(r"[1-9][0-9]{2,8}",row["vmid"]))
+    return row["type"],row["vmid"]
+
+
+def validate_observation(ob):
+    exact(ob,"schema reviewed_commit kit_manifest installed preflight guests guest_transport pbs")
+    require(ob["schema"]==OBS)
+    pin(ob["reviewed_commit"],kit.SHA40)
+    pin(ob["kit_manifest"])
+    installed=ob["installed"]
+    exact(installed,"commit release_id control_manifest release_manifest control_signers release_signers")
+    pin(installed["commit"],kit.SHA40)
+    pin(installed["release_id"],RELEASE)
+    require(installed["release_id"].endswith(installed["commit"][:12]))
+    for name in ("control_manifest","release_manifest","control_signers","release_signers"):
+        pin(installed[name])
+    require(installed["control_signers"]!=installed["release_signers"])
+    report=ob["preflight"]
+    exact(report,"schema mode checks trust_verified live_pve_acceptance_complete installation_authorized automatic_deployment_enabled status")
+    require(report["live_pve_acceptance_complete"] is False and report["status"]=="OPERATOR_REVIEW_REQUIRED")
+    op.preflight_ok(report)
+    checks=report["checks"]
+    required={"pve_marker_present","fixed_binaries_present","python_supported","root_observation",
+              "project_services_inactive","audit_space_at_least_1gib","protected_install_parents",
+              "pve_major","guest_inventory_counts"}
+    optional={"optional_tools"}|{"directory_"+str(i) for i in range(6)}|{"trust_metadata_"+str(i) for i in range(3)}
+    require(required<=set(checks)<=required|optional)
+    for name in set(checks)&optional:
+        if name=="optional_tools":
+            exact(checks[name],"smartctl nvme qm pct mdadm")
+            require(all(type(v) is bool for v in checks[name].values()))
+        else:
+            require(checks[name] in ("PASS","MISSING","BLOCKED","UNKNOWN"))
+    rows=ob["guests"]
+    require(type(rows) is list and len(rows)<=4096)
+    ids=set()
+    for row in rows:
+        exact(row,"type vmid state")
+        ident=identity(row)
+        require(ident not in ids and row["state"] in STATES)
+        ids.add(ident)
+    require(checks["guest_inventory_counts"]=={kind:sum(i[0]==kind for i in ids) for kind in ("qemu","lxc")})
+    gt=ob["guest_transport"]
+    exact(gt,"status profile_sha256 local_binding_sha256 bindings")
+    require(gt["status"] in STATUS and type(gt["bindings"]) is list and len(gt["bindings"])<=32)
+    if gt["status"]=="CONFIGURED_UNVERIFIED":
+        pin(gt["profile_sha256"])
+        pin(gt["local_binding_sha256"])
+    else:
+        require(gt["profile_sha256"] is None and gt["local_binding_sha256"] is None and not gt["bindings"])
+    enrolled=set()
+    addresses=set()
+    pins=set()
+    for row in gt["bindings"]:
+        exact(row,"type vmid address certificate_sha256")
+        ident=identity(row)
+        require(type(row["address"]) is str)
+        addr=ipaddress.IPv4Address(row["address"])
+        require(str(addr)==row["address"] and any(addr in ipaddress.IPv4Network(n) for n in
+                    ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")))
+        cert=row["certificate_sha256"]
+        pin(cert)
+        require(ident in ids and ident not in enrolled and addr not in addresses and cert not in pins)
+        enrolled.add(ident)
+        addresses.add(addr)
+        pins.add(cert)
+    pbs=ob["pbs"]
+    exact(pbs,"status profile_sha256 local_binding_sha256 scope_count namespace_children")
+    require(pbs["status"] in STATUS and type(pbs["scope_count"]) is int and
+            0<=pbs["scope_count"]<=8 and type(pbs["namespace_children"]) is bool)
+    if pbs["status"]=="CONFIGURED_UNVERIFIED":
+        pin(pbs["profile_sha256"])
+        pin(pbs["local_binding_sha256"])
+    else:
+        require(pbs["profile_sha256"] is None and pbs["local_binding_sha256"] is None and pbs["scope_count"]==0 and not pbs["namespace_children"])
+    require(not pbs["namespace_children"] or pbs["scope_count"]>0)
+    return enrolled
+
+
+def safe_observation(ob):
+    enrolled=validate_observation(ob)
+    rows=ob["guests"]
+    return {"schema":"pve-deepaudit-native-update-preflight-safe-v1",
+            "reviewed_commit":ob["reviewed_commit"],"installed_commit":ob["installed"]["commit"],
+            "discovered":len(rows),"registered":len(enrolled),
+            "running_registered":sum(row["state"]=="running" and identity(row) in enrolled for row in rows),
+            "running_unregistered":sum(row["state"]=="running" and identity(row) not in enrolled for row in rows),
+            "not_running":sum(row["state"]!="running" for row in rows),
+            "guest_policy_status":ob["guest_transport"]["status"],
+            "pbs_policy_status":ob["pbs"]["status"],"pbs_scope_count":ob["pbs"]["scope_count"],
+            "installed_signature_observation_reported":True,
+            "live_guest_verified":False,"live_pbs_verified":False,
+            "restore_verified":False,"installation_authorized":False,
+            "automatic_deployment_enabled":False}
+
+
+def make_plan(ob, *, allow_limited=False):
+    enrolled=validate_observation(ob)
+    require(type(allow_limited) is bool and ob["reviewed_commit"]!=ob["installed"]["commit"])
+    require(ob["guest_transport"]["status"]!="BLOCKED" and ob["pbs"]["status"]!="BLOCKED")
+    guest_tls=ob["guest_transport"]["status"]=="CONFIGURED_UNVERIFIED" and bool(enrolled)
+    pbs_enabled=ob["pbs"]["status"]=="CONFIGURED_UNVERIFIED"
+    limited=(not guest_tls or not pbs_enabled or not any(
+        row["state"]=="running" and identity(row) in enrolled for row in ob["guests"]) or any(
+        row["state"]=="running" and identity(row) not in enrolled for row in ob["guests"]))
+    require(not limited or allow_limited)
+    targets=[]
+    for row in sorted(ob["guests"],key=identity):
+        action=("NOT_RUNNING" if row["state"]!="running" else
+                "VERIFY_EXISTING" if identity(row) in enrolled else "OPERATOR_ENROLL_OR_UNKNOWN")
+        targets.append({**row,"action":action})
+    return {"schema":PLAN,"observation":ob,"allow_limited":allow_limited,
+            "guest_tls":guest_tls,"pbs_enabled":pbs_enabled,"targets":targets,
+            "provisioning_authorized":False,"automatic_deployment_enabled":False}
+
+
+def plan_digest(plan):
+    exact(plan,"schema observation allow_limited guest_tls pbs_enabled targets provisioning_authorized automatic_deployment_enabled")
+    require(plan==make_plan(plan["observation"],allow_limited=plan["allow_limited"]))
+    return kit.sha(kit.canonical(plan))
+
+
+def check_scope(plan,ob,*,after=False):
+    plan_digest(plan)
+    validate_observation(ob)
+    expected=plan["observation"]
+    if not after:
+        require(ob==expected)
+        return
+    require(ob["installed"]["commit"]==expected["reviewed_commit"])
+    for name in ("control_signers","release_signers"):
+        require(ob["installed"][name]==expected["installed"][name])
+    require({k:v for k,v in ob.items() if k!="installed"}==
+            {k:v for k,v in expected.items() if k!="installed"})
+
+
+def enrollment_proposal(ob,intent):
+    """Plan exact manual enrollment of known guests only. No authority to apply."""
+    enrolled=validate_observation(ob)
+    require(ob["reviewed_commit"]!=ob["installed"]["commit"])
+    require(ob["guest_transport"]["status"]!="BLOCKED" and ob["pbs"]["status"]!="BLOCKED")
+    exact(intent,"schema guests pbs_profile_sha256")
+    require(intent["schema"]=="pve-deepaudit-native-enrollment-intent-v1" and
+            type(intent["guests"]) is list and len(intent["guests"])<=32)
+    ids={identity(row) for row in ob["guests"]}
+    existing={identity(row):row for row in ob["guest_transport"]["bindings"]}
+    targets=[]
+    used=set()
+    addresses=set()
+    pins=set()
+    for row in intent["guests"]:
+        exact(row,"type vmid address certificate_sha256 collection_policy_sha256")
+        ident=identity(row)
+        require(ident in ids and ident not in used and type(row["address"]) is str)
+        address=ipaddress.IPv4Address(row["address"])
+        require(str(address)==row["address"] and address not in addresses and any(
+            address in ipaddress.IPv4Network(n) for n in
+            ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")))
+        cert=row["certificate_sha256"]
+        pin(cert)
+        require(cert not in pins)
+        if row["collection_policy_sha256"] is not None:
+            pin(row["collection_policy_sha256"])
+        if ident in enrolled:
+            require(all(row[k]==existing[ident][k] for k in ("address","certificate_sha256")))
+        targets.append({**row,"action":"REUSE_EXISTING" if ident in enrolled else "MANUAL_ENROLL"})
+        used.add(ident)
+        addresses.add(address)
+        pins.add(cert)
+    # No silent removal or rotation of an already approved endpoint.
+    require(enrolled<=used)
+    pbs=intent["pbs_profile_sha256"]
+    if pbs is not None:
+        pin(pbs)
+    if ob["pbs"]["status"]=="CONFIGURED_UNVERIFIED":
+        require(pbs==ob["pbs"]["profile_sha256"])
+    return {"schema":"pve-deepaudit-native-enrollment-proposal-v1",
+            "observation":ob,"intent":intent,"targets":sorted(targets,key=identity),
+            "manual_identity_and_acl_review_required":True,
+            "provisioning_authorized":False,"automatic_deployment_enabled":False}
+
+
+def proposal_digest(proposal):
+    require(type(proposal) is dict and proposal==enrollment_proposal(
+        proposal["observation"],proposal["intent"]))
+    return kit.sha(kit.canonical(proposal))
+
+
+def review_proposal(proposal,confirmation):
+    digest=proposal_digest(proposal)
+    require(confirmation=="PROVISION:"+proposal["observation"]["reviewed_commit"]+":"+digest)
+    return {"status":"ENROLLMENT_PROPOSAL_REVIEWED_ONLY","proposal_sha256":digest,
+            "provisioning_authorized":False,"automatic_deployment_enabled":False}
+
+
+def protected_workspace(folder):
+    require(folder.is_absolute() and not any(p.is_symlink() for p in (folder,*folder.parents)))
+    meta=folder.lstat()
+    require(stat.S_ISDIR(meta.st_mode) and meta.st_uid==os.geteuid() and
+            stat.S_IMODE(meta.st_mode)==0o700)
+
+
+def attempt_record(plan,bundle_digest):
+    digest=plan_digest(plan)
+    pin(bundle_digest)
+    ob=plan["observation"]
+    return {"schema":ATTEMPT,"old_commit":ob["installed"]["commit"],
+            "new_commit":ob["reviewed_commit"],"plan_sha256":digest,
+            "bundle_approval_sha256":bundle_digest}
+
+
+def sync(folder):
+    fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def reserve_attempt(folder,plan,bundle_digest,confirmation):
+    record=attempt_record(plan,bundle_digest)
+    require(confirmation=="UPDATE_AND_AUDIT:"+record["old_commit"]+":"+record["new_commit"]+":"+record["plan_sha256"])
+    protected_workspace(folder)
+    marker=folder/("integration-update-"+record["new_commit"]+".reserved")
+    op.private_new(marker,kit.canonical(record))
+    sync(folder)
+    return marker
+
+
+def consume_audit(folder,plan,bundle_digest):
+    record=attempt_record(plan,bundle_digest)
+    protected_workspace(folder)
+    stem="integration-update-"+record["new_commit"]
+    require(kit.read_file(folder/(stem+".reserved"),8192)==kit.canonical(record))
+    marker=folder/(stem+".audit-consumed")
+    op.private_new(marker,kit.canonical(record))
+    sync(folder)
+    return marker
+
+
+def binding_metadata(directory,names):
+    """Private change detector, never a digest of secret credential content.
+
+    Root-owned fixed inputs are still separately validated by the existing
+    TLS/PBS loaders. This is not proof of remote trust or token authority.
+    """
+    values=[]
+    for name in sorted(names):
+        meta=(directory/name).lstat()
+        require(stat.S_ISREG(meta.st_mode) and meta.st_uid==0 and
+                stat.S_IMODE(meta.st_mode)==0o600 and meta.st_nlink==1)
+        values.append([name,meta.st_dev,meta.st_ino,meta.st_size,
+                       meta.st_mtime_ns,meta.st_ctime_ns])
+    return kit.sha(kit.canonical(values))
+
+
+def observe(rm,commit,manifest):
+    """Read only: no challenge issue, secret output or remote guest/PBS request."""
+    rm._require_root()
+    report=preflight.inspect()
+    op.preflight_ok(report)
+    trust,approved=rm._control_anchor()
+    rm._host_trust_anchor(rm.TRUST)
+    current=rm._current(rm.BASE)
+    require(current is not None and rm.native_services_inactive())
+    control=rm.verify_bundle(rm.CONTROL,trust,require_root_owned=True)
+    release=rm.verify_bundle(rm.BASE/"releases"/current,rm.TRUST,require_root_owned=True)
+    require(control["commit"]==release["commit"]==approved and release["release_id"]==current)
+    require(op.signer(kit.read_file(trust,8192))!=op.signer(kit.read_file(rm.TRUST,8192)))
+    installed={"commit":approved,"release_id":current,
+               "control_manifest":control["manifest_sha256"],"release_manifest":release["manifest_sha256"],
+               "control_signers":kit.sha(kit.read_file(trust,8192)),
+               "release_signers":kit.sha(kit.read_file(rm.TRUST,8192))}
+    raw=preflight.bounded_fixed(["/usr/bin/pvesh","get","/cluster/resources","--type","vm","--output-format","json"],2_000_000)
+    require(raw is not None)
+    rows=op.load(raw)
+    require(type(rows) is list and len(rows)<=4096)
+    guests=[]
+    for row in rows:
+        require(type(row) is dict and type(row.get("vmid")) in (int,str))
+        state=row.get("status")
+        guests.append({"type":row["type"],"vmid":str(row["vmid"]),
+                       "state":state if state in STATES else "unknown"})
+    guests.sort(key=identity)
+    from pve_deepaudit import predeploy_integration as bridge
+    from pve_deepaudit import autonomous_runtime as runtime
+    gt={"status":"MISSING","profile_sha256":None,"local_binding_sha256":None,"bindings":[]}
+    if os.path.lexists(bridge.HOST_TLS_ROOT):
+        try:
+            bridge._protected_transport_dir(bridge.HOST_TLS_ROOT,0)
+            before=bridge._private_transport_file(bridge.HOST_TLS_ROOT/"host.json",0,32768)
+            profile=op.load(before)
+            names=["host.json","ledger.key","guest-ca.crt","client.crt","client.key"]
+            require(type(profile.get("guests")) is list and len(profile["guests"])<=32)
+            for row in profile["guests"]:
+                ident=bridge._identity(row["type"],row["vmid"])
+                names.append("-".join(ident)+".key")
+            binding=binding_metadata(bridge.HOST_TLS_ROOT,names)
+            endpoints,_,_=bridge._host_tls_policy()
+            require(binding==binding_metadata(bridge.HOST_TLS_ROOT,names) and
+                    before==bridge._private_transport_file(bridge.HOST_TLS_ROOT/"host.json",0,32768))
+            gt={"status":"CONFIGURED_UNVERIFIED","profile_sha256":kit.sha(before),"local_binding_sha256":binding,
+                "bindings":[{"type":k,"vmid":v,"address":endpoint["address"],
+                             "certificate_sha256":endpoint["pin"]}
+                            for (k,v),endpoint in sorted(endpoints.items())]}
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+            gt["status"]="BLOCKED"
+    pbs={"status":"MISSING","profile_sha256":None,"local_binding_sha256":None,"scope_count":0,"namespace_children":False}
+    if os.path.lexists(runtime.NATIVE_PBS_ROOT):
+        try:
+            bridge._protected_transport_dir(runtime.NATIVE_PBS_ROOT,0)
+            before=bridge._private_transport_file(runtime.NATIVE_PBS_ROOT/"profile.json",0,4096)
+            names=["profile.json","token","ca.crt"]
+            binding=binding_metadata(runtime.NATIVE_PBS_ROOT,names)
+            config=runtime.load_native_pbs_config()
+            require(binding==binding_metadata(runtime.NATIVE_PBS_ROOT,names) and
+                    before==bridge._private_transport_file(runtime.NATIVE_PBS_ROOT/"profile.json",0,4096))
+            pbs={"status":"CONFIGURED_UNVERIFIED","profile_sha256":kit.sha(before),"local_binding_sha256":binding,
+                 "scope_count":len(config.get("snapshot_targets",())),
+                 "namespace_children":config.get("namespace_children",False)}
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+            pbs["status"]="BLOCKED"
+    ob={"schema":OBS,"reviewed_commit":commit,"kit_manifest":manifest,"installed":installed,
+        "preflight":report,"guests":guests,"guest_transport":gt,"pbs":pbs}
+    validate_observation(ob)
+    return ob
+
+
+def observe_guest():
+    """Run only via an existing trusted nonroot guest path; private result.
+
+    No remote request, guest package command, key creation, Docker daemon
+    access, or enrollment. Local claims still need host-side mTLS verification.
+    """
+    import hashlib
+    import ssl
+    from pve_deepaudit import predeploy_integration as bridge
+    uid=os.geteuid()
+    require(uid!=0 and "SSH_ORIGINAL_COMMAND" not in os.environ)
+    report={"schema":"pve-deepaudit-native-guest-preflight-private-v1",
+            "transport_status":"MISSING","identity":None,"certificate_sha256":None,
+            "host_certificate_sha256":None,"collection_policy_status":"UNKNOWN",
+            "collection_policy_sha256":None,"python_roots":None,"docker_inventory":None,
+            "python_supported":sys.version_info[:2]>=(3,11),
+            "systemd_tool_present":Path("/usr/bin/systemctl").is_file(),
+            "docker_proxy_socket_present":False,"live_identity_verified":False,
+            "live_proxy_verified":False,"provisioning_authorized":False}
+    try:
+        roots,docker=bridge._guest_collection_policy()
+        report["collection_policy_status"]="CONFIGURED_UNVERIFIED" if os.path.lexists(
+            bridge.GUEST_COLLECTION_POLICY) else "MISSING"
+        if report["collection_policy_status"]=="CONFIGURED_UNVERIFIED":
+            report["collection_policy_sha256"]=kit.sha(kit.read_file(bridge.GUEST_COLLECTION_POLICY,16384))
+        report["python_roots"]=[str(p) for p in roots]
+        report["docker_inventory"]=docker
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+        report["collection_policy_status"]="BLOCKED"
+    try:
+        m=Path("/run/pve-deepaudit/docker-readonly.sock").lstat()
+        report["docker_proxy_socket_present"]=stat.S_ISSOCK(m.st_mode)
+    except OSError:
+        pass
+    root=bridge.GUEST_TLS_ROOT
+    if not os.path.lexists(root):
+        return report
+    try:
+        bridge._protected_transport_dir(root,uid)
+        profile=op.load(bridge._private_transport_file(root/"guest.json",uid,4096))
+        exact(profile,"schema type vmid host_certificate_sha256")
+        require(profile["schema"]=="pve-deepaudit-guest-tls-v1")
+        ident=bridge._identity(profile["type"],profile["vmid"])
+        pin(profile["host_certificate_sha256"])
+        require(len(bridge._private_transport_file(root/"guest.key",uid,32))==32)
+        for name in ("host-ca.crt","server.crt","server.key"):
+            bridge._private_transport_file(root/name,uid)
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version=ssl.TLSVersion.TLSv1_2
+        context.verify_mode=ssl.CERT_REQUIRED
+        context.load_verify_locations(cafile=str(root/"host-ca.crt"))
+        context.load_cert_chain(root/"server.crt",root/"server.key")
+        cert=bridge._private_transport_file(root/"server.crt",uid).decode("ascii")
+        digest=hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()
+        report.update(transport_status="CONFIGURED_UNVERIFIED",identity={"type":ident[0],"vmid":ident[1]},
+                      certificate_sha256=digest,host_certificate_sha256=profile["host_certificate_sha256"])
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+        report["transport_status"]="BLOCKED"
+    return report
+
+
+def verify_update_bundles(rm,a,plan):
+    ob=plan["observation"]
+    op.protected_input(a.bundles)
+    raw=kit.read_file(a.bundles/"approval.json",65536)
+    require(kit.sha(raw)==a.bundle_approval_sha256)
+    approval=op.load(raw)
+    exact(approval,"schema commit kit_manifest control_signers_sha256 release_signers_sha256 control_manifest_sha256 release_manifest_sha256 preflight_sha256 pve_major release_id guest_tls plan_sha256")
+    require(approval["schema"]=="pve-deepaudit-native-update-bundles-v1" and
+            approval["commit"]==ob["reviewed_commit"] and approval["kit_manifest"]==ob["kit_manifest"]
+            and approval["plan_sha256"]==plan_digest(plan) and type(approval["guest_tls"]) is bool
+            and approval["guest_tls"]==plan["guest_tls"] and approval["pve_major"]==op.preflight_ok(ob["preflight"]))
+    pre=kit.read_file(a.bundles/"preflight.json",65536)
+    require(approval["preflight_sha256"]==kit.sha(pre) and op.load(pre)==ob["preflight"])
+    for name,trust in (("control",rm.CONTROL_TRUST),("release",rm.TRUST)):
+        anchor=kit.read_file(trust,8192)
+        require(kit.sha(anchor)==ob["installed"][name+"_signers"]==approval[name+"_signers_sha256"]
+                and anchor==kit.read_file(a.bundles/(name+"-allowed-signers"),8192))
+        checked=rm.verify_bundle(a.bundles/name,trust,require_root_owned=True)
+        require(checked["commit"]==approval["commit"] and checked["release_id"]==approval["release_id"]
+                and checked["manifest_sha256"]==approval[name+"_manifest_sha256"])
+        op.bundle_matches_kit(a.bundles/name,a.kit)
+    return approval
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    sub=parser.add_subparsers(dest="action",required=True)
+    for action in ("observe","observe-guest","plan","propose","review-proposal","prepare-update","reserve-update","audit-update"):
+        p=sub.add_parser(action)
+        if action not in ("plan","propose","review-proposal"):
+            p.add_argument("--kit",type=Path,required=True)
+            p.add_argument("--commit",required=True)
+            p.add_argument("--manifest-sha256",required=True)
+        if action in ("observe","observe-guest"):
+            p.add_argument("--confirm",required=True)
+        elif action=="propose":
+            p.add_argument("--observation",type=Path,required=True)
+            p.add_argument("--intent",type=Path,required=True)
+            p.add_argument("--output",type=Path,required=True)
+        elif action=="review-proposal":
+            p.add_argument("--proposal",type=Path,required=True)
+            p.add_argument("--confirm",required=True)
+        elif action=="plan":
+            p.add_argument("--observation",type=Path,required=True)
+            p.add_argument("--output",type=Path,required=True)
+            p.add_argument("--allow-limited",action="store_true")
+        else:
+            p.add_argument("--plan",type=Path,required=True)
+            p.add_argument("--plan-sha256",required=True)
+            p.add_argument("--confirm",required=True)
+            if action=="prepare-update":
+                for name in ("checkout","output","control-key","release-key","control-signers","release-signers","preflight"):
+                    p.add_argument("--"+name,type=Path,required=True)
+            else:
+                p.add_argument("--bundles",type=Path,required=True)
+                p.add_argument("--bundle-approval-sha256",required=True)
+    a=parser.parse_args(argv)
+    try:
+        os.umask(0o077)
+        if a.action=="propose":
+            ob=op.load(kit.read_file(a.observation,2_000_000))
+            intent=op.load(kit.read_file(a.intent,65536))
+            proposal=enrollment_proposal(ob,intent)
+            require(a.output.is_absolute())
+            protected_workspace(a.output.parent)
+            op.private_new(a.output,kit.canonical(proposal))
+            result={"status":"PRIVATE_ENROLLMENT_PROPOSAL_REVIEW_REQUIRED",
+                    "proposal_sha256":proposal_digest(proposal),"provisioning_authorized":False}
+        elif a.action=="review-proposal":
+            proposal=op.load(kit.read_file(a.proposal,2_000_000))
+            result=review_proposal(proposal,a.confirm)
+        elif a.action=="plan":
+            ob=op.load(kit.read_file(a.observation,2_000_000))
+            plan=make_plan(ob,allow_limited=a.allow_limited)
+            require(a.output.is_absolute() and not os.path.lexists(a.output)
+                    and not any(p.is_symlink() for p in a.output.parents))
+            a.output.mkdir(mode=0o700)
+            op.private_new(a.output/"enrollment-plan.private.json",kit.canonical(plan))
+            op.private_new(a.output/"enrollment-preflight.safe.json",kit.canonical(safe_observation(ob)))
+            op.private_new(a.output/"preflight.json",kit.canonical(ob["preflight"]))
+            result={"status":"PRIVATE_PLAN_REVIEW_REQUIRED","plan_sha256":plan_digest(plan),
+                    "automatic_deployment_enabled":False}
+        else:
+            pin(a.commit,kit.SHA40)
+            pin(a.manifest_sha256)
+            if a.action in ("observe","observe-guest"):
+                require(a.confirm==("OBSERVE:" if a.action=="observe" else "OBSERVE-GUEST:")+a.commit)
+                rm=op.checked_kit(a.kit,a.commit,a.manifest_sha256)
+                result=observe(rm,a.commit,a.manifest_sha256) if a.action=="observe" else observe_guest()
+            else:
+                plan=op.load(kit.read_file(a.plan,2_000_000))
+                require(plan_digest(plan)==a.plan_sha256)
+                ob=plan["observation"]
+                require(a.commit==ob["reviewed_commit"] and a.manifest_sha256==ob["kit_manifest"])
+                if a.action=="prepare-update":
+                    require(a.confirm=="SIGN:"+a.commit+":"+a.plan_sha256)
+                    require(op.load(kit.read_file(a.preflight,65536))==ob["preflight"])
+                    for name,path in (("control",a.control_signers),("release",a.release_signers)):
+                        require(kit.sha(kit.read_file(path,8192))==ob["installed"][name+"_signers"])
+                    a.guest_tls=plan["guest_tls"]
+                    a.confirm="PREPARE:"+a.commit
+                    result=op.prepare(a,update_plan=a.plan_sha256)
+                else:
+                    require(os.geteuid()==0 and os.getegid()==0 and "SSH_ORIGINAL_COMMAND" not in os.environ)
+                    op.protected_input(Path(__file__).resolve().parent)
+                    rm=op.checked_kit(a.kit,a.commit,a.manifest_sha256)
+                    fresh=observe(rm,a.commit,a.manifest_sha256)
+                    approval=verify_update_bundles(rm,a,plan)
+                    folder=rm.native_audit_root().parent
+                    rm._protected_parent(folder)
+                    if a.action=="reserve-update":
+                        check_scope(plan,fresh)
+                        require(rm._version_tuple(approval["release_id"])>rm._version_tuple(ob["installed"]["release_id"]))
+                        reserve_attempt(folder,plan,a.bundle_approval_sha256,a.confirm)
+                        result={"status":"RESERVED_NOT_APPLIED","commit":a.commit,"automatic_deployment_enabled":False}
+                    else:
+                        require(a.confirm=="AUDIT:"+a.commit+":"+a.plan_sha256)
+                        check_scope(plan,fresh,after=True)
+                        require(fresh["installed"]["release_id"]==approval["release_id"])
+                        for name in ("control","release"):
+                            require(fresh["installed"][name+"_manifest"]==approval[name+"_manifest_sha256"])
+                        consume_audit(folder,plan,a.bundle_approval_sha256)
+                        result=op.accept(rm,a.commit,plan["guest_tls"])
+                        result["status"]="LOCAL_INTEGRATED_AUDIT_VERIFIED"
+        print(json.dumps(result,sort_keys=True,allow_nan=False))
+        return 0
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError):
+        print('{"status":"BLOCKED_OPERATOR_REVIEW_REQUIRED","automatic_deployment_enabled":false}')
+        return 2
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
