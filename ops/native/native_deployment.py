@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""Operator-local deployment preparation. No remote execution or live policy apply.
+
+Independently review this bootstrap and supply exact source and signer pins.
+Only the existing Native signing preparation can read local operator signing
+keys, with an explicit separate confirmation. The root transaction is a
+disposable non-PVE fixture, not an installed execution authority.
+"""
+from __future__ import annotations
+import argparse
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import native_universal as u
+import native_kit as kit
+import native_operator as op
+import native_enrollment as en
+
+require = en.require
+P = u.P
+FLAGS = u.FLAGS
+
+
+def digest(doc):
+    return kit.sha(kit.canonical(doc))
+
+
+def host_route(profile, preflight, observation=None):
+    u.validate_profile(profile)
+    if observation is not None:
+        en.validate_observation(observation)
+        require(observation["reviewed_commit"] == profile["source"]["commit"] and
+                observation["kit_manifest"] == profile["source"]["manifest_sha256"])
+    mode = u.install_mode(preflight, observation)["mode"]
+    gate = "BLOCKED"
+    if mode == "ABSENT":
+        gate = "FIRST_INSTALL_PREPARE"
+    elif mode == "INSTALLED_OBSERVATION_REPORTED":
+        gate = ("ENROLLMENT_REVIEW" if observation["installed"]["commit"] ==
+                profile["source"]["commit"] else "UPDATE_REVIEW")
+    return {"schema": P+"host-route-v1", "mode": mode, "gate": gate,
+            "profile_sha256": digest(profile), "preflight_sha256": digest(preflight),
+            "observation_sha256": None if observation is None else digest(observation),
+            "signature_verified": False, **FLAGS}
+
+
+def host_prepare(profile, preflight_path, observation, update_plan, output, confirmation):
+    """Explicit local signing preparation only; reuse Native gates, never install."""
+    u.verified_source(profile)
+    pre = u.read_private(str(preflight_path))
+    route = host_route(profile, pre, observation)
+    gate = route["gate"]
+    require(gate in ("FIRST_INSTALL_PREPARE", "UPDATE_REVIEW"))
+    source = profile["source"]
+    update_digest = None
+    guest_tls = False
+    if gate == "UPDATE_REVIEW":
+        require(update_plan is not None)
+        update_digest = en.plan_digest(update_plan)
+        en.check_scope(update_plan, observation)
+        guest_tls = update_plan["guest_tls"]
+    else:
+        require(update_plan is None)
+    require(confirmation == "PREPARE-HOST:"+digest(route)+":"+(update_digest or "FIRST"))
+    output = u.path_value(str(output))
+    require(output.parent == Path(profile["workspace"]))
+    en.protected_workspace(output.parent)
+    signing = {k: Path(v) for k,v in profile["signing"].items()}
+    for p in signing.values():
+        require(not any(x.is_symlink() for x in (p,*p.parents)))
+    if update_digest:
+        for name in ("control","release"):
+            require(kit.sha(kit.read_file(signing[name+"_signers"],8192)) ==
+                    observation["installed"][name+"_signers"])
+    args = SimpleNamespace(kit=Path(profile["kit"]), checkout=Path(profile["checkout"]),
+        commit=source["commit"], manifest_sha256=source["manifest_sha256"],
+        preflight=preflight_path, output=output, guest_tls=guest_tls,
+        confirm="PREPARE:"+source["commit"], **signing)
+    # The original verified signing implementation checks the exact source,
+    # separate anchors/keys and new directory. Actual signer use is operator-only.
+    return {**op.prepare(args, update_plan=update_digest), **FLAGS}
+
+
+def policy_documents(plan):
+    u.plan_digest(plan)
+    rows = plan["candidate_state"]["bindings"]
+    docs = {"host.json": {"schema":"pve-deepaudit-host-tls-v1",
+             "guests":[{k:r[k] for k in ("type","vmid","address","certificate_sha256")}
+                       for r in rows]}}
+    if plan["intent"]["pbs_action"] in ("REGISTER","REPLACE"):
+        docs["pbs-profile.json"] = plan["intent"]["pbs_profile"]
+    return docs
+
+
+def transaction_intent(plan):
+    plan_sha = u.plan_digest(plan)
+    return {"schema":P+"deployment-intent-v1", "plan_sha256":plan_sha,
+            "installation_id":plan["prior"]["installation_id"],
+            "generation":plan["candidate_state"]["generation"],
+            "prior_sha256":digest(plan["prior"]),
+            "candidate_sha256":digest(plan["candidate_state"]),
+            "inventory_sha256":digest(plan["inventory"]),
+            "policy_sha256":digest(policy_documents(plan)),
+            "pbs_action":plan["intent"]["pbs_action"],
+            "expires":plan["expires"], **FLAGS}
+
+
+def validate_transaction(plan, current, inventory, approved_digest, *, now):
+    approved = transaction_intent(plan)
+    require(type(now) is int and plan["issued"] <= now <= plan["expires"])
+    en.pin(approved_digest)
+    require(digest(approved)==approved_digest and
+            kit.canonical(current)==kit.canonical(plan["prior"]) and
+            kit.canonical(inventory)==kit.canonical(plan["inventory"]))
+    return approved
+
+
+def write_documents(folder, docs):
+    folder.mkdir(mode=0o700)
+    for name, doc in sorted(docs.items()):
+        require(re.fullmatch(r"[a-z][a-z0-9.-]{0,80}\.json",name) is not None)
+        op.private_new(folder/name,kit.canonical(doc))
+    en.sync(folder)
+    en.sync(folder.parent)
+
+
+def stage_policy(plan, folder, confirmation, *, now):
+    u.verified_source(plan["profile"])
+    approved=validate_transaction(plan,plan["prior"],plan["inventory"],
+                                  digest(transaction_intent(plan)),now=now)
+    require(confirmation=="STAGE-POLICY:"+digest(approved))
+    folder=u.path_value(str(folder))
+    require(folder.parent==Path(plan["profile"]["workspace"]))
+    en.protected_workspace(folder.parent)
+    write_documents(folder,{**policy_documents(plan),
+                            "candidate-state.json":plan["candidate_state"],
+                            "deployment-intent.json":approved})
+    return {"status":"POLICY_FILES_STAGED_REVIEW_ONLY","files":len(policy_documents(plan))+2,
+            "transaction_sha256":digest(approved),**FLAGS}
+
+
+def guest_package_binding(plan, kind, vmid, verified, signer_sha, *, now):
+    require(type(now) is int and plan["issued"]<=now<=plan["expires"])
+    review=u.render_guest_review(plan,kind,vmid,plan["intent"]["host_certificate_sha256"])
+    require(verified["signature_valid"] is True and
+            verified["commit"]==review["review.json"]["collector_commit"]==plan["profile"]["source"]["commit"])
+    en.pin(signer_sha)
+    en.pin(verified["manifest_sha256"])
+    return {"schema":P+"guest-deployment-v1","status":"SIGNED_GUEST_PACKAGE_REVIEW_ONLY",
+            "plan_sha256":u.plan_digest(plan),"source":plan["profile"]["source"],
+            "release_manifest_sha256":verified["manifest_sha256"],
+            "release_signers_sha256":signer_sha,"type":kind,"vmid":vmid,**FLAGS}
+
+
+def guest_review_bytes(plan, kind, vmid):
+    # Reuse exact existing renderer and fixed service templates.
+    docs=u.render_guest_review(plan,kind,vmid,plan["intent"]["host_certificate_sha256"])
+    row=next(r["next"] for r in plan["intent"]["actions"] if en.identity(r)==(kind,vmid))
+    payloads={name:kit.canonical(doc) for name,doc in docs.items()}
+    root=Path(plan["profile"]["kit"])/"ops/native"
+    for name,placeholder,value in (
+        ("pve-deepaudit-guest-template.service.example","OPERATOR_GUEST_USER",row["user"]),
+        ("pve-deepaudit-guest.socket.example","OPERATOR_GUEST_IPV4",row["address"])):
+        raw=kit.read_file(root/name,8192).decode("ascii")
+        require(raw.count(placeholder)==1)
+        payloads[name]=raw.replace(placeholder,value).encode("ascii")
+    return payloads
+
+
+def release_payloads(bundle, manifest_sha):
+    require(not any(p.is_symlink() for p in (bundle,*bundle.parents)))
+    raw=kit.read_file(bundle/"manifest.json",262144)
+    require(kit.sha(raw)==manifest_sha)
+    doc=op.load(raw)
+    payloads={"manifest.json":raw,"manifest.sig":kit.read_file(bundle/"manifest.sig",32768)}
+    for row in doc["files"]:
+        path=row["path"]
+        require(path=="entrypoint.py" or kit.PACKAGE.fullmatch(path) is not None)
+        data=kit.read_file(bundle/path)
+        require(len(data)==row["size"] and kit.sha(data)==row["sha256"])
+        payloads[path]=data
+    files,dirs=kit._inventory(bundle)
+    require(files==set(payloads) and dirs=={p.as_posix() for name in files
+            for p in Path(name).parents if p!=Path(".")})
+    return payloads
+
+
+def package_manifest(binding, payloads):
+    return {**binding,"files":[{"path":name,"size":len(data),"sha256":kit.sha(data)}
+                               for name,data in sorted(payloads.items())]}
+
+
+def guest_package(plan, folder, bundle, signer_sha, kind, vmid, confirmation, *, now, verify=False):
+    u.verified_source(plan["profile"])
+    root=Path(plan["profile"]["kit"])
+    rm=op.checked_kit(root,plan["profile"]["source"]["commit"],
+                      plan["profile"]["source"]["manifest_sha256"])
+    folder=u.path_value(str(folder))
+    workspace=Path(plan["profile"]["workspace"])
+    require(folder.parent==workspace)
+    en.protected_workspace(workspace)
+    signer=Path(plan["profile"]["signing"]["release_signers"])
+    require(not any(p.is_symlink() for p in (signer,*signer.parents)))
+    anchor=kit.read_file(signer,8192)
+    en.pin(signer_sha)
+    require(kit.sha(anchor)==signer_sha)
+    op.signer(anchor)
+    source=folder/"release" if verify else u.path_value(str(bundle))
+    require(not any(p.is_symlink() for p in (source,*source.parents)))
+    # Snapshot the independently pinned public anchor in a private temp dir.
+    with tempfile.TemporaryDirectory(dir=workspace) as tmp:
+        anchor_path=Path(tmp)/"release-allowed-signers"
+        op.private_new(anchor_path,anchor)
+        verified=rm.verify_bundle(source,anchor_path)
+        op.bundle_matches_kit(source,root)
+        binding=guest_package_binding(plan,kind,vmid,verified,signer_sha,now=now)
+        require(confirmation==("VERIFY-GUEST:" if verify else "STAGE-GUEST:")+
+                u.plan_digest(plan)+":"+kind+":"+vmid+":"+verified["manifest_sha256"])
+        payloads={"release/"+name:data for name,data in release_payloads(
+                   source,verified["manifest_sha256"]).items()}
+        payloads.update({"review/"+name:data for name,data in guest_review_bytes(plan,kind,vmid).items()})
+        manifest=package_manifest(binding,payloads)
+        expected={**payloads,"deployment-manifest.json":kit.canonical(manifest)}
+        if not verify:
+            folder.mkdir(mode=0o700)
+            dirs={p for name in expected for p in Path(name).parents if p!=Path(".")}
+            for p in sorted(dirs,key=lambda p:(len(p.parts),str(p))):
+                (folder/p).mkdir(mode=0o700)
+            for name,data in sorted(expected.items()):
+                op.private_new(folder/name,data)
+            for p in sorted(dirs,key=lambda p:-len(p.parts)):
+                en.sync(folder/p)
+            en.sync(folder)
+            en.sync(workspace)
+        en.protected_workspace(folder)
+        files,dirs=kit._inventory(folder)
+        require(files==set(expected) and dirs=={p.as_posix() for name in expected
+                for p in Path(name).parents if p!=Path(".")})
+        for name,data in expected.items():
+            require(u.read_private_bytes(folder/name)==data)
+        for directory in dirs:
+            en.protected_workspace(folder/directory)
+        dest=rm.verify_bundle(folder/"release",anchor_path)
+        require(dest==verified)
+        op.bundle_matches_kit(folder/"release",root)
+    return {"status":"SIGNED_GUEST_PACKAGE_VERIFIED_REVIEW_ONLY","files":len(expected),
+            "manifest_sha256":digest(manifest),"live_guest_verified":False,**FLAGS}
+
+
+def fixture_root(folder):
+    """Root-only disposable staging area; never the installed state directory."""
+    require(os.geteuid()==os.getegid()==0 and not Path("/etc/pve").exists() and
+            "SSH_ORIGINAL_COMMAND" not in os.environ)
+    require(type(folder) is type(Path("/run")) and folder.parent==Path("/run") and
+            re.fullmatch(r"pve-deepaudit-universal-fixture-[a-z0-9]{1,48}",folder.name) is not None)
+    en.protected_workspace(folder)
+    for p in (folder,*folder.parents):
+        m=p.lstat()
+        require(stat.S_ISDIR(m.st_mode) and m.st_uid==m.st_gid==0 and not m.st_mode&0o022)
+    return folder
+
+
+def fixture_stage(folder, plan, approval_digest, *, now):
+    folder=fixture_root(folder)
+    current=u.read_private(folder/"state.json")
+    inventory=u.read_private(folder/"inventory.json")
+    approved=validate_transaction(plan,current,inventory,approval_digest,now=now)
+    stem="generation-"+str(approved["generation"])
+    # Exclusive generation reservation survives every failure. A local review
+    # receipt cannot act as this root-owned fixture reservation.
+    op.private_new(folder/(stem+".reserved.json"),kit.canonical(approved))
+    en.sync(folder)
+    stage=folder/(stem+".staged")
+    write_documents(stage,{**policy_documents(plan),"candidate-state.json":plan["candidate_state"],
+                           "deployment-intent.json":approved})
+    return {"status":"FIXTURE_STAGED_NOT_APPLIED","production_policy_applied":False,**FLAGS}
+
+
+def fixture_commit(folder, plan, approval_digest, confirmation, *, now):
+    folder=fixture_root(folder)
+    approved=validate_transaction(plan,u.read_private(folder/"state.json"),
+                                  u.read_private(folder/"inventory.json"),approval_digest,now=now)
+    require(confirmation=="COMMIT-FIXTURE:"+approval_digest)
+    stem="generation-"+str(approved["generation"])
+    require(u.read_private(folder/(stem+".reserved.json"))==approved)
+    stage=folder/(stem+".staged")
+    en.protected_workspace(stage)
+    docs={**policy_documents(plan),"candidate-state.json":plan["candidate_state"],
+          "deployment-intent.json":approved}
+    require(kit._inventory(stage)==(set(docs),set()))
+    require(all(u.read_private_bytes(stage/name)==kit.canonical(doc) for name,doc in docs.items()))
+    # Mark before the atomic fixture state replacement. Interrupted transition
+    # cannot be replayed; retain reservation and candidate for manual inspection.
+    op.private_new(folder/(stem+".commit-started.json"),kit.canonical(approved))
+    en.sync(folder)
+    require(u.read_private(folder/"state.json")==plan["prior"] and
+            u.read_private(folder/"inventory.json")==plan["inventory"])
+    next_state=folder/(stem+".next.json")
+    op.private_new(next_state,kit.canonical(plan["candidate_state"]))
+    os.replace(next_state,folder/"state.json")
+    en.sync(folder)
+    op.private_new(folder/(stem+".committed.json"),kit.canonical(approved))
+    en.sync(folder)
+    return {"status":"FIXTURE_COMMITTED","production_policy_applied":False,**FLAGS}
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    sub=parser.add_subparsers(dest="action",required=True)
+    fields={
+        "host-route":("profile","preflight"),
+        "prepare-host":("profile","preflight","output","confirm"),
+        "stage-policy":("plan","output","confirm"),
+        "stage-guest":("plan","output","bundle","signer-sha256","type","vmid","confirm"),
+        "verify-guest":("plan","output","signer-sha256","type","vmid","confirm"),
+        "fixture-stage":("plan","fixture","approval-sha256"),
+        "fixture-commit":("plan","fixture","approval-sha256","confirm")}
+    for action, names in fields.items():
+        p=sub.add_parser(action)
+        for name in names:
+            p.add_argument("--"+name,required=True)
+        if action in ("host-route","prepare-host"):
+            p.add_argument("--observation")
+        if action=="prepare-host":
+            p.add_argument("--update-plan")
+    a=parser.parse_args(argv)
+    try:
+        os.umask(0o077)
+        now=int(time.time())
+        if a.action.startswith("fixture-"):
+            folder=fixture_root(Path(a.fixture))
+            plan=u.read_private(a.plan)
+            if a.action=="fixture-stage":
+                result=fixture_stage(folder,plan,a.approval_sha256,now=now)
+            else:
+                result=fixture_commit(folder,plan,a.approval_sha256,a.confirm,now=now)
+        else:
+            require(os.geteuid()!=0 and not Path("/etc/pve").exists() and
+                    "SSH_ORIGINAL_COMMAND" not in os.environ)
+            if a.action in ("host-route","prepare-host"):
+                profile=u.read_private(a.profile)
+                ob=u.read_private(a.observation) if a.observation else None
+                if a.action=="host-route":
+                    u.verified_source(profile)
+                    route=host_route(profile,u.read_private(a.preflight),ob)
+                    result={"gate":route["gate"],"mode":route["mode"],"route_sha256":digest(route),**FLAGS}
+                else:
+                    result=host_prepare(profile,Path(a.preflight),ob,
+                        u.read_private(a.update_plan) if a.update_plan else None,Path(a.output),a.confirm)
+            else:
+                plan=u.read_private(a.plan)
+                if a.action=="stage-policy":
+                    result=stage_policy(plan,Path(a.output),a.confirm,now=now)
+                else:
+                    result=guest_package(plan,Path(a.output),getattr(a,"bundle",None),
+                        a.signer_sha256,a.type,a.vmid,a.confirm,now=now,verify=a.action=="verify-guest")
+        print(kit.canonical(result).decode("ascii"),end="")
+        return 0
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,AttributeError,RecursionError,subprocess.SubprocessError):
+        print('{"status":"BLOCKED_OPERATOR_REVIEW_REQUIRED","installation_authorized":false,"provisioning_authorized":false,"automatic_deployment_enabled":false}')
+        return 2
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
