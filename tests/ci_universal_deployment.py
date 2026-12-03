@@ -131,12 +131,25 @@ def offline(kit, checkout, pins_path):
         assert (guestdir/"release/manifest.sig").read_bytes()==(release/"manifest.sig").read_bytes()
         assert (guestdir/"review/collection.json").read_bytes()==Path(collection_path).read_bytes()
         assert run(script,"verify-guest",*args,"--confirm","VERIFY-GUEST:"+suffix)==got
+        # Receiving side has only the exact Kit, transferred package and
+        # independent pins; no workstation profile, checkout or private key.
+        received=root/"received-package"
+        shutil.copytree(guestdir,received)
+        transfer=("--kit",kit,"--commit",pins["commit"],"--manifest-sha256",pins["manifest_sha256"],
+            "--package",received,"--package-manifest-sha256",got["manifest_sha256"],
+            "--release-signers",p["signing"]["release_signers"],"--signer-sha256",signer,
+            "--type","lxc","--vmid",g["vmid"])
+        checked=run(script,"verify-transferred-guest",*transfer)
+        assert checked["status"]=="TRANSFERRED_GUEST_PACKAGE_VERIFIED_REVIEW_ONLY"
+        assert checked["checkout_required"] is False
+        (received/"review/collection.json").write_bytes(b"{}")
+        run(script,"verify-transferred-guest",*transfer,ok=False)
         run(script,"stage-guest",*args,"--bundle",release,"--collection-policy",collection_path,
             "--confirm","STAGE-GUEST:"+suffix,ok=False)
         (guestdir/"review/guest.json").write_bytes(b"{}")
         run(script,"verify-guest",*args,"--confirm","VERIFY-GUEST:"+suffix,ok=False)
         print(json.dumps({"actual_offline_deployment_cli":True,"ephemeral_native_dual_signer_prepare":True,
-            "native_update_prepare":True,"signed_guest_package_verified":True,"collection_policy_pin_verified":True,"tamper_denied":True,"exclusive_policy_stage":True,
+            "native_update_prepare":True,"signed_guest_package_verified":True,"transferred_guest_verified_without_checkout":True,"collection_policy_pin_verified":True,"tamper_denied":True,"exclusive_policy_stage":True,
             "production_signing":False,"live_pve_verified":False}))
 
 
@@ -157,6 +170,9 @@ def root_fixture():
             save(folder/"state.json",prior);save(folder/"inventory.json",inv)
             approved=d.digest(d.transaction_intent(plan))
             d.fixture_stage(folder,plan,approved,now=now+1)
+            assert d.fixture_status(folder,plan,approved)["status"]=="STAGED"
+            assert json.loads((folder/"generation-1.staged/prior-state.json").read_bytes())==prior
+            assert json.loads((folder/"generation-1.staged/inventory.json").read_bytes())==inv
             expect_block(lambda:d.fixture_stage(folder,plan,approved,now=now+2))
             if scenario=="tamper":
                 stage=folder/"generation-1.staged/host.json"
@@ -169,10 +185,13 @@ def root_fixture():
                 assert commit()["status"]=="FIXTURE_COMMITTED"
                 assert json.loads((folder/"state.json").read_bytes())==plan["candidate_state"]
                 assert (folder/"generation-1.committed.json").is_file()
+                assert d.fixture_status(folder,plan,approved)["status"]=="COMMITTED"
+                assert json.loads((folder/"generation-1.staged/prior-state.json").read_bytes())==prior
             else:
                 expect_block(commit)
                 assert json.loads((folder/"state.json").read_bytes())==prior
                 assert not (folder/"generation-1.committed.json").exists()
+                assert d.fixture_status(folder,plan,approved)["status"]=="RECOVERY_REQUIRED"
                 if scenario=="tamper":stage.write_bytes(original)
                 else:old.write_bytes(original)
             assert (folder/"generation-1.commit-started.json").is_file()
@@ -181,7 +200,7 @@ def root_fixture():
             # Only this newly allocated isolated test fixture is cleaned up.
             shutil.rmtree(folder)
     print(json.dumps({"actual_root_fixture":True,"atomic_state_commit":True,
-          "replay_denied":True,"tamper_and_drift_consumed":True,"production_policy_applied":False}))
+          "replay_denied":True,"tamper_and_drift_consumed":True,"prior_snapshot_retained":True,"explicit_recovery_status":True,"production_policy_applied":False}))
 
 
 if __name__=="__main__":
