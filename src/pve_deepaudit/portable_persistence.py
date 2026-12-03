@@ -348,6 +348,10 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
     """
     if not isinstance(report, dict):
         raise ProjectionFailure("Report root must be an object")
+    if trusted_manifest is not None and (
+            not isinstance(trusted_manifest, list) or
+            report.get("evidence_manifest") != trusted_manifest):
+        raise ProjectionFailure("Trusted manifest differs before persistence")
     if secret is None:
         secret = os.urandom(32)
     if not isinstance(secret, bytes) or len(secret) < 32:
