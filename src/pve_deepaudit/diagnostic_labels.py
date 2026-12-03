@@ -1,6 +1,8 @@
 """Source-reviewed static labels, not arbitrary identifiers or attestation."""
 from __future__ import annotations
 
+from functools import lru_cache
+
 # Host DOMAINS, CLI, P1 API/storage-detail/PBS producers and Native families.
 COVERAGE_AREAS = frozenset("""
 compute pressure hardware memory storage smart zfs lvm network security
@@ -57,6 +59,7 @@ FAILURE_KINDS = frozenset({
 })
 
 
+@lru_cache(maxsize=1)
 def _probe_labels():
     from .evidence_routes import STATIC_ROUTES, PVE_FIXED_ROUTES, PVE_DYNAMIC_ROUTES, DEVICE_ROUTES
     from .direct_evidence import OPERATIONS

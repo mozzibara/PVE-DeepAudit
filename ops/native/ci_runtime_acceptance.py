@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
-from pve_deepaudit import release_management as rm
+from pve_deepaudit import release_management as rm, __version__
 
 POLICY = {
     "Type": "oneshot", "User": "root", "Group": "root", "UMask": "0077",
@@ -417,8 +417,8 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
           +f"\nfrom . import autonomous_runtime as _fixture_ar\n_fixture_ar.NATIVE_PBS_ROOT=Path({str(pbs_policy)!r})"
           +"\n_fixture_bridge._private_endpoint=lambda address: address if address=='127.0.0.1' else (_ for _ in ()).throw(ValueError('fixture endpoint denied'))\n")
         cb,rb=folder/"control-bundle",folder/"release-bundle"
-        rm.build_bundle(REPO,cb,control_sha,"0.5.43",control_key,verify_git=False)
-        rid=rm.build_bundle(src,rb,release_sha,"0.5.43",release_key,verify_git=False)
+        rm.build_bundle(REPO,cb,control_sha,__version__,control_key,verify_git=False)
+        rid=rm.build_bundle(src,rb,release_sha,__version__,release_key,verify_git=False)
         control,base=folder/"control",folder/"native"
         with (patch.object(rm,"CONTROL",control),patch.object(rm,"BASE",base),
               patch.object(rm,"TRUST",release_trust),patch.object(rm,"CONTROL_TRUST",control_trust),

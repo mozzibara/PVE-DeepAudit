@@ -195,11 +195,12 @@ _SAFE_STATIC = frozenset({
 
 @lru_cache(maxsize=1)
 def _source_rule_ids() -> frozenset[str]:
-    """Only literal rule codes declared by production source are public labels.
+    """Only reviewed literal rule codes and finite source-defined alternatives are public labels.
 
     A regex-shaped identifier supplied by a scanner is *not* evidence that
     it is safe; it must match a constant from this audited source tree.
-    Generated/dynamic IDs remain HMAC tokens unless separately registered.
+    Generated/dynamic IDs remain HMAC tokens unless separately registered. Known
+    literal arguments of explicitly reviewed rule emitters are included.
     """
     codes: set[str] = set(FINITE_RULES)
 
