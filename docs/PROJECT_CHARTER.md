@@ -1,5 +1,9 @@
 # PVE DeepAudit — 최종 구현 목표 및 자율 개발 범위 계약
 
+## 2026-12-03 — 범용 단일 노드 PVE 설치·등록·재구축 (운영자 명시 결정)
+
+현재 미니PC는 HomeLab Blueprint에 따라 재구축 예정인 실제 호환성 테스트베드이다. 특정 장비 주소·계정·VMID·기존 설치 SHA·서명 키 경로에 종속되지 않는 범용 단일 노드 PVE 설치, 게스트/PBS 등록, 동일 버전 증분 등록 및 재구축을 §2/§3 감사의 필수 재현성 조건으로 추가한다. 기존 감사 목적·읽기 전용 런타임·개인정보 보호·UNKNOWN·독립 서명·최소 권한·정지 규칙은 변경하지 않는다. 설치/등록 도구는 감사 엔진과 분리되며 운영자 승인된 정확한 변경만 수행할 수 있도록 설계한다. 이 지시는 소스/문서 개발 승인이지 실제 PVE/게스트/PBS 설정 변경, 신규 권한·키 발급, 자동 배포 승인 아님. 신규 플랫폼 범용화 금지는 유지(단일 노드 PVE 8/9, 지원 Linux 범위). 구체적인 UVE-01~19 개발 및 인수검증 계약은 [UNIVERSAL_OPERATOR_CONTRACT.md](governance/UNIVERSAL_OPERATOR_CONTRACT.md)에 정의한다. 이전 v0.5.46 동결 증거와 설치된 v0.5.45를 보존하며, 개별 게스트 등록·운영 업데이트는 범용화 검증 전 보류한다.
+
 ## 2026-12-02 — Native Root 기본 아키텍처 전환 (운영자 명시 결정, 최우선)
 
 기본 배포는 PVE 호스트의 운영자 승인·서명된 불변 릴리스에서 root로 읽기 전용 수집·결정론적 분석·증거 및 기술 보고서를 생성하는 Native Root 모드로 전환한다. 기존 P0-1~6 진단·개인정보·UNKNOWN·검증 계약과 자율 GitHub 소스 개발/CI/PR은 보존한다. P0-G는 폐기 유지. 외부 protected Worker, 5개 Worker 계정, 이중 Python Rootfs, Worker release/approval 서명 및 Attestor는 기본 설치의 선행조건이 아니다. 기존 코드는 선택적 고급 모드로 보존하되 신규 자동 배포 승인·활성화 없음. Native root 코드 변경은 운영자 별도 검토·정확한 SHA/서명·승인 및 복구 계획 필수; 기존 L0~L2 비특권 Worker 예외를 root에 확장하지 않는다. AI root shell, 임의 명령, host/guest/PBS 설정 변경, 자동 복구·수리 금지 유지. Codex CLI/OAuth/API 키는 PVE root에 설치하지 않는다. 외부 AI는 검증된 최소화 보고서와 고정 검사 ID만 사용한다. 실제 원격 연동·게스트 전송은 EVIDENCE_DEPENDENT. Native Install Kit는 아직 미제작, 기존 Operator Kit v2는 기본 경로에서 대체 예정이며 PVE에서 실행 금지. 이번 전환은 설계 및 첫 의존성 경계 구현; 기존 비운영 Worker PASS는 Native 인수 증거가 아니다. PREDEPLOY_P0_COMPLETE=FALSE; INSTALLATION_AUTHORIZED=FALSE; NOT_INSTALLED; AUTOMATIC_DEPLOYMENT=DISABLED. 아래 과거 Worker 전제·요구사항은 Native 기본 경로에 적용되지 않는다. [새 아키텍처 및 로드맵](governance/NATIVE_ROOT_ARCHITECTURE.md).

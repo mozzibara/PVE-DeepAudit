@@ -1,5 +1,9 @@
 # PVE DeepAudit — 현재 개발 상태 및 후속 작업 추적
 
+## 2026-12-03 — UVE 범용화 개발 시작 (PR #143 candidate)
+
+운영자 승인 [범용화 계약](governance/UNIVERSAL_OPERATOR_CONTRACT.md): UVE-01~19. 기준 main v0.5.46 c945ae33b99a24c427124d43fce69b4977ee781f; [#84 동결 증거](https://github.com/mozzibara/PVE-DeepAudit/issues/84#issuecomment-7371063036). v0.5.45 실제 설치 보존, review1/2 증거 보존, 등록/업데이트 보류. 실제 PVE 관측은 12 guests, 9 running, 0 registered, one PVE PBS storage configured and no audit profile; no real guest/PBS authentication. RED a3556e4e28b3a42ad8b96e4e18bc2361eb0878bc CI 47085643768 Python 3.11 1999 tests / errors=16 (subtest errors, valid package labels and no-applicable-target plan; new parser absent). Candidate a1613625781cca7c4a39fc3e4b35742dd4bd1488 implements narrow structured package-name exception in private docs and bounded PVE PBS count/applicability with legacy conservative semantics. Candidate version 0.5.47. UVE-01/02 require final exact-head and exact-main CI evidence; UVE-03–19 designs only, OPEN. Actual operator changes not authorized. #84 OPEN, automatic deployment disabled. Do not use the previously generated v0.5.46 one-time wrapper to update now.
+
 ## 2026-12-03 — GAP-06–08 complete; final required predevelopment review (#142 candidate)
 
 - #140 merged `ffb4ab0a3eb619671048fd90cf0a5c8d5fe53bd4`: 10/10 exact-main workflows PASS (47051952642, 47051952587, 47051952654, 47051952602, 47051952608, 47051952626, 47051952633, 47051952631, 47052061615, 47052061451). Ubuntu Native kit 15693860505 independently checked, 115/115 files; manifest `36879106f09fe02737241f2cd10526a083f202c3a405facce3df4ce3eb985e01`.

@@ -1,5 +1,9 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+## 2026-12-03 — UVE 범용화 인계 (PR #143 candidate; latest)
+
+Read PROJECT_CHARTER.md and governance/UNIVERSAL_OPERATOR_CONTRACT.md first. Operator explicitly wants reusable single-node PVE audit after HomeLab rebuild. Current miniPC testbed, v0.5.45 remains installed; do not enroll guests or update yet. v0.5.46 c945ae33b99a24c427124d43fce69b4977ee781f remains frozen historical baseline; #84 issuecomment-7371063036. Candidate source v0.5.47, PR #143 feature/universal-p0-contracts. RED a3556e4e28b3a42ad8b96e4e18bc2361eb0878bc / CI 47085643768; candidate a1613625781cca7c4a39fc3e4b35742dd4bd1488. Recheck final exact-head/main evidence before claiming UVE-01/02 closure. UVE-03–13 P0 design contracts remain open; UVE-14–19 P1 bounded/evidence dependent. No production signing, host/guest/PBS mutation, live API permission grant or automatic deployment. Existing Native Kit primitives are authoritative; separate operator provisioning plane and independent exact approvals. No arbitrary exec or bypass; actual PVE acceptance separate.
+
 ## 2026-12-03 — GAP-06–08 complete; final required predevelopment review (#142 candidate)
 
 - #140 merged `ffb4ab0a3eb619671048fd90cf0a5c8d5fe53bd4`: 10/10 exact-main workflows PASS (47051952642, 47051952587, 47051952654, 47051952602, 47051952608, 47051952626, 47051952633, 47051952631, 47052061615, 47052061451). Ubuntu Native kit 15693860505 independently checked, 115/115 files; manifest `36879106f09fe02737241f2cd10526a083f202c3a405facce3df4ce3eb985e01`.
