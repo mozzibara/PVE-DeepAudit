@@ -344,21 +344,29 @@ def observe(rm,commit,manifest):
     guests.sort(key=identity)
     from pve_deepaudit import predeploy_integration as bridge
     from pve_deepaudit import autonomous_runtime as runtime
+    from pve_deepaudit.policy_generation import resolve_roots
     gt={"status":"MISSING","profile_sha256":None,"local_binding_sha256":None,"bindings":[]}
-    if os.path.lexists(bridge.HOST_TLS_ROOT):
+    policy_blocked=False
+    try:
+        host_root,pbs_root=resolve_roots(bridge.HOST_TLS_ROOT,runtime.NATIVE_PBS_ROOT)
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+        host_root=pbs_root=None
+        gt["status"]="BLOCKED"
+        policy_blocked=True
+    if host_root is not None and os.path.lexists(host_root):
         try:
-            bridge._protected_transport_dir(bridge.HOST_TLS_ROOT,0)
-            before=bridge._private_transport_file(bridge.HOST_TLS_ROOT/"host.json",0,32768)
+            bridge._protected_transport_dir(host_root,0)
+            before=bridge._private_transport_file(host_root/"host.json",0,32768)
             profile=op.load(before)
             names=["host.json","ledger.key","guest-ca.crt","client.crt","client.key"]
             require(type(profile.get("guests")) is list and len(profile["guests"])<=32)
             for row in profile["guests"]:
                 ident=bridge._identity(row["type"],row["vmid"])
                 names.append("-".join(ident)+".key")
-            binding=binding_metadata(bridge.HOST_TLS_ROOT,names)
+            binding=binding_metadata(host_root,names)
             endpoints,_,_=bridge._host_tls_policy()
-            require(binding==binding_metadata(bridge.HOST_TLS_ROOT,names) and
-                    before==bridge._private_transport_file(bridge.HOST_TLS_ROOT/"host.json",0,32768))
+            require(binding==binding_metadata(host_root,names) and
+                    before==bridge._private_transport_file(host_root/"host.json",0,32768))
             gt={"status":"CONFIGURED_UNVERIFIED","profile_sha256":kit.sha(before),"local_binding_sha256":binding,
                 "bindings":[{"type":k,"vmid":v,"address":endpoint["address"],
                              "certificate_sha256":endpoint["pin"]}
@@ -366,15 +374,17 @@ def observe(rm,commit,manifest):
         except (OSError,ValueError,TypeError,KeyError,RuntimeError):
             gt["status"]="BLOCKED"
     pbs={"status":"MISSING","profile_sha256":None,"local_binding_sha256":None,"scope_count":0,"namespace_children":False}
-    if os.path.lexists(runtime.NATIVE_PBS_ROOT):
+    if policy_blocked:
+        pbs["status"]="BLOCKED"
+    if pbs_root is not None and os.path.lexists(pbs_root):
         try:
-            bridge._protected_transport_dir(runtime.NATIVE_PBS_ROOT,0)
-            before=bridge._private_transport_file(runtime.NATIVE_PBS_ROOT/"profile.json",0,4096)
+            bridge._protected_transport_dir(pbs_root,0)
+            before=bridge._private_transport_file(pbs_root/"profile.json",0,4096)
             names=["profile.json","token","ca.crt"]
-            binding=binding_metadata(runtime.NATIVE_PBS_ROOT,names)
+            binding=binding_metadata(pbs_root,names)
             config=runtime.load_native_pbs_config()
-            require(binding==binding_metadata(runtime.NATIVE_PBS_ROOT,names) and
-                    before==bridge._private_transport_file(runtime.NATIVE_PBS_ROOT/"profile.json",0,4096))
+            require(binding==binding_metadata(pbs_root,names) and
+                    before==bridge._private_transport_file(pbs_root/"profile.json",0,4096))
             pbs={"status":"CONFIGURED_UNVERIFIED","profile_sha256":kit.sha(before),"local_binding_sha256":binding,
                  "scope_count":len(config.get("snapshot_targets",())),
                  "namespace_children":config.get("namespace_children",False)}

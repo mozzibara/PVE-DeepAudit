@@ -33,7 +33,7 @@ EXPLICIT=frozenset({
     "ops/native/Invoke-NativePreflight.ps1","ops/native/native_operator.py",
     "ops/native/native_enrollment.py","ops/native/native_universal.py",
     "ops/native/native_deployment.py","ops/native/Invoke-UniversalRoute.ps1",
-    "ops/native/native_authority.py","ops/native/native_provisioning.py",
+    "ops/native/native_authority.py","ops/native/native_provisioning.py","ops/native/native_activation.py",
     "docs/governance/NATIVE_FINAL_GATES.md",
     "docs/governance/UNIVERSAL_OPERATOR_CONTRACT.md",
     "docs/governance/UNIVERSAL_OFFLINE_WORKFLOW.md",

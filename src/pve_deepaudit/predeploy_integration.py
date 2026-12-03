@@ -574,14 +574,18 @@ def _private_endpoint(value: str) -> str:
 def _host_tls_policy():
     if os.geteuid() != 0:
         raise ValueError("Native host TLS requires approved local root execution")
-    _protected_transport_dir(HOST_TLS_ROOT, 0)
+    from .policy_generation import resolve_roots
+    root,_ = resolve_roots(HOST_TLS_ROOT,None)
+    if root is None:
+        raise ValueError("No approved guest transport policy")
+    _protected_transport_dir(root, 0)
     _protected_transport_dir(CHALLENGE_ROOT, 0)
-    profile = _decode(_private_transport_file(HOST_TLS_ROOT / "host.json", 0, 32768))
+    profile = _decode(_private_transport_file(root / "host.json", 0, 32768))
     if (set(profile) != {"schema", "guests"} or
             profile["schema"] != "pve-deepaudit-host-tls-v1" or
             type(profile["guests"]) is not list or len(profile["guests"]) > 32):
         raise ValueError("Invalid host guest transport policy")
-    binding = _private_transport_file(HOST_TLS_ROOT / "ledger.key", 0, 32)
+    binding = _private_transport_file(root / "ledger.key", 0, 32)
     ledger = GuestChallengeLedger(CHALLENGE_ROOT, binding)
     endpoints, addresses, pins, keys = {}, set(), set(), set()
     for row in profile["guests"]:
@@ -592,7 +596,7 @@ def _host_tls_policy():
         if (type(pin) is not str or not re.fullmatch(r"[0-9a-f]{64}", pin) or
                 ident in endpoints or address in addresses or pin in pins):
             raise ValueError("Duplicate or invalid guest transport binding")
-        key = _private_transport_file(HOST_TLS_ROOT / ("-".join(ident) + ".key"), 0, 32)
+        key = _private_transport_file(root / ("-".join(ident) + ".key"), 0, 32)
         if len(key) != 32 or key == binding or key in keys:
             raise ValueError("Independent per-guest key required")
         endpoints[ident] = {"address": address, "pin": pin, "key": key}
@@ -600,10 +604,10 @@ def _host_tls_policy():
         pins.add(pin)
         keys.add(key)
     for name in ("guest-ca.crt", "client.crt", "client.key"):
-        _private_transport_file(HOST_TLS_ROOT / name, 0)
-    context = ssl.create_default_context(cafile=str(HOST_TLS_ROOT / "guest-ca.crt"))
+        _private_transport_file(root / name, 0)
+    context = ssl.create_default_context(cafile=str(root / "guest-ca.crt"))
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.load_cert_chain(HOST_TLS_ROOT / "client.crt", HOST_TLS_ROOT / "client.key")
+    context.load_cert_chain(root / "client.crt", root / "client.key")
     return endpoints, ledger, context
 
 
