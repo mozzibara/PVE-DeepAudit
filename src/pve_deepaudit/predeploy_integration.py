@@ -20,6 +20,8 @@ import ipaddress
 import socket
 import ssl
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from typing import Any, Mapping
 
 from .collect import Collector
@@ -143,7 +145,7 @@ def assemble_signed_reports(
     envelopes: list[bytes],
     trusted_keys: Mapping[tuple[str, str], bytes],
     challenges: Mapping[tuple[str, str], str], *,
-    now: datetime,
+    now: datetime, transport_outcomes: Mapping[tuple[str, str], str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Assemble private P0-4 documents only from P0-1 verified envelope rows.
 
@@ -178,7 +180,7 @@ def assemble_signed_reports(
         keys[ident] = row
     minimized = correlate_guest_evidence(
         {"guests": collector.guests}, envelopes,
-        trusted_keys, challenges, store, now=now)
+        trusted_keys, challenges, store, now=now, transport_outcomes=transport_outcomes)
     if (type(minimized) is not dict or minimized.get("schema") != COVERAGE_SCHEMA or
             type(minimized.get("items")) is not list or
             len(minimized["items"]) != len(keys)):
@@ -230,6 +232,9 @@ def assemble_signed_reports(
         if (by_ref[(identity[0], expected)]["details"] == "observed-partial") != (
                 identity in payloads):
             raise ValueError("Guest coverage and document completeness disagree")
+        if transport_outcomes is not None:
+            detailed["guests"][identity[0] + ":" + identity[1]]["transport"] = {
+                "status": item["transport_status"], "attempted": item["transport_attempted"]}
     return detailed, minimized
 
 
@@ -237,6 +242,7 @@ def write_native_technical(
     collector: Collector, host_report: dict[str, Any],
     envelopes: list[bytes], trusted_keys: Mapping[tuple[str, str], bytes],
     challenges: Mapping[tuple[str, str], str], *, now: datetime,
+    transport_outcomes: Mapping[tuple[str, str], str] | None = None,
 ) -> dict[str, Any]:
     """Join one live in-process Collector run with authenticated guest inputs.
 
@@ -248,7 +254,8 @@ def write_native_technical(
     if folder.exists() or folder.is_symlink():
         raise ValueError("Native technical directory already exists")
     detailed, receipt = assemble_signed_reports(
-        collector, host_report, envelopes, trusted_keys, challenges, now=now)
+        collector, host_report, envelopes, trusted_keys, challenges, now=now,
+        transport_outcomes=transport_outcomes)
     rows = receipt["items"]
     observed = sum(row["source_status"] == "verified" and row["status"] == "partial"
                    for row in rows)
@@ -256,11 +263,15 @@ def write_native_technical(
     # Never promote authenticated inventory to complete in-guest coverage.
     refs = sorted({row["inventory_source"] for row in collector.guests
                    if isinstance(row.get("inventory_source"), str)})
+    attempted = (sum(row["transport_attempted"] for row in rows)
+                 if transport_outcomes is not None else len(rows))
     coverage = {"status": "partial" if observed else "not-collected",
-                "attempted": len(rows) if rows else None,
+                "attempted": attempted if rows else None,
                 "successful": observed, "evidence_ids": refs,
                 "scope": "authenticated-guest-inputs-only-not-complete-discovery"}
-    if any(row["status"] == "unverified" for row in rows) and not observed:
+    if not observed and (any(row["status"] == "unverified" for row in rows) or
+                         (transport_outcomes is not None and (attempted or any(
+                             row["transport_status"] == "policy-blocked" for row in rows)))):
         coverage["status"] = "unavailable"
     folder.mkdir(mode=0o700)
     write_technical_bundle(folder, detailed)
@@ -346,6 +357,7 @@ class GuestChallengeLedger:
             raise ValueError("Private challenge ledger and independent binding key required")
         self.key = binding_key
         self.identity = (info.st_dev, info.st_ino)
+        self._lock = Lock()
 
     def _check(self):
         info = self.directory.lstat()
@@ -384,28 +396,30 @@ class GuestChallengeLedger:
             os.close(directory_fd)
 
     def issue(self, guest, run_id, *, now: int) -> str:
-        self._check()
-        if sum(1 for _ in self.directory.iterdir()) >= 8192:
-            raise ValueError("Challenge ledger capacity reached")
-        nonce = secrets.token_hex(32)
-        binding = self._binding(guest, run_id, nonce, now)
-        timestamp = now.to_bytes(8, "big")
-        record = timestamp + hmac.new(self.key, binding + timestamp, hashlib.sha256).digest()
-        self._exclusive(hashlib.sha256(nonce.encode()).hexdigest() + ".issued", record)
-        return nonce
+        with self._lock:
+            self._check()
+            if sum(1 for _ in self.directory.iterdir()) >= 8192:
+                raise ValueError("Challenge ledger capacity reached")
+            nonce = secrets.token_hex(32)
+            binding = self._binding(guest, run_id, nonce, now)
+            timestamp = now.to_bytes(8, "big")
+            record = timestamp + hmac.new(self.key, binding + timestamp, hashlib.sha256).digest()
+            self._exclusive(hashlib.sha256(nonce.encode()).hexdigest() + ".issued", record)
+            return nonce
 
     def consume(self, authenticated_guest, run_id, nonce, *, now: int) -> None:
-        self._check()
-        binding = self._binding(authenticated_guest, run_id, nonce, now)
-        stem = hashlib.sha256(nonce.encode()).hexdigest()
-        raw = read_regular_bounded(self.directory / (stem + ".issued"), 40,
-                                   min_bytes=40, require_private=True, require_single_link=True)
-        issued = int.from_bytes(raw[:8], "big")
-        if (not issued <= now < issued + 300 or
-                not hmac.compare_digest(raw[8:], hmac.new(
-                    self.key, binding + raw[:8], hashlib.sha256).digest())):
-            raise ValueError("Challenge expired or identity mismatch")
-        self._exclusive(stem + ".used", b"1")
+        with self._lock:
+            self._check()
+            binding = self._binding(authenticated_guest, run_id, nonce, now)
+            stem = hashlib.sha256(nonce.encode()).hexdigest()
+            raw = read_regular_bounded(self.directory / (stem + ".issued"), 40,
+                                       min_bytes=40, require_private=True, require_single_link=True)
+            issued = int.from_bytes(raw[:8], "big")
+            if (not issued <= now < issued + 300 or
+                    not hmac.compare_digest(raw[8:], hmac.new(
+                        self.key, binding + raw[:8], hashlib.sha256).digest())):
+                raise ValueError("Challenge expired or identity mismatch")
+            self._exclusive(stem + ".used", b"1")
 
 
 def authenticated_guest_envelope(ledger: GuestChallengeLedger, authenticated_guest,
@@ -426,14 +440,18 @@ def authenticated_guest_envelope(ledger: GuestChallengeLedger, authenticated_gue
     return payload
 
 
+class GuestTLSRejected(ValueError):
+    """Fixed authenticated transport failure, never a raw remote diagnostic."""
+
+
 def _tls_peer(conn, expected_pin: str) -> None:
     if (not isinstance(conn, ssl.SSLSocket) or
             conn.context.verify_mode != ssl.CERT_REQUIRED or
             type(expected_pin) is not str or not re.fullmatch(r"[0-9a-f]{64}", expected_pin)):
-        raise ValueError("Authenticated TLS channel required")
+        raise GuestTLSRejected("Authenticated TLS channel required")
     certificate = conn.getpeercert(binary_form=True)
     if not certificate or not hmac.compare_digest(hashlib.sha256(certificate).hexdigest(), expected_pin):
-        raise ValueError("Guest transport peer mismatch")
+        raise GuestTLSRejected("Guest transport peer mismatch")
 
 
 def _tls_read(conn, size: int, deadline: float) -> bytes:
@@ -502,6 +520,10 @@ def request_guest_tls(conn, guest_pin: str, ledger: GuestChallengeLedger,
 HOST_TLS_ROOT = Path("/etc/pve-deepaudit/guest-transport")
 CHALLENGE_ROOT = Path("/var/lib/pve-deepaudit/challenges")
 GUEST_TLS_ROOT = Path("/var/lib/pve-deepaudit-guest/transport")
+GUEST_COLLECTION_POLICY = Path("/etc/pve-deepaudit-guest/collection.json")
+GUEST_BATCH_SECONDS = 120
+GUEST_BATCH_BYTES = 32_000_000
+GUEST_BATCH_WORKERS = 4
 TLS_PORT = 9443
 PRIVATE_NETWORKS = tuple(ipaddress.IPv4Network(x) for x in
                          ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -592,41 +614,136 @@ def _request_endpoint(endpoint, ledger, context, ident, run_id, deadline):
                                      run_id, endpoint["key"], deadline=deadline)
 
 
-def collect_guest_tls_batch(collector: Collector, host_report: dict[str, Any]):
-    """Join only authenticated responses to this actual in-process host inventory.
+def collect_guest_tls_batch(collector: Collector, host_report: dict[str, Any],
+                            *, outcomes: dict | None = None):
+    """Bounded one-attempt waves; keep the original three-item batch API.
 
-    The fixed local operator policy supplies addresses, pins and distinct keys.
-    No network discovery, user/model-selected endpoint, guest install, raw
-    network error or persisted envelope. Missing/denied input remains UNKNOWN.
+    Only same-run discovered, running, registered identities can be contacted.
+    All discovered targets receive fixed outcome codes, never exception text.
+    The caller joins these process-local codes into the existing HMAC receipt.
     """
     store = _validate_host_snapshot(collector, host_report)
-    endpoints, ledger, context = _host_tls_policy()
+    outcomes = {} if outcomes is None else outcomes
+    if type(outcomes) is not dict or outcomes:
+        raise ValueError("Empty transport outcome map required")
     manifest = {row["id"]: row for row in store.manifest()}
     run_name = store.path.name
     run_id = run_name[7:] if re.fullmatch(r"native-[0-9a-f]{32}", run_name) else secrets.token_hex(16)
-    deadline = time.monotonic() + 120
+    deadline = time.monotonic() + GUEST_BATCH_SECONDS
     payloads, keys, challenges = [], {}, {}
-    total = 0
+    candidates = []
     for guest in collector.guests:
-        if time.monotonic() >= deadline:
-            break
         ident = _identity(guest.get("type"), guest.get("vmid"))
+        if ident in outcomes:
+            raise ValueError("Duplicate host guest identity")
         source = manifest.get(guest.get("inventory_source"), {})
-        if (ident not in endpoints or guest.get("status") != "running" or
-                source.get("status") != "ok" or source.get("category") != "host" or
-                source.get("name") not in ("resources", "qm-list" if ident[0] == "qemu" else "pct-list")):
-            continue
-        endpoint = endpoints[ident]
-        try:
-            nonce, payload = _request_endpoint(endpoint, ledger, context, ident, run_id, deadline)
-            if total + len(payload) > 32_000_000:
+        if guest.get("status") != "running":
+            outcomes[ident] = "not-running"
+        elif (source.get("status") != "ok" or source.get("category") != "host" or
+              source.get("name") not in ("resources", "qm-list" if ident[0] == "qemu" else "pct-list")):
+            outcomes[ident] = "host-inventory-unverified"
+        else:
+            outcomes[ident] = "policy-blocked"
+            candidates.append(ident)
+    if not candidates:
+        return payloads, keys, challenges
+    try:
+        endpoints, ledger, context = _host_tls_policy()
+    except (OSError, ValueError, TypeError, RecursionError):
+        return payloads, keys, challenges
+    eligible = []
+    for ident in candidates:
+        if ident not in endpoints:
+            outcomes[ident] = "not-enrolled"
+        else:
+            outcomes[ident] = "budget-exhausted"
+            eligible.append(ident)
+    total = 0
+    index = 0
+    # Allocate a fair share of remaining wall time to each wave. Reserve at
+    # most four max-size in-flight responses, reducing concurrency as retained
+    # bytes approach the existing batch cap; never retry an attempted target.
+    with ThreadPoolExecutor(max_workers=GUEST_BATCH_WORKERS) as pool:
+        while index < len(eligible):
+            now = time.monotonic()
+            remaining = deadline - now
+            capacity = GUEST_BATCH_BYTES - total
+            if remaining <= 0 or capacity <= 0:
                 break
-            total += len(payload)
-            payloads.append(payload)
-            keys[ident], challenges[ident] = endpoint["key"], nonce
-        except (OSError, ValueError, TimeoutError):
-            continue
+            workers = min(GUEST_BATCH_WORKERS, len(eligible) - index,
+                          max(1, capacity // MAX_BYTES))
+            waves = (len(eligible) - index + workers - 1) // workers
+            wave_deadline = min(deadline, now + remaining / waves)
+            wave = eligible[index:index + workers]
+            index += len(wave)
+            jobs = [(ident, pool.submit(_request_endpoint, endpoints[ident], ledger,
+                                        context, ident, run_id, wave_deadline))
+                    for ident in wave]
+            for ident, job in jobs:
+                try:
+                    nonce, payload = job.result()
+                    if type(payload) is not bytes or not 0 < len(payload) <= MAX_BYTES:
+                        outcomes[ident] = "envelope-rejected"
+                    elif total + len(payload) > GUEST_BATCH_BYTES:
+                        outcomes[ident] = "response-budget-exceeded"
+                    else:
+                        total += len(payload)
+                        payloads.append(payload)
+                        keys[ident], challenges[ident] = endpoints[ident]["key"], nonce
+                        outcomes[ident] = "verified-partial"
+                except (GuestTLSRejected, ssl.SSLError):
+                    outcomes[ident] = "tls-rejected"
+                except TimeoutError:
+                    outcomes[ident] = "collection-timeout"
+                except OSError:
+                    outcomes[ident] = "connect-unavailable"
+                except (ValueError, TypeError, RecursionError, OverflowError):
+                    outcomes[ident] = "envelope-rejected"
+            del jobs
     return payloads, keys, challenges
+
+
+def _parse_guest_collection_policy(profile):
+    from .guest_readonly_collector import _approved_root
+    if (type(profile) is not dict or set(profile) != {"schema", "python_roots", "docker_inventory"} or
+            profile["schema"] != "pve-deepaudit-guest-collection-policy-v1" or
+            type(profile["python_roots"]) is not list or len(profile["python_roots"]) > 8 or
+            type(profile["docker_inventory"]) is not bool):
+        raise ValueError("Invalid fixed guest collection policy")
+    roots = []
+    for raw in profile["python_roots"]:
+        if (type(raw) is not str or not 0 < len(raw) <= 1024 or
+                any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)):
+            raise ValueError("Invalid guest Python root")
+        path = Path(raw)
+        if (not path.is_absolute() or str(path) != raw or ".." in path.parts or
+                not _approved_root(path) or any(path == other or
+                    path.is_relative_to(other) or other.is_relative_to(path) for other in roots)):
+            raise ValueError("Unapproved or overlapping guest Python root")
+        roots.append(path)
+    return roots, profile["docker_inventory"]
+
+
+def _guest_collection_policy():
+    """Root-controlled, readable fixed guest scope; absence retains v1 behavior."""
+    path = GUEST_COLLECTION_POLICY
+    for parent in reversed(path.parents):
+        try:
+            meta = parent.lstat()
+        except FileNotFoundError:
+            return [], False
+        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or
+                stat.S_IMODE(meta.st_mode) & 0o022):
+            raise ValueError("Guest policy ancestor is not root protected")
+    try:
+        meta = path.lstat()
+    except FileNotFoundError:
+        return [], False
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_nlink != 1 or
+            stat.S_IMODE(meta.st_mode) not in (0o444, 0o644)):
+        raise ValueError("Guest collection policy is not root owned")
+    return _parse_guest_collection_policy(_decode(read_regular_bounded(
+        path, 16384, min_bytes=1, require_single_link=True)))
 
 
 def guest_tls_stdio() -> None:
@@ -653,6 +770,7 @@ def guest_tls_stdio() -> None:
     context.verify_mode = ssl.CERT_REQUIRED
     context.load_verify_locations(cafile=str(GUEST_TLS_ROOT / "host-ca.crt"))
     context.load_cert_chain(GUEST_TLS_ROOT / "server.crt", GUEST_TLS_ROOT / "server.key")
+    roots, docker = _guest_collection_policy()
     from .guest_readonly_collector import collect_guest
     with socket.socket(fileno=os.dup(0)) as raw:
         if raw.family != socket.AF_INET or raw.type != socket.SOCK_STREAM:
@@ -661,4 +779,4 @@ def guest_tls_stdio() -> None:
         raw.settimeout(10)
         with context.wrap_socket(raw, server_side=True) as channel:
             tls_guest_reply(channel, profile["host_certificate_sha256"], ident, key,
-                            lambda: collect_guest([], docker=False))
+                            lambda: collect_guest(roots, docker=docker))

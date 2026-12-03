@@ -63,6 +63,7 @@ from .release_management import (build_bundle, verify_bundle, stage_release,
 
 def scan(args: argparse.Namespace) -> int:
     intake = ([], {}, {})
+    transport_outcomes = None
     tls = getattr(args, "guest_tls", False)
     if getattr(args, "native_pbs", False):
         from .autonomous_runtime import load_native_pbs_config
@@ -612,10 +613,12 @@ def scan(args: argparse.Namespace) -> int:
         from .predeploy_integration import write_native_technical
         if tls:
             from .predeploy_integration import collect_guest_tls_batch
-            intake = collect_guest_tls_batch(collector, report)
+            transport_outcomes = {}
+            intake = collect_guest_tls_batch(collector, report, outcomes=transport_outcomes)
         # Only explicitly provisioned sources are used; missing input UNKNOWN.
         report["coverage"]["guest-inventory"] = write_native_technical(
-            collector, report, *intake, now=datetime.now(timezone.utc))
+            collector, report, *intake, now=datetime.now(timezone.utc),
+            transport_outcomes=transport_outcomes)
     from .privacy_projection import project_portable_report
     # Analysis uses the in-process raw view for rule compatibility, while the
     # exported report is a different, HMAC-projected object. No unprojected

@@ -137,17 +137,21 @@ def _targeted_guest_coverage(session):
     collector.discover_guest_inventory()
     snapshot = {"summary": {"guests": collector.guests},
                 "evidence_manifest": session.store.manifest()}
+    outcomes = {}
     try:
-        batch = collect_guest_tls_batch(collector, snapshot)
+        batch = collect_guest_tls_batch(collector, snapshot, outcomes=outcomes)
     except (OSError, ValueError, TypeError, RuntimeError):
-        batch = ([], {}, {})
-    receipt = collector.import_guest_local_evidence(*batch, now=datetime.now(timezone.utc))
+        batch, outcomes = ([], {}, {}), None
+    receipt = collector.import_guest_local_evidence(*batch, now=datetime.now(timezone.utc),
+                                                   transport_outcomes=outcomes)
     rows = receipt["items"]
     observed = sum(row["status"] == "partial" and row["source_status"] == "verified" for row in rows)
     payload = read_regular_bounded(session.store.path / "metadata/guest-import.json",
                                    8_000_000, require_private=True, require_single_link=True)
+    attempted = (sum(row["transport_attempted"] for row in rows)
+                 if outcomes is not None else len(rows))
     return {"status": "partial" if observed else "not-collected",
-            "attempted": len(rows) if rows else None, "successful": observed,
+            "attempted": attempted if rows else None, "successful": observed,
             "evidence_ids": sorted({g["inventory_source"] for g in collector.guests}),
             "scope": TARGETED_GUEST_SCOPE, "source_sha256": hashlib.sha256(payload).hexdigest()}
 

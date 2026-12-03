@@ -85,7 +85,7 @@ schedules slots selected_namespaces
 query_scope requested_gets reported_rows
 disk_label note
 reported_at observed_at date metadata
-row_counts policy_rule_count source_checks
+row_counts policy_rule_count source_checks transport_status transport_attempted
 label bytes mtime_utc second_copy_same_bytes separate_file_inode
 hardening_index complete malformed_rows version_major version_minor
 protocol tls_protocol
@@ -113,6 +113,8 @@ inventory guests smart-raid docker storage backup network pbs rejected no-comman
 archived unarchived
 not-established
 pve-deepaudit-guest-import-coverage-v1
+verified-partial connect-unavailable tls-rejected collection-timeout envelope-rejected
+response-budget-exceeded not-running not-enrolled host-inventory-unverified budget-exhausted policy-blocked
 guest-os guest-python guest-systemd guest-docker
 guest-docker-images guest-docker-containers guest-docker-volumes guest-docker-networks
 """ .split())

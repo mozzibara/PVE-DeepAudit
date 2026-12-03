@@ -378,8 +378,22 @@ def integrated_execution(root,pbs_policy):
         "vmid":"101","host_certificate_sha256":pin("client")}).encode(),uid)
     inventory=guest_fixture(when=datetime.now(timezone.utc))
     inventory["os"]["packages"][0]["name"]="fixture-private-package"
+    for env, ecosystem in (("venv-01","pypi"),("pipx-01","pypi"),("conda-01","conda")):
+        inventory["python"]["environments"].append({"environment":env,"status":"observed",
+            "packages":[{"ecosystem":ecosystem,"environment":env,"name":"fixture-"+env,"version":"1.0"}]})
+    inventory["docker"]={"status":"observed","images":[{"image_id":"sha256:"+"a"*64,"tags":["fixture/example:v1"]}],
+        "containers":[{"id":"b"*64,"image_id":"sha256:"+"a"*64,"state":"running",
+            "volumes":["fixturevol"],"networks":["fixturenet"],"compose":{"project":"fixture","service":"web"}}],
+        "volumes":[{"name":"fixturevol","driver":"local"}],"networks":[{"name":"fixturenet","driver":"bridge"}],
+        "sources":{route:"observed" for route in ("images","containers","volumes","networks")}}
     put(guest_policy,"fixture.json",json.dumps(inventory).encode(),uid)
     os.chown(guest_policy,uid,uid)
+    # Independently root-owned fixed collection scope, readable by guest UID.
+    collection_policy = folder/"collection.json"
+    roots = ["/opt/fixture/venvs", "/srv/fixture/pipx/venvs", "/var/lib/fixture/conda"]
+    collection_policy.write_text(json.dumps({"schema":"pve-deepaudit-guest-collection-policy-v1",
+        "python_roots":roots,"docker_inventory":True}))
+    collection_policy.chmod(0o644)
 
     # A real signed fixture child runs the production scan/report path, with
     # only the existing capture boundary replaced by a deterministic fixture.
@@ -433,10 +447,13 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
             "import os,json; from datetime import datetime,timezone; "
             "from pve_deepaudit import predeploy_integration as g, guest_readonly_collector as collector; "
             f"g.GUEST_TLS_ROOT=Path({str(guest_policy)!r}); "
+            f"g.GUEST_COLLECTION_POLICY=Path({str(collection_policy)!r}); "
             "g._private_endpoint=lambda address: address if address=='127.0.0.1' else (_ for _ in ()).throw(ValueError()); "
             "payload=json.loads((g.GUEST_TLS_ROOT/'fixture.json').read_text()); "
             "payload['collection_time_utc']=datetime.now(timezone.utc).isoformat(); "
-            "assert os.geteuid()==65534; collector.collect_guest=lambda *a,**k:payload; "
+            "assert os.geteuid()==65534; "
+            f"expected=[Path(p) for p in {roots!r}]; "
+            "collector.collect_guest=lambda roots,docker: payload if roots==expected and docker is True else (_ for _ in ()).throw(ValueError('fixture scope mismatch')); "
             "g.guest_tls_stdio()")
         def guest_worker():
             for _ in range(2):
@@ -550,6 +567,10 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
             report_data=json.loads(report.read_text())
             assert report_data["coverage"]["guest-inventory"]["successful"]==1
             assert "fixture-private-package" in (full/"technical/guests/qemu-101.json").read_text()
+            guest_doc=json.loads((full/"technical/guests/qemu-101.json").read_text())
+            assert {env["environment"] for env in guest_doc["python"]["environments"]} >= {"venv-01","pipx-01","conda-01"}
+            assert guest_doc["docker"]["containers"][0]["compose"]=={"project":"fixture","service":"web"}
+            assert "fixture-venv-01" not in json.dumps(safe) and "fixturevol" not in json.dumps(safe)
             assert json.loads((full/"technical/guests/lxc-102.json").read_text())["packages"] is None
             assert any(row["area"]=="guest-inventory" and row["successful"]==1 for row in safe["coverage"])
             assert len(list(challenge.glob("*.issued")))==2
@@ -560,7 +581,7 @@ _fixture_command.shutil.which=lambda name, **kw: "/usr/bin/"+name
     return {"actual_signed_control_execution":True,"actual_signed_child_scan":True,
             "actual_systemd_executor":True,"actual_nonroot_guest_tls_service":True,
             "actual_nonroot_unix_relay":True,"actual_controller_safe_result":True,"actual_targeted_family":True,
-            "actual_targeted_guest_mtls":True,"actual_fixed_pbs_full_and_family":True,"actual_session_replay_denied":True,"stopped_guest_unknown":True,
+            "actual_fixed_guest_scope_forwarded":True,"actual_mixed_guest_metadata_over_tls":True,"actual_targeted_guest_mtls":True,"actual_fixed_pbs_full_and_family":True,"actual_session_replay_denied":True,"stopped_guest_unknown":True,
             "private_package_not_exported":True,"synthetic_pve_inventory":True,
             "loopback_fixture_only":True,"actual_ssh_network":False}
 
