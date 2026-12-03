@@ -363,7 +363,11 @@ class NativeContractTests(unittest.TestCase):
                     bridge,"_request_endpoint",side_effect=request) as called:
                 bridge.collect_guest_tls_batch(collector,host,outcomes=outcomes)
             self.assertEqual(called.call_count,12)
-            self.assertEqual([deadlines[i] for i in identities],[40.0]*4+[80.0]*4+[120.0]*4)
+            # Once a response is retained, fewer full-size slots fit in the
+            # remaining byte reservation. Waves are 4, 3, 3, 2, not fixed 4.
+            expected = [40.0]*4+[200.0/3]*3+[280.0/3]*3+[120.0]*2
+            for ident, limit in zip(identities, expected):
+                self.assertAlmostEqual(deadlines[ident], limit)
             self.assertEqual(sum(code=="collection-timeout" for code in outcomes.values()),3)
 
     def test_integrated_guest_envelope_limit_rejects_oversize_mixed_inventory(self):
