@@ -115,7 +115,7 @@ def _only(data: dict[str, Any], keys: set[str]) -> None:
         raise ValueError("Unexpected guest data key")
 
 
-def _packages(rows: Any, limit: int, seen: set[tuple[str, str, str]]) -> int:
+def _packages(rows: Any, limit: int, seen: dict[tuple[str, str, str], set[tuple[str, str]] | None]) -> int:
     if type(rows) is not list or len(rows) > limit:
         raise ValueError("Invalid guest package rows")
     for row in rows:
@@ -129,9 +129,17 @@ def _packages(rows: Any, limit: int, seen: set[tuple[str, str, str]]) -> int:
         if not NAME.fullmatch(row["name"]) or not VERSION.fullmatch(row["version"]):
             raise ValueError("Invalid package name/version")
         identity = (row["ecosystem"], row["environment"], row["name"])
+        arch = row.get("architecture")
+        if "architecture" in row and (type(arch) is not str or not NAME.fullmatch(arch)):
+            raise ValueError("Invalid package architecture")
+        variant = ((arch, row["version"]) if identity[0] in ("deb", "rpm", "apk")
+                   and identity[1] == "os" and arch not in (None, "unknown") else None)
         if identity in seen:
-            raise ValueError("Duplicate package identity")
-        seen.add(identity)
+            if variant is None or seen[identity] is None or variant in seen[identity]:
+                raise ValueError("Duplicate package identity")
+            seen[identity].add(variant)
+        else:
+            seen[identity] = {variant} if variant is not None else None
         if "dependencies" in row:
             deps = row["dependencies"]
             if (type(deps) is not list or len(deps) > 256 or
@@ -166,7 +174,20 @@ def _summarize(payload: Any, *, now: datetime) -> tuple[list[str], int]:
     os_data, py_data = payload["os"], payload["python"]
     systemd, docker = payload["systemd"], payload["docker"]
     _only(os_data, {"status", "manager", "packages", "malformed",
-                    "dependency_constraints_partial"})
+                    "dependency_constraints_partial", "platform"})
+    if "platform" in os_data:
+        platform = os_data["platform"]
+        fields = {"distribution_id", "distribution_version", "architecture", "kernel_release"}
+        _only(platform, fields | {"status"})
+        if set(platform) != fields | {"status"} or platform["status"] not in ("observed", "partial", "unavailable"):
+            raise ValueError("Invalid guest platform observation")
+        for field in fields:
+            value = platform[field]
+            if value is not None and (type(value) is not str or not VERSION.fullmatch(value)):
+                raise ValueError("Invalid guest platform label")
+        present = sum(platform[field] is not None for field in fields)
+        if platform["status"] != ("observed" if present == 4 else "partial" if present else "unavailable"):
+            raise ValueError("Inconsistent platform status")
     _only(py_data, {"status", "python_version", "environments",
                     "roots_attempted", "venv_search_limited", "venvs_observed",
                     "pipx_observed", "conda_observed"})
@@ -176,7 +197,7 @@ def _summarize(payload: Any, *, now: datetime) -> tuple[list[str], int]:
     _only(docker, {"status", "images", "proxy_required", "malformed",
                    "image_packages", "containers", "volumes", "networks", "sources"})
     sources = [_source_status(v) for v in (os_data, py_data, systemd, docker)]
-    seen: set[tuple[str, str, str]] = set()
+    seen: dict[tuple[str, str, str], set[tuple[str, str]] | None] = {}
     count = _packages(os_data.get("packages"), MAX_PACKAGES, seen)
     envs = py_data.get("environments")
     if type(envs) is not list or len(envs) > MAX_VENVS + 1:

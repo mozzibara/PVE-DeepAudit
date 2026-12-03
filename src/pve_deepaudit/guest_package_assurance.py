@@ -414,7 +414,11 @@ def build_guest_package_input(guest_payload: dict[str, Any], *,
     source_rows.extend(env["packages"]
                        for env in guest_payload["python"]["environments"])
     normalized: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str]] = set()
+    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    for rows in source_rows:
+        for item in rows:
+            grouped[(item["ecosystem"], item["environment"], item["name"])].append(item)
+    variants: list[dict[str, Any]] = []
     for rows in source_rows:
         for item in rows:
             ecosystem = item["ecosystem"]
@@ -429,9 +433,10 @@ def build_guest_package_input(guest_payload: dict[str, Any], *,
                     any(not _text(dep, IDENT) for dep in dependencies)):
                 raise ValueError("Ambiguous package dependency is not a graph edge")
             identity = (ecosystem, environment, name)
-            if identity in seen:
-                raise ValueError("Duplicate cross-source guest package")
-            seen.add(identity)
+            if len(grouped[identity]) > 1:
+                variants.append({key: item[key] for key in
+                                 ("ecosystem", "environment", "name", "version", "architecture")})
+                continue
             if len(normalized) >= MAX_PACKAGES:
                 raise ValueError("Cannot prove full bounded guest package conversion")
             normalized.append({
@@ -444,6 +449,7 @@ def build_guest_package_input(guest_payload: dict[str, Any], *,
         "schema": INPUT_SCHEMA,
         "inventory_complete": False,  # bounded venv search never proves totality
         "packages": normalized,
+        **({"unresolved_variants": variants} if variants else {}),
         "services": [],  # unit name != independently proved package ownership
         "advisories": [],  # no official advisories fetched in guest collector
     }
@@ -451,7 +457,9 @@ def build_guest_package_input(guest_payload: dict[str, Any], *,
 
 def _validate(data: Any) -> dict[tuple[str, str, str], dict]:
     if (type(data) is not dict or
-            set(data) != {"schema", "inventory_complete", "packages", "services", "advisories"} or
+            set(data) not in (
+                {"schema", "inventory_complete", "packages", "services", "advisories"},
+                {"schema", "inventory_complete", "packages", "services", "advisories", "unresolved_variants"}) or
             data["schema"] != INPUT_SCHEMA or type(data["inventory_complete"]) is not bool):
         raise ValueError("Invalid guest inventory contract")
     for key, cap in (("packages", MAX_PACKAGES), ("services", MAX_SERVICES),
@@ -495,6 +503,24 @@ def _validate(data: Any) -> dict[tuple[str, str, str], dict]:
         if ident in index:
             raise ValueError("Duplicate package identity")
         index[ident] = row
+    variants = data.get("unresolved_variants", [])
+    if (type(variants) is not list or len(index) + len(variants) > MAX_PACKAGES or
+            (variants and data["inventory_complete"])):
+        raise ValueError("Unbounded or falsely complete package variants")
+    variant_groups = defaultdict(set)
+    for row in variants:
+        if (type(row) is not dict or set(row) != {"ecosystem", "environment", "name", "version", "architecture"} or
+                row["ecosystem"] not in ("deb", "rpm", "apk") or row["environment"] != "os" or
+                not _text(row["name"], IDENT) or not _text(row["version"], VERSION_IDENT) or
+                not _text(row["architecture"], IDENT) or row["architecture"] == "unknown"):
+            raise ValueError("Invalid unresolved package variant")
+        ident = _key(row)
+        variant = (row["architecture"], row["version"])
+        if ident in index or variant in variant_groups[ident]:
+            raise ValueError("Duplicate or overlapping package variant")
+        variant_groups[ident].add(variant)
+    if any(len(group) < 2 for group in variant_groups.values()):
+        raise ValueError("Unresolved package variant requires multiple observations")
     for row in data["services"]:
         if (type(row) is not dict or
                 not {"service", "ecosystem", "environment", "package",
@@ -696,6 +722,8 @@ def assess_guest_packages(
         "inventory_status": ("claimed-complete-not-verified" if data["inventory_complete"]
                              else "partial"),
         "packages_count": len(records),
+        **({"unresolved_variants": data["unresolved_variants"]}
+           if data.get("unresolved_variants") else {}),
         "dependency_edges_observed": sum(len(v) for v in graph.values()),
         "missing_dependencies": missing,
         "unmatched_service_records": unmatched_services,
@@ -729,7 +757,7 @@ def safe_guest_package_summary(result: dict[str, Any]) -> dict[str, Any]:
     rows = result["packages"]
     return {
         "schema": "pve-deepaudit-guest-package-safe-summary-v1",
-        "packages_observed": result["packages_count"],
+        "packages_observed": result["packages_count"] + len(result.get("unresolved_variants", [])),
         "dependency_edges_observed": result["dependency_edges_observed"],
         "missing_or_unknown_dependencies": len(result["missing_dependencies"]),
         "reported_runtime_use": sum(x["usage"] == "reported-runtime-use" for x in rows),

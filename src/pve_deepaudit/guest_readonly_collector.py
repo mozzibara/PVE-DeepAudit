@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import importlib.metadata as metadata
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ import stat
 import sys
 from typing import Any
 
+from .safeio import read_regular_bounded
 from .command import GUEST_LOCAL_CAPTURE_LIMIT, GUEST_LOCAL_COMMANDS, bounded_capture
 
 SCHEMA = "pve-deepaudit-guest-readonly-inventory-v1"
@@ -91,7 +93,7 @@ def os_packages() -> dict[str, Any]:
         ("deb", ("/usr/bin/dpkg-query", "-W",
                  "-f=${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${Depends}\n")),
         ("rpm", ((_binary("/usr/bin/rpm", "/bin/rpm") or "/usr/bin/rpm"),
-                 "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n")),
+                 "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\n")),
         ("apk", ((_binary("/sbin/apk", "/usr/sbin/apk") or "/sbin/apk"), "info", "-v")),
     ]
     for manager, argv in sources:
@@ -152,8 +154,8 @@ def _package_dists(paths: list[str] | None, label: str) -> dict[str, Any]:
     packages, malformed = [], 0
     try:
         distributions = metadata.distributions(path=paths) if paths is not None else metadata.distributions()
-        for dist in distributions:
-            if len(packages) >= MAX_DIST:
+        for index, dist in enumerate(distributions):
+            if index >= MAX_DIST:
                 return {"environment": label, "status": "partial:package-cap",
                         "packages": packages, "malformed": malformed}
             try:
@@ -192,6 +194,56 @@ def _approved_root(path: Path) -> bool:
                for root in anchors if root.is_absolute() and _no_symlinks(root))
 
 
+def _bounded_children(path: Path, cap: int) -> list[Path] | None:
+    # Never materialize an unbounded directory before enforcing the cap.
+    with os.scandir(path) as entries:
+        children = [Path(entry.path) for entry in islice(entries, cap + 1)]
+    return sorted(children, key=lambda item: item.name) if len(children) <= cap else None
+
+
+class DiscoveryCap(ValueError):
+    pass
+
+
+def _platform_identity() -> dict[str, Any]:
+    result = {"status": "partial", "distribution_id": None,
+              "distribution_version": None, "architecture": None,
+              "kernel_release": None}
+    for path in (Path("/etc/os-release"), Path("/usr/lib/os-release")):
+        try:
+            if not _no_symlinks(path):
+                continue
+            for part in (path, *path.parents):
+                meta = part.lstat()
+                if meta.st_uid != 0 or meta.st_mode & 0o022:
+                    raise ValueError("Untrusted platform metadata")
+            raw = read_regular_bounded(path, 16384).decode("utf-8")
+            fields = {}
+            for line in raw.splitlines():
+                key, sep, value = line.partition("=")
+                if not sep or key not in ("ID", "VERSION_ID"):
+                    continue
+                if key in fields:
+                    raise ValueError("Repeated platform metadata")
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                    value = value[1:-1]
+                fields[key] = _clean(value, NAME)
+            result["distribution_id"] = fields.get("ID")
+            result["distribution_version"] = fields.get("VERSION_ID")
+            break
+        except (OSError, ValueError, UnicodeError):
+            continue
+    try:
+        uname = os.uname()
+        result["architecture"] = _clean(uname.machine, NAME)
+        result["kernel_release"] = _clean(uname.release, VERSION)
+    except (OSError, AttributeError):
+        pass
+    values = [v for k, v in result.items() if k != "status"]
+    result["status"] = ("observed" if all(values) else "partial" if any(values) else "unavailable")
+    return result
+
+
 def _venv_sites(venv: Path) -> list[str]:
     if not (venv.is_dir() and _no_symlinks(venv) and
             (venv / "pyvenv.cfg").is_file() and
@@ -202,7 +254,10 @@ def _venv_sites(venv: Path) -> list[str]:
         directory = venv / top
         if not directory.is_dir() or not _no_symlinks(directory):
             continue
-        for item in sorted(directory.iterdir()):
+        children = _bounded_children(directory, 100)
+        if children is None:
+            raise DiscoveryCap("venv directory cap")
+        for item in children:
             folder = item / "site-packages"
             if (PYDIR.fullmatch(item.name) and folder.is_dir() and
                     _no_symlinks(folder)):
@@ -223,8 +278,8 @@ def _conda_packages(env: Path, label: str) -> dict[str, Any] | None:
     records: list[dict[str, Any]] = []
     bad = 0
     try:
-        entries = sorted(meta.iterdir(), key=lambda item: item.name)
-        if len(entries) > MAX_DIST:
+        entries = _bounded_children(meta, MAX_DIST)
+        if entries is None:
             return {"environment": label, "status": "partial:package-cap",
                     "packages": [], "malformed": 0}
         seen: set[str] = set()
@@ -291,16 +346,23 @@ def python_environments(roots: list[Path]) -> dict[str, Any]:
         candidates = [root]
         # One level only. No unbounded traversal across guest filesystems.
         try:
-            children = sorted(root.iterdir(), key=lambda p: p.name)
+            children = _bounded_children(root, 100)
         except OSError:
             result["status"] = "partial:unreadable-root"
             continue
-        if len(children) > 100:
+        if children is None:
             result["status"] = "partial:venv-directory-cap"
-            children = children[:100]
+            children = []
         candidates.extend(item for item in children if item.is_dir() and not item.is_symlink())
         for candidate in candidates:
-            sites = _venv_sites(candidate)
+            try:
+                sites = _venv_sites(candidate)
+            except DiscoveryCap:
+                result["status"] = "partial:venv-directory-cap"
+                continue
+            except OSError:
+                result["status"] = "partial:unreadable-root"
+                continue
             is_conda = candidate.is_dir() and (candidate / "conda-meta").is_dir()
             if not sites and not is_conda:
                 continue
@@ -612,6 +674,7 @@ def collect_guest(roots: list[Path], *, docker: bool = False) -> dict[str, Any]:
             "Guest connection provenance must be verified by the operator",
         ],
     }
+    result["os"]["platform"] = _platform_identity()
     # The downstream package assurance contract accepts at most MAX_PACKAGES
     # across OS and every Python environment. Keep the source claim partial
     # rather than sending a structurally valid but unreportable inventory.

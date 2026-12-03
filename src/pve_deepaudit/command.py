@@ -26,8 +26,8 @@ GUEST_LOCAL_CAPTURE_LIMIT = 4_000_000
 GUEST_LOCAL_COMMANDS = frozenset({
         ("/usr/bin/dpkg-query", "-W",
          "-f=${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${Depends}\n"),
-        ("/usr/bin/rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"),
-        ("/bin/rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"),
+        ("/usr/bin/rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\n"),
+        ("/bin/rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\n"),
         ("/sbin/apk", "info", "-v"), ("/usr/sbin/apk", "info", "-v"),
         ("/usr/bin/systemctl", "list-unit-files", "--type=service", "--all",
          "--no-legend", "--no-pager", "--plain"),
