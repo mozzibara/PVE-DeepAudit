@@ -232,6 +232,14 @@ def assemble_signed_reports(
         if (by_ref[(identity[0], expected)]["details"] == "observed-partial") != (
                 identity in payloads):
             raise ValueError("Guest coverage and document completeness disagree")
+        if identity in payloads:
+            detail = detailed["guests"][identity[0] + ":" + identity[1]]
+            reference = {"source_status": "verified", "source_sha256": item["source_sha256"],
+                         "receipt": "metadata/guest-import.json",
+                         "inventory_evidence_id": keys[identity]["inventory_source"]}
+            detail["guest_source"] = reference
+            for service in detail["services"].values():
+                service["guest_source"] = reference
         if transport_outcomes is not None:
             detailed["guests"][identity[0] + ":" + identity[1]]["transport"] = {
                 "status": item["transport_status"], "attempted": item["transport_attempted"]}

@@ -91,18 +91,37 @@ def _services(guest_id: str, payload: dict[str, Any]) -> dict[str, dict[str, Any
         if row["reported_state"] != "unknown":
             raise ValueError("Duplicate service runtime identity")
         row["reported_state"] = state
-    for item in payload["docker"].get("containers", []):
+    container_ids = set()
+    for item in sorted(payload["docker"].get("containers", []), key=lambda row: row["id"]):
         compose = item.get("compose", {})
         name = ("docker:" + _label(compose["project"]) + "/" +
                 _label(compose["service"]) if compose else
                 "docker:" + _label(item["id"][:16]))
+        if item["id"] in container_ids:
+            raise ValueError("Duplicate Docker container identity")
+        container_ids.add(item["id"])
+        instance = {"id": item["id"], "image_id": item["image_id"],
+                    "state": _label(item["state"]),
+                    "volumes": [_label(v) for v in item.get("volumes", [])],
+                    "networks": [_label(v) for v in item.get("networks", [])]}
         if name in found:
-            raise ValueError("Duplicate Docker service identity")
+            if not compose or "instances" not in found[name]:
+                raise ValueError("Duplicate Docker service identity")
+            row = found[name]
+            row["instances"].append(instance)
+            states = {v["state"] for v in row["instances"]}
+            images = {v["image_id"] for v in row["instances"]}
+            row["reported_state"] = next(iter(states)) if len(states) == 1 else "mixed"
+            row["image_id"] = next(iter(images)) if len(images) == 1 else None
+            for field in ("volumes", "networks"):
+                row[field] = sorted({v for x in row["instances"] for v in x[field]})
+            continue
         found[name] = {
             "schema": DOCUMENT, "kind": "service", "guest": guest_id,
             "name": name, "origin": "docker", "installed_state": "unknown",
             "reported_state": _label(item["state"]), "package_usage": "unknown",
             "image_id": item["image_id"],
+            **({"instances": [instance]} if compose else {}),
             "volumes": [_label(v) for v in item.get("volumes", [])],
             "networks": [_label(v) for v in item.get("networks", [])],
             "listener_reachability": "UNKNOWN",
@@ -122,6 +141,7 @@ def _guest_detail(key: str, kind: str, vmid: str, state: str,
         "evaluation": "UNKNOWN", "collector_trust": "not-live-verified",
         "evidence_ids": [inventory_source] if inventory_source is not None else [],
         "packages": None, "inventory_complete": False,
+        "os_platform": None, "os_package_inventory": None,
         "package_assurance": {"vulnerability_status": "unknown-not-evaluated"},
         "coverage": {f"guest_{field}": "not-collected"
                      for field in ("os", "python", "systemd", "docker")},
@@ -167,6 +187,7 @@ def _guest_detail(key: str, kind: str, vmid: str, state: str,
             raise ValueError("Malformed package overlay identities") from None
         if (len(declared) != len(package_input["packages"]) or
                 declared != observed or
+                package_input.get("unresolved_variants", []) != base_package_input.get("unresolved_variants", []) or
                 any(row.get("direct") != "unknown"
                     for row in package_input["packages"])):
             raise ValueError("Cross-guest, version, or direct-use package claim")
@@ -185,6 +206,10 @@ def _guest_detail(key: str, kind: str, vmid: str, state: str,
     doc["coverage"]["docker_routes"] = dict(zip(
         ("images", "containers", "volumes", "networks"), checks[4:]))
     doc["packages"] = rows
+    doc["os_platform"] = {k: _label(v) if v is not None else None
+                          for k, v in payload["os"]["platform"].items()} if "platform" in payload["os"] else None
+    doc["os_package_inventory"] = _entries(payload["os"]["packages"],
+        ("ecosystem", "environment", "name", "version", "architecture"))
     doc["inventory_complete"] = False
     doc["package_assurance"] = {
         "vulnerability_status": assessment["vulnerability_status"],
@@ -193,6 +218,7 @@ def _guest_detail(key: str, kind: str, vmid: str, state: str,
         "dependency_uncertainties": assessment["dependency_uncertainties"],
         "missing_dependencies": assessment["missing_dependencies"],
         "safe_counts": safe_guest_package_summary(assessment),
+        "unresolved_variant_count": len(assessment.get("unresolved_variants", [])),
     }
     doc["python"] = {
         "status": _label(py["status"]),
@@ -453,6 +479,10 @@ def render_technical_markdown(doc: dict[str, Any]) -> str:
                      "direct_declared", "usage")) + " |")
             _json_section(lines, "Package dependencies, reverse links and source claims",
                           doc["packages"])
+        _json_section(lines, "Guest OS platform", doc.get("os_platform"))
+        _json_section(lines, "Exact OS package observations (including unresolved variants)",
+                      doc.get("os_package_inventory"))
+        _json_section(lines, "Authenticated guest source receipt", doc.get("guest_source"))
         _json_section(lines, "Python interpreters, venv/pipx/Conda observations",
                       doc["python"])
         _json_section(lines, "systemd installation, runtime and timers",
