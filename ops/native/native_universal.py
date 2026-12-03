@@ -79,7 +79,7 @@ def verify_profile(p):
     require(result["tree"]==source["tree"])
     require(kit._git(checkout,"rev-parse","HEAD",cap=80).strip().decode("ascii")==source["commit"])
     require(kit._git(checkout,"rev-parse","--abbrev-ref","HEAD",cap=256).strip()==b"HEAD")
-    require(kit._git(checkout,"status","--porcelain=v1","--untracked-files=all",cap=MAX_INPUT)==b"")
+    require(kit._git(checkout,"-c","core.fsmonitor=false","-c","core.untrackedCache=false","status","--porcelain=v1","--untracked-files=all",cap=MAX_INPUT)==b"")
     tree,files=kit.git_entries(checkout,source["commit"])
     manifest=op.load(kit.read_file(root/kit.MANIFEST))
     require(tree==source["tree"] and set(files)=={row["path"] for row in manifest["files"]})
@@ -210,8 +210,8 @@ def matches(row,binding):
 
 def pbs_digest(profile):
     # Exact same pure parser used by the real fixed Native PBS loader.
-    from pve_deepaudit.pbs_readonly import parse_native_profile
-    parse_native_profile(profile)
+    from pve_deepaudit.autonomous_runtime import parse_native_pbs_profile
+    parse_native_pbs_profile(profile)
     require(len(kit.canonical(profile))<=4096)
     return kit.sha(kit.canonical(profile))
 
@@ -414,8 +414,8 @@ def verified_source(profile):
     # Only imports from the independently pinned kit, never from a caller
     # path before exact kit verification. No host execution in this tool.
     sys.path.insert(0,str(root/"src"))
-    from pve_deepaudit import pbs_readonly
-    require(Path(pbs_readonly.__file__).resolve()==(root/"src/pve_deepaudit/pbs_readonly.py").resolve())
+    from pve_deepaudit import autonomous_runtime
+    require(Path(autonomous_runtime.__file__).resolve()==(root/"src/pve_deepaudit/autonomous_runtime.py").resolve())
     return result
 
 
