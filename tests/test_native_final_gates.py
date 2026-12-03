@@ -66,6 +66,21 @@ class FinalNativeGates(unittest.TestCase):
                     self.assertTrue(verify_run(Path(tmp)/run_id,require_family=family)["ok"])
                     self.assertFalse(verify_run(Path(tmp)/run_id,require_native=True)["ok"])
 
+    def test_native_pbs_v2_operator_metadata_scope(self):
+        from pve_deepaudit import autonomous_runtime as ar
+        policy = {"schema": "pve-deepaudit-native-pbs-v2",
+                  "url": "https://pbs.example:8007",
+                  "snapshot_targets": ["fixture-store/fixture-ns"],
+                  "namespace_children": True}
+        with patch.object(ar.os, "geteuid", return_value=0), patch(
+                "pve_deepaudit.predeploy_integration._protected_transport_dir"), patch(
+                "pve_deepaudit.predeploy_integration._private_transport_file",
+                side_effect=[json.dumps(policy).encode(), b"fixture", b"fixture"]), patch(
+                "pve_deepaudit.pbs_readonly._token", return_value="not-returned"):
+            config = ar.load_native_pbs_config()
+        self.assertEqual(config["snapshot_targets"], ("fixture-store/fixture-ns",))
+        self.assertIs(config["namespace_children"], True)
+
     def test_native_pbs_policy_fixed_paths_and_no_credential_return(self):
         from pve_deepaudit import autonomous_runtime as ar
         from unittest.mock import patch
