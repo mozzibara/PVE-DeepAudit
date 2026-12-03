@@ -335,8 +335,11 @@ def record_direct(store: Any, category: str, name: str, argv: list[str],
             "projected_payload_exceeded_cap": True,
         }, separators=(",", ":"))
     safe_stderr = "Untrusted direct-source diagnostics withheld" if stderr else ""
+    from .diagnostic_labels import fallback_failure
     record = store.record(category, safe_name, safe_argv, status,
-                          safe_stdout, safe_stderr, rc, elapsed, cap)
+                          safe_stdout, safe_stderr, rc, elapsed, cap,
+                          probe_type="direct-" + argv[0],
+                          failure_kind=fallback_failure(status, rc))
     record["_stdout"] = stdout  # process lifetime only; not part of manifest
     record["_stderr"] = stderr
     record["_privacy_projected"] = True

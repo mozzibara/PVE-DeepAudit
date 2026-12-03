@@ -182,6 +182,10 @@ def _safe_manifest(entries: list[dict[str, Any]],
             "returncode": rc, "truncated": rec["truncated"],
             "sha256": rec["sha256"],
             "raw_payload_exposed": False,
+            "probe_type": (rec["probe_type"] if valid_probe_type(rec.get("probe_type"))
+                           else safe_probe_type(rec.get("name"))),
+            "failure_kind": (rec["failure_kind"] if valid_failure_kind(rec.get("failure_kind"))
+                             else fallback_failure(_safe_status(rec.get("status")), rc, rec["truncated"])),
         })
     return result
 

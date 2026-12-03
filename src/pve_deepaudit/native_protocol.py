@@ -19,6 +19,7 @@ import sys
 from .autonomous_runtime import ACTIONS
 from .ai_audit_tools import _verified_report, _bundle, SAFE_COVERAGE_AREAS, SAFE_SEVERITIES, SAFE_STATUSES, EVIDENCE_ID
 from .portable_persistence import _source_rule_ids
+from .diagnostic_labels import valid_probe_type, valid_failure_kind
 from .direct_evidence import _no_duplicate_keys
 from pathlib import Path
 
@@ -207,7 +208,13 @@ def validate_safe_result(data, digest):
             if item[field] is not None and type(item[field]) is not bool:
                 raise ProtocolDenied("Invalid coverage Boolean")
     for item in data["evidence"]:
-        exact(item, "id status returncode truncated sha256 raw_payload_exposed")
+        # Accept historical v1 bundles without the two additive enums.
+        base = set("id status returncode truncated sha256 raw_payload_exposed".split())
+        if type(item) is not dict or set(item) not in (base, base | {"probe_type", "failure_kind"}):
+            raise ProtocolDenied("Unexpected evidence fields")
+        if "probe_type" in item and not (valid_probe_type(item["probe_type"]) and
+                                          valid_failure_kind(item["failure_kind"])):
+            raise ProtocolDenied("Unexpected diagnostic metadata")
         if (type(item["id"]) is not str or not EVIDENCE_ID.fullmatch(item["id"]) or
                 type(item["status"]) is not str or item["status"] not in SAFE_STATUSES or
                 (item["returncode"] is not None and type(item["returncode"]) is not int) or
