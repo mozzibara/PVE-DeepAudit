@@ -12,6 +12,34 @@ from pve_deepaudit import guest_readonly_collector as c
 
 
 class GuestLocalCollectorTests(unittest.TestCase):
+
+    @unittest.skipUnless(os.name == "posix", "bounded pipe capture requires POSIX")
+    def test_fixed_guest_capture_stdout_and_stderr_contract(self):
+        import subprocess
+        import sys
+
+        argv = ("/usr/bin/dpkg-query", "-W",
+                "-f=${binary:Package}\\t${Version}\\t${Architecture}\\t${db:Status-Abbrev}\\t${Depends}\\n")
+        # Match the actual fixed argv's literal tab/newline characters.
+        argv = (argv[0], argv[1], argv[2].replace("\\t", "\t").replace("\\n", "\n"))
+        real_popen = subprocess.Popen
+        for pipe, size, expected in (
+            ("stdout", 150000, "observed"),
+            ("stdout", c.MAX_OUTPUT + 1, "truncated"),
+            ("stderr", 150000, "truncated"),
+        ):
+            with self.subTest(pipe=pipe, size=size):
+                def child(unused, **kwargs):
+                    return real_popen(
+                        [sys.executable, "-c", f"import sys; sys.{pipe}.write('x'*{size})"],
+                        **kwargs)
+                with patch("pve_deepaudit.command.subprocess.Popen", side_effect=child):
+                    output, status = c._fixed_run(argv)
+                self.assertEqual(status, expected)
+                if expected == "observed":
+                    self.assertEqual(len(output), size)
+                else:
+                    self.assertIsNone(output)
     def test_01_cmd_allowlist_rejects_shell_or_arbitrary_binary(self):
         with self.assertRaises(ValueError):
             c._fixed_run(("/bin/sh", "-c", "id"))
