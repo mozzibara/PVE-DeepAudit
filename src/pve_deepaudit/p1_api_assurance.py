@@ -9,6 +9,8 @@ import json
 import re
 from typing import Any
 
+from .command import RRD_CAPTURE_LIMIT
+
 CAP = 120_000
 RRD_FIELDS = ("cpu", "mem", "maxmem", "netin", "netout",
               "diskread", "diskwrite", "io", "loadavg")
@@ -19,8 +21,8 @@ NET_KEY = re.compile(r"net\d+\Z")
 SNAPSHOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}\Z")
 
 
-def decode(raw: str) -> Any:
-    if not isinstance(raw, str) or len(raw) > CAP:
+def decode(raw: str, *, cap: int = CAP) -> Any:
+    if not isinstance(raw, str) or len(raw) > cap:
         raise ValueError("P1 response size limit exceeded")
     data = json.loads(raw)
     if isinstance(data, dict) and set(data) == {"data"}:
@@ -39,7 +41,7 @@ def number(value: Any) -> int | float | None:
 def project_rrd(raw: str) -> str | None:
     """Aggregate bounded node RRD samples without saving a time series."""
     try:
-        data = decode(raw)
+        data = decode(raw, cap=RRD_CAPTURE_LIMIT)
         if not isinstance(data, list) or len(data) > 2000:
             return None
         samples: dict[str, list[int | float]] = {k: [] for k in RRD_FIELDS}
@@ -58,7 +60,7 @@ def project_rrd(raw: str) -> str | None:
                            "gauges": summaries,
                            "scope": "bounded-observed-RRD-aggregates-not-current-state"},
                           separators=(",", ":"))
-    except (ValueError, TypeError, OverflowError):
+    except (ValueError, TypeError, OverflowError, RecursionError):
         return None
 
 

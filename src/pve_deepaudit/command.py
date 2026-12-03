@@ -16,6 +16,11 @@ from typing import Any
 SAFE_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 TIMEOUT = 20
 OUTPUT_LIMIT = 120_000
+# Exact existing read-only local probes only; the broker and persisted
+# evidence limits remain unchanged. These ceilings are not caller policy.
+BRIDGE_VLAN_CAPTURE_LIMIT = 480_000
+RRD_CAPTURE_LIMIT = 480_000
+NFT_RULESET_CAPTURE_LIMIT = 960_000
 
 class _PrivacyBudgetExceeded(ValueError):
     """No portable report can be trusted after an identifier budget overflow."""
@@ -353,13 +358,39 @@ def allowed(argv: tuple[str, ...], *, guest_enabled: bool = False,
     return False
 
 
+def _capture_ceiling(argv: tuple[str, ...]) -> int:
+    if argv == ("bridge", "-j", "vlan", "show"):
+        return BRIDGE_VLAN_CAPTURE_LIMIT
+    if argv == ("nft", "-j", "list", "ruleset"):
+        return NFT_RULESET_CAPTURE_LIMIT
+    if (len(argv) == 9 and argv[:2] == ("pvesh", "get") and
+            re.fullmatch(rf"/nodes/{NODE}/rrddata", argv[2]) and
+            argv[3:] == ("--timeframe", "day", "--cf", "AVERAGE", "--output-format", "json")):
+        return RRD_CAPTURE_LIMIT
+    return OUTPUT_LIMIT
+
+
+def _source_null(raw: str, *, qga: bool) -> bool:
+    """Only explicit API null is unavailable; malformed/empty text is rejected."""
+    try:
+        value = json.loads(raw)
+        if isinstance(value, dict) and set(value) == {"data"}:
+            value = value["data"]
+        if qga and isinstance(value, dict) and set(value) == {"result"}:
+            value = value["result"]
+        return value is None
+    except (ValueError, TypeError, RecursionError):
+        return False
+
+
 def bounded_capture(argv: list[str], timeout: int, cap: int = OUTPUT_LIMIT) -> tuple[str, str, int | None, bool, bool]:
     """Read both pipes incrementally. Kill the entire command process group on limit/timeout.
 
     Never spool unbounded command output to disk or RAM. argv is expected to
     have already passed allowed(); this function itself is not an exposed tool.
     """
-    budget = max(4096, min(cap, OUTPUT_LIMIT))
+    normalized = (os.path.basename(argv[0]), *argv[1:]) if argv else ()
+    budget = max(4096, min(cap, _capture_ceiling(normalized)))
     chunks: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
     overflow = False
     expired = False
@@ -399,10 +430,11 @@ def bounded_capture(argv: list[str], timeout: int, cap: int = OUTPUT_LIMIT) -> t
                     key.fileobj.close()
                     continue
                 bucket = chunks[key.data]
-                free = budget + 1 - len(bucket)
+                pipe_budget = budget if key.data == "stdout" else min(budget, OUTPUT_LIMIT)
+                free = pipe_budget + 1 - len(bucket)
                 if free > 0:
                     bucket.extend(data[:free])
-                if len(bucket) > budget or len(data) > free:
+                if len(bucket) > pipe_budget or len(data) > free:
                     overflow = True
                     terminate()
                     break
@@ -843,9 +875,11 @@ def _safe_nft_tables(stdout: str) -> str | None:
 
 def _safe_nft_ruleset(stdout: str) -> str | None:
     """Read-only structural projection of nft rules; never keep match details."""
+    if not isinstance(stdout, str) or len(stdout) > NFT_RULESET_CAPTURE_LIMIT:
+        return None
     try:
         data = json.loads(stdout)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("nftables"), list):
         return None
@@ -1218,7 +1252,8 @@ class SafeRunner:
                         args, name, self.timeout, OUTPUT_LIMIT)
                 else:
                     stdout, stderr, rc, limited, expired = bounded_capture(
-                        [binary, *args[1:]], self.timeout, OUTPUT_LIMIT
+                        [binary, *args[1:]], self.timeout,
+                        _capture_ceiling(args) if self.privileged_capture is None else OUTPUT_LIMIT
                     )
                 status = ("timeout" if expired else "error" if limited or rc != 0 else "ok")
                 capture_failure = ("timeout" if expired else "capture-limit" if limited
@@ -1233,6 +1268,19 @@ class SafeRunner:
         else:
             stderr = "Executable not installed or not found on safe system PATH"
         capture_status = status
+        # Official LXC can return null when namespace access is unavailable;
+        # QGA can likewise return an absent result. Never turn it into zero
+        # interfaces/filesystems or a successful empty inventory.
+        lxc_interfaces = bool(re.fullmatch(r"lxc-[1-9][0-9]{1,9}-runtime-interfaces", name))
+        qga_core = bool(re.fullmatch(r"qemu-[1-9][0-9]{1,9}-agent-(?:os|filesystems|interfaces)", name))
+        source_unavailable = (status == "ok" and (lxc_interfaces or qga_core)
+                              and _source_null(stdout, qga=qga_core))
+        if source_unavailable:
+            status, stdout, stderr = "unavailable", "", "API source returned no data"
+        # A larger raw budget never grants partial capture a successful projection.
+        if (name in ("node-rrd-day", "bridge-vlan-runtime", "nft-ruleset") and
+                capture_failure in ("capture-limit", "timeout")):
+            stdout = ""
         # The raw stdout may be consumed by in-process analytic routines to
         # preserve historical topology/SMART/backup behavior, but must NEVER
         # reach EvidenceStore. Persist a bounded schema allowlist instead.
@@ -1498,7 +1546,7 @@ class SafeRunner:
             if status == "ok":
                 from .bridge_vlan_runtime import project_bridge_vlans
                 minimized = project_bridge_vlans(stdout)
-                if minimized is None:
+                if minimized is None or len(minimized) > OUTPUT_LIMIT:
                     status, stdout, stderr = "error", "", "Bridge VLAN JSON minimization rejected"
                 else:
                     stdout, stderr = minimized, ""
@@ -1713,7 +1761,8 @@ class SafeRunner:
         if name.startswith("token-metadata-"):
             stored_args.append("<redacted-principal>")
         stored_name = safe_evidence_name(name, evidence_route, self._volume_join_key)
-        failure_kind = ("postprocess-rejected" if capture_status == "ok" and status != "ok"
+        failure_kind = ("unavailable" if source_unavailable else
+                        "postprocess-rejected" if capture_status == "ok" and status != "ok"
                         else "none" if status == "ok" else capture_failure)
         record = self.store.record(
             safe_category, stored_name, stored_args, status, stdout, stderr, rc,

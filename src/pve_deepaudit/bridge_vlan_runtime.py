@@ -10,15 +10,17 @@ import json
 import re
 from typing import Any
 
+from .command import BRIDGE_VLAN_CAPTURE_LIMIT
+
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}\Z")
 
 
 def project_bridge_vlans(stdout: str) -> str | None:
-    if not isinstance(stdout, str) or len(stdout) > 120_000:
+    if not isinstance(stdout, str) or len(stdout) > BRIDGE_VLAN_CAPTURE_LIMIT:
         return None
     try:
         parsed = json.loads(stdout)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return None
     if not isinstance(parsed, list) or len(parsed) > 512:
         return None
