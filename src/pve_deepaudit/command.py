@@ -1188,6 +1188,8 @@ class SafeRunner:
             from .pool_membership_assurance import pool_hash
             if name != "pool-members-" + pool_hash(self._volume_join_key, args[4]):
                 raise ValueError("Pool membership GET must use HMAC-bound selector")
+        from .diagnostic_labels import safe_probe_type, fallback_failure
+        probe_type = safe_probe_type(name, "guest-exec" if args[:2] == ("pct", "exec") else evidence_route)
         if args == ("tls-local", "127.0.0.1:8006"):
             from .tls_probe import local_tls_fingerprint
             from .evidence_routes import project_local_tls_metadata
@@ -1196,10 +1198,13 @@ class SafeRunner:
             return self.store.record(
                 safe_category, name, ["tls-local", "projection=" + evidence_route],
                 state, json.dumps(data, separators=(",", ":")), "",
-                0 if state == "ok" else 1, 0.0, OUTPUT_LIMIT)
+                0 if state == "ok" else 1, 0.0, OUTPUT_LIMIT,
+                probe_type=probe_type,
+                failure_kind="none" if state == "ok" else "unknown")
         binary = shutil.which(args[0], path=SAFE_PATH)
         status, stdout, stderr, rc = "unavailable", "", "", None
         started = time.monotonic()
+        capture_failure = "executable-unavailable"
         broker_enabled = (self.privileged_capture is not None and
                           args[0] in ("pvesh", "smartctl", "nvme", "mdadm",
                                       "udevadm", "nft", "lsblk"))
@@ -1216,14 +1221,18 @@ class SafeRunner:
                         [binary, *args[1:]], self.timeout, OUTPUT_LIMIT
                     )
                 status = ("timeout" if expired else "error" if limited or rc != 0 else "ok")
+                capture_failure = ("timeout" if expired else "capture-limit" if limited
+                                   else fallback_failure(status, rc))
                 if name == "pveproxy-defaults":
                     stdout = _safe_proxy_excerpt(stdout)
                 if limited:
                     stderr += "\n[capture exceeded bounded output limit]"
             except OSError as exc:
                 status, stderr = "error", str(exc)
+                capture_failure = "capture-error"
         else:
             stderr = "Executable not installed or not found on safe system PATH"
+        capture_status = status
         # The raw stdout may be consumed by in-process analytic routines to
         # preserve historical topology/SMART/backup behavior, but must NEVER
         # reach EvidenceStore. Persist a bounded schema allowlist instead.
@@ -1704,9 +1713,12 @@ class SafeRunner:
         if name.startswith("token-metadata-"):
             stored_args.append("<redacted-principal>")
         stored_name = safe_evidence_name(name, evidence_route, self._volume_join_key)
+        failure_kind = ("postprocess-rejected" if capture_status == "ok" and status != "ok"
+                        else "none" if status == "ok" else capture_failure)
         record = self.store.record(
             safe_category, stored_name, stored_args, status, stdout, stderr, rc,
-            round(time.monotonic() - started, 3), OUTPUT_LIMIT
+            round(time.monotonic() - started, 3), OUTPUT_LIMIT,
+            probe_type=probe_type, failure_kind=failure_kind
         )
         if private_auth_users is not None and status == "ok":
             # Ephemeral account selectors; never part of stored evidence.

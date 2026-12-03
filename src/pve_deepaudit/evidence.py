@@ -171,7 +171,12 @@ class EvidenceStore:
 
     def record(self, category: str, name: str, argv: list[str],
                status: str, stdout: str, stderr: str,
-               rc: int | None, elapsed: float, cap: int) -> dict[str, Any]:
+               rc: int | None, elapsed: float, cap: int, *,
+               probe_type: str | None = None, failure_kind: str | None = None) -> dict[str, Any]:
+        from .diagnostic_labels import valid_probe_type, valid_failure_kind
+        if probe_type is not None or failure_kind is not None:
+            if not (valid_probe_type(probe_type) and valid_failure_kind(failure_kind)):
+                raise ValueError("Unregistered diagnostic evidence metadata")
         out = redact(_minimize_task_identifiers(stdout[:cap]))
         err = redact(_minimize_task_identifiers(stderr[:cap]))
         truncated = len(stdout) > cap or len(stderr) > cap
@@ -185,6 +190,9 @@ class EvidenceStore:
                 "argv": safe_argv, "status": status, "returncode": rc,
                 "elapsed_seconds": elapsed, "stdout": out, "stderr": err,
                 "truncated": truncated}
+        if probe_type is not None:
+            body["probe_type"] = probe_type
+            body["failure_kind"] = failure_kind
         serialized = json.dumps(body, ensure_ascii=False, indent=2)
         self._private_write(rel, serialized, kind="evidence")
         record = {"id": eid, "category": safe_category, "name": safe_name,
@@ -192,6 +200,9 @@ class EvidenceStore:
                   "elapsed_seconds": elapsed, "path": rel,
                   "sha256": hashlib.sha256(serialized.encode()).hexdigest(),
                   "truncated": truncated, "_stdout": out, "_stderr": err}
+        if probe_type is not None:
+            record["probe_type"] = probe_type
+            record["failure_kind"] = failure_kind
         self.records.append(record)
         return record
 

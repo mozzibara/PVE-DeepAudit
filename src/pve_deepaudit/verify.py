@@ -97,9 +97,15 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
             body = json.loads(data)
             if not isinstance(body, dict) or any(
                 body.get(field) != entry.get(field)
-                for field in ("id", "status", "category", "name", "returncode")
+                for field in ("id", "status", "category", "name", "returncode",
+                              "probe_type", "failure_kind")
             ):
                 problems.append(f"{eid}: evidence metadata disagrees with manifest")
+            elif any(k in body or k in entry for k in ("probe_type", "failure_kind")):
+                from .diagnostic_labels import valid_probe_type, valid_failure_kind
+                if not (valid_probe_type(entry.get("probe_type")) and
+                        valid_failure_kind(entry.get("failure_kind"))):
+                    problems.append(f"{eid}: invalid diagnostic metadata")
         except (ValueError, TypeError):
             problems.append(f"{eid}: invalid JSON body")
     actual = {

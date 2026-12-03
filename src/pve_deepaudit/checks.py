@@ -31,8 +31,8 @@ def findings_for(collector: Any) -> dict[str, Any]:
     records = collector.collected
     findings: list[dict[str, Any]] = []
 
-    def add(severity: str, title: str, detail: str, ids: list[str]) -> None:
-        findings.append({"severity": severity, "title": title,
+    def add(rule: str, severity: str, title: str, detail: str, ids: list[str]) -> None:
+        findings.append({"rule_id": rule, "severity": severity, "title": title,
                          "detail": detail[:1000], "evidence_ids": ids})
 
     def get(key: str) -> dict[str, Any] | None:
@@ -45,10 +45,10 @@ def findings_for(collector: Any) -> dict[str, Any]:
             if len(parts) >= 6 and re.fullmatch(r"[0-9]+%", parts[4]):
                 used = int(parts[4][:-1])
                 if used >= 95:
-                    add("critical", "Filesystem almost full",
+                    add("FILESYSTEM_CAPACITY_CRITICAL", "critical", "Filesystem almost full",
                         f"{parts[5]}: {used}% used", [df["id"]])
                 elif used >= 85:
-                    add("warning", "Filesystem capacity pressure",
+                    add("FILESYSTEM_CAPACITY_HIGH", "warning", "Filesystem capacity pressure",
                         f"{parts[5]}: {used}% used", [df["id"]])
     # Separate deterministic modules use stable rule IDs and evidence references.
     findings.extend(assess(collector))
@@ -56,7 +56,7 @@ def findings_for(collector: Any) -> dict[str, Any]:
     if service and service["status"] == "ok":
         match = re.search(r"([1-9][0-9]*) loaded units listed", service["_stdout"])
         if match:
-            add("warning", "Failed systemd units reported",
+            add("SYSTEMD_FAILED_UNITS", "warning", "Failed systemd units reported",
                 f"{match.group(1)} failed unit(s); inspect evidence", [service["id"]])
     res, qm, pct = (get("resources"), get("qm-list"), get("pct-list"))
     sources = (res, qm, pct)
@@ -73,11 +73,11 @@ def findings_for(collector: Any) -> dict[str, Any]:
             cli_ids |= {("lxc", x["vmid"]) for x in list_table(pct["_stdout"])}
             inventory_reconciled = api_ids == cli_ids
             if not inventory_reconciled:
-                add("unknown", "Guest inventory source mismatch",
+                add("GUEST_INVENTORY_SOURCE_MISMATCH", "unknown", "Guest inventory source mismatch",
                     f"API={len(api_ids)}, qm/pct={len(cli_ids)}; reconcile actual VM IDs",
                     [res["id"], qm["id"], pct["id"]])
     if not inventory_reconciled:
-        add("unknown", "Guest inventory incomplete",
+        add("GUEST_INVENTORY_INCOMPLETE", "unknown", "Guest inventory incomplete",
             f"{inventory_successes}/3 inventory probes succeeded; parsed lists must agree",
             [x["id"] for x in sources if x])
     coverage: dict[str, dict[str, Any]] = {}
