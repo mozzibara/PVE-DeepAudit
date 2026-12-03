@@ -16,11 +16,12 @@ spec.loader.exec_module(audit)
 class StaticInventoryTests(unittest.TestCase):
     def test_all_current_source_modules_have_function_and_branch_inventory(self):
         result = audit.inventory()
-        self.assertEqual(result["totals"]["modules"], 91)
-        self.assertEqual(len(result["modules"]), 91)
+        self.assertEqual(result["totals"]["modules"], 92)
+        self.assertEqual(len(result["modules"]), 92)
         self.assertIn("diagnostic_labels.py", {x["module"] for x in result["modules"]})
         self.assertIn("analysis_projected.py", {x["module"] for x in result["modules"]})
         self.assertIn("technical_reports.py", {x["module"] for x in result["modules"]})
+        self.assertIn("policy_generation.py", {x["module"] for x in result["modules"]})
         self.assertGreater(result["totals"]["functions"], 71)
         self.assertGreater(result["totals"]["ast_decision_sites"], 100)
         self.assertEqual(

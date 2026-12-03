@@ -869,7 +869,9 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
                     "--family", family, "--output", str(root), "--native-run-id", run_id]
         if family in (None, "pbs"):
             from .autonomous_runtime import NATIVE_PBS_ROOT
-            if os.path.lexists(NATIVE_PBS_ROOT / "profile.json"):
+            from .policy_generation import resolve_roots
+            _,pbs_root=resolve_roots(None,NATIVE_PBS_ROOT)
+            if pbs_root is not None and os.path.lexists(pbs_root / "profile.json"):
                 argv.append("--native-pbs")
         if guest_tls:
             argv.append("--guest-tls")

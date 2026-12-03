@@ -122,7 +122,10 @@ def load_native_pbs_config() -> dict[str, Any]:
     from .pbs_readonly import _token
     if os.geteuid() != 0:
         raise ValueError("Native PBS requires local root")
-    root = NATIVE_PBS_ROOT
+    from .policy_generation import resolve_roots
+    _,root = resolve_roots(None,NATIVE_PBS_ROOT)
+    if root is None:
+        raise ValueError("No approved PBS policy")
     _protected_transport_dir(root, 0)
     data = json.loads(_private_transport_file(root / "profile.json", 0, 4096),
                       object_pairs_hook=_no_duplicate_keys)
