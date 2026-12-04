@@ -825,3 +825,64 @@ class AdminSinglePacketOfflineTests(unittest.TestCase):
         self.assertEqual(result["rows"][0]["operations"],{"qga-osinfo":"observed"})
         self.assertEqual(result["rows"][0]["reason"],"haos-cli-activation-unverified")
         self.assertNotIn("PRIVATE",json.dumps(result))
+
+
+class AdminSignedPacketFixtureTests(unittest.TestCase):
+    def test_actual_dual_signature_preparation_staging_and_one_use(self):
+        import json,sys,tempfile,subprocess,shutil
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from contextlib import ExitStack
+        from pve_deepaudit import release_management as rm,admin_readonly_runtime as r,policy_generation as pg
+        if not shutil.which("ssh-keygen"):
+            self.skipTest("OpenSSH fixture unavailable")
+        root=Path(__file__).resolve().parents[1]
+        with patch.object(sys,"path",[str(root/"ops/native"),*sys.path]):
+            import native_enrollment as en
+        ob={"reviewed_commit":"a"*40,"installed":{"commit":"b"*40},
+            "guests":[{"type":"lxc","vmid":"123","state":"running"}],
+            "preflight":{"checks":{"pbs_storage_count":0}},
+            "guest_transport":{"status":"MISSING"},"pbs":{"status":"MISSING"}}
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as s:
+            folder=Path(tmp)
+            s.enter_context(patch.object(en,"validate_observation",return_value=set()))
+            plan=en.make_plan(ob,allow_limited=True,admin_mode=True)
+            bundles=folder/"bundles";bundles.mkdir(mode=0o700)
+            keys={}
+            for name in ("control","release"):
+                key=folder/name
+                subprocess.run(["/usr/bin/ssh-keygen","-q","-t","ed25519","-N","","-f",str(key)],check=True,capture_output=True,timeout=15)
+                keys[name]=key
+                pub=key.with_suffix(".pub").read_text().split()
+                (bundles/(name+"-allowed-signers")).write_text("pve-deepaudit-release "+" ".join(pub[:2])+"\n")
+            bundle={"control_manifest_sha256":"c"*64,"release_manifest_sha256":"d"*64}
+            (bundles/"approval.json").write_bytes(pg.canonical(bundle))
+            bd=en.kit.sha((bundles/"approval.json").read_bytes())
+            args=SimpleNamespace(output=bundles,bundles=bundles,commit="a"*40,
+                 control_key=keys["control"],release_key=keys["release"],bundle_approval_sha256=bd)
+            args.admin_approval_sha256=en.prepare_admin_approval(rm,args,plan,bd)
+            s.enter_context(patch.object(rm,"CONTROL_TRUST",bundles/"control-allowed-signers"))
+            s.enter_context(patch.object(rm,"TRUST",bundles/"release-allowed-signers"))
+            s.enter_context(patch.object(pg,"root_dir"))
+            s.enter_context(patch.object(pg,"root_bytes",side_effect=lambda p,cap:p.read_bytes()))
+            s.enter_context(patch.object(pg,"root_json",side_effect=lambda p,cap:json.loads(p.read_bytes())))
+            s.enter_context(patch.object(r,"_read_review_signer",side_effect=lambda p:p.read_bytes()))
+            s.enter_context(patch.object(r,"read_admin_inventory",return_value=(en._admin_plan_inventory(plan),"fixture")))
+            s.enter_context(patch.object(en.op,"protected_dir",side_effect=lambda rm,p,mode:p.mkdir(mode=mode,exist_ok=True)))
+            digest=args.admin_approval_sha256
+            self.assertEqual(en.stage_admin_approval(rm,args,plan,bundle,folder,stage=True),digest)
+            self.assertEqual(en.stage_admin_approval(rm,args,plan,bundle,folder,stage=False),digest)
+            with self.assertRaises(ValueError):
+                en.stage_admin_approval(rm,args,plan,bundle,folder,stage=True)
+            sig=bundles/"admin-approval"/"control.sig"
+            original=sig.read_bytes()
+            sig.write_bytes((bundles/"admin-approval"/"release.sig").read_bytes())
+            with self.assertRaises((ValueError,RuntimeError,subprocess.SubprocessError)):
+                en.stage_admin_approval(rm,args,plan,bundle,folder,stage=False)
+            sig.write_bytes(original)
+            confirm="UPDATE_AND_AUDIT:"+"b"*40+":"+"a"*40+":"+en.plan_digest(plan)
+            en.reserve_attempt(folder,plan,bd,confirm)
+            en.consume_audit(folder,plan,bd)
+            with self.assertRaises(OSError):
+                en.consume_audit(folder,plan,bd)
