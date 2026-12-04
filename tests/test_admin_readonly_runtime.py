@@ -1,0 +1,79 @@
+"""Fixed administrative route tests: no real host command execution."""
+import unittest
+from pve_deepaudit.admin_readonly_projection import plan_admin_routes
+from pve_deepaudit.admin_readonly_runtime import (
+    Operation, fixed_lxc_argv, rehearse_admin_inventory,
+)
+
+def guests():
+    return [{"type":"lxc","vmid":"123","status":"running"},
+            {"type":"qemu","vmid":"124","status":"running"},
+            {"type":"lxc","vmid":"125","status":"stopped"}]
+
+class AdminRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+    def capture(self, argv, timeout, cap):
+        self.calls.append(argv)
+        self.assertEqual(argv[:4], ("/usr/sbin/pct", "exec", "123", "--"))
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 8)
+        self.assertEqual(cap, 120000)
+        responses = {
+            "/bin/cat": 'ID=debian\nVERSION_ID="13"\nPRIVATE=secret\n',
+            "/usr/bin/uname": "Linux 6.1.0 x86_64\n",
+            "/usr/bin/dpkg-query": "example\t1.2-1\tamd64\tii \tbase (>= 1)\n",
+            "/usr/bin/systemctl": "example.service enabled\n" if argv[5]=="list-unit-files" and argv[6]=="--type=service" else
+                "example.service loaded active running private description\n" if argv[5]=="list-units" and argv[6]=="--type=service" else "",
+        }
+        return responses[argv[4]], "private-stderr", 0, False, False
+
+    def test_fixed_mixed_inventory_rehearsal(self):
+        r = rehearse_admin_inventory(guests(), guests, self.capture, secret=b"x"*32)
+        self.assertEqual(len(self.calls), 7)
+        self.assertEqual(r["private_rows"][0]["observations"]["packages"]["packages"][0]["name"], "example")
+        self.assertFalse(r["safe"]["native_authenticated_guest_evidence"])
+        self.assertFalse(r["safe"]["production_execution_enabled"])
+        self.assertNotIn("private-stderr", str(r))
+        self.assertNotIn("private description", str(r))
+        self.assertNotIn("example", str(r["safe"]))
+        self.assertNotIn("vmid", str(r["safe"]))
+        self.assertEqual(sum(x["status"] == "partial" for x in r["private_rows"]), 1)
+
+    def test_inventory_drift_prevents_execution(self):
+        r = rehearse_admin_inventory(guests(), lambda: [], self.capture, secret=b"x"*32)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(r["safe"]["inventory_drift_or_unverified"])
+
+    def test_inventory_drift_discards_collected_data(self):
+        seen = 0
+        def discover():
+            nonlocal seen
+            seen += 1
+            return guests() if seen == 1 else []
+        r = rehearse_admin_inventory(guests(), discover, self.capture, secret=b"x"*32)
+        self.assertEqual(r["private_rows"][0]["observations"], {})
+        self.assertTrue(r["safe"]["inventory_drift_or_unverified"])
+
+    def test_timeout_stops_no_retry(self):
+        def failure(argv, timeout, cap):
+            self.calls.append(argv)
+            return "raw", "secret", None, False, True
+        r = rehearse_admin_inventory(guests(), guests, failure, secret=b"x"*32)
+        self.assertEqual(len(self.calls), 1)
+        self.assertTrue(r["safe"]["execution_uncertain"])
+        self.assertNotIn("secret", str(r))
+
+    def test_reject_arbitrary_operation_and_selector(self):
+        target = plan_admin_routes(guests())[0]
+        with self.assertRaises(ValueError):
+            fixed_lxc_argv(target, "sh")
+        with self.assertRaises(ValueError):
+            fixed_lxc_argv({**target,"vmid":"123;sh"}, Operation.OS)
+        with self.assertRaises(ValueError):
+            fixed_lxc_argv(plan_admin_routes(guests())[1], Operation.OS)
+
+    def test_empty_inventory_not_complete(self):
+        r = rehearse_admin_inventory([], lambda: [], self.capture, secret=b"x"*32)
+        self.assertEqual(r["safe"]["status"], "unknown")
+        self.assertEqual(r["safe"]["calls"], 0)

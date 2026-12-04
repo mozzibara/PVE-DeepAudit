@@ -52,14 +52,16 @@ GUEST_LOCAL_COLLECTORS = frozenset({"guest_readonly_collector"})
 PROJECTED_WORKER_ADVISORS = frozenset({"analysis_projected"})
 # Pure in-memory admin observation projections; negative cases in test_admin_readonly_projection.
 ADMIN_READONLY_PROJECTORS = frozenset({"admin_readonly_projection"})
+# No production transport: explicit bounded synthetic adapters only.
+ADMIN_READONLY_REHEARSALS = frozenset({"admin_readonly_runtime"})
 # Separate from production collectors: data-only, explicitly unverified imports.
 
 class UnknownScopeInventory(unittest.TestCase):
     def test_every_pve_python_source_has_explicit_audit_classification(self):
         src = Path(__file__).resolve().parents[1] / "src" / "pve_deepaudit"
         actual = {p.stem for p in src.glob("*.py")}
-        groups = (DIRECT, UNTRUSTED_IMPORTS, CROSS_LAYER, INFRASTRUCTURE, OFFLINE_GUEST_ANALYZERS, GUEST_LOCAL_COLLECTORS, PROJECTED_WORKER_ADVISORS, ADMIN_READONLY_PROJECTORS)
-        self.assertEqual(len(actual), 93)
+        groups = (DIRECT, UNTRUSTED_IMPORTS, CROSS_LAYER, INFRASTRUCTURE, OFFLINE_GUEST_ANALYZERS, GUEST_LOCAL_COLLECTORS, PROJECTED_WORKER_ADVISORS, ADMIN_READONLY_PROJECTORS, ADMIN_READONLY_REHEARSALS)
+        self.assertEqual(len(actual), 94)
         self.assertEqual(actual, set().union(*groups))
         for i, group in enumerate(groups):
             for other in groups[i + 1:]:
