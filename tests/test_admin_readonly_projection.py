@@ -98,3 +98,58 @@ class SharedLinuxProjectionTests(unittest.TestCase):
         self.assertEqual(r["failed"], ["example.service"])
         self.assertNotIn("private description", str(r))
         self.assertEqual(r["timer_files_status"], "timeout")
+
+
+class AdditionalAdminProjectionTests(unittest.TestCase):
+    def test_docker_guard_and_shared_metadata(self):
+        from pve_deepaudit.admin_readonly_projection import project_admin_docker
+        src = {
+            "images": ([{"Id":"sha256:"+"a"*64,"RepoTags":["example:1"],"secret":"raw"}], "observed"),
+            "containers": ([{"Id":"b"*64,"ImageID":"sha256:"+"a"*64,"State":"running",
+                            "Mounts":[],"NetworkSettings":{"Networks":{}},"Labels":{"com.docker.compose.project":"demo","com.docker.compose.service":"web","other":"private"},
+                            "Command":"private command"}], "observed"),
+            "networks": ([], "observed"), "volumes": ({"Volumes":[]}, "observed"),
+        }
+        self.assertEqual(project_admin_docker(src, daemon_active=True, socket_activation_excluded=False)["status"], "unknown")
+        r = project_admin_docker(src, daemon_active=True, socket_activation_excluded=True)
+        self.assertEqual(r["status"], "observed")
+        self.assertEqual(r["inventory"]["containers"][0]["compose"], {"project":"demo","service":"web"})
+        self.assertNotIn("private", str(r))
+        self.assertNotIn("secret", str(r))
+
+    def test_pf_counts_no_rule_data(self):
+        from pve_deepaudit.admin_readonly_projection import project_pf_info
+        r = project_pf_info("Status: Enabled for 0 days\nState Table\n  current entries 0\n private text\n")
+        self.assertEqual(r, {"status":"observed","enabled":True,"state_entries":0})
+        self.assertIsNone(project_pf_info("Status: Enabled\nStatus: Disabled\n")["enabled"])
+
+    def test_ha_addon_minimization(self):
+        from pve_deepaudit.admin_readonly_projection import project_ha_addons
+        r = project_ha_addons([{"slug":"example","version":"1.0","version_latest":"1.0",
+                                "state":"started","update_available":False,"config":"secret"}], secret=b"x"*32)
+        self.assertEqual(r["status"], "observed")
+        self.assertNotIn("example", str(r))
+        self.assertNotIn("secret", str(r))
+        self.assertEqual(project_ha_addons(None, secret=b"x"*32)["status"], "unknown")
+
+    def test_pbs_local_zero_not_global_proof(self):
+        from pve_deepaudit.admin_readonly_projection import project_local_pbs_job_config
+        r = project_local_pbs_job_config("verify", [])
+        self.assertEqual(r["status"], "partial")
+        self.assertEqual(r["job_config"]["visible_jobs"], 0)
+        self.assertFalse(r["remote_tls_acl_verified"])
+        self.assertFalse(r["restore_verified"])
+        self.assertFalse(r["manual_history_complete"])
+
+    def test_crosscheck_instances_not_rules(self):
+        from pve_deepaudit.admin_readonly_projection import plan_finding_crosschecks
+        rows = [{"instance":"F01","rule":"EXAMPLE","evidence_ids":["0002"]},
+                {"instance":"F02","rule":"EXAMPLE","evidence_ids":["0002"]},
+                {"instance":"F03","rule":"OTHER","evidence_ids":[]}]
+        r = plan_finding_crosschecks(rows)
+        self.assertEqual(len(r["instances"]), 3)
+        self.assertEqual(r["shared_evidence_groups"][0]["instances"], ["F01","F02"])
+        self.assertEqual({x["verdict"] for x in r["instances"]}, {"UNKNOWN_RETAINED"})
+        self.assertFalse(r["final_crosscheck_completed"])
+        with self.assertRaises(ValueError):
+            plan_finding_crosschecks(rows + [rows[0]])

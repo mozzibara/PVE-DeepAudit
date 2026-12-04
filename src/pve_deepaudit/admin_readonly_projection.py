@@ -212,3 +212,140 @@ def plan_admin_routes(inventory: list[dict[str, Any]]) -> list[dict[str, str]]:
             route, reason = ("pct" if kind == "lxc" else "qga-probe"), "candidate-only"
         plan.append({"type": kind, "vmid": vmid, "state": state, "route": route, "reason": reason})
     return plan
+
+
+def project_admin_docker(sources: dict[str, Any], *, daemon_active: bool,
+                         socket_activation_excluded: bool) -> dict[str, Any]:
+    """Reuse existing GET-list projections, never connect to a Docker socket.
+
+    Guard inputs are observations, not proof of race-free daemon access. A
+    reviewed live executor must establish both before requesting any list.
+    """
+    from .guest_readonly_collector import project_docker_images, _docker_list
+    keys = ("images", "containers", "networks", "volumes")
+    result: dict[str, Any] = {"status": "unknown", "sources": {k: "not-collected" for k in keys},
+                             "inventory": {k: [] for k in keys},
+                             "daemon_activation_performed": False}
+    if daemon_active is not True or socket_activation_excluded is not True:
+        return result
+    if type(sources) is not dict or set(sources) != set(keys):
+        return result
+    for field in keys:
+        value = sources[field]
+        if type(value) is not tuple or len(value) != 2:
+            result["sources"][field] = "unknown"
+            continue
+        data, status = value
+        if status != "observed":
+            result["sources"][field] = "unknown"
+            continue
+        if field == "images":
+            projected = project_docker_images(data, "observed")
+            result["inventory"][field] = projected["images"]
+            result["sources"][field] = projected["status"]
+        else:
+            try:
+                rows, bad = _docker_list(data, field)
+            except (ValueError, TypeError, KeyError):
+                rows, bad = [], 1
+            result["inventory"][field] = rows
+            result["sources"][field] = "partial" if bad else "observed"
+    result["status"] = "observed" if all(s == "observed" for s in result["sources"].values()) else "partial"
+    return result
+
+
+def project_pf_info(raw: str) -> dict[str, Any]:
+    """Fixed pfctl -si counters only; no rule, address or config retention."""
+    out: dict[str, Any] = {"status": "unknown", "enabled": None, "state_entries": None}
+    if not _bounded_text(raw):
+        return out
+    states, counts = [], []
+    for line in raw.splitlines():
+        state = re.fullmatch(r"Status:\s+(Enabled|Disabled)(?:\s+.*)?", line)
+        if state:
+            states.append(state[1] == "Enabled")
+        count = re.fullmatch(r"\s*current entries\s+([0-9]{1,12})\s*", line)
+        if count:
+            counts.append(int(count[1]))
+    out["enabled"] = states[0] if len(states) == 1 else None
+    out["state_entries"] = counts[0] if len(counts) == 1 else None
+    if out["enabled"] is not None and out["state_entries"] is not None:
+        out["status"] = "observed"
+    elif out["enabled"] is not None or out["state_entries"] is not None:
+        out["status"] = "partial"
+    return out
+
+
+def project_ha_addons(data: Any, *, secret: bytes) -> dict[str, Any]:
+    """Fixed Supervisor add-on list; slugs HMAC-projected, no configuration."""
+    if type(secret) is not bytes or len(secret) < 32:
+        raise ValueError("Independent run key required")
+    out: dict[str, Any] = {"status": "unknown", "addons": [], "rejected": 0}
+    if type(data) is not list or len(data) > 512:
+        return out
+    seen = set()
+    for item in data:
+        if type(item) is not dict:
+            out["rejected"] += 1
+            continue
+        slug = _match(item.get("slug"), _PACKAGE)
+        version = _match(item.get("version"), _HA_VERSION)
+        if not slug or not version or slug in seen:
+            out["rejected"] += 1
+            continue
+        seen.add(slug)
+        state = item.get("state")
+        latest = _match(item.get("version_latest"), _HA_VERSION)
+        update = item.get("update_available")
+        out["addons"].append({"ref": token(secret, "admin-ha-addon", slug),
+                              "version": version, "reported_latest": latest,
+                              "state": state if state in ("started", "stopped", "error", "unknown") else None,
+                              "update_available": update if type(update) is bool else None})
+    incomplete = any(any(v is None for v in row.values()) for row in out["addons"])
+    out["status"] = "partial" if out["rejected"] or incomplete else "observed"
+    return out
+
+
+def project_local_pbs_job_config(kind: str, data: Any) -> dict[str, Any]:
+    """Reuse PBS config projection without promoting local observation to TLS."""
+    from .pbs_job_assurance import project_job_config
+    if kind not in ("verify", "prune"):
+        raise ValueError("Unregistered PBS config projection")
+    projected = project_job_config(data, kind)
+    return {"status": "partial" if projected is not None else "unknown",
+            "source": "pbs-local-admin-cli-candidate", "kind": kind,
+            "job_config": projected, "remote_tls_acl_verified": False,
+            "restore_verified": False, "manual_history_complete": False}
+
+
+def plan_finding_crosschecks(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Group exact baseline evidence references without collapsing instances.
+
+    This is an offline plan, not a closure decision or proof of cross-run
+    identity. Missing independent same-instance evidence always stays pending.
+    """
+    if type(items) is not list or len(items) > 1024:
+        raise ValueError("Unbounded finding register")
+    seen = set()
+    groups: dict[tuple[str, ...], list[str]] = {}
+    rows = []
+    for row in items:
+        if type(row) is not dict or set(row) != {"instance", "rule", "evidence_ids"}:
+            raise ValueError("Malformed finding instance")
+        inst, rule, refs = row["instance"], row["rule"], row["evidence_ids"]
+        if (type(inst) is not str or not re.fullmatch(r"[A-Z][A-Z0-9_-]{0,39}", inst)
+                or inst in seen or type(rule) is not str or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,119}", rule)
+                or type(refs) is not list or len(refs) > 64
+                or any(type(ref) is not str or not re.fullmatch(r"[0-9]{4,8}", ref) for ref in refs)
+                or len(set(refs)) != len(refs)):
+            raise ValueError("Invalid finding identity or evidence refs")
+        seen.add(inst)
+        refs_key = tuple(sorted(refs))
+        if refs_key:
+            groups.setdefault(refs_key, []).append(inst)
+        rows.append({"instance": inst, "rule": rule, "evidence_ids": list(refs_key),
+                     "review_status": "pending", "verdict": "UNKNOWN_RETAINED"})
+    return {"schema": "pve-deepaudit-admin-crosscheck-plan-v1", "instances": rows,
+            "shared_evidence_groups": [{"evidence_ids": list(k), "instances": v} for k, v in sorted(groups.items())],
+            "final_crosscheck_completed": False, "cross_run_identity_verified": False,
+            "automatic_retry": False}

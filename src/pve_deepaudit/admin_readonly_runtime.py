@@ -148,7 +148,7 @@ def _rehearse(inventory: list[dict[str, Any]], discover: Callable,
 
     for target in initial:
         row: dict[str, Any] = {"type": target["type"], "vmid": target["vmid"],
-            "source": "pve-admin-pct" if target["route"] == "pct" else "none",
+            "source": "synthetic-admin-pct-rehearsal" if target["route"] == "pct" else "none",
             "status": "unknown", "reason": target["reason"], "observations": {},
             "native_authenticated_guest_evidence": False, "independent_incarnation_verified": False}
         rows.append(row)
@@ -195,6 +195,7 @@ def _rehearse(inventory: list[dict[str, Any]], discover: Callable,
         row["python"] = "not-collected"
     return {
         "schema": "pve-deepaudit-admin-rehearsal-v1",
+        "proof_level": "SYNTHETIC_ONLY",
         "private_rows": rows,
         "safe": {
             "status": "partial" if any(r["status"] == "partial" for r in rows) else "unknown",

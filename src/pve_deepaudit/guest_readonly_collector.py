@@ -572,6 +572,14 @@ def docker_images(*, enabled: bool) -> dict[str, Any]:
     if not enabled:
         return result
     images, state = _docker_get("/images/json?all=1")
+    return project_docker_images(images, state)
+
+
+def project_docker_images(images: Any, state: str) -> dict[str, Any]:
+    """Pure fixed Docker list projection; no socket access or daemon activation."""
+    result: dict[str, Any] = {"status": "unavailable", "images": [], "proxy_required": True}
+    if state not in {"observed", "unavailable", "partial:response-cap"}:
+        return result
     if state != "observed":
         return {**result, "status": state}
     if type(images) is not list:
