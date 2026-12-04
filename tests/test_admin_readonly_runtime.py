@@ -674,3 +674,79 @@ class AdminRemainingRouteAcceptanceTests(unittest.TestCase):
         self.assertTrue(result["final_crosscheck_completed"])
         with self.assertRaises(ValueError):
             compare_finding_instances([{"instance":"F00","rule":"OTHER_RULE","evidence_ids":["0001"]}],old,new)
+
+
+    def test_actual_fixed_pbs_dispatch_and_projection_with_version_drift(self):
+        import json,time
+        from unittest.mock import patch
+        from pve_deepaudit import admin_readonly_runtime as r
+        from pve_deepaudit.technical_reports import _admin_linux_detail
+        inventory=[{"type":"lxc","vmid":"123","status":"running"}]
+        now=int(time.time())
+        doc=r.build_admin_approval(inventory,commit="a"*40,control_manifest="b"*64,release_manifest="c"*64,
+            prior_plan_sha256="d"*64,approval_id="e"*32,issued=now-1,expires=now+300,
+            old_commit="1"*40,bundle_approval_sha256="2"*64)
+        for active,drift in ((True,False),(True,True),(False,False)):
+            calls=[]
+            def capture(argv,timeout,cap):
+                cmd=tuple(argv)
+                self.assertTrue(r._registered_admin_argv(cmd))
+                if argv[0]=="/usr/bin/pvesh":
+                    raw=json.dumps({"digest":"a"*40} if argv[2].endswith("/config") else
+                                   {"status":"running","pid":12,"uptime":100})
+                else:
+                    cmd=tuple(argv[4:]);calls.append(cmd)
+                    if cmd==r._FIXED[r.Operation.KERNEL]:raw="Linux 6.1 x86_64"
+                    elif cmd==r._FIXED[r.Operation.OS]:raw="ID=debian\nVERSION_ID=13"
+                    elif cmd==r._FIXED[r.Operation.DEB]:raw="proxmox-backup-server\t4.0.20-1\tamd64\tii \tbase\npython3\t3.13.5-1\tamd64\tii \tbase\n"
+                    elif cmd==r._FIXED[r.Operation.SERVICE_UNITS]:
+                        raw="proxmox-backup.service loaded active running\n"+("proxmox-backup-proxy.service loaded active running\n" if active else "")
+                    elif cmd in r._FIXED.values():raw=""
+                    elif cmd==r._APPLIANCE_FIXED[r.ApplianceOperation.PBS_INSTALLED][1]:raw="4.1.0-1\n" if drift else "4.0.20-1\n"
+                    elif cmd==r._APPLIANCE_FIXED[r.ApplianceOperation.PBS_CANDIDATE][1]:raw="Installed: 4.0.20-1\nCandidate: 4.2.15-1\n"
+                    elif cmd==r._APPLIANCE_FIXED[r.ApplianceOperation.PBS_VERSIONS][1]:raw="proxmox-backup-server 4.2.15-1 running version: 4.0.20"
+                    else:raw="[]"
+                return raw,"",0,False,False
+            with patch("pve_deepaudit.command.bounded_capture",side_effect=capture):
+                result=r._collect_claimed_linux(doc,inventory,secret=b"x"*32,read_inventory=lambda _: (inventory,"fixture"))
+            obs=result["rows"][0]["observations"]
+            self.assertEqual(_admin_linux_detail(obs),obs)
+            self.assertEqual(obs["python_system"]["packages"][0]["name"],"python3")
+            self.assertFalse(obs["python_system"]["runtime_version_verified"])
+            self.assertEqual("pbs_local" in obs,active and not drift)
+            count=sum(cmd in [v[1] for v in r._APPLIANCE_FIXED.values() if v[0]=="pbs"] for cmd in calls)
+            self.assertEqual(count,9 if active and not drift else 1 if active else 0)
+            if "pbs_local" in obs:
+                obs["pbs_local"]["remote_tls_acl_verified"]=True
+                with self.assertRaises(ValueError):
+                    _admin_linux_detail(obs)
+
+    def test_haos_os_projection_does_not_launch_docker_wrapped_cli(self):
+        import json,time
+        from unittest.mock import patch
+        from pve_deepaudit import admin_readonly_runtime as r
+        inventory=[{"type":"qemu","vmid":"124","status":"running"}]
+        now=int(time.time())
+        doc=r.build_admin_approval(inventory,commit="a"*40,control_manifest="b"*64,release_manifest="c"*64,
+            prior_plan_sha256="d"*64,approval_id="e"*32,issued=now-1,expires=now+300,
+            old_commit="1"*40,bundle_approval_sha256="2"*64)
+        calls=[]
+        def capture(argv,timeout,cap):
+            if argv[0]=="/usr/bin/pvesh":
+                raw=json.dumps({"digest":"a"*40} if argv[2].endswith("/config") else
+                               {"status":"running","pid":12,"uptime":100})
+            elif argv[2]=="cmd":
+                raw=json.dumps({"supported_commands":[{"name":"guest-exec","enabled":True},
+                                          {"name":"guest-exec-status","enabled":True}]})
+            else:
+                cmd=tuple(argv[9:]);calls.append(cmd)
+                output={r._FIXED[r.Operation.KERNEL]:"Linux 6.12.1-haos x86_64",
+                        r._FIXED[r.Operation.OS]:"ID=haos\nVERSION_ID=18.2\nPRIVATE=secret"}[cmd]
+                raw=json.dumps({"exited":1,"exitcode":0,"out-truncated":0,"out-data":output})
+            return raw,"",0,False,False
+        with patch("pve_deepaudit.command.bounded_capture",side_effect=capture):
+            result=r._collect_claimed_linux(doc,inventory,secret=b"x"*32,read_inventory=lambda _: (inventory,"fixture"))
+        self.assertEqual(calls,[r._FIXED[r.Operation.KERNEL],r._FIXED[r.Operation.OS]])
+        self.assertEqual(result["rows"][0]["reason"],"haos-cli-activation-unverified")
+        self.assertEqual(result["rows"][0]["observations"]["platform"]["distribution_id"],"haos")
+        self.assertNotIn("PRIVATE",json.dumps(result))
