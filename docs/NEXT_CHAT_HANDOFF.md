@@ -1,5 +1,10 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+## 2026-12-04 — RO-01 merged; RO bounded projection/rehearsal increment
+
+#152 merged 6eb883a17d271ecfc532905f41ab77ae2e4235bc, exact main 10/10 workflows and 14/14 jobs successful, Ubuntu/Windows 130-file Kits independently verified (manifest 335beb203071a4530f39c42b96bf0fcec5ae96489c4f9f3043d290b2f635aa58). Installed historical v0.5.47 unchanged. #153 is bounded data projection and synthetic LXC route rehearsal only, no production wiring or authentication/TLS/restore claim. RED 8052b20343f8284c8b27ae2fff993088d2f5e0f3; new module count/classification corrected, shared Linux parsers preserve existing nonroot boundary. Read [SESSION C/D gate and remaining RO scope](governance/ADMIN_READONLY_SESSION_CD.md). Exact final PR CI and Kit required. No new update/audit/provisioning approval. #84 OPEN.
+
+
 ## 2026-12-04 — SESSION B targeted review received; RO candidate
 
 Read [RO-2026-12-04](governance/ADMIN_READONLY_COLLECTION_2026-12-04.md). Reuse frozen v0.5.47 and operator evidence; do not repeat SESSION A or targeted SESSION B. Package epoch projection recovered, process projection partial, PBS candidate vs installed distinction observed. RO-01 policy candidate only; RO-02–12 need exact source comparison and bounded implementation, regression and independent Kit verification before separately approved Session C. Keep existing signed policy, prior releases and evidence. No new actual update/audit, automatic deployment, authentication or restore claims.

@@ -239,6 +239,9 @@ def project_admin_docker(sources: dict[str, Any], *, daemon_active: bool,
         if status != "observed":
             result["sources"][field] = "unknown"
             continue
+        if field == "volumes" and (type(data) is not dict or "Volumes" not in data):
+            result["sources"][field] = "unknown"
+            continue
         if field == "images":
             projected = project_docker_images(data, "observed")
             result["inventory"][field] = projected["images"]

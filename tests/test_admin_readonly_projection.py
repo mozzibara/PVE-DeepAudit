@@ -116,6 +116,9 @@ class AdditionalAdminProjectionTests(unittest.TestCase):
         self.assertEqual(r["inventory"]["containers"][0]["compose"], {"project":"demo","service":"web"})
         self.assertNotIn("private", str(r))
         self.assertNotIn("secret", str(r))
+        missing = project_admin_docker({**src, "volumes": ({}, "observed")}, daemon_active=True, socket_activation_excluded=True)
+        self.assertEqual(missing["sources"]["volumes"], "unknown")
+        self.assertEqual(missing["status"], "partial")
 
     def test_pf_counts_no_rule_data(self):
         from pve_deepaudit.admin_readonly_projection import project_pf_info
