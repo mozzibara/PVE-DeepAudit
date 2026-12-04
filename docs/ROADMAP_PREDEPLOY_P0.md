@@ -1,5 +1,9 @@
 # PVE DeepAudit — P0 사전 개발 완료 후 최초 미니PC 설치 로드맵
 
+## 2026-12-04 — 현재 공식 실행 로드맵: SL-01~07
+
+**[최종 목표 및 전체 미완료 항목 분류 정본](governance/AUDIT_SCOPE_LOCK_2026-12-04.md)**. 기존 P0-1~6의 제한된 소스/합성 수락을 보존하며 새 N/R/GAP/UVE 또는 과거 upstream 후보를 무조건 사전 개발하지 않는다. SL-01 #150 최소 검수 → SL-02 정확한 CI/Kit → SL-03 기존 범용 운영 경로의 필수 계약 검증 → SL-04 별도 승인된 실제 PVE preflight/update/audit → SL-05 대표 LXC/QEMU/PBS → SL-06 전체 승인 범위 감사 → SL-07 상세 보고서/최종 판정. 정책·소스·신뢰 앵커의 범용 마이그레이션, 재귀 복구, 추가 transport 및 Worker 확대는 필수 사전 개발에서 제외한다. 기존 안전/CI 계약과 실제 작업 승인 경계는 그대로다. #150 draft, #84 OPEN, P0-G RETIRED, v0.5.47 NOT_FROZEN. 아래 이전 로드맵은 역사적 기록이며 현재 작업 순서는 SL이 우선한다.
+
 ## 2026-12-03 — UVE 범용 운영자 도구 (최신 개발 우선순위)
 
 운영자 결정에 따라 현재 미니PC 맞춤 등록에서 환경 독립적 단일 노드 PVE 설치·등록·재구축으로 전환한다. [UVE-01~19 상세 개발 계약 및 T01~T15 인수검증](governance/UNIVERSAL_OPERATOR_CONTRACT.md)이 최신 로드맵이다. UVE-01/02 실제 재현 결함부터 RED/GREEN → UVE-03/04 범용 실행 및 설치 모드 → UVE-05/06 게스트 준비 → UVE-07/08/09 증분/회전/버전 → UVE-10/11 PBS/복구 → UVE-12/13 재구축/통합 CI. P1 UVE-14~19는 명시된 범위 및 증거 조건으로만 진행한다. 기존 P0-1~6 및 GAP 기록은 역사적 근거로 보존. #84 OPEN, P0-G retired. Source readiness is not installation authorization. v0.5.45 installed 유지, v0.5.46 frozen historical baseline 보존, v0.5.47 candidate only. 실제 배포·권한 변경·등록·서명·감사 자동화 금지.
