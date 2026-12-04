@@ -494,7 +494,15 @@ class AdminOperatorPlanAcceptanceTests(unittest.TestCase):
             "guest_transport":{"status":"MISSING"},"pbs":{"status":"MISSING"}}
         with patch.object(en,"validate_observation",return_value=set()):
             old=en.make_plan(ob,allow_limited=True)
-            new=en.make_plan(ob,allow_limited=True,admin_mode=True)
+            baseline={"run_id":"native-"+"c"*32,"report_sha256":"d"*64,"register_sha256":"e"*64}
+            new=en.make_plan(ob,allow_limited=True,admin_mode=True,admin_baseline=baseline)
+            self.assertEqual(new["admin_baseline"],baseline)
+            with self.assertRaises(ValueError):
+                en.make_plan(ob,allow_limited=True,admin_mode=True)
+            with self.assertRaises(ValueError):
+                en.make_plan(ob,allow_limited=True,admin_baseline=baseline)
+            other=en.make_plan(ob,allow_limited=True,admin_mode=True,admin_baseline={**baseline,"register_sha256":"f"*64})
+            self.assertNotEqual(en.plan_digest(new),en.plan_digest(other))
             self.assertNotIn("admin_mode",old)
             self.assertEqual(new["admin_mode"],"fixed-admin-v1")
             self.assertNotEqual(en.plan_digest(old),en.plan_digest(new))
@@ -804,10 +812,14 @@ class AdminSinglePacketOfflineTests(unittest.TestCase):
             args=SimpleNamespace(commit="c"*40,baseline_run_id=base,baseline_report_sha256="d"*64,
                 baseline_register=path,baseline_register_sha256=en.kit.sha(path.read_bytes()))
             rm=SimpleNamespace(native_audit_root=lambda:folder)
-            plan={"admin_mode":"fixed-admin-v1"}
+            plan={"admin_mode":"fixed-admin-v1","admin_baseline":{"run_id":base,"report_sha256":args.baseline_report_sha256,"register_sha256":args.baseline_register_sha256}}
             with patch.object(pg,"root_dir"),patch.object(pg,"root_bytes",side_effect=lambda p,cap:p.read_bytes()), \
                  patch.object(en,"checked_comparison_report",side_effect=lambda root,run,sha:old if run==base else report):
                 prepared=en.prepare_admin_crosscheck(rm,args,plan)
+                args.baseline_run_id="native-"+"f"*32
+                with self.assertRaises(ValueError):
+                    en.prepare_admin_crosscheck(rm,args,plan)
+                args.baseline_run_id=base
                 result={"_private_run_id":new,"_private_report_sha256":"e"*64}
                 safe=en.finalize_admin_crosscheck(rm,args,prepared,result,folder)
                 self.assertEqual(safe["unknown_retained"],1)
@@ -873,7 +885,7 @@ class AdminSignedPacketFixtureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as s:
             folder=Path(tmp)
             s.enter_context(patch.object(en,"validate_observation",return_value=set()))
-            plan=en.make_plan(ob,allow_limited=True,admin_mode=True)
+            plan=en.make_plan(ob,allow_limited=True,admin_mode=True,admin_baseline={"run_id":"native-"+"e"*32,"report_sha256":"f"*64,"register_sha256":"1"*64})
             bundles=folder/"bundles";bundles.mkdir(mode=0o700)
             keys={}
             for name in ("control","release"):
