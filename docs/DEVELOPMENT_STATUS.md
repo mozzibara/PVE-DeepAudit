@@ -1,5 +1,7 @@
 # PVE DeepAudit — 현재 개발 상태 및 후속 작업 추적
 
+> 2026-12-04 PR #153 update: bounded PBS local CLI, HAOS QGA OS metadata, installed Python package projection, private receipt integration, exact baseline crosscheck and consolidated review-only acceptance packet are implemented on the draft branch. See [ADMIN_READONLY_SESSION_CD](governance/ADMIN_READONLY_SESSION_CD.md). Actual PVE acceptance and AC-08 release freeze remain blocked; do not repeat A/B or deploy this candidate. Existing installed v0.5.47 remains unchanged.
+
 ## 2026-12-04 — RO-01 merged; RO bounded projection/rehearsal increment
 
 #152 merged 6eb883a17d271ecfc532905f41ab77ae2e4235bc, exact main 10/10 workflows and 14/14 jobs successful, Ubuntu/Windows 130-file Kits independently verified (manifest 335beb203071a4530f39c42b96bf0fcec5ae96489c4f9f3043d290b2f635aa58). Installed historical v0.5.47 unchanged. #153 is bounded data projection and synthetic LXC route rehearsal only, no production wiring or authentication/TLS/restore claim. RED 8052b20343f8284c8b27ae2fff993088d2f5e0f3; new module count/classification corrected, shared Linux parsers preserve existing nonroot boundary. Read [SESSION C/D gate and remaining RO scope](governance/ADMIN_READONLY_SESSION_CD.md). Exact final PR CI and Kit required. No new update/audit/provisioning approval. #84 OPEN.

@@ -60,3 +60,66 @@ Approval proposal (not yet authorized): exactly one new signed update, one full 
 ## SESSION D — offline conclusion, same operator packet where possible
 Read existing baseline and Session B summaries as historical operator evidence. Use the original private crosscheck register by finding instance (same rule can have multiple instances), group shared exact evidence references, compare new observed data only with independently supportable same-instance links. A missing finding is not resolved. Distinguish CONFIRMED, RESOLVED, NOT_APPLICABLE, UNKNOWN_RETAINED, BLOCKED_BY_POLICY. If per-run HMAC prevents cross-run mapping, keep UNKNOWN. No additional guest login required for offline report review. Any truly necessary additional live observation is a bounded explicitly approved exception, not a repeat of Session A/B. 
 Judge SL-05–07 and Charter verdict from actual verified scope. Admin inventory can substitute for redundant inventory collection but does not prove native mTLS/HMAC, remote PBS TLS/ACL, verified backup restoration, or complete coverage. Keep those separate and open where still mandatory; never issue new credentials solely to make a status green. Final result COMPLETE_WITHIN_VERIFIED_SCOPE / COMPLETE_WITH_LIMITATIONS / INCOMPLETE / BLOCKED. No actual script is published until exact new source/Kit/approval are known.
+
+
+## 2026-12-04 — Consolidated acceptance packet (review-only; not execution authority)
+
+The original fixed AC table above remains in force. Source candidate only; no
+release freeze, new installed version, or additional live authority is implied.
+
+- AC-03: Linux fixed pct/QGA and installed Python interpreter package metadata;
+  venv/pipx/conda reuse only an existing verified envelope, not arbitrary root
+  discovery. Package versions are not runtime versions.
+- AC-04: OPNsense bounded projections; HAOS advertised QGA get-osinfo can
+  identify OS without invoking its Docker-wrapped CLI. Core/supervisor/add-on
+  observations remain blocked unless an already approved safe route is proven.
+- AC-05: local PBS LXC read-only lists only after same-target package and active
+  service checks, then installed-version recheck. Separate dpkg, apt, CLI
+  package/running versions; bounded datastore/job/task counts. No configured
+  PVE storage identity, snapshot scope, remote TLS/ACL or restore promotion.
+  Docker direct socket access remains blocked; reuse existing authenticated GET
+  proxy evidence only. No daemon activation.
+- AC-02/06: exact plan/bundle/admin digests, independent signatures, exclusive
+  staging/reservation/consumption; private per-target receipts and portable
+  aggregate coverage. Fixtures are not proof of an actual installed caller.
+- AC-07: verify old and new report bytes and full critical/warning/unknown
+  instance multiset. Preserve duplicate-rule instances, keep unknown without
+  independent identity. Never resolve on absence or reused run-local IDs.
+
+### Single packet: two trust environments, one new audit
+
+**Do not execute until AC-08 exact main/Kit freeze and separately approved
+exact update+audit are available.** This is the workflow specification, not a
+runnable production packet. No placeholder pin grants authority.
+
+1. Existing offline signing environment: use the exact frozen Native Kit,
+   approved current-state observation, existing independent control/release
+   keys, and explicit admin-mode plan. Prepare the existing update bundles
+   and detached admin approval. No new keys or guest credentials. Keep
+   signing material offline. Existing fresh observation and signatures remain
+   necessary; do not replace them with the historic A/B report.
+2. Existing protected PVE local root environment: transfer only signed bundles,
+   exact plan and reviewed Kit. Reuse the locally preserved historic Native
+   run and original private register; provide a normalized instance list
+   containing exactly instance/rule/evidence_ids, without guessing identities.
+   The reserve-update and audit-update commands both require
+   --admin-approval-sha256, --baseline-run-id, --baseline-report-sha256,
+   --baseline-register, --baseline-register-sha256, in addition to their
+   existing exact source/manifest/plan/bundle pins and confirmation. Before
+   reservation verify baseline bytes, register multiplicity, fresh inventory,
+   independent signatures and scope. Use the existing approved update
+   transition only. Then consume the existing slot and perform one
+   audit-update. The collector returns one safe result; the same audit-update
+   verifies the new exact report and writes the private crosscheck exclusively
+   to integration-update-<commit>.crosscheck.private.json, returning counters
+   and a comparison SHA-256. Do not send the private register/report/guest
+   details to GitHub or an external service.
+
+No repeat Session A/B, no separate D recollection, no duplicate post-audit
+operator command, no automatic retry, no automatic rollback and no credential
+or daemon changes. A blocked gate, budget stop, mismatch, missing evidence,
+or failed finalization is a stop, not a request to repeat the consumed slot.
+Actual storage relation/snapshot scope, HAOS richer data, approved Python
+environments and Docker evidence can be accepted only when the existing
+safe authorized route supplies them; otherwise explicit UNKNOWN/BLOCKED
+remains. Do not infer success from CI or a synthetic report.

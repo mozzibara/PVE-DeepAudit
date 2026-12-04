@@ -390,7 +390,10 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
         from pve_deepaudit.reports import write_reports
         from pve_deepaudit.verify import verify_run
         from pve_deepaudit.ai_audit_tools import _bundle
-        from pve_deepaudit.admin_readonly_runtime import _AdminLiveObservation, Operation
+        from pve_deepaudit.admin_readonly_runtime import _AdminLiveObservation, Operation, ApplianceOperation
+        from pve_deepaudit.admin_readonly_projection import (project_pbs_local, project_system_python_packages,
+            project_freebsd_packages,project_process_labels,project_pf_info)
+        from pve_deepaudit.guest_readonly_collector import project_systemd_services
         from pve_deepaudit.guest_readonly_collector import project_os_packages
         from test_predeploy_p0_5_6 import host_document, signed_payload, NOW, KEY_Q, NONCE_Q
         with tempfile.TemporaryDirectory() as tmp:
@@ -399,6 +402,7 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
             host=host_document(store)
             host.update(tool_version="0.5.47",read_only_policy=True,
                         guest_probes_enabled=False,wake_disks_enabled=False)
+            host["summary"]["guests"] += [{"type":kind,"vmid":vmid,"status":"running","inventory_source":host["summary"]["guests"][0]["inventory_source"]} for kind,vmid in (("qemu","105"),("qemu","106"),("lxc","107"))]
             runner=SafeRunner(store)
             collector=Collector(runner)
             collector.guests=host["summary"]["guests"]
@@ -412,10 +416,31 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
                     row.update(source="pve-admin-pct",status="partial",reason="bounded-linux-observation-only",
                         attempted=True,operations={Operation.DEB.value:"observed"},
                         observations={"packages":project_os_packages("deb","fixture-private-package\t1.2-1\tamd64\tii \tbase\n","observed")})
+                elif guest["vmid"]=="105":
+                    row.update(source="pve-admin-qga",status="partial",reason="bounded-opnsense-observation-only",
+                        attempted=True,operations={op.value:"observed" for op in (Operation.KERNEL,ApplianceOperation.FREEBSD_PACKAGES,ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)},
+                        observations={"opnsense":{"kernel_release":"14.3-RELEASE","architecture":"amd64",
+                            "packages":project_freebsd_packages("opnsense\t25.7\nexample\t1.0_2,1\n"),
+                            "processes":project_process_labels("fixture-private-process\n",secret=b"x"*32),
+                            "pf":project_pf_info("Status: Enabled\n  current entries 12\n")}})
+                elif guest["vmid"]=="106":
+                    row.update(source="pve-admin-qga",status="partial",reason="haos-cli-activation-unverified",
+                        attempted=True,operations={"qga-osinfo":"observed"},
+                        observations={"platform":{"status":"observed","distribution_id":"haos","distribution_version":"18.2","kernel_release":"6.12.1","architecture":"x86_64"}})
+                elif guest["vmid"]=="107":
+                    packages=project_os_packages("deb","proxmox-backup-server\t4.0.20-1\tamd64\tii \tbase\npython3\t3.13.5-1\tamd64\tii \tbase\n","observed")
+                    systemd=project_systemd_services({"service":(("", "observed"),("proxmox-backup.service loaded active running\nproxmox-backup-proxy.service loaded active running\n","observed")),
+                        "timer":(("", "observed"),("", "observed"))})
+                    pbs=project_pbs_local("4.0.20-1","Installed: 4.0.20-1\nCandidate: 4.2.15-1",
+                        "proxmox-backup-server 4.2.15-1 running version: 4.0.20",
+                        [{"name":"fixture-private-store"}],[],[],[],[],[],secret=b"x"*32)
+                    row.update(source="pve-admin-pct",status="partial",reason="bounded-linux-observation-only",attempted=True,
+                        operations={op.value:"observed" for op in (Operation.DEB,Operation.SERVICE_FILES,Operation.SERVICE_UNITS,Operation.TIMER_FILES,Operation.TIMER_UNITS,*[a for a in ApplianceOperation if a.value.startswith("pbs-")])},
+                        observations={"packages":packages,"systemd":systemd,"python_system":project_system_python_packages(packages),"pbs_local":pbs})
                 rows.append(row)
             obs=_AdminLiveObservation({"schema":"pve-deepaudit-admin-observation-v1","commit":"b"*40,
                 "run_id":run_id,"approval_sha256":"c"*64,"observed_at":NOW.isoformat(),"rows":rows,
-                "calls":1,"inventory_stable":True,"execution_uncertain":False,
+                "calls":20,"inventory_stable":True,"execution_uncertain":False,
                 "native_authenticated_guest_evidence":False,"remote_pbs_tls_acl_verified":False,"restore_verified":False})
             host["coverage"]["guest-inventory"]=write_native_technical(
                 collector,host,[signed_payload("qemu","101")],{("qemu","101"):KEY_Q},
@@ -427,8 +452,9 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
             self.assertTrue(verdict["ok"],verdict)
             safe=_bundle(report,(store.path/"report.json").read_bytes(),verdict)
             row=next(x for x in safe["coverage"] if x["area"]=="admin-observation")
-            self.assertEqual((row["status"],row["successful"]),("partial",1))
-            self.assertNotIn("fixture-private-package",json.dumps(safe))
+            self.assertEqual((row["status"],row["successful"]),("partial",4))
+            for token in ("fixture-private-package","fixture-private-process","fixture-private-store"):
+                self.assertNotIn(token,json.dumps(safe))
             system=json.loads((store.path/"technical/system.json").read_bytes())
             self.assertFalse(system["admin_observation"]["native_authenticated_guest_evidence"])
             receipt=system["admin_observation"]["rows"]["lxc:102"]
