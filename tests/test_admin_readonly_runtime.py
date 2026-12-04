@@ -572,3 +572,53 @@ class AdminBudgetSettlementTests(unittest.TestCase):
         self.assertTrue(result["execution_uncertain"])
         self.assertEqual(result["rows"][0]["status"],"unknown")
         self.assertEqual(result["rows"][0]["observations"],{})
+
+
+class AdminOPNsenseAcceptanceTests(unittest.TestCase):
+    def test_opnsense_package_identity_gates_read_only_commands(self):
+        import json,time
+        from unittest.mock import patch
+        from pve_deepaudit import admin_readonly_runtime as r
+        from pve_deepaudit.technical_reports import _admin_linux_detail
+        inventory=[{"type":"qemu","vmid":"124","status":"running"}]
+        now=int(time.time())
+        doc=r.build_admin_approval(inventory,commit="a"*40,control_manifest="b"*64,release_manifest="c"*64,
+            prior_plan_sha256="d"*64,approval_id="e"*32,issued=now-1,expires=now+300,
+            old_commit="1"*40,bundle_approval_sha256="2"*64)
+        for is_opnsense in (True,False):
+            commands=[]
+            def capture(argv,timeout,cap):
+                self.assertTrue(r._registered_admin_argv(tuple(argv)))
+                if argv[0]=="/usr/bin/pvesh":
+                    raw=json.dumps({"digest":"a"*40} if argv[2].endswith("/config") else
+                                   {"status":"running","pid":12,"uptime":100})
+                elif argv[2]=="cmd":
+                    raw=json.dumps({"supported_commands":[{"name":"guest-exec","enabled":True},
+                                              {"name":"guest-exec-status","enabled":True}]})
+                else:
+                    command=tuple(argv[9:])
+                    commands.append(command)
+                    outputs={("/usr/bin/uname","-srm"):"FreeBSD 14.3-RELEASE-p4 amd64",
+                        ("/usr/local/sbin/pkg-static","query","-a","%n\t%v"):
+                        ("opnsense\t25.7.7_4\n" if is_opnsense else "pkg\t2.0\n")+"example\t1.0_2,1\n",
+                        ("/bin/ps","-ax","-o","comm="):"process-private\ninvalid label with space\n",
+                        ("/sbin/pfctl","-s","info"):"Status: Enabled\n  current entries 12\n"}
+                    raw=json.dumps({"exited":1,"exitcode":0,"out-truncated":0,"out-data":outputs[command]})
+                return raw,"",0,False,False
+            with patch("pve_deepaudit.command.bounded_capture",side_effect=capture):
+                result=r._collect_claimed_linux(doc,inventory,secret=b"x"*32,read_inventory=lambda _: (inventory,"fixture"))
+            row=result["rows"][0]
+            self.assertEqual(len(commands),4 if is_opnsense else 2)
+            if is_opnsense:
+                obs=row["observations"]
+                self.assertEqual(_admin_linux_detail(obs),obs)
+                self.assertEqual(obs["opnsense"]["packages"]["epoch_grammar_recovered"],1)
+                self.assertEqual(obs["opnsense"]["pf"]["state_entries"],12)
+                self.assertNotIn("process-private",json.dumps(obs))
+                self.assertEqual(row["status"],"partial")
+                obs["opnsense"]["processes"]["labels"][0]="raw-secret"
+                with self.assertRaises(ValueError):
+                    _admin_linux_detail(obs)
+            else:
+                self.assertEqual(row["observations"],{})
+                self.assertEqual(row["status"],"unknown")

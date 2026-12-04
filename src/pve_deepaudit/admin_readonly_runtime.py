@@ -13,7 +13,8 @@ import hashlib
 import time
 from typing import Any, Callable
 
-from .admin_readonly_projection import plan_admin_routes
+from .admin_readonly_projection import (plan_admin_routes, project_freebsd_packages,
+                                        project_process_labels, project_pf_info)
 from .guest_readonly_collector import (
     NAME, VERSION, project_os_packages, project_systemd_services,
 )
@@ -374,7 +375,7 @@ class ApplianceOperation(Enum):
 
 _APPLIANCE_FIXED = MappingProxyType({
     ApplianceOperation.FREEBSD_KERNEL: ("opnsense", ("/usr/bin/uname","-sr")),
-    ApplianceOperation.FREEBSD_PACKAGES: ("opnsense", ("/usr/local/sbin/pkg-static","query","%n\t%v")),
+    ApplianceOperation.FREEBSD_PACKAGES: ("opnsense", ("/usr/local/sbin/pkg-static","query","-a","%n\t%v")),
     ApplianceOperation.FREEBSD_PROCESSES: ("opnsense", ("/bin/ps","-ax","-o","comm=")),
     ApplianceOperation.FREEBSD_PF: ("opnsense", ("/sbin/pfctl","-s","info")),
     ApplianceOperation.HA_OS: ("haos", ("/usr/bin/ha","os","info","--raw-json")),
@@ -401,7 +402,8 @@ def fixed_appliance_candidate(target, operation, *, reviewed_platform, capabilit
     if type(operation) is not ApplianceOperation:
         raise ValueError("Unknown appliance operation")
     platform, argv = _APPLIANCE_FIXED[operation]
-    if reviewed_platform != platform:
+    if reviewed_platform != platform and not (reviewed_platform=="freebsd" and
+            operation is ApplianceOperation.FREEBSD_PACKAGES):
         raise ValueError("Appliance platform mismatch")
     if type(target) is not dict:
         raise ValueError("Invalid appliance candidate")
@@ -466,7 +468,8 @@ def admin_registry():
         "target_recheck":["/nodes/NODE/TYPE/VMID/config","/nodes/NODE/TYPE/VMID/status/current"],
         "qga_info":["/usr/sbin/qm","guest","cmd","VMID","info"],
         "qga_output_encoding":"pve-text",
-        "live_dispatch_families":["linux-pct","linux-qga"],
+        "live_dispatch_families":["linux-pct","linux-qga","opnsense-qga"],
+        "freebsd_platform_probe":"kernel-and-installed-opnsense-package",
         "docker":{"method":"GET","paths":dict(_DOCKER_GET_PATHS),
                   "daemon_active_required":True,"activation_exclusion_required":True},
         "max_calls":MAX_CALLS,"max_seconds":MAX_SECONDS,"max_output":MAX_OUTPUT,
@@ -543,9 +546,11 @@ def _registered_admin_argv(argv):
     if (len(argv)>9 and argv[:3]==("/usr/sbin/qm","guest","exec") and
             re.fullmatch(r"[1-9][0-9]{2,8}",argv[3]) and
             argv[4:9]==("--synchronous","1","--timeout",str(COMMAND_SECONDS),"--")):
-        return argv[9:] in linux
-    # Appliance/Docker/PBS candidates remain deliberately unavailable to this
-    # actual dispatcher until their exact platform and transport contracts pass.
+        freebsd={_APPLIANCE_FIXED[op][1] for op in (ApplianceOperation.FREEBSD_PACKAGES,
+                    ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}
+        return argv[9:] in linux|freebsd
+    # Other appliance/Docker/PBS candidates remain unavailable until their
+    # exact platform and transport contracts pass.
     return False
 
 
@@ -686,18 +691,40 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                 row["reason"]="qga-capability-unverified"
                 continue
         row["source"]="pve-admin-pct" if target["route"]=="pct" else "pve-admin-qga"
-        def read(op):
+        def capture_operation(op,argv):
             if b.stopped:return None,"unavailable"
-            argv=(fixed_lxc_argv(target,op) if target["route"]=="pct" else fixed_qga_argv(target,op,caps))
             old=b.calls
             raw,state=b.capture(argv,guest=True,qga=target["route"]=="qga-probe")
             if b.calls>old:
                 row["attempted"]=True
                 row["operations"][op.value]=state
             return raw,state
-        # Kernel first prevents Linux-specific command execution on appliances.
+        def read(op):
+            argv=(fixed_lxc_argv(target,op) if target["route"]=="pct" else fixed_qga_argv(target,op,caps))
+            return capture_operation(op,argv)
+        def appliance(op,platform):
+            return capture_operation(op,fixed_appliance_candidate(target,op,
+                reviewed_platform=platform,capabilities=caps))
+        # Kernel first; a local package query identifies OPNsense before any PF or
+        # process command. FreeBSD alone is not sufficient appliance identity.
         kernel,_=read(Operation.KERNEL)
-        if type(kernel) is not str or not kernel.startswith("Linux "):
+        freebsd=(re.fullmatch(r"FreeBSD ([A-Za-z0-9][A-Za-z0-9_.+~-]{0,199}) ([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\s*",kernel)
+                 if type(kernel) is str and len(kernel)<=512 else None)
+        if freebsd and target["route"]=="qga-probe" and not b.stopped:
+            raw,_=appliance(ApplianceOperation.FREEBSD_PACKAGES,"freebsd")
+            packages=project_freebsd_packages(raw)
+            matches=[x for x in packages["packages"] if x["name"] in ("opnsense","opnsense-business")]
+            if len(matches)==1 and not b.stopped:
+                processes,_=appliance(ApplianceOperation.FREEBSD_PROCESSES,"opnsense")
+                pf,_=appliance(ApplianceOperation.FREEBSD_PF,"opnsense")
+                row["observations"]={"opnsense":{"kernel_release":freebsd[1],"architecture":freebsd[2],
+                    "packages":packages,"processes":project_process_labels(processes,secret=secret),
+                    "pf":project_pf_info(pf)}}
+                row["status"]="partial"
+                row["reason"]="bounded-opnsense-observation-only"
+            else:
+                row["reason"]="freebsd-appliance-unverified"
+        elif type(kernel) is not str or not kernel.startswith("Linux "):
             row["reason"]="non-linux-or-platform-unverified"
             # No speculative platform fallback.
         else:

@@ -488,11 +488,66 @@ def admin_rehearsal_coverage(receipt):
             "evidence_ids":[]}
 
 
+def _admin_opnsense_detail(p):
+    from .admin_readonly_projection import _PACKAGE, _FREEBSD_VERSION
+    if type(p) is not dict or set(p)!={"kernel_release","architecture","packages","processes","pf"}:
+        raise ValueError("Malformed OPNsense observation")
+    kernel=_label(p["kernel_release"])
+    arch=_label(p["architecture"])
+    def counts(row,fields,categories):
+        if (type(row) is not dict or set(row)!=fields|{"status","count","rejected","rejection_categories"} or
+                row["status"] not in ("observed","partial","unknown") or
+                any(type(row[k]) is not int or not 0<=row[k]<=10000 for k in ("count","rejected")) or
+                type(row["rejection_categories"]) is not dict or
+                set(row["rejection_categories"])-categories or
+                any(type(v) is not int or not 1<=v<=10000 for v in row["rejection_categories"].values()) or
+                ("ROW_CAP" in row["rejection_categories"] and (row["count"]!=0 or row["rejected"]!=0 or
+                    row["rejection_categories"]!={"ROW_CAP":1} or row["status"]!="partial")) or
+                ("ROW_CAP" not in row["rejection_categories"] and sum(row["rejection_categories"].values())!=row["rejected"]) or
+                (row["status"]=="observed" and (row["rejected"] or row["rejection_categories"])) or
+                (row["status"]=="unknown" and (row["count"] or row["rejected"] or row["rejection_categories"]))):
+            raise ValueError("Invalid OPNsense projection counters")
+    pkg=p["packages"]
+    counts(pkg,{"packages","epoch_grammar_recovered"},{"ROW_CAP","PACKAGE_GRAMMAR","DUPLICATE_PACKAGE"})
+    if type(pkg["packages"]) is not list or len(pkg["packages"])!=pkg["count"]:
+        raise ValueError("OPNsense package rows differ from count")
+    names=set()
+    for row in pkg["packages"]:
+        if (type(row) is not dict or set(row)!={"name","version"} or
+                type(row["name"]) is not str or not _PACKAGE.fullmatch(row["name"]) or
+                type(row["version"]) is not str or not _FREEBSD_VERSION.fullmatch(row["version"]) or row["name"] in names):
+            raise ValueError("Invalid OPNsense package row")
+        names.add(row["name"])
+    if (len(names&{"opnsense","opnsense-business"})!=1 or
+            type(pkg["epoch_grammar_recovered"]) is not int or
+            pkg["epoch_grammar_recovered"]!=sum("," in x["version"] for x in pkg["packages"])):
+        raise ValueError("OPNsense identity or epoch evidence differs")
+    proc=p["processes"]
+    counts(proc,{"labels"},{"ROW_CAP","PROCESS_LABEL_GRAMMAR"})
+    if (type(proc["labels"]) is not list or len(proc["labels"])!=proc["count"] or
+            any(type(v) is not str or not re.fullmatch(r"[0-9a-f]{32}",v) for v in proc["labels"])):
+        raise ValueError("Invalid private process HMAC labels")
+    pf=p["pf"]
+    if (type(pf) is not dict or set(pf)!={"status","enabled","state_entries"} or
+            pf["enabled"] is not None and type(pf["enabled"]) is not bool or
+            pf["state_entries"] is not None and (type(pf["state_entries"]) is not int or not 0<=pf["state_entries"]<10**12)):
+        raise ValueError("Invalid PF counters")
+    expected=("observed" if pf["enabled"] is not None and pf["state_entries"] is not None else
+              "partial" if pf["enabled"] is not None or pf["state_entries"] is not None else "unknown")
+    if pf["status"]!=expected:
+        raise ValueError("PF coverage differs from fields")
+    return {"kernel_release":kernel,"architecture":arch,"packages":pkg,"processes":proc,"pf":pf}
+
+
 def _admin_linux_detail(observations):
-    """Reproject existing Linux parser fields, never raw command output."""
-    if type(observations) is not dict or set(observations)-{"platform","packages","systemd"}:
+    """Reproject existing Linux/OPNsense parser fields, never raw command output."""
+    if type(observations) is not dict or set(observations)-{"platform","packages","systemd","opnsense"}:
         raise ValueError("Unknown administrative observation fields")
     out={}
+    if "opnsense" in observations:
+        if set(observations)!={"opnsense"}:
+            raise ValueError("Mixed administrative platform observations")
+        return {"opnsense":_admin_opnsense_detail(observations["opnsense"])}
     if "platform" in observations:
         p=observations["platform"]
         fields=("distribution_id","distribution_version","kernel_release","architecture")
@@ -589,7 +644,7 @@ def _admin_evidence_payload(run_id,key,row):
 
 def attach_admin_observation(bundle,observation,*,run_id,store):
     """Keep local privileged observations distinct from authenticated envelopes."""
-    from .admin_readonly_runtime import _AdminLiveObservation, Operation
+    from .admin_readonly_runtime import _AdminLiveObservation, Operation, ApplianceOperation
     from .policy_generation import digest
     if (type(bundle) is not _PrivateBundle or type(observation) is not _AdminLiveObservation or
             "admin_observation" in bundle or "admin_rehearsal" in bundle or
@@ -608,7 +663,7 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
         if key not in bundle["guests"] or key in summary or row.get("state")!=bundle["guests"][key]["state"] or row.get("native_authenticated_guest_evidence") is not False or row.get("independent_incarnation_verified") is not False:
             raise ValueError("Administrative target identity differs")
         ops=row.get("operations")
-        if (type(ops) is not dict or set(ops)-{op.value for op in Operation} or
+        if (type(ops) is not dict or set(ops)-({op.value for op in Operation}|{op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}) or
                 any(state not in ("observed","unknown","unavailable","timeout","truncated") for state in ops.values()) or
                 type(row.get("attempted")) is not bool or row["attempted"]!=bool(ops) or
                 (row["attempted"] and row["state"]!="running")):
@@ -618,6 +673,7 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
             raise ValueError("Administrative route type mismatch")
         reasons={"candidate-only","not-running-or-unverified","locked","route-stopped","target-unverified",
             "qga-capability-unverified","non-linux-or-platform-unverified","bounded-linux-observation-only",
+            "bounded-opnsense-observation-only","freebsd-appliance-unverified",
             "unsupported-linux-distribution","execution-uncertain","budget-or-wrapper-stop",
             "target-drift-or-unverified","inventory-drift-or-unverified"}
         if row.get("reason") not in reasons:
@@ -628,6 +684,8 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
                 "independent_incarnation_verified":False,"native_authenticated_guest_evidence":False,
                 "docker_status":"not-collected","pbs_local_status":"not-collected",
                 "python_environment_status":"not-collected"}
+        if "opnsense" in detail["observations"] and (kind!="qemu" or row["source"]!="pve-admin-qga" or ops.get(ApplianceOperation.FREEBSD_PACKAGES.value)!="observed"):
+            raise ValueError("OPNsense route proof missing")
         if detail["observations"] and not row["attempted"]:
             raise ValueError("Unattempted administrative observations")
         refs=list(bundle["guests"][key]["evidence_ids"])
