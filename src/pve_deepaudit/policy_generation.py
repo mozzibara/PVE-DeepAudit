@@ -159,6 +159,136 @@ def snapshot_check(snap,trust,generation):
     return snap
 
 
+# Logical generations retain their historical first-attempt names. Only a
+# separately signed, fully settled failure can unlock the next attempt.
+MAX_DESIRED_ATTEMPTS=32
+RECOVERY_NAMESPACE="pve-deepaudit-universal-recovery"
+_POLICY_NAMESPACE="pve-deepaudit-universal-policy"
+_ATTEMPT_SUFFIXES={".reserved.json",".started.json",".next.json",".staged",".committed.json",".failed",".recovery"}
+_STAGE_NAMES={"plan.json","evidence.json","prior.json","candidate.json","approval.json","approval.sig"}
+
+
+def desired_stem(generation,ordinal):
+    require(type(generation) is int and 1<=generation<=MAX_GENERATION and
+            type(ordinal) is int and 1<=ordinal<=MAX_DESIRED_ATTEMPTS)
+    base="generation-"+str(generation)
+    return base if ordinal==1 else base+"-attempt-"+str(ordinal)
+
+
+def _desired_approval(approval,trust,generation):
+    exact(approval,"schema operation installation_id generation source plan_sha256 prior_snapshot_sha256 candidate_snapshot_sha256 evidence_sha256 trust_sha256 signer_sha256 issued expires")
+    require(approval["schema"]==P+"signed-policy-approval-v1" and approval["operation"]=="COMMIT_DESIRED_POLICY" and
+            type(approval["generation"]) is int and approval["generation"]==generation and
+            approval["installation_id"]==trust["installation_id"] and approval["source"]==trust["source"] and
+            approval["trust_sha256"]==digest(trust) and approval["signer_sha256"]==trust["approval_signer_sha256"] and
+            type(approval["issued"]) is int and type(approval["expires"]) is int and
+            0<=approval["issued"]<approval["expires"]<=approval["issued"]+3600)
+    for field in ("plan_sha256","prior_snapshot_sha256","candidate_snapshot_sha256","evidence_sha256"):
+        pin(approval[field])
+
+
+def _partial_digest(path,cap):
+    # Partial files may be empty or invalid JSON; do not parse, erase or
+    # silently repair them. All entries still need protected regular metadata.
+    root_dir(path.parent,private=False)
+    m=path.lstat()
+    require(stat.S_ISREG(m.st_mode) and m.st_uid==m.st_gid==0 and
+            stat.S_IMODE(m.st_mode)==0o600 and m.st_nlink==1)
+    raw=read_regular_bounded(path,cap,min_bytes=0,require_private=True,require_single_link=True)
+    return {"size":len(raw),"sha256":hashlib.sha256(raw).hexdigest()}
+
+
+def desired_failure_document(folder,trust,generation,ordinal,prior,runtime,*,issued,expires):
+    root_dir(folder)
+    stem=desired_stem(generation,ordinal)
+    snapshot_check(prior,trust,generation-1)
+    approval=root_json(folder/(stem+".reserved.json"),8192)
+    _desired_approval(approval,trust,generation)
+    require(approval["prior_snapshot_sha256"]==digest(prior) and
+            not os.path.lexists(folder/(stem+".committed.json")) and
+            not os.path.lexists(folder/(stem+".recovery")))
+    require(type(issued) is int and type(expires) is int and
+            approval["issued"]<=issued<expires<=issued+300)
+    if runtime is not None:
+        require(type(runtime) is dict and runtime.get("installation_id")==trust["installation_id"] and
+                runtime.get("source")==trust["source"] and type(runtime.get("generation")) is int and
+                1<=runtime["generation"]<=generation-1)
+    files={}
+    for suffix in (".reserved.json",".started.json",".next.json"):
+        path=folder/(stem+suffix)
+        if os.path.lexists(path):files[suffix]=_partial_digest(path,2000000)
+    stage=folder/(stem+".staged")
+    stage_present=os.path.lexists(stage)
+    if stage_present:
+        root_dir(stage)
+        names=set(os.listdir(stage))
+        require(names<=_STAGE_NAMES)
+        for name in names:files[".staged/"+name]=_partial_digest(stage/name,2000000)
+    return {"schema":P+"desired-failure-v1","operation":"CLOSE_UNPUBLISHED_DESIRED",
+            "installation_id":trust["installation_id"],"source":trust["source"],
+            "trust_sha256":digest(trust),"generation":generation,"attempt":ordinal,
+            "prior_snapshot_sha256":digest(prior),
+            "prior_runtime_sha256":None if runtime is None else digest(runtime),
+            "original_approval_sha256":digest(approval),"stage_present":stage_present,
+            "artifacts":files,"issued":issued,"expires":expires}
+
+
+def require_fresh_desired_attempt(approval,closed_at,prior_sha):
+    if closed_at is not None:
+        require(approval["issued"]>closed_at and approval["prior_snapshot_sha256"]==prior_sha)
+
+
+def desired_attempt(folder,trust,generation):
+    """Resolve the only valid attempt; verify every retained closure read-only.
+
+    Incomplete or altered closure records and orphan alternate stems deny.
+    No file is moved, deleted, repaired or recreated by this resolver.
+    """
+    root_dir(folder)
+    prefix=desired_stem(generation,1)+"-attempt-"
+    alternate=set()
+    for name in os.listdir(folder):
+        if name.startswith(prefix):
+            match=re.fullmatch(r"([0-9]+)(\..+)",name[len(prefix):])
+            require(match is not None and len(match[1])<=2 and match[2] in _ATTEMPT_SUFFIXES)
+            number=int(match[1])
+            require(2<=number<=MAX_DESIRED_ATTEMPTS and str(number)==match[1])
+            alternate.add(number)
+    closed_at=None
+    prior_sha=None
+    for ordinal in range(1,MAX_DESIRED_ATTEMPTS+1):
+        stem=desired_stem(generation,ordinal)
+        closure=folder/(stem+".failed")
+        if not os.path.lexists(closure):
+            require(not any(i>ordinal for i in alternate))
+            reserved=folder/(stem+".reserved.json")
+            if closed_at is not None and os.path.lexists(reserved):
+                approval=root_json(reserved,8192)
+                _desired_approval(approval,trust,generation)
+                require_fresh_desired_attempt(approval,closed_at,prior_sha)
+            return stem,closed_at,prior_sha
+        root_dir(closure)
+        require(set(os.listdir(closure))=={"approval.json","approval.sig","original-approval.sig",
+                                         "prior.json","prior-runtime.json","completed.json"})
+        doc=root_json(closure/"approval.json",32768)
+        prior=root_json(closure/"prior.json")
+        runtime=root_json(closure/"prior-runtime.json",8192)
+        require(doc==desired_failure_document(folder,trust,generation,ordinal,prior,runtime,
+                                               issued=doc["issued"],expires=doc["expires"]))
+        original=root_json(folder/(stem+".reserved.json"),8192)
+        require_fresh_desired_attempt(original,closed_at,prior_sha)
+        verify_signature(folder,original,closure/"original-approval.sig",_POLICY_NAMESPACE)
+        verify_signature(folder,doc,closure/"approval.sig",RECOVERY_NAMESPACE)
+        completion=root_json(closure/"completed.json",8192)
+        exact(completion,"schema failure_sha256 closed_at")
+        require(completion["schema"]==P+"desired-failure-completion-v1" and
+                completion["failure_sha256"]==digest(doc) and type(completion["closed_at"]) is int and
+                doc["issued"]<=completion["closed_at"]<=doc["expires"])
+        closed_at=completion["closed_at"]
+        prior_sha=doc["prior_snapshot_sha256"]
+    raise ValueError("Desired attempt limit reached; independent operator review required")
+
+
 def desired(folder,trust,generation):
     return _desired(folder,trust,generation,completion_pending=False)
 
@@ -166,16 +296,13 @@ def desired(folder,trust,generation):
 def _desired(folder,trust,generation,*,completion_pending):
     """Read-only proof; recovery alone may inspect the missing-marker case."""
     require(type(generation) is int and 1<=generation<=MAX_GENERATION)
-    stem="generation-"+str(generation)
+    stem,closed_at,prior_sha=desired_attempt(folder,trust,generation)
     stage=folder/(stem+".staged")
     root_dir(stage)
-    require(set(os.listdir(stage))=={"plan.json","evidence.json","prior.json","candidate.json","approval.json","approval.sig"})
+    require(set(os.listdir(stage))==_STAGE_NAMES)
     approval=root_json(stage/"approval.json",8192)
-    exact(approval,"schema operation installation_id generation source plan_sha256 prior_snapshot_sha256 candidate_snapshot_sha256 evidence_sha256 trust_sha256 signer_sha256 issued expires")
-    require(approval["schema"]==P+"signed-policy-approval-v1" and approval["operation"]=="COMMIT_DESIRED_POLICY" and
-            approval["generation"]==generation and approval["installation_id"]==trust["installation_id"] and
-            approval["source"]==trust["source"] and approval["trust_sha256"]==digest(trust) and
-            approval["signer_sha256"]==trust["approval_signer_sha256"])
+    _desired_approval(approval,trust,generation)
+    require_fresh_desired_attempt(approval,closed_at,prior_sha)
     for suffix in (".reserved.json",".started.json"):
         require(root_json(folder/(stem+suffix),8192)==approval)
     marker=folder/(stem+".committed.json")
