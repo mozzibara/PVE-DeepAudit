@@ -310,3 +310,66 @@ class AdminFinalAuthorityTests(unittest.TestCase):
         for vmid in ("99","1000000000","0100"):
             with self.assertRaises(ValueError):
                 plan_admin_routes([{"type":"lxc","vmid":vmid,"status":"running"}])
+
+
+class AdminAuthoritativeDispatchTests(unittest.TestCase):
+    def test_authoritative_inventory_and_command_gate(self):
+        from pve_deepaudit.admin_readonly_runtime import project_authoritative_inventory,_registered_admin_argv
+        nodes=[{"node":"fixture","status":"online"}]
+        rows=[{"node":"fixture","type":"lxc","vmid":123,"id":"lxc/123","status":"running"}]
+        self.assertEqual(project_authoritative_inventory(nodes,rows,local_node="fixture")[0]["vmid"],"123")
+        for bad in ([{**rows[0],"node":"other"}], rows+rows, [{**rows[0],"id":"qemu/123"}]):
+            with self.assertRaises(ValueError):
+                project_authoritative_inventory(nodes,bad,local_node="fixture")
+        self.assertTrue(_registered_admin_argv(("/usr/sbin/pct","exec","123","--","/bin/cat","/etc/os-release")))
+        self.assertFalse(_registered_admin_argv(("/usr/sbin/pct","exec","123","--","/bin/cat","/etc/shadow")))
+        self.assertFalse(_registered_admin_argv(("/usr/sbin/pct","exec","123","--","/bin/sh","-c","true")))
+        self.assertFalse(_registered_admin_argv(("/usr/bin/pvesh","set","/nodes/fixture/lxc/123/config","--output-format","json")))
+
+    def test_claimed_linux_dispatch_and_target_drift(self):
+        import json,time
+        from unittest.mock import patch
+        from pve_deepaudit import admin_readonly_runtime as r
+        inventory=[{"type":"lxc","vmid":"123","status":"running"},
+                   {"type":"qemu","vmid":"124","status":"stopped"}]
+        now=int(time.time())
+        doc=r.build_admin_approval(inventory,commit="a"*40,control_manifest="b"*64,release_manifest="c"*64,
+            prior_plan_sha256="d"*64,approval_id="e"*32,issued=now-1,expires=now+300,
+            old_commit="1"*40,bundle_approval_sha256="2"*64)
+        count=0
+        calls=[]
+        def capture(argv,timeout,cap):
+            nonlocal count
+            calls.append(tuple(argv))
+            self.assertTrue(r._registered_admin_argv(tuple(argv)))
+            if argv[0]=="/usr/bin/pvesh":
+                if argv[2].endswith("/config"):
+                    raw=json.dumps({"digest":"a"*40})
+                else:
+                    count+=1
+                    raw=json.dumps({"status":"running","pid":12,"uptime":100+count})
+            else:
+                self.assertEqual(argv[:4],["/usr/sbin/pct","exec","123","--"])
+                raw=""
+                if argv[4]=="/usr/bin/uname":raw="Linux 6.1 x86_64\n"
+                elif argv[4]=="/bin/cat":raw='ID=debian\nVERSION_ID="13"\n'
+                elif argv[4]=="/usr/bin/dpkg-query":raw="example\t1.2-1\tamd64\tii \tbase\n"
+            return raw,"",0,False,False
+        with patch("pve_deepaudit.command.bounded_capture",side_effect=capture):
+            result=r._collect_claimed_linux(doc,inventory,secret=b"x"*32,read_inventory=lambda _: (inventory,"fixture"))
+        self.assertIs(type(result),r._AdminLiveObservation)
+        self.assertEqual(result["rows"][0]["status"],"partial")
+        self.assertEqual(result["rows"][0]["source"],"pve-admin-pct")
+        self.assertEqual(result["rows"][0]["observations"]["packages"]["packages"][0]["name"],"example")
+        self.assertFalse(result["rows"][1]["attempted"])
+        self.assertFalse(result["native_authenticated_guest_evidence"])
+        count=0
+        def drift(argv,timeout,cap):
+            raw,err,rc,truncated,timed=capture(argv,timeout,cap)
+            if argv[0]=="/usr/bin/pvesh" and argv[2].endswith("status/current") and count>=2:
+                raw=json.dumps({"status":"running","pid":13,"uptime":100})
+            return raw,err,rc,truncated,timed
+        with patch("pve_deepaudit.command.bounded_capture",side_effect=drift):
+            result=r._collect_claimed_linux(doc,inventory,secret=b"x"*32,read_inventory=lambda _: (inventory,"fixture"))
+        self.assertEqual(result["rows"][0]["observations"],{})
+        self.assertEqual(result["rows"][0]["status"],"unknown")

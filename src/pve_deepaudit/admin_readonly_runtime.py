@@ -462,9 +462,283 @@ def admin_registry():
         "qga_prefix":["/usr/sbin/qm","guest","exec","VMID","--synchronous","1",
                       "--timeout",str(COMMAND_SECONDS),"--"],
         "qga_required_capabilities":["guest-exec","guest-exec-status"],
+        "host_inventory":[list(_NODES),list(_RESOURCES)],
+        "target_recheck":["/nodes/NODE/TYPE/VMID/config","/nodes/NODE/TYPE/VMID/status/current"],
+        "qga_info":["/usr/sbin/qm","guest","cmd","VMID","info"],
         "qga_output_encoding":"pve-text",
         "docker":{"method":"GET","paths":dict(_DOCKER_GET_PATHS),
                   "daemon_active_required":True,"activation_exclusion_required":True},
         "max_calls":MAX_CALLS,"max_seconds":MAX_SECONDS,"max_output":MAX_OUTPUT,
         "command_seconds":COMMAND_SECONDS,
     }
+
+
+# AC-03/04: only these fixed host reads and typed guest operations reach the
+# existing bounded capture. No generic transport or caller-selected argv.
+_NODES = ("/usr/bin/pvesh","get","/nodes","--output-format","json")
+_RESOURCES = ("/usr/bin/pvesh","get","/cluster/resources","--type","vm","--output-format","json")
+
+
+def _strict_json(raw):
+    import json
+    from .admin_readonly_projection import _unique_pairs
+    if type(raw) is not str or len(raw.encode("utf-8"))>MAX_OUTPUT or "\x00" in raw:
+        raise ValueError("Invalid administrative JSON boundary")
+    try:
+        return json.loads(raw,object_pairs_hook=_unique_pairs,
+                          parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+    except (TypeError,RecursionError):
+        raise ValueError("Malformed administrative JSON") from None
+
+
+def project_authoritative_inventory(nodes, resources, *, local_node):
+    """Single-node PVE inventory; no best-effort qm/pct table fallback."""
+    if (type(nodes) is not list or len(nodes)!=1 or type(nodes[0]) is not dict or
+            type(local_node) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",local_node) or
+            nodes[0].get("node")!=local_node or nodes[0].get("status")!="online" or
+            type(resources) is not list or len(resources)>256):
+        raise ValueError("Authoritative single-node inventory unverified")
+    out=[]
+    for row in resources:
+        if (type(row) is not dict or row.get("node")!=local_node or
+                type(row.get("vmid")) not in (int,str)):
+            raise ValueError("Invalid administrative inventory row")
+        kind,vmid=row.get("type"),str(row["vmid"])
+        if row.get("id") not in (None,kind+"/"+vmid if type(kind) is str else None):
+            raise ValueError("Conflicting administrative guest identity")
+        out.append({"type":kind,"vmid":vmid,"status":row.get("status"),
+                    "lock":"locked" if row.get("lock") not in (None,"") else None})
+    plan_admin_routes(out)  # strict selectors and duplicate detection
+    return out
+
+
+def _target_path(node,target,endpoint):
+    if (type(node) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",node) or
+            target.get("type") not in ("lxc","qemu") or
+            type(target.get("vmid")) is not str or not re.fullmatch(r"[1-9][0-9]{2,8}",target["vmid"]) or
+            endpoint not in ("config","status/current")):
+        raise ValueError("Invalid authoritative target selector")
+    return ("/usr/bin/pvesh","get","/nodes/"+node+"/"+target["type"]+"/"+target["vmid"]+"/"+endpoint,
+            "--output-format","json")
+
+
+def _registered_admin_argv(argv):
+    """Explicit second check of the final argv, not the general SafeRunner allowlist."""
+    if type(argv) is not tuple:
+        return False
+    if argv in (_NODES,_RESOURCES):
+        return True
+    if (len(argv)==5 and argv[:2]==("/usr/bin/pvesh","get") and
+            argv[3:]==("--output-format","json") and
+            re.fullmatch(r"/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/(?:lxc|qemu)/[1-9][0-9]{2,8}/(?:config|status/current)",argv[2])):
+        return True
+    if len(argv)==5 and argv[:3]==("/usr/sbin/qm","guest","cmd") and argv[4]=="info":
+        return re.fullmatch(r"[1-9][0-9]{2,8}",argv[3]) is not None
+    linux=set(_FIXED.values())
+    if (len(argv)>4 and argv[:2]==("/usr/sbin/pct","exec") and argv[3]=="--" and
+            re.fullmatch(r"[1-9][0-9]{2,8}",argv[2])):
+        return argv[4:] in linux
+    if (len(argv)>9 and argv[:3]==("/usr/sbin/qm","guest","exec") and
+            re.fullmatch(r"[1-9][0-9]{2,8}",argv[3]) and
+            argv[4:9]==("--synchronous","1","--timeout",str(COMMAND_SECONDS),"--")):
+        return argv[9:] in linux
+    # Appliance/Docker/PBS candidates remain deliberately unavailable to this
+    # actual dispatcher until their exact platform and transport contracts pass.
+    return False
+
+
+class _AdminBudget:
+    def __init__(self, expires=None):
+        self.deadline=time.monotonic()+MAX_SECONDS
+        self.expires=expires
+        self.calls=0
+        self.stopped=False
+        self.uncertain=False
+
+    def capture(self,argv,*,guest=False,qga=False):
+        from .command import bounded_capture
+        from .admin_readonly_projection import decode_qga_completion
+        if not _registered_admin_argv(argv):
+            raise ValueError("Administrative command not registered for live use")
+        remaining=int(self.deadline-time.monotonic())
+        if (self.stopped or self.calls>=MAX_CALLS or remaining<=0 or
+                (self.expires is not None and time.time()>=self.expires)):
+            self.stopped=True
+            return None,"unavailable"
+        self.calls+=1
+        try:
+            result=bounded_capture(list(argv),min(COMMAND_SECONDS,remaining),MAX_OUTPUT)
+        except (OSError,ValueError,TimeoutError):
+            self.stopped=True
+            self.uncertain|=guest
+            return None,"unavailable"
+        if type(result) is not tuple or len(result)!=5:
+            self.stopped=True
+            self.uncertain|=guest
+            return None,"unavailable"
+        raw,err,code,truncated,timed_out=result
+        if (type(raw) is not str or type(err) is not str or type(code) is not int or
+                type(truncated) is not bool or type(timed_out) is not bool or
+                len(raw.encode("utf-8"))>MAX_OUTPUT or len(err.encode("utf-8"))>MAX_OUTPUT or
+                truncated or timed_out or code!=0 or time.monotonic()>=self.deadline or
+                (self.expires is not None and time.time()>=self.expires)):
+            # A failed host wrapper is not proof a guest command terminated.
+            self.stopped=True
+            self.uncertain|=guest
+            return None,"timeout" if timed_out is True else "truncated" if truncated is True else "unavailable"
+        if qga:
+            decoded=decode_qga_completion(raw)
+            if decoded["execution_uncertain"]:
+                self.stopped=self.uncertain=True
+            return decoded["output"],decoded["status"]
+        return raw,"observed"
+
+    def json(self,argv):
+        raw,state=self.capture(argv)
+        if state!="observed":
+            raise ValueError("Administrative metadata unavailable")
+        return _strict_json(raw)
+
+
+def read_admin_inventory(budget=None):
+    """Read only authoritative PVE inventory, with the fixed native budget."""
+    import os
+    from .release_management import _require_root
+    _require_root()
+    b=budget if budget is not None else _AdminBudget()
+    node=os.uname().nodename.split(".")[0]
+    return project_authoritative_inventory(b.json(_NODES),b.json(_RESOURCES),local_node=node),node
+
+
+def _target_guard(budget,node,target):
+    config=budget.json(_target_path(node,target,"config"))
+    status=budget.json(_target_path(node,target,"status/current"))
+    if (type(config) is not dict or type(status) is not dict or
+            config.get("lock") not in (None,"") or status.get("lock") not in (None,"") or
+            status.get("status")!="running" or status.get("qmpstatus") not in (None,"running") or
+            type(config.get("digest")) is not str or not re.fullmatch(r"[0-9a-f]{40}",config["digest"]) or
+            type(status.get("pid")) is not int or status["pid"]<=0 or
+            type(status.get("uptime")) is not int or status["uptime"]<0):
+        raise ValueError("Running target identity or configuration unverified")
+    # In-memory only; even matching PID/digest/uptime is not independent
+    # cross-run incarnation evidence.
+    return config["digest"],status["pid"],status["uptime"]
+
+
+class _AdminLiveObservation(dict):
+    """A local administrative source, distinct from synthetic or authenticated guest evidence."""
+
+
+def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_inventory):
+    """Actual fixed pct/QGA dispatcher for the already reviewed Linux scope.
+
+    Internal caller must have verified the run-bound durable Control claim.
+    Tests replace only host capture/discovery. No public arbitrary argv API.
+    Appliance-specific operations, daemon socket access and PBS linkage stay
+    explicitly blocked rather than silently falling back to unsafe commands.
+    """
+    import os
+    from datetime import datetime,timezone
+    if doc.get("production_execution_enabled") is not True or _snapshot(inventory)!=doc.get("routes"):
+        raise ValueError("Exact consumed administrative scope required")
+    if type(secret) is not bytes or len(secret)<32:
+        raise ValueError("Independent run key required")
+    b=_AdminBudget(doc["expires"])
+    fresh,node=read_inventory(b)
+    if _snapshot(fresh)!=doc["routes"]:
+        raise ValueError("Administrative inventory drift before dispatch")
+    rows=[]
+    for target in doc["routes"]:
+        row={"type":target["type"],"vmid":target["vmid"],"state":target["state"],
+             "source":"none","status":"unknown","reason":target["reason"],
+             "attempted":False,"operations":{},"observations":{},
+             "native_authenticated_guest_evidence":False,"independent_incarnation_verified":False}
+        rows.append(row)
+        if b.stopped or target["route"]=="none":
+            if b.stopped:row["reason"]="route-stopped"
+            continue
+        try:
+            before=_target_guard(b,node,target)
+        except (OSError,ValueError,TypeError):
+            row["reason"]="target-unverified"
+            b.stopped=True
+            continue
+        caps=frozenset()
+        if target["route"]=="qga-probe":
+            try:
+                caps=project_qga_capabilities(b.json(("/usr/sbin/qm","guest","cmd",target["vmid"],"info")))
+            except (OSError,ValueError,TypeError):
+                caps=frozenset()
+            if not {"guest-exec","guest-exec-status"}<=caps:
+                row["reason"]="qga-capability-unverified"
+                continue
+        row["source"]="pve-admin-pct" if target["route"]=="pct" else "pve-admin-qga"
+        def read(op):
+            if b.stopped:return None,"unavailable"
+            argv=(fixed_lxc_argv(target,op) if target["route"]=="pct" else fixed_qga_argv(target,op,caps))
+            old=b.calls
+            raw,state=b.capture(argv,guest=True,qga=target["route"]=="qga-probe")
+            if b.calls>old:
+                row["attempted"]=True
+                row["operations"][op.value]=state
+            return raw,state
+        # Kernel first prevents Linux-specific command execution on appliances.
+        kernel,_=read(Operation.KERNEL)
+        if type(kernel) is not str or not kernel.startswith("Linux "):
+            row["reason"]="non-linux-or-platform-unverified"
+            # No speculative platform fallback.
+        else:
+            os_text,_=read(Operation.OS)
+            platform=_platform(os_text,kernel)
+            observations={"platform":platform}
+            distribution=platform["distribution_id"]
+            manager=None
+            if distribution in ("debian","ubuntu"):
+                manager,op="deb",Operation.DEB
+            elif distribution in ("fedora","rhel","centos","rocky","almalinux","opensuse-leap","sles"):
+                manager,op="rpm",Operation.RPM
+            elif distribution=="alpine":
+                manager,op="apk",Operation.APK
+            if manager is not None and not b.stopped:
+                raw,state=read(op)
+                observations["packages"]=project_os_packages(manager,raw,state)
+            if manager in ("deb","rpm") and not b.stopped:
+                outputs={"service":(read(Operation.SERVICE_FILES),read(Operation.SERVICE_UNITS)),
+                         "timer":(read(Operation.TIMER_FILES),read(Operation.TIMER_UNITS))}
+                observations["systemd"]=project_systemd_services(outputs)
+            row["observations"]=observations
+            row["status"]="partial" if platform["status"]=="observed" else "unknown"
+            row["reason"]="bounded-linux-observation-only" if manager else "unsupported-linux-distribution"
+        if b.stopped:
+            row["observations"]={}
+            row["status"]="unknown"
+            row["reason"]="execution-uncertain" if b.uncertain else "budget-or-wrapper-stop"
+            continue
+        try:
+            after=_target_guard(b,node,target)
+            if after[:2]!=before[:2] or after[2]<before[2]:
+                raise ValueError("Target changed during collection")
+        except (OSError,ValueError,TypeError):
+            row["observations"]={}
+            row["status"]="unknown"
+            row["reason"]="target-drift-or-unverified"
+            b.stopped=True
+    # Whole-inventory drift invalidates the batch; never reuse partial rows
+    # after the last identity check becomes impossible.
+    try:
+        final,final_node=read_inventory(b)
+        stable=final_node==node and _snapshot(final)==doc["routes"]
+    except (OSError,ValueError,TypeError):
+        stable=False
+    if not stable:
+        for row in rows:
+            row["observations"]={}
+            row["status"]="unknown"
+            row["reason"]="inventory-drift-or-unverified"
+    return _AdminLiveObservation({
+        "schema":"pve-deepaudit-admin-observation-v1","commit":doc["commit"],
+        "observed_at":datetime.now(timezone.utc).isoformat(),
+        "rows":rows,"calls":b.calls,"inventory_stable":stable,
+        "execution_uncertain":b.uncertain,"native_authenticated_guest_evidence":False,
+        "remote_pbs_tls_acl_verified":False,"restore_verified":False,
+    })
