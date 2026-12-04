@@ -622,3 +622,55 @@ class AdminOPNsenseAcceptanceTests(unittest.TestCase):
             else:
                 self.assertEqual(row["observations"],{})
                 self.assertEqual(row["status"],"unknown")
+
+
+class AdminRemainingRouteAcceptanceTests(unittest.TestCase):
+    def test_pbs_version_sources_and_local_scope(self):
+        from pve_deepaudit.admin_readonly_projection import project_pbs_local
+        result=project_pbs_local(
+            "4.0.20-1\n","Installed: 4.0.20-1\nCandidate: 4.2.15-1\n",
+            "proxmox-backup-server 4.2.15-1 running version: 4.0.20\n",
+            [{"name":"fixture-store","path":"/private/path"}],
+            [{"id":"job","store":"fixture-store","schedule":"daily"}],
+            [{"id":"prune","store":"fixture-store","schedule":"daily","keep-last":2}],
+            [{"store":"fixture-store"}], [{"id":"sync","store":"fixture-store"}],
+            [{"worker-type":"verificationjob","status":"OK","upid":"PRIVATE"}],secret=b"x"*32)
+        self.assertEqual(result["versions"]["installed"],"4.0.20-1")
+        self.assertEqual(result["versions"]["candidate"],"4.2.15-1")
+        self.assertEqual(result["versions"]["cli_running_reported"],"4.0.20")
+        self.assertFalse(result["versions"]["cli_package_matches_installed"])
+        self.assertEqual(result["datastores"]["visible_count"],1)
+        self.assertEqual(result["jobs"]["verify"]["linked_visible_count"],1)
+        self.assertFalse(result["configured_pve_storage_link_verified"])
+        self.assertFalse(result["remote_tls_acl_verified"])
+        self.assertFalse(result["restore_verified"])
+        self.assertNotIn("fixture-store",str(result))
+        self.assertNotIn("/private/path",str(result))
+        self.assertNotIn("PRIVATE",str(result))
+
+    def test_local_pbs_only_after_installed_package_and_active_services(self):
+        from pve_deepaudit.admin_readonly_runtime import _pbs_local_eligible
+        packages={"manager":"deb","status":"observed","packages":[{"name":"proxmox-backup-server","version":"4.0.20-1"}]}
+        services={"runtime_status":"observed","runtime":[
+            {"unit":"proxmox-backup.service","load":"loaded","active":"active","sub":"running"},
+            {"unit":"proxmox-backup-proxy.service","load":"loaded","active":"active","sub":"running"}]}
+        self.assertTrue(_pbs_local_eligible("lxc",packages,services))
+        self.assertFalse(_pbs_local_eligible("qemu",packages,services))
+        self.assertFalse(_pbs_local_eligible("lxc",{"manager":"deb","packages":[]},services))
+        self.assertFalse(_pbs_local_eligible("lxc",packages,{**services,"runtime":services["runtime"][:1]}))
+        self.assertFalse(_pbs_local_eligible("lxc",packages,{**services,"runtime":services["runtime"]+[services["runtime"][0]]}))
+
+    def test_crosscheck_never_closes_by_reused_run_local_reference(self):
+        from pve_deepaudit.admin_readonly_projection import compare_finding_instances
+        baseline=[{"instance":"F00","rule":"SAME_RULE","evidence_ids":["0001"]},
+                  {"instance":"F01","rule":"SAME_RULE","evidence_ids":["0001"]}]
+        old={"findings":[{"rule_id":"SAME_RULE","evidence_ids":["0001"]}]}
+        new={"findings":[{"rule_id":"SAME_RULE","evidence_ids":["0001"]}]}
+        result=compare_finding_instances(baseline,old,new)
+        self.assertEqual([r["instance"] for r in result["instances"]],["F00","F01"])
+        self.assertTrue(all(r["verdict"]=="UNKNOWN_RETAINED" for r in result["instances"]))
+        self.assertEqual(len(result["shared_evidence_groups"]),1)
+        self.assertFalse(result["cross_run_identity_verified"])
+        self.assertTrue(result["final_crosscheck_completed"])
+        with self.assertRaises(ValueError):
+            compare_finding_instances([{"instance":"F00","rule":"OTHER_RULE","evidence_ids":["0001"]}],old,new)
