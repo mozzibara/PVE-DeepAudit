@@ -275,7 +275,7 @@ class AdminFinalAuthorityTests(unittest.TestCase):
             ledger=base/"native-sessions";ledger.mkdir(mode=0o700)
             audit=base/"audits";audit.mkdir(mode=0o700)
             doc=self.doc()
-            record={"schema":"pve-deepaudit-native-update-attempt-v1","old_commit":"1"*40",
+            record={"schema":"pve-deepaudit-native-update-attempt-v1","old_commit":"1"*40,
                     "new_commit":"a"*40,"plan_sha256":"d"*64,"bundle_approval_sha256":"2"*64}
             data={"approval.json":doc,"integration-update-"+"a"*40+".reserved":record,
                   "integration-update-"+"a"*40+".audit-consumed":record}
