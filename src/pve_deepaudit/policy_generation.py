@@ -160,6 +160,11 @@ def snapshot_check(snap,trust,generation):
 
 
 def desired(folder,trust,generation):
+    return _desired(folder,trust,generation,completion_pending=False)
+
+
+def _desired(folder,trust,generation,*,completion_pending):
+    """Read-only proof; recovery alone may inspect the missing-marker case."""
     require(type(generation) is int and 1<=generation<=MAX_GENERATION)
     stem="generation-"+str(generation)
     stage=folder/(stem+".staged")
@@ -171,8 +176,13 @@ def desired(folder,trust,generation):
             approval["generation"]==generation and approval["installation_id"]==trust["installation_id"] and
             approval["source"]==trust["source"] and approval["trust_sha256"]==digest(trust) and
             approval["signer_sha256"]==trust["approval_signer_sha256"])
-    for suffix in (".reserved.json",".started.json",".committed.json"):
+    for suffix in (".reserved.json",".started.json"):
         require(root_json(folder/(stem+suffix),8192)==approval)
+    marker=folder/(stem+".committed.json")
+    if completion_pending:
+        require(not os.path.lexists(marker))
+    else:
+        require(root_json(marker,8192)==approval)
     verify_signature(folder,approval,stage/"approval.sig","pve-deepaudit-universal-policy")
     plan=root_json(stage/"plan.json")
     evidence=root_json(stage/"evidence.json")
@@ -256,6 +266,10 @@ def validate_activation(doc,config,trust):
 
 
 def active(folder,config_path):
+    return _active(folder,config_path,completion_pending=False)
+
+
+def _active(folder,config_path,*,completion_pending):
     config,trust,index=config_context(folder,config_path)
     doc=root_json(folder/"runtime-active.json",8192)
     validate_activation(doc,config,trust)
@@ -265,8 +279,13 @@ def active(folder,config_path):
     root_dir(stage)
     require(set(os.listdir(stage))=={"approval.json","approval.sig","prior-runtime.json"})
     require(root_json(stage/"approval.json",8192)==doc)
-    for suffix in (".reserved.json",".started.json",".committed.json"):
+    for suffix in (".reserved.json",".started.json"):
         require(root_json(folder/(stem+suffix),8192)==doc)
+    marker=folder/(stem+".committed.json")
+    if completion_pending:
+        require(not os.path.lexists(marker))
+    else:
+        require(root_json(marker,8192)==doc)
     verify_signature(folder,doc,stage/"approval.sig",NAMESPACE)
     previous=root_json(stage/"prior-runtime.json",8192)
     require((None if previous is None else digest(previous))==doc["prior_runtime_sha256"])

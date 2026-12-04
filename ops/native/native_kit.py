@@ -34,6 +34,7 @@ EXPLICIT=frozenset({
     "ops/native/native_enrollment.py","ops/native/native_universal.py",
     "ops/native/native_deployment.py","ops/native/Invoke-UniversalRoute.ps1",
     "ops/native/native_authority.py","ops/native/native_provisioning.py","ops/native/native_activation.py",
+    "ops/native/native_transition.py","ops/native/native_transfer.py","ops/native/Import-UniversalKit.ps1",
     "docs/governance/NATIVE_FINAL_GATES.md",
     "docs/governance/UNIVERSAL_OPERATOR_CONTRACT.md",
     "docs/governance/UNIVERSAL_OFFLINE_WORKFLOW.md",
@@ -167,6 +168,18 @@ def _inventory(root):
 
 
 def verify(root,commit,digest):
+    return _verify(root,commit,digest,explicit=EXPLICIT)
+
+
+def verify_previous_universal(root,commit,digest):
+    # Historical #147 format: same file schema and independently pinned
+    # exact bytes, but the three later transfer/recovery files are absent.
+    # This function is never used by normal installation/Kit verification.
+    previous=EXPLICIT-{"ops/native/native_transition.py","ops/native/native_transfer.py","ops/native/Import-UniversalKit.ps1"}
+    return _verify(root,commit,digest,explicit=previous)
+
+
+def _verify(root,commit,digest,*,explicit):
     root=Path(root).absolute()
     if not SHA40.fullmatch(commit) or not SHA64.fullmatch(digest):
         raise ValueError("Independent exact pins required")
@@ -187,7 +200,7 @@ def verify(root,commit,digest):
     total=0
     for row in doc["files"]:
         if (type(row) is not dict or set(row)!={"path","blob","sha256","size"} or
-                not allowed_path(row["path"]) or row["path"] in seen or
+                not (type(row["path"]) is str and (row["path"] in explicit or PACKAGE.fullmatch(row["path"]))) or row["path"] in seen or
                 type(row["size"]) is not int or not 0<=row["size"]<=MAX_FILE or
                 type(row["blob"]) is not str or not SHA40.fullmatch(row["blob"]) or
                 type(row["sha256"]) is not str or not SHA64.fullmatch(row["sha256"])):
@@ -200,7 +213,7 @@ def verify(root,commit,digest):
         if len(data)!=row["size"] or sha(data)!=row["sha256"] or blob_id(data)!=row["blob"]:
             raise ValueError("Kit payload mismatch")
     expected_dirs={p.as_posix() for name in seen for p in Path(name).parents if p!=Path(".")}
-    if (not EXPLICIT<=seen or len({p.casefold() for p in seen})!=len(seen) or
+    if (not explicit<=seen or len({p.casefold() for p in seen})!=len(seen) or
             paths!=seen|{MANIFEST} or dirs!=expected_dirs):
         raise ValueError("Kit inventory mismatch")
     return {"status":"VERIFIED_REVIEW_ONLY","commit":commit,"tree":doc["tree"],

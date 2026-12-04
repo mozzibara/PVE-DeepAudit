@@ -1,5 +1,9 @@
 # PVE DeepAudit — 현재 개발 상태 및 후속 작업 추적
 
+## 2026-12-04 — PR #148 recovery and transition candidate
+
+#147 exact main d28956fd4e6c6326a1ae6a5353dce546f9eb742b fully verified: 10/10 workflows, 14/14 jobs; [#84](https://github.com/mozzibara/PVE-DeepAudit/issues/84#issuecomment-7396544658). #148 adds bounded independently signed post-publication marker recovery, dual-signed migration review (not migration apply), explicit stale reconciliation, exact private local Kit transfer. See [scope and remaining gates](governance/UNIVERSAL_OFFLINE_WORKFLOW.md). Prior #147 separately signed runtime publication is implemented and verified in disposable fixtures only. No actual PVE/guest/PBS access or changes, no operational keys, installation authorization, automatic deployment or full UVE closure. Recheck exact PR/main CI and independent artifacts; source baseline not finally frozen until required gates complete.
+
 ## 2026-12-04 — UVE signed desired-policy authority (PR #147 candidate)
 
 #146 exact main 737c9a7aa95a770b4f31fa77eaf18a59f8c61c3f 10/10 workflows, 14/14 jobs, both 121-file Native Kits independently verified. [#84 evidence](https://github.com/mozzibara/PVE-DeepAudit/issues/84#issuecomment-7395035403). PR #147 adds independent signed desired-policy state and credential preparation checks, not runtime activation. See [contract and remaining limitations](governance/UNIVERSAL_OFFLINE_WORKFLOW.md). Actual installation v0.5.45 historical, v0.5.46 frozen, v0.5.47 source candidate. #84 OPEN; no production key use, enrollment, service or ACL changes, installation or automatic deployment. Query exact PR/main CI and artifact evidence before claiming acceptance.
