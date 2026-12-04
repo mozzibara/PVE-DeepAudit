@@ -267,6 +267,15 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
                 if (type(expected) is not str or not re.fullmatch(r"[0-9a-f]{64}", expected) or
                         not hmac.compare_digest(expected, technical_digest(root))):
                     raise ValueError("Native technical digest mismatch")
+            system_doc=json.loads(read_regular_bounded(technical/"system.json",20_000_000,require_private=True,require_single_link=True))
+            admin_receipt=system_doc.get("admin_rehearsal")
+            admin_coverage=report.get("coverage",{}).get("admin-rehearsal")
+            if (admin_receipt is None)!=(admin_coverage is None):
+                raise ValueError("Administrative rehearsal coverage binding missing")
+            if admin_receipt is not None:
+                from .technical_reports import admin_rehearsal_coverage
+                if admin_coverage!=admin_rehearsal_coverage(admin_receipt):
+                    raise ValueError("Administrative rehearsal coverage promotion")
             for name, rendered in (("report.md", render_markdown(report)),
                                    ("report.html", render_html(report))):
                 if read_regular_bounded(root / name, 20_000_000, require_private=True, require_single_link=require_native or require_family is not None) != rendered.encode("utf-8"):

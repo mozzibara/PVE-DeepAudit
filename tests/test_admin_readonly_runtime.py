@@ -155,3 +155,47 @@ class AdminFixedApplianceTests(unittest.TestCase):
                 fixed_docker_get_candidate(bad,daemon_active=True,activation_excluded=True)
         with self.assertRaises(ValueError):
             fixed_docker_get_candidate("images",daemon_active=True,activation_excluded=False)
+
+
+class AdminReportBindingTests(unittest.TestCase):
+    def test_synthetic_private_report_and_safe_bundle_binding(self):
+        import json, tempfile
+        from pathlib import Path
+        from datetime import datetime, timezone
+        from pve_deepaudit.evidence import EvidenceStore
+        from pve_deepaudit.command import SafeRunner
+        from pve_deepaudit.collect import Collector
+        from pve_deepaudit.predeploy_integration import write_native_technical
+        from pve_deepaudit.privacy_projection import project_portable_report
+        from pve_deepaudit.reports import write_reports
+        from pve_deepaudit.verify import verify_run
+        from pve_deepaudit.ai_audit_tools import _bundle
+        from test_predeploy_p0_5_6 import host_document
+        with tempfile.TemporaryDirectory() as tmp:
+            store=EvidenceStore(Path(tmp),native_run_id="native-"+"a"*32)
+            host=host_document(store)
+            host.update(tool_version="0.5.47",read_only_policy=True,
+                        guest_probes_enabled=False,wake_disks_enabled=False)
+            runner=SafeRunner(store)
+            collector=Collector(runner)
+            collector.guests=host["summary"]["guests"]
+            r=rehearse_admin_inventory(collector.guests,lambda:collector.guests,
+                lambda *args: ("", "", None, False, True),secret=runner._volume_join_key)
+            host["coverage"]["guest-inventory"]=write_native_technical(
+                collector,host,[],{}, {},now=datetime.now(timezone.utc),
+                admin_rehearsal=r,admin_commit="b"*40,admin_approval_sha256="c"*64)
+            manifest=store.manifest()
+            report=project_portable_report(host,runner._volume_join_key,runner._privacy_values,trusted_manifest=manifest)
+            write_reports(store.path,report,secret=runner._volume_join_key,trusted_manifest=manifest)
+            verdict=verify_run(store.path,require_native=True)
+            self.assertTrue(verdict["ok"],verdict)
+            safe=_bundle(report,(store.path/"report.json").read_bytes(),verdict)
+            row=next(x for x in safe["coverage"] if x["area"]=="admin-rehearsal")
+            self.assertEqual(row["successful"],0)
+            self.assertEqual(row["status"],"not-collected")
+            self.assertNotIn("admin_approval_sha256",json.dumps(safe))
+            private=store.path/"technical/guests/lxc-102.json"
+            data=json.loads(private.read_bytes())
+            data["admin_rehearsal"]["live_verified"]=True
+            private.write_text(json.dumps(data))
+            self.assertFalse(verify_run(store.path,require_native=True)["ok"])

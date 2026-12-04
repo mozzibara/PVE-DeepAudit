@@ -419,6 +419,75 @@ def build_technical_bundle(
     })
 
 
+def attach_admin_rehearsal(bundle, rehearsal, *, run_id, commit, approval_sha256):
+    """Attach only bounded synthetic observations, never promote guest trust.
+
+    Exact identities must be in the authoritative technical inventory.
+    Only integer aggregates cross the private report boundary in this
+    increment; raw captured text and arbitrary fixture fields never persist.
+    """
+    from .admin_readonly_runtime import _AdminRehearsal, MAX_CALLS
+    from .admin_readonly_projection import MAX_GUESTS
+    if type(bundle) is not _PrivateBundle or type(rehearsal) is not _AdminRehearsal:
+        raise ValueError("In-process rehearsal required")
+    if ("admin_rehearsal" in bundle or
+            not re.fullmatch(r"native-[0-9a-f]{32}", run_id) or
+            not re.fullmatch(r"[0-9a-f]{40}", commit) or
+            not re.fullmatch(r"[0-9a-f]{64}", approval_sha256) or
+            rehearsal.get("schema") != "pve-deepaudit-admin-rehearsal-v1" or
+            rehearsal.get("proof_level") != "SYNTHETIC_ONLY"):
+        raise ValueError("Invalid administrative rehearsal binding")
+    safe = rehearsal.get("safe")
+    rows = rehearsal.get("private_rows")
+    if (type(safe) is not dict or type(rows) is not list or len(rows)>MAX_GUESTS or
+            safe.get("native_authenticated_guest_evidence") is not False or
+            safe.get("production_execution_enabled") is not False or
+            safe.get("restore_verified") is not False or
+            type(safe.get("calls")) is not int or not 0<=safe["calls"]<=MAX_CALLS or
+            type(safe.get("execution_uncertain")) is not bool or
+            type(safe.get("inventory_drift_or_unverified")) is not bool):
+        raise ValueError("Invalid administrative rehearsal result")
+    projected = {}
+    for row in rows:
+        if type(row) is not dict:
+            raise ValueError("Invalid administrative rehearsal row")
+        kind,vmid = _identity(row.get("type"),row.get("vmid"))
+        key = kind+":"+vmid
+        if key not in bundle["guests"] or key in projected or row.get("status") not in ("partial","unknown") or row.get("native_authenticated_guest_evidence") is not False or row.get("independent_incarnation_verified") is not False:
+            raise ValueError("Administrative rehearsal identity or provenance differs")
+        obs=row.get("observations")
+        if type(obs) is not dict:
+            raise ValueError("Invalid administrative observations")
+        counts={}
+        for field,source in (("packages","packages"),("services","installed"),("runtime_units","runtime"),("timers","timers")):
+            section=obs.get("packages" if field=="packages" else "systemd")
+            values=section.get(source) if type(section) is dict else None
+            count=len(values) if type(values) is list else None
+            if count is not None and count>10000:
+                raise ValueError("Administrative observation count exceeds bounds")
+            counts[field]=count
+        projected[key]={"source":"synthetic-admin-rehearsal","status":row["status"],"counts":counts,
+                        "live_verified":False,"native_authenticated_guest_evidence":False}
+    if set(projected)!=set(bundle["guests"]):
+        raise ValueError("Administrative rehearsal must enumerate every discovered guest")
+    receipt={"schema":"pve-deepaudit-admin-rehearsal-receipt-v1","run_id":run_id,
+             "commit":commit,"approval_sha256":approval_sha256,
+             "created_at":bundle["created_at"],"rows":projected,
+             "synthetic_calls":safe["calls"],"execution_uncertain":safe["execution_uncertain"],
+             "inventory_drift_or_unverified":safe["inventory_drift_or_unverified"],
+             "live_verified":False,"native_authenticated_guest_evidence":False,"restore_verified":False}
+    bundle["admin_rehearsal"]=receipt
+    for key,row in projected.items():
+        bundle["guests"][key]["admin_rehearsal"]=row
+    return receipt
+
+
+def admin_rehearsal_coverage(receipt):
+    """Synthetic data never counts as a successful live audit."""
+    return {"status":"not-collected","attempted":0,"successful":0,
+            "evidence_ids":[]}
+
+
 def _json_section(lines: list[str], title: str, data: Any) -> None:
     """Preserve already validated/projection-safe structure in private Markdown."""
     lines.extend(["", "## " + _markdown(title), "", "```json",
@@ -527,6 +596,8 @@ def render_technical_markdown(doc: dict[str, Any]) -> str:
         _json_section(lines, "Source fields and unknowns", doc)
     else:
         lines.extend(["Status: UNKNOWN", ""])
+    if "admin_rehearsal" in doc:
+        _json_section(lines, "Synthetic administrative rehearsal (NOT live evidence)", doc["admin_rehearsal"])
     lines.extend(["", "## Limitations", "",
                   "- Source claims are not independent actual runtime verification.",
                   "- Missing collections are not confirmed empty, patched, inactive or normal.",
@@ -645,6 +716,13 @@ def technical_digest(run: Path) -> str:
     if (type(system) is not dict or system.get("schema") != SCHEMA or
             type(system.get("guests")) is not dict or type(system.get("services")) is not dict):
         raise ValueError("Malformed Native technical inventory")
+    admin_receipt = system.get("admin_rehearsal")
+    if admin_receipt is not None:
+        if (type(admin_receipt) is not dict or admin_receipt.get("schema")!="pve-deepaudit-admin-rehearsal-receipt-v1" or
+                admin_receipt.get("run_id")!=run.name or admin_receipt.get("live_verified") is not False or
+                admin_receipt.get("native_authenticated_guest_evidence") is not False or admin_receipt.get("restore_verified") is not False or
+                type(admin_receipt.get("rows")) is not dict or set(admin_receipt["rows"])!=set(system["guests"])):
+            raise ValueError("Invalid administrative rehearsal receipt")
     layout = system.get("document_layout")
     if layout not in (None, SYSTEM_INDEX_LAYOUT):
         raise ValueError("Unknown Native technical document layout")
@@ -689,5 +767,13 @@ def technical_digest(run: Path) -> str:
             detail = json.loads(data)
             if type(detail) is not dict or any(detail.get(field) != summary[field] for field in fields):
                 raise ValueError("Indexed technical summary differs from component")
+        if relative.startswith("technical/guests/") and relative.endswith(".json"):
+            detail=json.loads(data)
+            if admin_receipt is not None:
+                guest_key=detail.get("guest")
+                if guest_key not in admin_receipt["rows"] or detail.get("admin_rehearsal")!=admin_receipt["rows"][guest_key]:
+                    raise ValueError("Administrative rehearsal receipt differs from guest document")
+            elif "admin_rehearsal" in detail:
+                raise ValueError("Administrative rehearsal receipt missing")
         rows.append((relative, len(data), hashlib.sha256(data).hexdigest()))
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()

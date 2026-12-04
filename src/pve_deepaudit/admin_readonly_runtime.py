@@ -93,6 +93,10 @@ def _snapshot(inventory: list[dict[str, Any]]) -> list[dict[str, str]]:
     return sorted(plan_admin_routes(inventory), key=lambda r: (r["type"], int(r["vmid"])))
 
 
+class _AdminRehearsal(dict):
+    """Internal synthetic result; never a live or authenticated receipt."""
+
+
 def _rehearse(inventory: list[dict[str, Any]], discover: Callable,
               capture: Callable, *, secret: bytes) -> dict[str, Any]:
     """Run the fixed route through trusted adapters; currently synthetic only.
@@ -194,7 +198,7 @@ def _rehearse(inventory: list[dict[str, Any]], discover: Callable,
         # Missing Docker, Python, service use and independent identity stay unknown.
         row["docker"] = "not-collected"
         row["python"] = "not-collected"
-    return {
+    return _AdminRehearsal({
         "schema": "pve-deepaudit-admin-rehearsal-v1",
         "proof_level": "SYNTHETIC_ONLY",
         "private_rows": rows,
@@ -206,7 +210,7 @@ def _rehearse(inventory: list[dict[str, Any]], discover: Callable,
             "execution_uncertain": uncertain, "native_authenticated_guest_evidence": False,
             "production_execution_enabled": False, "restore_verified": False,
         },
-    }
+    })
 
 
 def rehearse_admin_inventory(inventory: list[dict[str, Any]], discover: Callable,

@@ -251,6 +251,7 @@ def write_native_technical(
     envelopes: list[bytes], trusted_keys: Mapping[tuple[str, str], bytes],
     challenges: Mapping[tuple[str, str], str], *, now: datetime,
     transport_outcomes: Mapping[tuple[str, str], str] | None = None,
+    admin_rehearsal=None, admin_commit=None, admin_approval_sha256=None,
 ) -> dict[str, Any]:
     """Join one live in-process Collector run with authenticated guest inputs.
 
@@ -281,6 +282,11 @@ def write_native_technical(
                          (transport_outcomes is not None and (attempted or any(
                              row["transport_status"] == "policy-blocked" for row in rows)))):
         coverage["status"] = "unavailable"
+    if admin_rehearsal is not None:
+        from .technical_reports import attach_admin_rehearsal, admin_rehearsal_coverage
+        admin_receipt=attach_admin_rehearsal(detailed,admin_rehearsal,
+            run_id=collector.runner.store.path.name,commit=admin_commit,approval_sha256=admin_approval_sha256)
+        host_report["coverage"]["admin-rehearsal"]=admin_rehearsal_coverage(admin_receipt)
     folder.mkdir(mode=0o700)
     write_technical_bundle(folder, detailed)
     coverage["source_sha256"] = technical_digest(collector.runner.store.path)
