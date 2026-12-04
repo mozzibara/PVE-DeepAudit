@@ -1,5 +1,9 @@
 # Universal offline operator workflow — review-only implementation
 
+## 2026-12-04 — Active scope
+
+[Audit Scope Lock](AUDIT_SCOPE_LOCK_2026-12-04.md) governs remaining work. #150 remains draft with actual signed prepublication desired/activation closure tests; verify minimum safety and existing exact gates, do not expand recursive recovery. General populated migration apply is deferred; fresh rebuild with independent trust and retained historical reports is the minimum path. No existing unsafe state may be overwritten or reinitialized. Earlier remaining-scope lists below are historical implementation snapshots; only current REQUIRED bounded gaps may block minimal source readiness. Actual operations remain separately authorized.
+
 First source increment for UVE-03–13. **Not a live installer**. Use independently reviewed exact Kit and existing Native gates. Never use this CLI on PVE or as root. Python >=3.11 on Linux/WSL. Existing PowerShell preflight remains available; new offline CLI has no PowerShell or SSH transport integration. No remote commands, new credentials, service mutations or live provisioning.
 
 ## Inputs and commands

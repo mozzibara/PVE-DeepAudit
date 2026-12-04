@@ -1,5 +1,9 @@
 # 범용 PVE DeepAudit 운영자 설치·등록·재구축 계약 (UVE-01~19)
 
+## 2026-12-04 — Active scope supersession
+
+[Audit Scope Lock](AUDIT_SCOPE_LOCK_2026-12-04.md) is the current disposition and bounded acceptance for every UVE-01–19 and T01–15 ID. Existing source, invariants, exact CI/Kit and independently signed local approvals remain. Environment-independent first/verified-existing install, explicit add/revoke/replace, compatible update, absent/single PBS and clean rebuild are required only in their minimum audit-support form. General populated migration and historical trust/source transition automation are deferred; recursive recovery and generic provisioning are not active goals. An unresolvable state may remain safely blocked, with records preserved; no automatic retries/rollback. Earlier design targets and order below are historical evidence, not an instruction to implement every proposed interface before representative audit. No operational approval is granted.
+
 2026-12-03 · 운영자 승인 요구사항 및 개발 계획 · **설치 승인이나 구현 완료 증거가 아님**
 
 ## 1. 근거 및 고정 범위
