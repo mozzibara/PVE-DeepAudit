@@ -1,5 +1,10 @@
 # PVE DeepAudit — autonomous AI contributor and read-only host audit policy
 
+## 2026-12-04 — RO-2026-12-04 operator-approved source scope amendment
+
+Read [bounded administrative read-only contract](docs/governance/ADMIN_READONLY_COLLECTION_2026-12-04.md). The explicit operator authorization supersedes historical blanket blocks on reviewed fixed privileged guest reads only. Source review, independent signed runtime policy, exact CI/Kit gates, non-mutating/secret boundaries and separate actual deployment approval remain mandatory. Arbitrary exec and AI root shell are prohibited. No existing authenticated route or security test may be weakened. Historical statements below are interpreted within this narrow amendment.
+
+
 ## 2026-12-04 — Charter scope lock (latest operator direction)
 
 Read [PROJECT_CHARTER](docs/PROJECT_CHARTER.md) and [canonical active scope and complete backlog dispositions](docs/governance/AUDIT_SCOPE_LOCK_2026-12-04.md) before any new development. Apply SL-01–07 and REQUIRED/DEFERRED/RETIRED; accepted core source is reused, not redeveloped. Keep the original audit mission and all existing privacy, trust, execution and CI/Kit gates. Stop feature expansion after minimal source acceptance; no speculative migration, recursive recovery, optional Worker expansion, upstream parity, or broad provisioning. New code only for a concrete required gap under Charter §5; DEFERRED requires new evidence, RETIRED requires explicit new scope authorization. Existing security code/tests and historical records remain. Actual PVE/guest/PBS operations still require separate exact approval; no source change implies deployment authority. Historical plans below do not override this scope lock.

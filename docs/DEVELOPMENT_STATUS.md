@@ -1,5 +1,10 @@
 # PVE DeepAudit — 현재 개발 상태 및 후속 작업 추적
 
+## 2026-12-04 — RO-01 policy candidate / SESSION B targeted review
+
+Existing exact v0.5.47 main freeze and SL-04 baseline update/audit evidence retained in #84. Operator targeted review returned partial projection without uncertain execution. FreeBSD package epoch gap recovered in standalone review, process-label gap remains; PBS installed/candidate semantics distinct. [RO contract](governance/ADMIN_READONLY_COLLECTION_2026-12-04.md) records scoped authorization and pending RO-02–12 source integration/acceptance. No host-specific evidence published, no new actual update, full audit, authentication, TLS/ACL or restore proof. Exact PR and main CI/Kit required. #84 OPEN.
+
+
 ## 2026-12-04 — 감사 중심 범위 재분류 및 종료 기준 확정
 
 [Scope Lock](governance/AUDIT_SCOPE_LOCK_2026-12-04.md)이 현재 개발 우선순위 정본이다. 핵심 감사 소스의 이전 수락과 v0.5.46 freeze를 보존하며, 실제 보고서 완성에 기여하지 않는 신규 운영 제어 계층 확대를 보류/폐기한다. 기존 main fc07c97f1b634a78c83d4eba0cdda5aceb3123b4: 8 push workflows PASS after reruns, two Worker downstream CI observations failed on missing step metadata; exact main acceptance remains blocked. #150 draft 3237c073460ff136e0ef2a6c6abcbb84e5ee45fb: 8/8 workflows, 12/12 jobs and 130-file Kit evidence in [#84](https://github.com/mozzibara/PVE-DeepAudit/issues/84#issuecomment-7398316079). No production change or merge of #150 by this scope update. Active SL-01–03 minimal acceptance then separate authorization for SL-04–07 real reports. Migration engine DEFERRED, additional Worker expansion DEFERRED, recursive recovery RETIRED. 44 historical F/AI/service and 70 upstream open IDs classified individually in Scope Lock; status and evidence unchanged. v0.5.45 reported installed, v0.5.46 historical freeze, v0.5.47 NOT_FROZEN. #84 OPEN. No install, live acceptance or automatic deployment authority. Below entries are historical.

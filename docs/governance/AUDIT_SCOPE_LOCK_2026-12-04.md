@@ -1,4 +1,9 @@
 # PVE DeepAudit — 감사 중심 최종 목표 및 범위 동결 (Scope Lock)
+
+## 2026-12-04 — narrow RO amendment (operator decision)
+
+[RO-2026-12-04](ADMIN_READONLY_COLLECTION_2026-12-04.md) controls the newly authorized fixed administrative read-only collection and RO-01–12 bounded source work. It supersedes only conflicting blanket privileged-read restrictions and the prior stop on source work for the newly observed report gaps. Arbitrary exec and AI root shell remain prohibited. SL-01–04 historical bounded acceptance and frozen evidence are retained; SL-05–07 remain open. No automatic deployment or live update approval; separate signed runtime enforcement and evidence-source separation required. Existing authentication paths and CI/Kit gates remain. Historical baseline and dispositions below are not overwritten.
+
 2026-12-04 KST · 운영자 요청: 기존 헌장에 따라 모든 미완료 후보를 필수 유지/보류/폐기로 재분류하고 정확한 최종 목표를 확정한다.
 
 ## 1. 목적과 경계
