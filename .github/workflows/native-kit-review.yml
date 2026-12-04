@@ -133,6 +133,32 @@ jobs:
             & $tool -Distribution 'Fixture Linux' -User root -ReviewedBootstrap '/home/operator/native_transfer.py' -Source '/mnt/c/Review Kit' -Output '/home/operator/private/kit' -Commit $pins.commit -ManifestSha256 $pins.manifest_sha256 -Tree $pins.tree
           } catch { $blocked=$true }
           if (-not $blocked) { throw 'Root WSL transfer accepted' }
+      - name: Fixed Windows WSL pinned SFTP wrapper (stub only)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $pins=Get-Content -Raw "$env:RUNNER_TEMP/native-kit-result.json" | ConvertFrom-Json
+          function global:wsl.exe {
+            $global:captured=@($args)
+            $global:LASTEXITCODE=0
+          }
+          $tool="$env:RUNNER_TEMP/native-kit/ops/native/Invoke-UniversalSftp.ps1"
+          $argsMap=@{Command='review';Distribution='Fixture Linux';User='operator';ReviewedBootstrap='/home/operator/native_remote_transfer.py';Target='reader@fixture.example';Port=2222;Remote='/incoming/native.zip';Output='/home/operator/private/kit';Identity='/home/operator/private/id';HostKey='/home/operator/private/host.pub';HostFingerprint=('SHA256:'+('A'*43));Commit=$pins.commit;Tree=$pins.tree;ManifestSha256=$pins.manifest_sha256;ArchiveSha256=('b'*64)}
+          & $tool @argsMap
+          $expected=@('--distribution','Fixture Linux','--user','operator','--exec','/usr/bin/python3','-I','-B','/home/operator/native_remote_transfer.py','review','--target','reader@fixture.example','--port','2222','--remote','/incoming/native.zip','--output','/home/operator/private/kit','--identity','/home/operator/private/id','--host-key','/home/operator/private/host.pub','--host-fingerprint',('SHA256:'+('A'*43)),'--commit',$pins.commit,'--tree',$pins.tree,'--manifest-sha256',$pins.manifest_sha256,'--archive-sha256',('b'*64))
+          if (($global:captured -join '|') -cne ($expected -join '|')) { throw 'Unexpected SFTP WSL argv' }
+          $argsMap.Command='pull'
+          $blocked=$false
+          try { & $tool @argsMap } catch { $blocked=$true }
+          if (-not $blocked) { throw 'Unconfirmed transfer accepted' }
+          $argsMap.Confirm='PULL:'+('c'*64)
+          & $tool @argsMap
+          if ($global:captured[-2] -cne '--confirm' -or $global:captured[-1] -cne $argsMap.Confirm) { throw 'Missing exact confirmation' }
+          $argsMap.Target='root@fixture.example'
+          $blocked=$false
+          try { & $tool @argsMap } catch { $blocked=$true }
+          if (-not $blocked) { throw 'Root SSH target accepted' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Native-Install-Kit-REVIEW-ONLY-${{ matrix.os }}

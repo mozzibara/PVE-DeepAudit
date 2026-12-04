@@ -39,7 +39,11 @@ def derive(folder,g,cfg,config,trust,index,*,now,fixture):
     require(current==snap and plan["issued"]<=now<=plan["expires"])
     require(a.read_doc(folder/"evidence.json")==evidence)
     a.validate_evidence(plan,evidence,now=now)
-    if not fixture:u.revalidate_current_inventory(plan)
+    if not fixture:
+        u.revalidate_current_inventory(plan)
+        now=int(time.time())
+        require(plan["issued"]<=now<=plan["expires"])
+        a.validate_evidence(plan,evidence,now=now)
     checked=g.material(folder,generation,snap,plan["intent"]["host_certificate_sha256"],index)
     if os.path.lexists(folder/"runtime-active.json"):
         previous,old,previous_material=g.active(folder,cfg)

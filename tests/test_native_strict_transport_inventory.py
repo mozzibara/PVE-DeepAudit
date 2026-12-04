@@ -62,6 +62,8 @@ class StrictTransportInventoryTests(unittest.TestCase):
         for other in (rows("b"),rows("a","stopped"),b"[]"):
             with patch.object(p,"bounded_fixed",side_effect=[rows("a"),storage,other,storage]),self.assertRaises(ValueError):
                 p.read_inventory()
+        with patch.object(p,"bounded_fixed",side_effect=[rows("a"),storage,rows("a"),storage.replace(b"fixture",b"other")]),self.assertRaises(ValueError):
+            p.read_inventory()
         with patch.object(p,"bounded_fixed",side_effect=[b"[]",None,b"[]",None]):
             self.assertEqual(p.read_inventory(),([],None))
 

@@ -366,7 +366,11 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
             fresh=inbox(folder,load_trust(folder,bootstrap,fixture=fixture),
                         now=now if fixture else int(time.time()))
             require(fresh==(plan,evidence,prior,approval,sig))
-            if not fixture:u.revalidate_current_inventory(plan)
+            if not fixture:
+                u.revalidate_current_inventory(plan)
+                checked_now=int(time.time())
+                require(plan["issued"]<=checked_now<=plan["expires"])
+                validate_evidence(plan,evidence,now=checked_now)
             new=folder/(stem+".next.json")
             op.private_new(new,expected["candidate.json"])
             os.replace(new,folder/"active.json")

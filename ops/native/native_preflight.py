@@ -46,8 +46,8 @@ def bounded_fixed(argv,cap=131072):
 
 
 
-def pbs_storage_count(raw):
-    """Count configured PBS entries, including disabled ones; unknown != zero.
+def _storage_projection(raw):
+    """Validate configured storage identities in memory only; unknown != zero.
 
     The bounded fixed PVE inventory is not a discovery of external PBS servers.
     No storage names, endpoints, raw responses or credentials are returned.
@@ -68,7 +68,7 @@ def pbs_storage_count(raw):
         if type(rows) is not list or len(rows)>4096:
             return None
         seen=set()
-        count=0
+        projection=[]
         for row in rows:
             if type(row) is not dict:
                 return None
@@ -78,10 +78,15 @@ def pbs_storage_count(raw):
                     or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}",kind)):
                 return None
             seen.add(name)
-            count+=kind=="pbs"
-        return count
+            projection.append((name,kind))
+        return tuple(sorted(projection))
     except (ValueError,TypeError,RecursionError,UnicodeError):
         return None
+
+
+def pbs_storage_count(raw):
+    projection=_storage_projection(raw)
+    return None if projection is None else sum(kind=="pbs" for _,kind in projection)
 
 
 def _inventory_projection(raw, *, require_node=False):
@@ -139,13 +144,14 @@ def read_inventory():
         rows,nodes=_inventory_projection(bounded_fixed(
             ["/usr/bin/pvesh","get","/cluster/resources","--type","vm","--output-format","json"],2_000_000),
             require_node=True)
-        count=pbs_storage_count(bounded_fixed(
+        storage=_storage_projection(bounded_fixed(
             ["/usr/bin/pvesh","get","/storage","--output-format","json"],2_000_000))
-        return rows,nodes,count
+        return rows,nodes,storage
     first=sample()
     if sample()!=first:
         raise ValueError("Inventory changed during observation")
-    return first[0],first[2]
+    storage=first[2]
+    return first[0],None if storage is None else sum(kind=="pbs" for _,kind in storage)
 
 
 def inspect():
