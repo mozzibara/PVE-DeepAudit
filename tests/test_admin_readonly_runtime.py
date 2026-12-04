@@ -77,3 +77,53 @@ class AdminRouteTests(unittest.TestCase):
         r = rehearse_admin_inventory([], lambda: [], self.capture, secret=b"x"*32)
         self.assertEqual(r["safe"]["status"], "unknown")
         self.assertEqual(r["safe"]["calls"], 0)
+
+
+class AdminAuthorityContractTests(unittest.TestCase):
+    def plan(self):
+        from pve_deepaudit.admin_readonly_runtime import build_admin_approval
+        return build_admin_approval(guests(), commit="a"*40,
+            control_manifest="b"*64, release_manifest="c"*64,
+            prior_plan_sha256="d"*64, approval_id="e"*32,
+            issued=1000, expires=1300)
+
+    def test_approval_binds_exact_scope_and_time(self):
+        from pve_deepaudit.admin_readonly_runtime import validate_admin_approval
+        p = self.plan()
+        kw = dict(commit="a"*40, control_manifest="b"*64, release_manifest="c"*64,
+                  prior_plan_sha256="d"*64, now=1100)
+        self.assertEqual(validate_admin_approval(p, guests(), **kw), p)
+        for change in ({"max_calls":97}, {"approval_id":"f"*32,"automatic_retry":True},
+                       {"routes":[]}, {"release_manifest":"f"*64}):
+            with self.assertRaises(ValueError):
+                validate_admin_approval({**p, **change}, guests(), **kw)
+        with self.assertRaises(ValueError):
+            validate_admin_approval(p, guests()[:-1], **kw)
+        with self.assertRaises(ValueError):
+            validate_admin_approval(p, guests(), **{**kw,"now":1300})
+
+    def test_fixed_qga_operation_no_shell_or_unapproved_capability(self):
+        from pve_deepaudit.admin_readonly_runtime import fixed_qga_argv, Operation
+        q = plan_admin_routes(guests())[1]
+        caps = frozenset({"guest-exec", "guest-exec-status"})
+        self.assertEqual(fixed_qga_argv(q, Operation.KERNEL, caps),
+                         ("/usr/sbin/qm","guest","exec","124","--synchronous","1","--timeout","8","--","/usr/bin/uname","-srm"))
+        with self.assertRaises(ValueError):
+            fixed_qga_argv(q, Operation.KERNEL, frozenset({"guest-exec"}))
+        with self.assertRaises(ValueError):
+            fixed_qga_argv(q, "sh", caps)
+        with self.assertRaises(ValueError):
+            fixed_qga_argv({**q,"vmid":"124;sh"}, Operation.KERNEL, caps)
+
+    def test_qga_protocol_encoding_separation(self):
+        import json, base64
+        from pve_deepaudit.admin_readonly_projection import decode_qga_completion
+        payload = base64.b64encode(b"Linux 6.1 x86_64\n").decode()
+        raw = json.dumps({"exited":True,"exitcode":0,"out-truncated":False,
+                          "out-data":payload})
+        self.assertEqual(decode_qga_completion(raw, encoding="qga-base64")["output"],
+                         "Linux 6.1 x86_64\n")
+        self.assertEqual(decode_qga_completion(raw)["output"], payload)
+        self.assertTrue(decode_qga_completion(raw.replace(payload,"%%%"), encoding="qga-base64")["execution_uncertain"])
+        with self.assertRaises(ValueError):
+            decode_qga_completion(raw, encoding="auto")
