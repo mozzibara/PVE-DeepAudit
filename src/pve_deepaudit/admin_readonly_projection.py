@@ -211,6 +211,8 @@ def plan_admin_routes(inventory: list[dict[str, Any]]) -> list[dict[str, str]]:
         if type(row) is not dict:
             raise ValueError("Invalid discovered target")
         kind, vmid = _identity(row.get("type"), row.get("vmid"))
+        if not re.fullmatch(r"[1-9][0-9]{2,8}", vmid):
+            raise ValueError("VMID outside PVE selector range")
         if vmid in seen:
             raise ValueError("Duplicate guest identifier")
         seen.add(vmid)

@@ -902,6 +902,62 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
                 "complete_host_audit_proven": False, "automatic_deployment_enabled": False}
 
 
+def _claim_admin_update_approval(expected_commit: str, verified: dict, inventory,
+                                 approval_sha256: str, *, now: int) -> dict:
+    """Consume one exact admin update/audit slot under native_release_session.
+
+    Private control-only entry, not a public CLI or a privilege grant by itself.
+    The caller must retain the active-release lock for the entire collection.
+    Existing update reservation/consumption records and independent installed
+    Control/Release trust are mandatory. No alternate trust paths or ledger.
+    """
+    from .admin_readonly_runtime import validate_admin_approval, verify_admin_review_signatures
+    from .policy_generation import root_dir, root_json, canonical, digest
+    _require_root()
+    _verify_control_origin()
+    if type(approval_sha256) is not str or not re.fullmatch(r"[0-9a-f]{64}", approval_sha256):
+        raise ReleaseDenied("Exact administrative approval required")
+    if verified.get("commit") != expected_commit:
+        raise ReleaseDenied("Administrative release mismatch")
+    control_anchor, control_commit = _control_anchor()
+    control = verify_bundle(CONTROL, control_anchor, require_root_owned=True)
+    _host_trust_anchor(TRUST)
+    if control_commit != expected_commit or control.get("commit") != expected_commit:
+        raise ReleaseDenied("Administrative Control differs from active Release")
+    root = NATIVE_AUDIT_ROOT.parent
+    directory = root / "admin-approvals" / approval_sha256
+    root_dir(directory)
+    doc = root_json(directory / "approval.json", 131072)
+    if (type(doc) is not dict or digest(doc) != approval_sha256 or
+            doc.get("production_execution_enabled") is not True):
+        raise ReleaseDenied("Review-only or mismatched administrative approval")
+    record = {
+        "schema":"pve-deepaudit-native-update-attempt-v1",
+        "old_commit":doc.get("old_commit"),"new_commit":expected_commit,
+        "plan_sha256":doc.get("prior_plan_sha256"),
+        "bundle_approval_sha256":doc.get("bundle_approval_sha256"),
+    }
+    checked = validate_admin_approval(doc, inventory, commit=expected_commit,
+        control_manifest=control["manifest_sha256"],
+        release_manifest=verified["manifest_sha256"],
+        prior_plan_sha256=record["plan_sha256"],now=now)
+    stem = "integration-update-" + expected_commit
+    for suffix in (".reserved",".audit-consumed"):
+        existing = root_json(root / (stem+suffix),8192)
+        if canonical(existing)!=canonical(record):
+            raise ReleaseDenied("Administrative approval differs from existing update attempt")
+    if verify_admin_review_signatures(checked,directory,control_signers=control_anchor,
+            release_signers=TRUST)!=approval_sha256:
+        raise ReleaseDenied("Administrative signature digest differs")
+    # Re-signing a different approval ID cannot reopen the same update slot.
+    # Reuse the existing durable exclusive ledger writer, domain-separated by
+    # exact commit rather than trusting a caller-chosen nonce.
+    slot = hashlib.sha256(("admin-update-once-v1:"+expected_commit).encode("ascii")).hexdigest()[:32]
+    root_dir(NATIVE_SESSION_LEDGER)
+    _claim_native_session(NATIVE_SESSION_LEDGER, slot)
+    return checked
+
+
 def native_executor_session(expected_commit: str, *, guest_tls: bool = False, cancelled=None):
     """Bind protocol to fixed trusted control, not caller paths or callbacks.
 

@@ -199,3 +199,114 @@ class AdminReportBindingTests(unittest.TestCase):
             data["admin_rehearsal"]["live_verified"]=True
             private.write_text(json.dumps(data))
             self.assertFalse(verify_run(store.path,require_native=True)["ok"])
+
+
+class AdminFinalAuthorityTests(unittest.TestCase):
+    def doc(self, **changes):
+        from pve_deepaudit.admin_readonly_runtime import build_admin_approval
+        return build_admin_approval(guests(),commit="a"*40,control_manifest="b"*64,
+            release_manifest="c"*64,prior_plan_sha256="d"*64,approval_id="e"*32,
+            issued=1000,expires=1300,old_commit="1"*40,
+            bundle_approval_sha256="2"*64,**changes)
+
+    def test_every_registry_family_is_bound(self):
+        from pve_deepaudit.admin_readonly_runtime import admin_registry, validate_admin_approval
+        from pve_deepaudit.policy_generation import digest
+        from unittest.mock import patch
+        from pve_deepaudit import admin_readonly_runtime as r
+        doc=self.doc()
+        registry=admin_registry()
+        self.assertEqual(doc["registry_sha256"],digest(registry))
+        self.assertEqual(set(registry["appliance"]),{op.value for op in r.ApplianceOperation})
+        self.assertEqual(set(registry["docker"]["paths"]),{"containers","images","networks","volumes"})
+        kw=dict(commit="a"*40,control_manifest="b"*64,release_manifest="c"*64,
+                prior_plan_sha256="d"*64,now=1100)
+        for field in ("linux","appliance","docker","qga_prefix"):
+            altered={**registry,field:None}
+            with patch.object(r,"admin_registry",return_value=altered):
+                with self.assertRaises(ValueError):
+                    validate_admin_approval(doc,guests(),**kw)
+
+    def test_actual_dual_openssh_signature_and_tampering(self):
+        import tempfile, pathlib, shutil, subprocess
+        from unittest.mock import patch
+        from pve_deepaudit import admin_readonly_runtime as r, policy_generation as pg
+        if shutil.which("ssh-keygen") is None:
+            self.skipTest("OpenSSH executable unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            base=pathlib.Path(tmp)
+            doc=self.doc()
+            raw=pg.canonical(doc)
+            (base/"approval.json").write_bytes(raw)
+            anchors=[]
+            for name in ("control","release"):
+                key=base/(name+".key")
+                subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",str(key)],check=True,
+                               stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15)
+                pub=key.with_suffix(".key.pub").read_text().split()
+                anchor=base/(name+".allowed")
+                anchor.write_text("pve-deepaudit-release "+" ".join(pub[:2])+"\n")
+                anchors.append(anchor)
+                signature=subprocess.run(["ssh-keygen","-Y","sign","-f",str(key),
+                    "-n",r.ADMIN_APPROVAL_NAMESPACE],input=raw,stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,check=True,timeout=15).stdout
+                (base/(name+".sig")).write_bytes(signature)
+            # Test real crypto; disposable unprivileged fixture substitutes only
+            # protected filesystem ownership checks, never the signature command.
+            with patch.object(pg,"root_dir"),patch.object(pg,"root_bytes",side_effect=lambda path,cap:path.read_bytes()),patch.object(r,"_read_review_signer",side_effect=lambda path:path.read_bytes()):
+                self.assertEqual(r.verify_admin_review_signatures(doc,base,control_signers=anchors[0],release_signers=anchors[1]),pg.digest(doc))
+                with self.assertRaises(ValueError):
+                    r.verify_admin_review_signatures(doc,base,control_signers=anchors[0],release_signers=anchors[0])
+                (base/"approval.json").write_bytes(pg.canonical({**doc,"max_calls":1}))
+                with self.assertRaises(ValueError):
+                    r.verify_admin_review_signatures(doc,base,control_signers=anchors[0],release_signers=anchors[1])
+                (base/"approval.json").write_bytes(raw)
+                (base/"release.sig").write_bytes((base/"control.sig").read_bytes())
+                with self.assertRaises(ValueError):
+                    r.verify_admin_review_signatures(doc,base,control_signers=anchors[0],release_signers=anchors[1])
+
+    def test_existing_update_slot_consumed_once_even_with_new_signed_nonce(self):
+        import tempfile, pathlib
+        from unittest.mock import patch
+        from contextlib import ExitStack
+        from pve_deepaudit import release_management as rm, admin_readonly_runtime as r, policy_generation as pg
+        with tempfile.TemporaryDirectory() as tmp:
+            base=pathlib.Path(tmp)
+            ledger=base/"native-sessions";ledger.mkdir(mode=0o700)
+            audit=base/"audits";audit.mkdir(mode=0o700)
+            doc=self.doc()
+            record={"schema":"pve-deepaudit-native-update-attempt-v1","old_commit":"1"*40",
+                    "new_commit":"a"*40,"plan_sha256":"d"*64,"bundle_approval_sha256":"2"*64}
+            data={"approval.json":doc,"integration-update-"+"a"*40+".reserved":record,
+                  "integration-update-"+"a"*40+".audit-consumed":record}
+            with ExitStack() as s:
+                for attr,value in (("NATIVE_SESSION_LEDGER",ledger),("NATIVE_AUDIT_ROOT",audit)):
+                    s.enter_context(patch.object(rm,attr,value))
+                for attr in ("_require_root","_verify_control_origin","_host_trust_anchor"):
+                    s.enter_context(patch.object(rm,attr))
+                s.enter_context(patch.object(rm,"_control_anchor",return_value=(rm.CONTROL_TRUST,"a"*40)))
+                s.enter_context(patch.object(rm,"verify_bundle",return_value={"commit":"a"*40,"manifest_sha256":"b"*64}))
+                s.enter_context(patch.object(pg,"root_dir"))
+                s.enter_context(patch.object(pg,"root_json",side_effect=lambda path,cap:data[path.name]))
+                verify=s.enter_context(patch.object(r,"verify_admin_review_signatures",side_effect=lambda doc,*a,**k:pg.digest(doc)))
+                verified={"commit":"a"*40,"manifest_sha256":"c"*64}
+                # Mismatched reservation fails before signature/ledger consumption.
+                consumed="integration-update-"+"a"*40+".audit-consumed"
+                data[consumed]={**record,"plan_sha256":"f"*64}
+                with self.assertRaises(ValueError):
+                    rm._claim_admin_update_approval("a"*40,verified,guests(),pg.digest(doc),now=1100)
+                self.assertEqual(list(ledger.iterdir()),[])
+                verify.assert_not_called()
+                data[consumed]=record
+                self.assertEqual(rm._claim_admin_update_approval("a"*40,verified,guests(),pg.digest(doc),now=1100),doc)
+                self.assertEqual(len(list(ledger.iterdir())),1)
+                revised={**doc,"approval_id":"f"*32}
+                data["approval.json"]=revised
+                with self.assertRaises(ValueError):
+                    rm._claim_admin_update_approval("a"*40,verified,guests(),pg.digest(revised),now=1100)
+                self.assertEqual(len(list(ledger.iterdir())),1)
+
+    def test_pve_selector_range(self):
+        for vmid in ("99","1000000000","0100"):
+            with self.assertRaises(ValueError):
+                plan_admin_routes([{"type":"lxc","vmid":vmid,"status":"running"}])

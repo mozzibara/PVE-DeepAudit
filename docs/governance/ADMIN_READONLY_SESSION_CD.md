@@ -17,6 +17,33 @@ Existing Session A signed update/audit consumed its original one-shot approval; 
 - RO-10: offline instance-preserving exact-reference grouping; no closure claimed, cross-run HMAC and incarnation limitations remain.
 - RO-11/12: targeted synthetic regression and mixed LXC/running/stopped/QEMU planning; exact-head/full CI required. Real signed execution, no-mutation acceptance and all-route mixed fixture/report roundtrip open.
 
+## Fixed remaining acceptance scope — no new feature expansion
+
+These are release-blocking function/test contracts, not additional feature requests.
+Pass the existing boundary tests and every row before source freeze. A supported
+actual route and an explicitly blocked route are distinct; synthetic tests never
+prove a real guest or restore. Tests named below are required even when absent
+at the start of this increment.
+
+| Gate | Existing functions / required connection | Mandatory acceptance |
+| --- | --- | --- |
+| AC-01 | build_admin_approval, validate_admin_approval, verify_admin_review_signatures, admin_registry | test_every_registry_family_is_bound; test_actual_dual_openssh_signature_and_tampering; expiry, exact metadata and independent keys |
+| AC-02 | native_release_session, _claim_admin_update_approval, native_exec, native_enrollment.consume_audit | test_existing_update_slot_consumed_once_even_with_new_signed_nonce; actual installed caller under release lock, no unsigned or review-only launch; failure retains consumed slot |
+| AC-03 | plan_admin_routes, fixed_lxc_argv, bounded_capture, existing shared Linux projectors | exact authoritative inventory and single-node state before/after, stopped/locked skipped, no arbitrary argv, bounded capture, drift/uncertainty stop, Python/approved environment visibility |
+| AC-04 | fixed_qga_argv, project_qga_capabilities, decode_qga_completion, fixed_appliance_candidate, existing projectors | supported/denied/malformed/unfinished/truncated QGA; exact appliance detection and output contracts; no raw configs; no implicit fallback |
+| AC-05 | fixed_docker_get_candidate, project_admin_docker, existing PBS local/remote projectors | prove activation excluded or block; exact GET and relations; PBS target linkage, distinct versions and job/history/snapshot scope, no TLS/restore promotion |
+| AC-06 | write_native_technical, technical_digest, verify_run, existing Safe Bundle | separate live admin receipt, exact run/target/source/time/approval and evidence IDs; all guest docs; tamper/omit/extra/private leak rejection; no fake native guest authentication |
+| AC-07 | plan_finding_crosschecks, final private evidence comparison | preserve every instance, same-evidence grouping, no false resolved or cross-run identity claim; unknown on insufficient independent evidence |
+| AC-08 | existing exact-head/main CI and Kit verification | all prior tests plus full mixed-route fixture roundtrip, actual dual signatures, both independent Kits, expected-head merge, exact-main CI, newer version freeze; real acceptance separately approved |
+
+No additional platform integrations, new general-purpose remote executor, new key,
+new credential enrollment, optional metrics, or further review-only command
+catalog expansion. Complete these exact acceptance contracts or retain BLOCKED
+with the remaining function and test named. In particular AC-02's protected
+claim is not a completed operational caller until native_exec holds the release
+lock throughout the actual execution and checks the final source receipt.
+No new deployment or user action is authorized.
+
 ## Gate 0 — source and offline acceptance; no user operation
 1. Recover and verify exact original read-only script bytes/argv and actual output contracts, or independently verify equivalent fixed commands against upstream and disposable tests. No speculative QGA/HA/PBS commands, dynamic shell, daemon start or unrestricted root access.
 2. Complete reviewed fixed execution route, protected one-shot independent Control/Release approval, durable reservation, per-route budget/cancellation and source/target revalidation. Explicitly bind the admin mode and its bounds to the newly signed plan; never infer from old guest_tls/allow_limited flags. Existing Native transient systemd sandbox must not be weakened to make pct/QGA work; prove compatibility or document blocked route.

@@ -60,7 +60,7 @@ def fixed_lxc_argv(target: dict[str, str], operation: Operation) -> tuple[str, .
             type(target) is not dict or target.get("route") != "pct" or
             target.get("type") != "lxc" or target.get("state") != "running" or
             target.get("reason") != "candidate-only" or type(target.get("vmid")) is not str or
-            not re.fullmatch(r"[1-9][0-9]{1,9}", target["vmid"])):
+            not re.fullmatch(r"[1-9][0-9]{2,8}", target["vmid"])):
         raise ValueError("Invalid fixed LXC candidate or operation")
     return ("/usr/sbin/pct", "exec", target["vmid"], "--", *_FIXED[operation])
 
@@ -231,7 +231,8 @@ def _pin(value, n):
 
 
 def build_admin_approval(inventory, *, commit, control_manifest, release_manifest,
-                         prior_plan_sha256, approval_id, issued, expires):
+                         prior_plan_sha256, approval_id, issued, expires,
+                         old_commit=None, bundle_approval_sha256=None):
     """Canonical review document; generating it does NOT authorize execution."""
     for value,n in ((commit,40),(control_manifest,64),(release_manifest,64),
                     (prior_plan_sha256,64),(approval_id,32)):
@@ -240,17 +241,24 @@ def build_admin_approval(inventory, *, commit, control_manifest, release_manifes
             issued < 0 or not 0 < expires-issued <= 3600):
         raise ValueError("Invalid administrative approval window")
     from .policy_generation import digest
-    registry = {op.value:list(argv) for op,argv in _FIXED.items()}
+    execution = old_commit is not None or bundle_approval_sha256 is not None
+    if execution:
+        _pin(old_commit,40)
+        _pin(bundle_approval_sha256,64)
+        if old_commit==commit:
+            raise ValueError("Administrative update must have a distinct prior release")
+    registry = admin_registry()
     return {"schema":ADMIN_APPROVAL_SCHEMA, "approval_id":approval_id,
             "commit":commit,"control_manifest":control_manifest,
             "release_manifest":release_manifest,"prior_plan_sha256":prior_plan_sha256,
+            "old_commit":old_commit,"bundle_approval_sha256":bundle_approval_sha256,
             "issued":issued,"expires":expires,"routes":_snapshot(inventory),
             "registry_sha256":digest(registry),
             "max_calls":MAX_CALLS,"max_seconds":MAX_SECONDS,
             "max_output":MAX_OUTPUT,"command_seconds":COMMAND_SECONDS,
-            "profile":"fixed-linux-admin-v1",
+            "profile":"fixed-admin-v1",
             "automatic_retry":False,"automatic_deployment_enabled":False,
-            "provisioning_authorized":False,"production_execution_enabled":False}
+            "provisioning_authorized":False,"production_execution_enabled":execution}
 
 
 def validate_admin_approval(doc, inventory, *, commit, control_manifest,
@@ -263,7 +271,8 @@ def validate_admin_approval(doc, inventory, *, commit, control_manifest,
         expected = build_admin_approval(inventory,commit=commit,
             control_manifest=control_manifest,release_manifest=release_manifest,
             prior_plan_sha256=prior_plan_sha256,approval_id=doc["approval_id"],
-            issued=doc["issued"],expires=doc["expires"])
+            issued=doc["issued"],expires=doc["expires"],
+            old_commit=doc["old_commit"],bundle_approval_sha256=doc["bundle_approval_sha256"])
         if canonical(doc)!=canonical(expected) or not doc["issued"]<=now<doc["expires"]:
             raise ValueError("Administrative approval differs or expired")
     except (KeyError,TypeError,OverflowError,RecursionError):
@@ -274,26 +283,18 @@ def validate_admin_approval(doc, inventory, *, commit, control_manifest,
 def verify_admin_review_signatures(doc, directory, *, control_signers, release_signers):
     """Verify exact detached review signatures using existing independent anchors.
 
-    Root-owned paths only; this review helper is not a live executor, does not
-    consume any existing approval and cannot activate a collection route.
-    The eventual installed caller must additionally bind these anchors to the
-    active Control/Release and reserve the one-use attempt before launch.
+    Root-owned paths only; this helper verifies signatures but does not consume
+    authority. The Native control gate binds anchors and consumes the exact
+    update slot before any approved privileged operation.
     """
     from pathlib import Path
     from .policy_generation import root_dir, root_bytes, canonical
-    from .safeio import read_regular_bounded
-    import stat
     from .release_management import _command
     directory,control_signers,release_signers = map(Path,(directory,control_signers,release_signers))
     root_dir(directory)
     identities=[]
     for path in (control_signers,release_signers):
-        root_dir(path.parent,private=False)
-        meta=path.lstat()
-        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid!=0 or meta.st_gid!=0 or
-                meta.st_nlink!=1 or stat.S_IMODE(meta.st_mode)&0o022):
-            raise ValueError("Untrusted existing review signer")
-        raw=read_regular_bounded(path,8192,min_bytes=1,require_single_link=True)
+        raw=_read_review_signer(path)
         fields=raw.decode("ascii").split()
         if len(raw.splitlines())!=1 or len(fields)!=3 or fields[:2]!=["pve-deepaudit-release","ssh-ed25519"]:
             raise ValueError("Invalid independent review signer")
@@ -432,3 +433,38 @@ def fixed_docker_get_candidate(resource, *, daemon_active, activation_excluded):
     if type(resource) is not str or resource not in _DOCKER_GET_PATHS:
         raise ValueError("Unregistered Docker list operation")
     return ("GET", _DOCKER_GET_PATHS[resource])
+
+
+def _read_review_signer(path):
+    from .policy_generation import root_dir
+    from .safeio import read_regular_bounded
+    import stat
+    root_dir(path.parent,private=False)
+    meta=path.lstat()
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid!=0 or meta.st_gid!=0 or
+            meta.st_nlink!=1 or stat.S_IMODE(meta.st_mode)&0o022):
+        raise ValueError("Untrusted existing review signer")
+    return read_regular_bounded(path,8192,min_bytes=1,require_single_link=True)
+
+
+def admin_registry():
+    """Exact approved protocol surface, including every already-reviewed family.
+
+    A digest binds semantics of the available fixed command candidates. It
+    does not assert any guest supports the candidate or authorize a new route.
+    """
+    return {
+        "schema":"pve-deepaudit-admin-registry-v1",
+        "linux":{op.value:list(argv) for op,argv in _FIXED.items()},
+        "appliance":{op.value:{"platform":platform,"argv":list(argv)}
+                     for op,(platform,argv) in _APPLIANCE_FIXED.items()},
+        "pct_prefix":["/usr/sbin/pct","exec","VMID","--"],
+        "qga_prefix":["/usr/sbin/qm","guest","exec","VMID","--synchronous","1",
+                      "--timeout",str(COMMAND_SECONDS),"--"],
+        "qga_required_capabilities":["guest-exec","guest-exec-status"],
+        "qga_output_encoding":"pve-text",
+        "docker":{"method":"GET","paths":dict(_DOCKER_GET_PATHS),
+                  "daemon_active_required":True,"activation_exclusion_required":True},
+        "max_calls":MAX_CALLS,"max_seconds":MAX_SECONDS,"max_output":MAX_OUTPUT,
+        "command_seconds":COMMAND_SECONDS,
+    }
