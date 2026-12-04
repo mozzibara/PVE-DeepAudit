@@ -1,5 +1,9 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+## 2026-12-04 — PR #149 strict transport and inventory candidate
+
+#148 exact main 20092966d35b35f7b9911838d8d849564d43d8fc, all 10 workflows successful. #149 implements receiver-initiated pinned read-only keyless SFTP, strict double fixed host guest/storage list revalidation and explicit replacement review, not independent incarnation proof or migration apply. See [scope and gates](governance/UNIVERSAL_OFFLINE_WORKFLOW.md). Prior signed marker-only recovery and dual-signed migration review preserved. Remaining pre-publication recovery and populated policy/source/trust migration apply remain open. No final freeze, live provisioning or automatic deployment authorization. Recheck exact CI and artifact evidence before any promotion.
+
 ## 2026-12-04 — PR #148 recovery and transition candidate
 
 #147 exact main d28956fd4e6c6326a1ae6a5353dce546f9eb742b fully verified: 10/10 workflows, 14/14 jobs; [#84](https://github.com/mozzibara/PVE-DeepAudit/issues/84#issuecomment-7396544658). #148 adds bounded independently signed post-publication marker recovery, dual-signed migration review (not migration apply), explicit stale reconciliation, exact private local Kit transfer. See [scope and remaining gates](governance/UNIVERSAL_OFFLINE_WORKFLOW.md). Prior #147 separately signed runtime publication is implemented and verified in disposable fixtures only. No actual PVE/guest/PBS access or changes, no operational keys, installation authorization, automatic deployment or full UVE closure. Recheck exact PR/main CI and independent artifacts; source baseline not finally frozen until required gates complete.

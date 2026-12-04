@@ -363,6 +363,21 @@ def reconcile_observation(plan, ob, *, now, pbs_raw=None):
             "live_guest_verified": False, "live_pbs_verified": False, **FLAGS}
 
 
+def revalidate_current_inventory(plan):
+    """Fresh host-local projection before protected transition, not incarnation proof."""
+    import native_preflight as preflight
+    plan_digest(plan)
+    rows,pbs_count=preflight.read_inventory()
+    declared=validate_inventory(plan["inventory"])
+    expected={ident:row["state"] for ident,row in declared.items()}
+    actual={identity(row):row["state"] for row in rows}
+    require(len(actual)==len(rows) and actual==expected and type(pbs_count) is int and
+            pbs_count==plan["inventory"]["pbs_storage_count"])
+    return {"status":"CURRENT_FIXED_LIST_REVALIDATED","discovered":len(rows),
+            "pbs_storage_count":pbs_count,"incarnation_verified":False,
+            "endpoint_verified":False,"live_guest_verified":False,**FLAGS}
+
+
 def recheck_observation(receipt, plan, ob, *, now, pbs_raw=None):
     """Reject drift and expired local review; never authorize a remote action."""
     require(type(receipt) is dict and type(receipt.get("recorded_at")) is int and

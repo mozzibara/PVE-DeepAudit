@@ -21,7 +21,7 @@ def fixture_preflight():
             "checks":{"pve_marker_present":True,"fixed_binaries_present":True,
               "python_supported":True,"root_observation":True,"project_services_inactive":True,
               "audit_space_at_least_1gib":True,"protected_install_parents":True,"pve_major":9,
-              "guest_inventory_counts":{"qemu":1,"lxc":1}},
+              "guest_inventory_counts":{"qemu":1,"lxc":1},"pbs_storage_count":0},
             "trust_verified":False,"live_pve_acceptance_complete":False,
             "installation_authorized":False,"automatic_deployment_enabled":False,
             "status":"OPERATOR_REVIEW_REQUIRED"}
@@ -151,7 +151,7 @@ def root_accept(source):
             "'--confirm','AUDIT:'+a.commit+':'+en.plan_digest(plan)]\n"
             " from contextlib import redirect_stdout\n"
             " import io\n"
-            " with patch.object(en.preflight,'bounded_fixed',return_value=b'[{\"type\":\"qemu\",\"vmid\":101,\"status\":\"running\"},{\"type\":\"lxc\",\"vmid\":102,\"status\":\"stopped\"}]'):\n"
+            " with patch.object(en.preflight,'bounded_fixed',side_effect=lambda argv,*args: b'[]' if '/storage' in argv else b'[{\"type\":\"qemu\",\"vmid\":101,\"node\":\"fixture\",\"status\":\"running\"},{\"type\":\"lxc\",\"vmid\":102,\"node\":\"fixture\",\"status\":\"stopped\"}]'):\n"
             "  with redirect_stdout(io.StringIO()) as capture:\n"
             "   assert en.main(args)==0\n"
             "  assert json.loads(capture.getvalue())['status']=='LOCAL_INTEGRATED_AUDIT_VERIFIED'\n"

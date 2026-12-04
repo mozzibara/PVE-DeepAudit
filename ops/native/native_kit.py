@@ -35,6 +35,7 @@ EXPLICIT=frozenset({
     "ops/native/native_deployment.py","ops/native/Invoke-UniversalRoute.ps1",
     "ops/native/native_authority.py","ops/native/native_provisioning.py","ops/native/native_activation.py",
     "ops/native/native_transition.py","ops/native/native_transfer.py","ops/native/Import-UniversalKit.ps1",
+    "ops/native/native_remote_transfer.py","ops/native/Invoke-UniversalSftp.ps1",
     "docs/governance/NATIVE_FINAL_GATES.md",
     "docs/governance/UNIVERSAL_OPERATOR_CONTRACT.md",
     "docs/governance/UNIVERSAL_OFFLINE_WORKFLOW.md",
@@ -175,8 +176,11 @@ def verify_previous_universal(root,commit,digest):
     # Historical #147 format: same file schema and independently pinned
     # exact bytes, but the three later transfer/recovery files are absent.
     # This function is never used by normal installation/Kit verification.
-    previous=EXPLICIT-{"ops/native/native_transition.py","ops/native/native_transfer.py","ops/native/Import-UniversalKit.ps1"}
-    return _verify(root,commit,digest,explicit=previous)
+    prior=EXPLICIT-{"ops/native/native_remote_transfer.py","ops/native/Invoke-UniversalSftp.ps1"}
+    try:return _verify(root,commit,digest,explicit=prior)
+    except ValueError:
+        previous=prior-{"ops/native/native_transition.py","ops/native/native_transfer.py","ops/native/Import-UniversalKit.ps1"}
+        return _verify(root,commit,digest,explicit=previous)
 
 
 def _verify(root,commit,digest,*,explicit):

@@ -306,6 +306,7 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
         if command=="review":
             plan,evidence,prior,approval=review_inbox(folder,trust,now=now)
             require(confirmation=="REVIEW:"+u.plan_digest(plan))
+            if not fixture:u.revalidate_current_inventory(plan)
             # Unsigned bytes for the independently held operator signer.
             # Never call a private key or turn a review into an approval.
             op.private_new(folder/"inbox"/"unsigned-approval.json",kit.canonical(approval))
@@ -328,6 +329,7 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
         plan,evidence,prior,approval,sig=inbox(folder,trust,now=now)
         sha=d.digest(approval)
         if command=="verify":
+            if not fixture:u.revalidate_current_inventory(plan)
             return {"status":"INDEPENDENT_SIGNATURE_VERIFIED","approval_sha256":sha,
                     "runtime_policy_applied":False,**FLAGS}
         require(confirmation==command.upper()+":"+sha)
@@ -343,6 +345,7 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
         with (nullcontext() if fixture else rm.native_release_session(plan["prior"]["active_commit"])):
             if not fixture:
                 require(plan["prior"]["active_commit"]==trust["source"]["commit"] and rm.native_services_inactive())
+                u.revalidate_current_inventory(plan)
             if command=="stage":
                 require(not any(os.path.lexists(p) for p in (reserved,stage,started,committed,folder/(stem+".next.json"))))
                 op.private_new(reserved,kit.canonical(approval))
@@ -363,6 +366,11 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
             fresh=inbox(folder,load_trust(folder,bootstrap,fixture=fixture),
                         now=now if fixture else int(time.time()))
             require(fresh==(plan,evidence,prior,approval,sig))
+            if not fixture:
+                u.revalidate_current_inventory(plan)
+                checked_now=int(time.time())
+                require(plan["issued"]<=checked_now<=plan["expires"])
+                validate_evidence(plan,evidence,now=checked_now)
             new=folder/(stem+".next.json")
             op.private_new(new,expected["candidate.json"])
             os.replace(new,folder/"active.json")

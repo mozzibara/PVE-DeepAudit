@@ -52,3 +52,8 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test ! -e /etc/pve
           sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -I -B tests/ci_universal_authority.py "$RUNNER_TEMP/authority-kit" "$RUNNER_TEMP/authority-kit-pins.json"
+      - name: Actual strict pinned SFTP with disposable nonroot loopback server
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -e /etc/pve
+          sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -I -B tests/ci_universal_sftp.py "$RUNNER_TEMP/authority-kit" "$RUNNER_TEMP/authority-kit-pins.json"
