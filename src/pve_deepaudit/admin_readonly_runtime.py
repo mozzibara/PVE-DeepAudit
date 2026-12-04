@@ -277,12 +277,19 @@ def verify_admin_review_signatures(doc, directory, *, control_signers, release_s
     """
     from pathlib import Path
     from .policy_generation import root_dir, root_bytes, canonical
+    from .safeio import read_regular_bounded
+    import stat
     from .release_management import _command
     directory,control_signers,release_signers = map(Path,(directory,control_signers,release_signers))
     root_dir(directory)
     identities=[]
     for path in (control_signers,release_signers):
-        raw=root_bytes(path,8192)
+        root_dir(path.parent,private=False)
+        meta=path.lstat()
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid!=0 or meta.st_gid!=0 or
+                meta.st_nlink!=1 or stat.S_IMODE(meta.st_mode)&0o022):
+            raise ValueError("Untrusted existing review signer")
+        raw=read_regular_bounded(path,8192,min_bytes=1,require_single_link=True)
         fields=raw.decode("ascii").split()
         if len(raw.splitlines())!=1 or len(fields)!=3 or fields[:2]!=["pve-deepaudit-release","ssh-ed25519"]:
             raise ValueError("Invalid independent review signer")
@@ -340,3 +347,84 @@ def project_qga_capabilities(data: Any) -> frozenset[str]:
         if flag and name in {"guest-get-osinfo","guest-exec","guest-exec-status"}:
             enabled.add(name)
     return frozenset(enabled)
+
+
+class ApplianceOperation(Enum):
+    FREEBSD_KERNEL = "freebsd-kernel"
+    FREEBSD_PACKAGES = "freebsd-packages"
+    FREEBSD_PROCESSES = "freebsd-processes"
+    FREEBSD_PF = "freebsd-pf"
+    HA_OS = "ha-os"
+    HA_CORE = "ha-core"
+    HA_SUPERVISOR = "ha-supervisor"
+    HA_ADDONS = "ha-addons"
+    PBS_INSTALLED = "pbs-installed"
+    PBS_CANDIDATE = "pbs-candidate"
+    PBS_DATASTORES = "pbs-datastores"
+    PBS_VERIFY = "pbs-verify"
+    PBS_PRUNE = "pbs-prune"
+    PBS_GC = "pbs-gc"
+    PBS_SYNC = "pbs-sync"
+
+
+_APPLIANCE_FIXED = MappingProxyType({
+    ApplianceOperation.FREEBSD_KERNEL: ("opnsense", ("/usr/bin/uname","-sr")),
+    ApplianceOperation.FREEBSD_PACKAGES: ("opnsense", ("/usr/local/sbin/pkg-static","query","%n\t%v")),
+    ApplianceOperation.FREEBSD_PROCESSES: ("opnsense", ("/bin/ps","-ax","-o","comm=")),
+    ApplianceOperation.FREEBSD_PF: ("opnsense", ("/sbin/pfctl","-s","info")),
+    ApplianceOperation.HA_OS: ("haos", ("/usr/bin/ha","os","info","--raw-json")),
+    ApplianceOperation.HA_CORE: ("haos", ("/usr/bin/ha","core","info","--raw-json")),
+    ApplianceOperation.HA_SUPERVISOR: ("haos", ("/usr/bin/ha","supervisor","info","--raw-json")),
+    ApplianceOperation.HA_ADDONS: ("haos", ("/usr/bin/ha","addons","list","--raw-json")),
+    ApplianceOperation.PBS_INSTALLED: ("pbs", ("/usr/bin/dpkg-query","-W","-f=${Version}\n","proxmox-backup-server")),
+    ApplianceOperation.PBS_CANDIDATE: ("pbs", ("/usr/bin/apt-cache","policy","proxmox-backup-server")),
+    ApplianceOperation.PBS_DATASTORES: ("pbs", ("/usr/bin/proxmox-backup-manager","datastore","list","--output-format","json")),
+    ApplianceOperation.PBS_VERIFY: ("pbs", ("/usr/bin/proxmox-backup-manager","verify-job","list","--output-format","json")),
+    ApplianceOperation.PBS_PRUNE: ("pbs", ("/usr/bin/proxmox-backup-manager","prune-job","list","--output-format","json")),
+    ApplianceOperation.PBS_GC: ("pbs", ("/usr/bin/proxmox-backup-manager","garbage-collection","list","--output-format","json")),
+    ApplianceOperation.PBS_SYNC: ("pbs", ("/usr/bin/proxmox-backup-manager","sync-job","list","--output-format","json")),
+})
+
+
+def fixed_appliance_candidate(target, operation, *, reviewed_platform, capabilities=frozenset()):
+    """Review-only argv, not an execution grant or a platform detector.
+
+    The platform must be independently identified and bound to the exact
+    signed target before any future caller may use this registry. Fixed paths
+    are candidates; absent binaries and version differences stay UNKNOWN.
+    """
+    if type(operation) is not ApplianceOperation:
+        raise ValueError("Unknown appliance operation")
+    platform, argv = _APPLIANCE_FIXED[operation]
+    if reviewed_platform != platform:
+        raise ValueError("Appliance platform mismatch")
+    if type(target) is not dict:
+        raise ValueError("Invalid appliance candidate")
+    if target.get("type")=="qemu":
+        prefix=fixed_qga_argv(target,Operation.KERNEL,capabilities)[:-2]
+    elif target.get("type")=="lxc" and platform=="pbs":
+        prefix=fixed_lxc_argv(target,Operation.KERNEL)[:-2]
+    else:
+        raise ValueError("Unsupported appliance route")
+    return (*prefix,*argv)
+
+
+_DOCKER_GET_PATHS = MappingProxyType({
+    "containers": "/containers/json?all=1",
+    "images": "/images/json?all=1",
+    "networks": "/networks",
+    "volumes": "/volumes",
+})
+
+
+def fixed_docker_get_candidate(resource, *, daemon_active, activation_excluded):
+    """Existing reviewed GET routes only; no socket open or activation.
+
+    A sampled boolean is not proof of race-free daemon ownership. The live
+    caller is still blocked until its socket/activation guard is verified.
+    """
+    if daemon_active is not True or activation_excluded is not True:
+        raise ValueError("Docker activation guard not established")
+    if type(resource) is not str or resource not in _DOCKER_GET_PATHS:
+        raise ValueError("Unregistered Docker list operation")
+    return ("GET", _DOCKER_GET_PATHS[resource])

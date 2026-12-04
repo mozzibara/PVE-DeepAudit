@@ -127,3 +127,31 @@ class AdminAuthorityContractTests(unittest.TestCase):
         self.assertTrue(decode_qga_completion(raw.replace(payload,"%%%"), encoding="qga-base64")["execution_uncertain"])
         with self.assertRaises(ValueError):
             decode_qga_completion(raw, encoding="auto")
+
+
+class AdminFixedApplianceTests(unittest.TestCase):
+    def test_appliance_registry_has_no_mutation_or_arbitrary_selector(self):
+        from pve_deepaudit.admin_readonly_runtime import ApplianceOperation, fixed_appliance_candidate
+        ct,q,_ = plan_admin_routes(guests())
+        caps=frozenset({"guest-exec","guest-exec-status"})
+        self.assertEqual(fixed_appliance_candidate(q,ApplianceOperation.FREEBSD_PF,
+            reviewed_platform="opnsense",capabilities=caps)[-3:],("/sbin/pfctl","-s","info"))
+        self.assertEqual(fixed_appliance_candidate(ct,ApplianceOperation.PBS_VERIFY,
+            reviewed_platform="pbs")[-5:],("/usr/bin/proxmox-backup-manager","verify-job","list","--output-format","json"))
+        for op in ApplianceOperation:
+            with self.assertRaises(ValueError):
+                fixed_appliance_candidate(q,op,reviewed_platform="unknown",capabilities=caps)
+        with self.assertRaises(ValueError):
+            fixed_appliance_candidate(q,"restore",reviewed_platform="pbs",capabilities=caps)
+        with self.assertRaises(ValueError):
+            fixed_appliance_candidate(ct,ApplianceOperation.HA_CORE,reviewed_platform="haos")
+
+    def test_docker_guard_and_exact_gets(self):
+        from pve_deepaudit.admin_readonly_runtime import fixed_docker_get_candidate
+        self.assertEqual(fixed_docker_get_candidate("containers",daemon_active=True,activation_excluded=True),
+                         ("GET","/containers/json?all=1"))
+        for bad in ("exec","/containers/123/json","volumes/prune"):
+            with self.assertRaises(ValueError):
+                fixed_docker_get_candidate(bad,daemon_active=True,activation_excluded=True)
+        with self.assertRaises(ValueError):
+            fixed_docker_get_candidate("images",daemon_active=True,activation_excluded=False)
