@@ -612,6 +612,76 @@ def _admin_linux_detail(observations):
     return out
 
 
+def _validate_admin_detail_sources(kind,detail):
+    """Bind each projected field to its own reviewed observed operation.
+
+    The separate authenticated route cannot supply an administrative receipt.
+    In particular a failed PBS list is not evidence of an observed empty list,
+    and blocked HA/Docker candidates are never actual administrative operations.
+    """
+    from .admin_readonly_runtime import Operation, ApplianceOperation
+    ops=detail.get("operations")
+    obs=detail.get("observations")
+    source=detail.get("source")
+    linux={op.value for op in Operation}
+    pbs={op.value for op in ApplianceOperation if op.value.startswith("pbs-")}
+    appliance={op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,
+                                  ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}
+    if kind not in ("lxc","qemu") or type(ops) is not dict or type(obs) is not dict:
+        raise ValueError("Malformed administrative source bindings")
+    permitted=linux|pbs if kind=="lxc" else linux|appliance|{"qga-osinfo"}
+    expected="pve-admin-pct" if kind=="lxc" else "pve-admin-qga"
+    if (set(ops)-permitted or any(v not in ("observed","unknown","unavailable","timeout","truncated") for v in ops.values())
+            or source not in ("none",expected) or type(detail.get("attempted")) is not bool
+            or detail["attempted"]!=bool(ops) or (source=="none" and (ops or obs))
+            or (obs and not detail["attempted"])):
+        raise ValueError("Unreviewed administrative source or operation")
+    def observed(op):
+        if ops.get(op)!="observed":
+            raise ValueError("Administrative field lacks observed source operation")
+    if "platform" in obs:
+        p=obs["platform"]
+        if p.get("distribution_id")=="haos" and ops.get("qga-osinfo")=="observed":
+            if kind!="qemu":raise ValueError("HAOS metadata source differs")
+        else:
+            observed("linux-kernel")
+            # OS metadata can be missing after a completed, denied QGA read.
+            if p.get("distribution_id") is not None or p.get("distribution_version") is not None:
+                observed("linux-os")
+    if "packages" in obs:
+        p=obs["packages"]
+        op="linux-"+p["manager"]
+        if p["status"] in ("observed","partial","partial:package-cap") or p["packages"]:
+            observed(op)
+    if "systemd" in obs:
+        p=obs["systemd"]
+        for field,status,op in (("installed","unit_files_status","linux-service-files"),
+                                ("runtime","runtime_status","linux-service-units"),
+                                ("timers","timer_files_status","linux-timer-files"),
+                                ("timer_runtime","timer_runtime_status","linux-timer-units")):
+            if p[status] in ("observed","partial","partial:unit-cap") or p[field]:
+                observed(op)
+    if "opnsense" in obs:
+        p=obs["opnsense"]
+        observed("linux-kernel")
+        observed("freebsd-packages")
+        if p["processes"]["status"]!="unknown":observed("freebsd-processes")
+        if p["pf"]["status"]!="unknown":observed("freebsd-pf")
+    if "pbs_local" in obs:
+        if kind!="lxc":raise ValueError("Local PBS source differs")
+        p=obs["pbs_local"]
+        observed("pbs-installed")
+        v=p["versions"]
+        if v["apt_installed"] is not None or v["candidate"] is not None:
+            observed("pbs-candidate")
+        if v["cli_package_reported"] is not None or v["cli_running_reported"] is not None:
+            observed("pbs-versions")
+        if p["datastores"]["status"]!="unknown":observed("pbs-datastores")
+        for name,job in p["jobs"].items():
+            if job["status"]!="unknown":observed("pbs-"+name)
+        if p["history"]["status"]!="unknown":observed("pbs-history")
+
+
 def _admin_subscope_status(detail,guest):
     """Reuse existing verified envelope data, without promoting admin provenance."""
     verified=guest.get("guest_source",{}).get("source_status")=="verified"
@@ -715,6 +785,7 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
                 "attempted":row["attempted"],"operations":dict(ops),
                 "observations":_admin_linux_detail(row["observations"]),
                 "independent_incarnation_verified":False,"native_authenticated_guest_evidence":False}
+        _validate_admin_detail_sources(kind,detail)
         detail.update(_admin_subscope_status(detail,bundle["guests"][key]))
         if "pbs_local" in detail["observations"] and (kind!="lxc" or row["source"]!="pve-admin-pct" or ops.get(ApplianceOperation.PBS_INSTALLED.value)!="observed"):
             raise ValueError("Local PBS route proof missing")
@@ -1069,6 +1140,7 @@ def technical_digest(run: Path) -> str:
                 if (_admin_linux_detail(admin.get("observations"))!=admin.get("observations") or
                         any(admin.get(k)!=v for k,v in _admin_subscope_status(admin,detail).items())):
                     raise ValueError("Administrative detail or separate route status differs")
+                _validate_admin_detail_sources(detail.get("type"),admin)
                 if "pbs_local" in admin["observations"] and (detail.get("type")!="lxc" or
                         admin.get("source")!="pve-admin-pct" or admin.get("operations",{}).get("pbs-installed")!="observed"):
                     raise ValueError("Invalid local PBS receipt target")

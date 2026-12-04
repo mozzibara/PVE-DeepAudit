@@ -469,6 +469,7 @@ def admin_registry():
         "qga_prefix":["/usr/sbin/qm","guest","exec","VMID","--synchronous","1",
                       "--timeout",str(COMMAND_SECONDS),"--"],
         "qga_required_capabilities":["guest-exec","guest-exec-status"],
+        "qga_metadata_only_capability":"guest-get-osinfo",
         "host_inventory":[list(_NODES),list(_RESOURCES)],
         "target_recheck":["/nodes/NODE/TYPE/VMID/config","/nodes/NODE/TYPE/VMID/status/current"],
         "qga_info":["/usr/sbin/qm","guest","cmd","VMID","info"],
@@ -748,7 +749,7 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                 caps=project_qga_capabilities(b.json(("/usr/sbin/qm","guest","cmd",target["vmid"],"info")))
             except (OSError,ValueError,TypeError):
                 caps=frozenset()
-            if not {"guest-exec","guest-exec-status"}<=caps:
+            if not {"guest-exec","guest-exec-status"}<=caps and "guest-get-osinfo" not in caps:
                 row["reason"]="qga-capability-unverified"
                 continue
         row["source"]="pve-admin-pct" if target["route"]=="pct" else "pve-admin-qga"
@@ -779,8 +780,9 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                 try:haos=_haos_agent_platform(_strict_json(raw))
                 except (ValueError,TypeError):haos=None
         # Kernel first for other guests; no fallback after uncertain execution.
+        exec_allowed=target["route"]=="pct" or {"guest-exec","guest-exec-status"}<=caps
         kernel=None
-        if haos is None and not b.stopped:
+        if haos is None and exec_allowed and not b.stopped:
             kernel,_=read(Operation.KERNEL)
         freebsd=(re.fullmatch(r"FreeBSD ([A-Za-z0-9][A-Za-z0-9_.+~-]{0,199}) ([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\s*",kernel)
                  if type(kernel) is str and len(kernel)<=512 else None)
@@ -788,6 +790,8 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
             row["observations"]={"platform":haos}
             row["status"]="partial"
             row["reason"]="haos-cli-activation-unverified"
+        elif not exec_allowed:
+            row["reason"]="qga-capability-unverified"
         elif freebsd and target["route"]=="qga-probe" and not b.stopped:
             raw,_=appliance(ApplianceOperation.FREEBSD_PACKAGES,"freebsd")
             packages=project_freebsd_packages(raw)
