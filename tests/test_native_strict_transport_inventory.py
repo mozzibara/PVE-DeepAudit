@@ -70,7 +70,7 @@ class StrictTransportInventoryTests(unittest.TestCase):
     def test_same_type_vmid_reuse_needs_explicit_new_incarnation(self):
         import native_universal as u
         old=binding()
-        fresh=binding(incarnation="4"*64,pin="5"*64,key_id="6"*64")
+        fresh=binding(incarnation="4"*64,pin="5"*64,key_id="6"*64)
         prior=state([old])
         p=profile(Path("/tmp/review"))
         inv=inventory(guest(fresh))
