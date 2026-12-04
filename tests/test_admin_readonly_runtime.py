@@ -523,3 +523,52 @@ class AdminQgaFailureAcceptanceTests(unittest.TestCase):
             self.assertTrue(all(row["status"]=="unknown" for row in observed["rows"]))
             self.assertFalse(observed["rows"][1]["attempted"])
             self.assertNotIn("private",json.dumps(observed))
+
+
+class AdminBudgetSettlementTests(unittest.TestCase):
+    def test_reserved_final_reads_never_reopen_guest_execution(self):
+        from unittest.mock import patch
+        from pve_deepaudit import admin_readonly_runtime as r
+        budget=r._AdminBudget()
+        budget.calls=r.MAX_CALLS-2
+        guest=r.fixed_lxc_argv(plan_admin_routes(guests())[0],Operation.KERNEL)
+        with patch("pve_deepaudit.command.bounded_capture",return_value=("[]","",0,False,False)) as capture:
+            self.assertEqual(budget.capture(guest,guest=True),(None,"unavailable"))
+            capture.assert_not_called()
+            budget.finalizing=True
+            with self.assertRaises(ValueError):
+                budget.capture(guest,guest=True)
+            self.assertEqual(budget.capture(r._NODES),("[]","observed"))
+            self.assertEqual(budget.capture(r._RESOURCES),("[]","observed"))
+            self.assertEqual(budget.calls,r.MAX_CALLS)
+            self.assertEqual(budget.capture(r._RESOURCES),(None,"unavailable"))
+            self.assertEqual(capture.call_count,2)
+            self.assertTrue(budget.stopped)
+
+    def test_uncertain_package_command_does_not_throw_or_publish_partial_guest(self):
+        import json,time
+        from unittest.mock import patch
+        from pve_deepaudit import admin_readonly_runtime as r
+        inventory=[{"type":"qemu","vmid":"124","status":"running"}]
+        now=int(time.time())
+        doc=r.build_admin_approval(inventory,commit="a"*40,control_manifest="b"*64,release_manifest="c"*64,
+            prior_plan_sha256="d"*64,approval_id="e"*32,issued=now-1,expires=now+300,
+            old_commit="1"*40,bundle_approval_sha256="2"*64)
+        def capture(argv,timeout,cap):
+            if argv[0]=="/usr/bin/pvesh":
+                raw=json.dumps({"digest":"a"*40} if argv[2].endswith("/config") else
+                               {"status":"running","pid":12,"uptime":100})
+            elif argv[2]=="cmd":
+                raw=json.dumps({"supported_commands":[{"name":"guest-exec","enabled":True},
+                                          {"name":"guest-exec-status","enabled":True}]})
+            elif argv[9]=="/usr/bin/dpkg-query":
+                raw='{"pid":123}'
+            else:
+                output="Linux 6.1 x86_64" if argv[9]=="/usr/bin/uname" else 'ID=debian\nVERSION_ID=13'
+                raw=json.dumps({"exited":1,"exitcode":0,"out-truncated":0,"out-data":output})
+            return raw,"",0,False,False
+        with patch("pve_deepaudit.command.bounded_capture",side_effect=capture):
+            result=r._collect_claimed_linux(doc,inventory,secret=b"x"*32,read_inventory=lambda _: (inventory,"fixture"))
+        self.assertTrue(result["execution_uncertain"])
+        self.assertEqual(result["rows"][0]["status"],"unknown")
+        self.assertEqual(result["rows"][0]["observations"],{})

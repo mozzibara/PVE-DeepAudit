@@ -470,7 +470,8 @@ def admin_registry():
         "docker":{"method":"GET","paths":dict(_DOCKER_GET_PATHS),
                   "daemon_active_required":True,"activation_exclusion_required":True},
         "max_calls":MAX_CALLS,"max_seconds":MAX_SECONDS,"max_output":MAX_OUTPUT,
-        "command_seconds":COMMAND_SECONDS,
+        "command_seconds":COMMAND_SECONDS,"final_inventory_reserved_calls":2,
+        "final_inventory_reserved_seconds":2*COMMAND_SECONDS,
     }
 
 
@@ -555,14 +556,22 @@ class _AdminBudget:
         self.calls=0
         self.stopped=False
         self.uncertain=False
+        self.finalizing=False
+        self.settlement_failed=False
 
     def capture(self,argv,*,guest=False,qga=False):
         from .command import bounded_capture
         from .admin_readonly_projection import decode_qga_completion
         if not _registered_admin_argv(argv):
             raise ValueError("Administrative command not registered for live use")
-        remaining=int(self.deadline-time.monotonic())
-        if (self.stopped or self.calls>=MAX_CALLS or remaining<=0 or
+        # After a guest failure only the reserved, fixed host inventory
+        # settlement reads may continue. No new guest action or retry.
+        if self.finalizing and (guest or qga or argv not in (_NODES,_RESOURCES)):
+            raise ValueError("Only final authoritative host inventory reads allowed")
+        remaining=int(self.deadline-time.monotonic())-(0 if self.finalizing else 2*COMMAND_SECONDS)
+        ceiling=MAX_CALLS if self.finalizing else MAX_CALLS-2
+        if ((self.stopped and not self.finalizing) or self.settlement_failed or
+                self.calls>=ceiling or remaining<=0 or
                 (self.expires is not None and time.time()>=self.expires)):
             self.stopped=True
             return None,"unavailable"
@@ -571,10 +580,12 @@ class _AdminBudget:
             result=bounded_capture(list(argv),min(COMMAND_SECONDS,remaining),MAX_OUTPUT)
         except (OSError,ValueError,TimeoutError):
             self.stopped=True
+            self.settlement_failed|=self.finalizing
             self.uncertain|=guest
             return None,"unavailable"
         if type(result) is not tuple or len(result)!=5:
             self.stopped=True
+            self.settlement_failed|=self.finalizing
             self.uncertain|=guest
             return None,"unavailable"
         raw,err,code,truncated,timed_out=result
@@ -585,6 +596,7 @@ class _AdminBudget:
                 (self.expires is not None and time.time()>=self.expires)):
             # A failed host wrapper is not proof a guest command terminated.
             self.stopped=True
+            self.settlement_failed|=self.finalizing
             self.uncertain|=guest
             return None,"timeout" if timed_out is True else "truncated" if truncated is True else "unavailable"
         if qga:
@@ -702,11 +714,13 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                 manager,op="apk",Operation.APK
             if manager is not None and not b.stopped:
                 raw,state=read(op)
-                observations["packages"]=project_os_packages(manager,raw,state)
+                if not b.stopped:
+                    observations["packages"]=project_os_packages(manager,raw,state)
             if manager in ("deb","rpm") and not b.stopped:
                 outputs={"service":(read(Operation.SERVICE_FILES),read(Operation.SERVICE_UNITS)),
                          "timer":(read(Operation.TIMER_FILES),read(Operation.TIMER_UNITS))}
-                observations["systemd"]=project_systemd_services(outputs)
+                if not b.stopped:
+                    observations["systemd"]=project_systemd_services(outputs)
             row["observations"]=observations
             row["status"]="partial" if platform["status"]=="observed" else "unknown"
             row["reason"]="bounded-linux-observation-only" if manager else "unsupported-linux-distribution"
@@ -726,9 +740,10 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
             b.stopped=True
     # Whole-inventory drift invalidates the batch; never reuse partial rows
     # after the last identity check becomes impossible.
+    b.finalizing=True
     try:
         final,final_node=read_inventory(b)
-        stable=final_node==node and _snapshot(final)==doc["routes"]
+        stable=not b.settlement_failed and final_node==node and _snapshot(final)==doc["routes"]
     except (OSError,ValueError,TypeError):
         stable=False
     if not stable:
