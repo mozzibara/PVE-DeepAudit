@@ -1,5 +1,10 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+## 2026-12-04 — SESSION B targeted review received; RO candidate
+
+Read [RO-2026-12-04](governance/ADMIN_READONLY_COLLECTION_2026-12-04.md). Reuse frozen v0.5.47 and operator evidence; do not repeat SESSION A or targeted SESSION B. Package epoch projection recovered, process projection partial, PBS candidate vs installed distinction observed. RO-01 policy candidate only; RO-02–12 need exact source comparison and bounded implementation, regression and independent Kit verification before separately approved Session C. Keep existing signed policy, prior releases and evidence. No new actual update/audit, automatic deployment, authentication or restore claims.
+
+
 ## 2026-12-04 — 최신 인계: 과잉 개발 정지, 감사 목적 우선
 
 Read [canonical Scope Lock](governance/AUDIT_SCOPE_LOCK_2026-12-04.md), AGENTS.md and PROJECT_CHARTER first. Re-query live main/PR/CI and Issue #84. Do not resume the historical task of completing every possible UVE/migration/recovery feature. Only SL-01 review #150 exact head and minimum observed failure fix, SL-02 existing exact CI/Kit evidence, SL-03 minimum existing Native Operator workflow; then stop predevelopment. No generic populated state/source/trust migration, recursive recovery, optional Worker growth or extra transport absent explicit reopening. Preserve all history, credentials, signed trust and prior policies; unprovable changes BLOCKED. SL-04–07 require separate operator authorization and actual PVE/guest/PBS/report evidence. Do not mistake earlier original P0-1~6 for recent handoff P0 labels. #150 remains draft; #149 exact main per-step evidence failure remains unresolved. No new keys/deploy/operations, no freeze claim, #84 OPEN and P0-G RETIRED. Below handoffs are historical and cannot expand the current scope.

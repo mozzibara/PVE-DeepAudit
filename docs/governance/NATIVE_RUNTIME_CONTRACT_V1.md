@@ -1,5 +1,10 @@
 # Native runtime contract v1 — source and synthetic acceptance candidate
 
+## 2026-12-04 — administrative collection design amendment (not activated)
+
+[RO-2026-12-04](ADMIN_READONLY_COLLECTION_2026-12-04.md) permits development of fixed bounded administrative read-only routes in a separately verified runtime contract. Existing signed Native execution, nonroot authenticated guest payload and remote PBS TLS/GET contracts remain unchanged. No dynamic argv or new actual deployment/credential authority. This is a source-policy candidate, not implemented runtime acceptance.
+
+
 ## 2026-12-03 — GAP-01–04 candidate contract
 
 - Independently root-owned guest collection policy at `/etc/pve-deepaudit-guest/collection.json` (root-protected ancestors, single-link regular file 0444 or 0644, at most 16384 bytes). Exactly schema `pve-deepaudit-guest-collection-policy-v1`, python_roots (0–8 canonical nonoverlapping approved roots, no symlinks), docker_inventory (strict Boolean). Absent file retains empty roots and Docker disabled; invalid present policy fails closed. mTLS request still consists solely of the nonce. Existing nonroot, CA/pin, distinct HMAC, and fixed GET-only Docker proxy boundaries unchanged; Docker flag does not establish proxy availability.
