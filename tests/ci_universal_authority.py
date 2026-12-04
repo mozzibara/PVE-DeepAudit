@@ -522,9 +522,10 @@ def main(kit_source,pins_path):
                 sha,_=prepare(root_store,plan,**kwargs)
                 cli(root_store,"stage","--confirm","STAGE:"+sha)
                 cli(root_store,"commit","--confirm","COMMIT:"+sha)
-            def materials(plan,guest_key,guest_cert,pbs_profile=None):
+            def materials(plan,guest_key,guest_cert,pbs_profile=None,*,attempt=1):
                 gen=plan["candidate_state"]["generation"]
-                base=directory(root_store/("material-generation-"+str(gen)))
+                stem="material-generation-"+str(gen)+(("-attempt-"+str(attempt)) if attempt>1 else "")
+                base=directory(root_store/stem)
                 hd=directory(base/"guest-transport")
                 rows=plan["candidate_state"]["bindings"]
                 for name,data in {"host.json":d.policy_documents(plan)["host.json"],
@@ -630,9 +631,65 @@ def main(kit_source,pins_path):
                 change=make(combined["candidate_state"],inventory(guest(g2),pbs_count=1),
                       {**intent(action("ROTATE",g,g2)),"host_certificate_sha256":pin(tls/"host.crt")})
                 desired_commit(change)
-                mat2=materials(change,key2,tls/"rotated.crt",pb)
-                publish(activation_review())
+                failed_material=materials(change,key2,tls/"rotated.crt",pb)
+                old_sha=activation_review()
+                old_doc=a.read_doc(ainbox/"activation.json")
+                old_sig=(ainbox/"activation.sig").read_bytes()
+                ac("stage","--confirm","STAGE:"+old_sha)
+                # Corrupt only candidate material after its exact signed approval.
+                write(failed_material/"guest-transport/lxc-101.key",b"Z"*32)
+                ac("commit","--confirm","COMMIT:"+old_sha,ok=False)
+                assert (root_store/"runtime-active.json").read_bytes()==gen1
+                assert pg.resolve_roots(None,None)==(mat/"guest-transport",mat/"pbs-readonly")
+                ri=root_store/"recovery-inbox"
+                write(ri/"original-approval.sig",old_sig)
+                close_at=old_doc["expires"]+1
+                def close_activation(command,confirmation,at=close_at):
+                    return transition.close_activation_failure(root_store,bootstrap,command,confirmation,fixture=True,now=at)
+                review=close_activation("failure-review","REVIEW:"+d.digest(a.read_doc(root_store/"runtime-active.json")))
+                raw=(ri/"unsigned-failure.json").read_bytes()
+                msg=keys/("activation-failure-"+secrets.token_hex(6))
+                write(msg,raw)
+                system(["/usr/bin/ssh-keygen","-Y","sign","-f",keys/"approval","-n",transition.RECOVERY_NAMESPACE,msg])
+                write(ri/"failure.json",raw);write(ri/"failure.sig",Path(str(msg)+".sig").read_bytes())
+                confirmation="CLOSE:"+review["failure_sha256"]
+                assert close_activation("failure-close",confirmation)["status"]=="UNPUBLISHED_ACTIVATION_FAILURE_CLOSED"
+                blocked(lambda:close_activation("failure-close",confirmation))
+                assert (root_store/"runtime-active.json").read_bytes()==gen1
+                assert a.read_doc(root_store/"activation-2.reserved.json")==old_doc
+                assert pg.resolve_roots(None,None)==(mat/"guest-transport",mat/"pbs-readonly")
+                blocked(lambda:activation.operate(root_store,bootstrap,"stage","STAGE:"+old_sha,fixture=True,now=close_at))
+                for f in ("unsigned-activation.json","activation.json","activation.sig"):
+                    (ainbox/f).unlink()
+                retry_time=close_at+2
+                # New independent observation and a new material directory;
+                # preserve all failed bytes and the still-active prior runtime.
+                mat2=materials(change,key2,tls/"rotated.crt",pb,attempt=2)
+                fresh=a.evidence_for_review(change,retry_time,readiness(change),None)
+                write(root_store/"evidence.json",fresh)
+                retry_review=activation.operate(root_store,bootstrap,"review",
+                    "REVIEW:"+d.digest(a.read_doc(root_store/"active.json")),fixture=True,now=retry_time)
+                raw=(ainbox/"unsigned-activation.json").read_bytes()
+                retry_doc=json.loads(raw)
+                assert retry_doc["attempt"]==2 and retry_doc["evidence_sha256"]==d.digest(fresh)
+                msg=keys/("activation-retry-"+secrets.token_hex(6))
+                write(msg,raw)
+                system(["/usr/bin/ssh-keygen","-Y","sign","-f",keys/"approval","-n",activation.NAMESPACE,msg])
+                write(ainbox/"activation.json",raw);write(ainbox/"activation.sig",Path(str(msg)+".sig").read_bytes())
+                retry_sha=retry_review["approval_sha256"]
+                activation.operate(root_store,bootstrap,"stage","STAGE:"+retry_sha,fixture=True,now=retry_time+1)
+                activation.operate(root_store,bootstrap,"commit","COMMIT:"+retry_sha,fixture=True,now=retry_time+2)
+                assert pg.resolve_roots(None,None)==(mat2/"guest-transport",mat2/"pbs-readonly")
+                assert a.read_doc(root_store/"activation-2-attempt-2.committed.json")==retry_doc
+                assert (failed_material/"guest-transport/lxc-101.key").read_bytes()==b"Z"*32
+                write(failed_material/"guest-transport/lxc-101.key",b"Y"*32)
+                blocked(lambda:pg.resolve_roots(None,None))
+                write(failed_material/"guest-transport/lxc-101.key",b"Z"*32)
                 assert ac("status")["generation"]==2
+                print(json.dumps({"actual_unpublished_activation_closed":True,
+                    "previous_populated_runtime_preserved":True,"fresh_activation_after_expiry":True,
+                    "failed_secret_material_preserved":True,"failed_material_tamper_denied":True,
+                    "live_pve_verified":False}))
                 gen2=(root_store/"runtime-active.json").read_bytes()
                 write(root_store/"runtime-active.json",gen1)
                 blocked(lambda:pg.resolve_roots(None,None))
