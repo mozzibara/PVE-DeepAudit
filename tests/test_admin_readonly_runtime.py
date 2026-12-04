@@ -437,3 +437,76 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
             data["admin_observation"]["status"]="unknown"
             private.write_text(json.dumps(data))
             self.assertFalse(verify_run(store.path,require_native=True)["ok"])
+
+
+class AdminOperatorPlanAcceptanceTests(unittest.TestCase):
+    def test_explicit_admin_mode_bound_to_plan_and_no_legacy_fallback(self):
+        import sys
+        from pathlib import Path
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import tempfile
+        root=Path(__file__).resolve().parents[1]
+        with patch.object(sys,"path",[str(root/"ops/native"),*sys.path]):
+            import native_enrollment as en
+        ob={"reviewed_commit":"a"*40,"installed":{"commit":"b"*40},
+            "guests":[{"type":"lxc","vmid":"123","state":"running"}],
+            "preflight":{"checks":{"pbs_storage_count":0}},
+            "guest_transport":{"status":"MISSING"},"pbs":{"status":"MISSING"}}
+        with patch.object(en,"validate_observation",return_value=set()):
+            old=en.make_plan(ob,allow_limited=True)
+            new=en.make_plan(ob,allow_limited=True,admin_mode=True)
+            self.assertNotIn("admin_mode",old)
+            self.assertEqual(new["admin_mode"],"fixed-admin-v1")
+            self.assertNotEqual(en.plan_digest(old),en.plan_digest(new))
+            self.assertEqual(en._admin_plan_inventory(new),[{"type":"lxc","vmid":"123","status":"running"}])
+            for altered in ({**new,"admin_mode":False},{**new,"admin_mode":"other"}):
+                with self.assertRaises(ValueError):
+                    en.plan_digest(altered)
+            with tempfile.TemporaryDirectory() as tmp:
+                folder=Path(tmp)
+                args=SimpleNamespace(bundles=folder,admin_approval_sha256=None)
+                self.assertIsNone(en.stage_admin_approval(None,args,old,None,folder,stage=True))
+                with self.assertRaises(ValueError):
+                    en.stage_admin_approval(None,args,new,None,folder,stage=True)
+                args.admin_approval_sha256="c"*64
+                with self.assertRaises(ValueError):
+                    en.stage_admin_approval(None,args,old,None,folder,stage=True)
+                (folder/"admin-approval").mkdir()
+                args.admin_approval_sha256=None
+                with self.assertRaises(ValueError):
+                    en.stage_admin_approval(None,args,old,None,folder,stage=True)
+
+
+class AdminQgaFailureAcceptanceTests(unittest.TestCase):
+    def test_qga_incomplete_execution_stops_no_retry(self):
+        import json,time
+        from unittest.mock import patch
+        from pve_deepaudit import admin_readonly_runtime as r
+        inventory=[{"type":"qemu","vmid":"124","status":"running"},
+                   {"type":"qemu","vmid":"125","status":"running"}]
+        now=int(time.time())
+        doc=r.build_admin_approval(inventory,commit="a"*40,control_manifest="b"*64,release_manifest="c"*64,
+            prior_plan_sha256="d"*64,approval_id="e"*32,issued=now-1,expires=now+300,
+            old_commit="1"*40,bundle_approval_sha256="2"*64)
+        for failure in ('{"pid":123}', '{"exited":1,"exitcode":0,"out-truncated":1,"out-data":"private"}',
+                        '{"exited":1,"exited":0,"exitcode":0,"out-truncated":0,"out-data":"private"}'):
+            commands=[]
+            def capture(argv,timeout,cap):
+                commands.append(tuple(argv))
+                if argv[0]=="/usr/bin/pvesh":
+                    raw=json.dumps({"digest":"a"*40} if argv[2].endswith("/config") else
+                                   {"status":"running","pid":12,"uptime":100})
+                elif argv[2]=="cmd":
+                    raw=json.dumps({"supported_commands":[{"name":"guest-exec","enabled":True},
+                                              {"name":"guest-exec-status","enabled":True}]})
+                else:
+                    raw=failure
+                return raw,"",0,False,False
+            with patch("pve_deepaudit.command.bounded_capture",side_effect=capture):
+                observed=r._collect_claimed_linux(doc,inventory,secret=b"x"*32,read_inventory=lambda _: (inventory,"fixture"))
+            self.assertTrue(observed["execution_uncertain"])
+            self.assertEqual(sum(x[:3]==("/usr/sbin/qm","guest","exec") for x in commands),1)
+            self.assertTrue(all(row["status"]=="unknown" for row in observed["rows"]))
+            self.assertFalse(observed["rows"][1]["attempted"])
+            self.assertNotIn("private",json.dumps(observed))
