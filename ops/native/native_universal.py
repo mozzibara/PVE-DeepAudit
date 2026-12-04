@@ -91,7 +91,7 @@ def verify_profile(p):
             "files":result["files"],"ssh_verified":False,"signers_verified":False,**FLAGS}
 
 
-def install_mode(pre,ob=None):
+def install_mode(pre,ob=None,*,allow_stale=False):
     """Classify observed metadata; never promote a supplied JSON to signature proof."""
     result={"mode":"PARTIAL_OR_BLOCKED","signature_verified":False,
             "scope":"fixed-native-preflight-metadata-only",**FLAGS}
@@ -105,7 +105,7 @@ def install_mode(pre,ob=None):
         if all(checks[k]=="MISSING" for k in names) and ob is None:
             result["mode"]="ABSENT"
         elif all(checks[k]=="PASS" for k in names) and ob is not None:
-            en.validate_observation(ob)
+            en.validate_observation(ob,allow_stale=allow_stale)
             require(kit.canonical(ob["preflight"])==kit.canonical(pre))
             result["mode"]="INSTALLED_OBSERVATION_REPORTED"
     except (ValueError,TypeError,KeyError):
@@ -314,8 +314,10 @@ def reconcile_observation(plan, ob, *, now, pbs_raw=None):
     """Compare existing Native observation metadata, not its provenance or freshness."""
     digest = plan_digest(plan)
     require(type(now) is int and plan["issued"] <= now <= plan["expires"])
-    en.validate_observation(ob)
-    require(install_mode(ob["preflight"], ob)["mode"] == "INSTALLED_OBSERVATION_REPORTED")
+    # Only this explicit reconciliation path accepts stale registrations.
+    # Existing update/observe paths retain their strict stale-binding denial.
+    en.validate_observation(ob,allow_stale=True)
+    require(install_mode(ob["preflight"], ob,allow_stale=True)["mode"] == "INSTALLED_OBSERVATION_REPORTED")
     source = plan["profile"]["source"]
     prior = plan["prior"]
     require(ob["reviewed_commit"] == source["commit"] and
@@ -333,6 +335,11 @@ def reconcile_observation(plan, ob, *, now, pbs_raw=None):
     fields = ("address", "certificate_sha256")
     require({identity(row): tuple(row[k] for k in fields) for row in gt["bindings"]} ==
             {identity(row): tuple(row[k] for k in fields) for row in prior["bindings"]})
+    stale={identity(row) for row in gt["bindings"]}-set(observed)
+    revocations={identity(row) for row in plan["intent"]["actions"] if row["action"]=="REVOKE"}
+    require(stale<=revocations)
+    # A reused VMID with a different kind must be explicitly revoked;
+    # a same-kind incarnation claim is never elevated to observed proof.
     pbs = ob["pbs"]
     require(pbs["status"] != "BLOCKED")
     if pbs["status"] == "MISSING":
@@ -350,6 +357,7 @@ def reconcile_observation(plan, ob, *, now, pbs_raw=None):
             "observation_sha256": kit.sha(kit.canonical(ob)), "recorded_at": now,
             "status": "NATIVE_OBSERVATION_RECONCILED_REVIEW_ONLY",
             "discovered": len(observed), "registered": len(gt["bindings"]),
+            "stale_bindings":len(stale),
             "pbs_storage_count": checks["pbs_storage_count"], "pbs_status": pbs["status"],
             "signature_verified": False, "independent_freshness_verified": False,
             "live_guest_verified": False, "live_pbs_verified": False, **FLAGS}

@@ -43,7 +43,7 @@ def identity(row):
     return row["type"],row["vmid"]
 
 
-def validate_observation(ob):
+def validate_observation(ob, *, allow_stale=False):
     exact(ob,"schema reviewed_commit kit_manifest installed preflight guests guest_transport pbs")
     require(ob["schema"]==OBS)
     pin(ob["reviewed_commit"],kit.SHA40)
@@ -78,11 +78,13 @@ def validate_observation(ob):
     rows=ob["guests"]
     require(type(rows) is list and len(rows)<=4096)
     ids=set()
+    vmids=set()
     for row in rows:
         exact(row,"type vmid state")
         ident=identity(row)
-        require(ident not in ids and row["state"] in STATES)
+        require(ident not in ids and ident[1] not in vmids and row["state"] in STATES)
         ids.add(ident)
+        vmids.add(ident[1])
     require(checks["guest_inventory_counts"]=={kind:sum(i[0]==kind for i in ids) for kind in ("qemu","lxc")})
     gt=ob["guest_transport"]
     exact(gt,"status profile_sha256 local_binding_sha256 bindings")
@@ -104,7 +106,7 @@ def validate_observation(ob):
                     ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")))
         cert=row["certificate_sha256"]
         pin(cert)
-        require(ident in ids and ident not in enrolled and addr not in addresses and cert not in pins)
+        require((allow_stale or ident in ids) and ident not in enrolled and addr not in addresses and cert not in pins)
         enrolled.add(ident)
         addresses.add(addr)
         pins.add(cert)
@@ -314,7 +316,7 @@ def binding_metadata(directory,names):
     return kit.sha(kit.canonical(values))
 
 
-def observe(rm,commit,manifest):
+def observe(rm,commit,manifest,*,allow_stale=False):
     """Read only: no challenge issue, secret output or remote guest/PBS request."""
     rm._require_root()
     report=preflight.inspect()
@@ -392,7 +394,7 @@ def observe(rm,commit,manifest):
             pbs["status"]="BLOCKED"
     ob={"schema":OBS,"reviewed_commit":commit,"kit_manifest":manifest,"installed":installed,
         "preflight":report,"guests":guests,"guest_transport":gt,"pbs":pbs}
-    validate_observation(ob)
+    validate_observation(ob,allow_stale=allow_stale)
     return ob
 
 
@@ -484,13 +486,13 @@ def verify_update_bundles(rm,a,plan):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
-    for action in ("observe","observe-guest","plan","propose","review-proposal","prepare-update","reserve-update","audit-update"):
+    for action in ("observe","observe-reconcile","observe-guest","plan","propose","review-proposal","prepare-update","reserve-update","audit-update"):
         p=sub.add_parser(action)
         if action not in ("plan","propose","review-proposal"):
             p.add_argument("--kit",type=Path,required=True)
             p.add_argument("--commit",required=True)
             p.add_argument("--manifest-sha256",required=True)
-        if action in ("observe","observe-guest"):
+        if action in ("observe","observe-reconcile","observe-guest"):
             p.add_argument("--confirm",required=True)
         elif action=="propose":
             p.add_argument("--observation",type=Path,required=True)
@@ -542,10 +544,12 @@ def main(argv=None):
         else:
             pin(a.commit,kit.SHA40)
             pin(a.manifest_sha256)
-            if a.action in ("observe","observe-guest"):
-                require(a.confirm==("OBSERVE:" if a.action=="observe" else "OBSERVE-GUEST:")+a.commit)
+            if a.action in ("observe","observe-reconcile","observe-guest"):
+                prefix={"observe":"OBSERVE:","observe-reconcile":"OBSERVE-RECONCILE:","observe-guest":"OBSERVE-GUEST:"}[a.action]
+                require(a.confirm==prefix+a.commit)
                 rm=op.checked_kit(a.kit,a.commit,a.manifest_sha256)
-                result=observe(rm,a.commit,a.manifest_sha256) if a.action=="observe" else observe_guest()
+                result=observe_guest() if a.action=="observe-guest" else observe(
+                    rm,a.commit,a.manifest_sha256,allow_stale=a.action=="observe-reconcile")
             else:
                 plan=op.load(kit.read_file(a.plan,2_000_000))
                 require(plan_digest(plan)==a.plan_sha256)
