@@ -255,7 +255,7 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
     native_declared = isinstance(native, dict) and not targeted_guest and (
         "source_sha256" in native or
         native.get("scope") == "authenticated-guest-inputs-only-not-complete-discovery")
-    admin_declared=any(k in report.get("coverage",{}) for k in ("admin-rehearsal","admin-observation"))
+    admin_declared=isinstance(report.get("coverage"),dict) and any(k in report["coverage"] for k in ("admin-rehearsal","admin-observation"))
     if require_native or native_declared or admin_declared or technical.exists() or technical.is_symlink():
         try:
             from .technical_reports import technical_digest

@@ -1,8 +1,8 @@
-"""Bounded administrative route rehearsal, not a production Native entrypoint.
+"""Bounded administrative rehearsal and signed Native Linux observation.
 
-Trusted in-process discovery and capture adapters must be provided by a
-future independently reviewed signed controller. No default executor, CLI,
-remote transport, raw output persistence, retries, or live authorization.
+The actual Linux dispatcher is restricted to the consumed, run-bound approval
+verified by Control and the installed release. Other families remain blocked.
+No arbitrary argv, remote transport, raw output persistence or retries.
 """
 from __future__ import annotations
 

@@ -377,3 +377,63 @@ class AdminAuthoritativeDispatchTests(unittest.TestCase):
             result=r._collect_claimed_linux(doc,inventory,secret=b"x"*32,read_inventory=lambda _: (inventory,"fixture"))
         self.assertEqual(result["rows"][0]["observations"],{})
         self.assertEqual(result["rows"][0]["status"],"unknown")
+
+class AdminLiveReportAcceptanceTests(unittest.TestCase):
+    def test_mixed_signed_and_admin_private_roundtrip_and_tamper(self):
+        import json, tempfile
+        from pathlib import Path
+        from pve_deepaudit.evidence import EvidenceStore
+        from pve_deepaudit.command import SafeRunner
+        from pve_deepaudit.collect import Collector
+        from pve_deepaudit.predeploy_integration import write_native_technical
+        from pve_deepaudit.privacy_projection import project_portable_report
+        from pve_deepaudit.reports import write_reports
+        from pve_deepaudit.verify import verify_run
+        from pve_deepaudit.ai_audit_tools import _bundle
+        from pve_deepaudit.admin_readonly_runtime import _AdminLiveObservation, Operation
+        from pve_deepaudit.guest_readonly_collector import project_os_packages
+        from test_predeploy_p0_5_6 import host_document, signed_payload, NOW, KEY_Q, NONCE_Q
+        with tempfile.TemporaryDirectory() as tmp:
+            run_id="native-"+"a"*32
+            store=EvidenceStore(Path(tmp),native_run_id=run_id)
+            host=host_document(store)
+            host.update(tool_version="0.5.47",read_only_policy=True,
+                        guest_probes_enabled=False,wake_disks_enabled=False)
+            runner=SafeRunner(store)
+            collector=Collector(runner)
+            collector.guests=host["summary"]["guests"]
+            rows=[]
+            for guest in collector.guests:
+                row={"type":guest["type"],"vmid":guest["vmid"],"state":guest["status"],
+                     "source":"none","status":"unknown","reason":"not-running-or-unverified",
+                     "attempted":False,"operations":{},"observations":{},
+                     "native_authenticated_guest_evidence":False,"independent_incarnation_verified":False}
+                if guest["vmid"]=="102":
+                    row.update(source="pve-admin-pct",status="partial",reason="bounded-linux-observation-only",
+                        attempted=True,operations={Operation.DEB.value:"observed"},
+                        observations={"packages":project_os_packages("deb","fixture-private-package\t1.2-1\tamd64\tii \tbase\n","observed")})
+                rows.append(row)
+            obs=_AdminLiveObservation({"schema":"pve-deepaudit-admin-observation-v1","commit":"b"*40,
+                "run_id":run_id,"approval_sha256":"c"*64,"observed_at":NOW.isoformat(),"rows":rows,
+                "calls":1,"inventory_stable":True,"execution_uncertain":False,
+                "native_authenticated_guest_evidence":False,"remote_pbs_tls_acl_verified":False,"restore_verified":False})
+            host["coverage"]["guest-inventory"]=write_native_technical(
+                collector,host,[signed_payload("qemu","101")],{("qemu","101"):KEY_Q},
+                {("qemu","101"):NONCE_Q},now=NOW,admin_observation=obs)
+            manifest=store.manifest()
+            report=project_portable_report(host,runner._volume_join_key,runner._privacy_values,trusted_manifest=manifest)
+            write_reports(store.path,report,secret=runner._volume_join_key,trusted_manifest=manifest)
+            verdict=verify_run(store.path,require_native=True)
+            self.assertTrue(verdict["ok"],verdict)
+            safe=_bundle(report,(store.path/"report.json").read_bytes(),verdict)
+            row=next(x for x in safe["coverage"] if x["area"]=="admin-observation")
+            self.assertEqual((row["status"],row["successful"]),("partial",1))
+            self.assertNotIn("fixture-private-package",json.dumps(safe))
+            system=json.loads((store.path/"technical/system.json").read_bytes())
+            self.assertFalse(system["admin_observation"]["native_authenticated_guest_evidence"])
+            private=store.path/"technical/guests/lxc-102.json"
+            data=json.loads(private.read_bytes())
+            self.assertEqual(data["admin_observation"]["observations"]["packages"]["packages"][0]["name"],"fixture-private-package")
+            data["admin_observation"]["status"]="unknown"
+            private.write_text(json.dumps(data))
+            self.assertFalse(verify_run(store.path,require_native=True)["ok"])
