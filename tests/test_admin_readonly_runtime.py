@@ -750,3 +750,43 @@ class AdminRemainingRouteAcceptanceTests(unittest.TestCase):
         self.assertEqual(result["rows"][0]["reason"],"haos-cli-activation-unverified")
         self.assertEqual(result["rows"][0]["observations"]["platform"]["distribution_id"],"haos")
         self.assertNotIn("PRIVATE",json.dumps(result))
+
+
+class AdminSinglePacketOfflineTests(unittest.TestCase):
+    def test_pinned_crosscheck_no_retry_or_private_export(self):
+        import sys,tempfile,json
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from pve_deepaudit import policy_generation as pg
+        root=Path(__file__).resolve().parents[1]
+        with patch.object(sys,"path",[str(root/"ops/native"),*sys.path]):
+            import native_enrollment as en
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            base="native-"+"a"*32
+            new="native-"+"b"*32
+            registry=[{"instance":"F00","rule":"FIXTURE_RULE","evidence_ids":["0001"]}]
+            path=folder/"register.json"
+            path.write_bytes(pg.canonical(registry))
+            old={"findings":[{"rule_id":"FIXTURE_RULE","evidence_ids":["0001"]}]}
+            report={"findings":[]}
+            args=SimpleNamespace(commit="c"*40,baseline_run_id=base,baseline_report_sha256="d"*64,
+                baseline_register=path,baseline_register_sha256=en.kit.sha(path.read_bytes()))
+            rm=SimpleNamespace(native_audit_root=lambda:folder)
+            plan={"admin_mode":"fixed-admin-v1"}
+            with patch.object(pg,"root_dir"),patch.object(pg,"root_bytes",side_effect=lambda p,cap:p.read_bytes()), \
+                 patch.object(en,"checked_comparison_report",side_effect=lambda root,run,sha:old if run==base else report):
+                prepared=en.prepare_admin_crosscheck(rm,args,plan)
+                result={"_private_run_id":new,"_private_report_sha256":"e"*64}
+                safe=en.finalize_admin_crosscheck(rm,args,prepared,result,folder)
+                self.assertEqual(safe["unknown_retained"],1)
+                self.assertNotIn("FIXTURE_RULE",json.dumps(safe))
+                self.assertNotIn("F00",json.dumps(safe))
+                self.assertEqual(result,{})
+                with self.assertRaises(OSError):
+                    en.finalize_admin_crosscheck(rm,args,prepared,
+                        {"_private_run_id":new,"_private_report_sha256":"e"*64},folder)
+                args.baseline_register_sha256="f"*64
+                with self.assertRaises(ValueError):
+                    en.prepare_admin_crosscheck(rm,args,plan)

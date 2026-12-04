@@ -561,6 +561,70 @@ def stage_admin_approval(rm,a,plan,bundle,folder,*,stage):
     return requested
 
 
+def checked_comparison_report(root,run_id,sha256):
+    """Local, exact report bytes; no latest lookup or new observations."""
+    from pve_deepaudit.policy_generation import root_dir,root_bytes
+    from pve_deepaudit.verify import verify_run
+    pin(sha256)
+    require(type(run_id) is str and re.fullmatch(r"native-[0-9a-f]{32}",run_id))
+    root_dir(root)
+    run=root/run_id
+    root_dir(run)
+    payload=root_bytes(run/"report.json",8_000_000)
+    require(kit.sha(payload)==sha256)
+    require(verify_run(run,require_native=True,expected_report=payload)["ok"])
+    return op.load(payload)
+
+
+def prepare_admin_crosscheck(rm,a,plan):
+    """Validate private historic register before the update or audit slot is consumed."""
+    from pve_deepaudit.policy_generation import root_dir,root_bytes
+    from pve_deepaudit.admin_readonly_projection import compare_finding_instances
+    pins=(a.baseline_run_id,a.baseline_report_sha256,a.baseline_register,a.baseline_register_sha256)
+    if plan.get("admin_mode") is None:
+        require(all(x is None for x in pins))
+        return None
+    require(all(x is not None for x in pins))
+    pin(a.baseline_register_sha256)
+    path=a.baseline_register
+    require(path.is_absolute())
+    root_dir(path.parent)
+    raw=root_bytes(path,262144)
+    require(kit.sha(raw)==a.baseline_register_sha256)
+    register=op.load(raw)
+    # The canonical normalized instance list is mandatory; never guess a
+    # historical register format or silently drop an unsupported row.
+    require(type(register) is list)
+    report=checked_comparison_report(rm.native_audit_root(),a.baseline_run_id,a.baseline_report_sha256)
+    compare_finding_instances(register,report,report)
+    return register,report
+
+
+def finalize_admin_crosscheck(rm,a,prepared,result,folder):
+    """Single local post-audit step; persist private comparison, return counters only."""
+    from pve_deepaudit.admin_readonly_projection import compare_finding_instances
+    run_id=result.pop("_private_run_id")
+    sha256=result.pop("_private_report_sha256")
+    require(run_id!=a.baseline_run_id)
+    current=checked_comparison_report(rm.native_audit_root(),run_id,sha256)
+    register,baseline=prepared
+    comparison=compare_finding_instances(register,baseline,current)
+    comparison["baseline_report_sha256"]=a.baseline_report_sha256
+    comparison["baseline_register_sha256"]=a.baseline_register_sha256
+    comparison["current_report_sha256"]=sha256
+    comparison["current_run_id"]=run_id
+    protected_workspace(folder)
+    out=folder/("integration-update-"+a.commit+".crosscheck.private.json")
+    op.private_new(out,kit.canonical(comparison))
+    sync(folder)
+    return {"status":"REVIEWED_IDENTITY_UNVERIFIED","instances":len(comparison["instances"]),
+            "unknown_retained":sum(x["verdict"]=="UNKNOWN_RETAINED" for x in comparison["instances"]),
+            "shared_evidence_groups":len(comparison["shared_evidence_groups"]),
+            "same_instance_verification_complete":False,"cross_run_identity_verified":False,
+            "comparison_sha256":kit.sha(kit.canonical(comparison)),
+            "automatic_retry":False}
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
@@ -595,6 +659,10 @@ def main(argv=None):
                 p.add_argument("--bundles",type=Path,required=True)
                 p.add_argument("--bundle-approval-sha256",required=True)
                 p.add_argument("--admin-approval-sha256")
+                p.add_argument("--baseline-run-id")
+                p.add_argument("--baseline-report-sha256")
+                p.add_argument("--baseline-register",type=Path)
+                p.add_argument("--baseline-register-sha256")
     a=parser.parse_args(argv)
     try:
         os.umask(0o077)
@@ -654,6 +722,9 @@ def main(argv=None):
                     approval=verify_update_bundles(rm,a,plan)
                     folder=rm.native_audit_root().parent
                     rm._protected_parent(folder)
+                    comparison=prepare_admin_crosscheck(rm,a,plan)
+                    if comparison is not None:
+                        require(not os.path.lexists(folder/("integration-update-"+a.commit+".crosscheck.private.json")))
                     if a.action=="reserve-update":
                         check_scope(plan,fresh)
                         require(rm._version_tuple(approval["release_id"])>rm._version_tuple(ob["installed"]["release_id"]))
@@ -673,6 +744,7 @@ def main(argv=None):
                             result=op.accept(rm,a.commit,plan["guest_tls"])
                         else:
                             result=op.accept(rm,a.commit,plan["guest_tls"],admin_approval_sha256=admin_digest)
+                            result["crosscheck"]=finalize_admin_crosscheck(rm,a,comparison,result,folder)
                         result["status"]="LOCAL_INTEGRATED_AUDIT_VERIFIED"
         print(json.dumps(result,sort_keys=True,allow_nan=False))
         return 0

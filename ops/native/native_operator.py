@@ -268,8 +268,12 @@ def accept(rm,commit,guest_tls,*,admin_approval_sha256=None):
     require(verdict["ok"])
     safe=_bundle(load(payload),payload,verdict)
     validate_safe_result(safe,result["report_sha256"])
-    return {"status":"LOCAL_FIRST_AUDIT_VERIFIED","commit":commit,"safe_result":safe,
+    accepted={"status":"LOCAL_FIRST_AUDIT_VERIFIED","commit":commit,"safe_result":safe,
             "complete_host_audit_proven":False,"automatic_deployment_enabled":False}
+    if admin_approval_sha256 is not None:
+        # Local enrollment consumes these fields before printing any result.
+        accepted.update(_private_run_id=result["run_id"],_private_report_sha256=result["report_sha256"])
+    return accepted
 
 
 def main(argv=None):
