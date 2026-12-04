@@ -123,3 +123,65 @@ Actual storage relation/snapshot scope, HAOS richer data, approved Python
 environments and Docker evidence can be accepted only when the existing
 safe authorized route supplies them; otherwise explicit UNKNOWN/BLOCKED
 remains. Do not infer success from CI or a synthetic report.
+
+
+## Final bounded source review — 2026-12-04
+
+AC-04/05/06: the metadata-only QGA capability guest-get-osinfo does not
+require guest-exec; a guest with no execution capability cannot fall through
+to a guest command. Each administrative projected field must now have its
+own observed operation and correct source/target family, including every PBS
+version, datastore, job and history subsource. The validator runs at report
+attachment and technical digest verification. Blocked HAOS/Docker operations
+cannot appear as observed administrative operations.
+
+AC-02/07: the private admin-mode plan now includes the exact original run ID,
+report SHA-256 and register SHA-256. Both independent signatures bind this
+plan digest through the existing admin approval. The reserve and audit steps
+must match the same pinned baseline; unsigned baseline substitution is
+rejected. Non-admin plan schema and digest remain unchanged. Provide these
+three pins at the plan step as well as at reserve/audit; keep the register
+local and private. There is no new key or approval kind.
+
+Official contract review:
+- QGA guest-get-osinfo is a separate optional metadata capability:
+  https://github.com/qemu/qemu/blob/master/qga/qapi-schema.json
+  and https://github.com/proxmox/pve-docs/blob/master/generated/qm.1-synopsis.adoc.
+- HAOS host ha may execute the CLI container through Docker; the documented
+  Supervisor endpoints require an appropriately authorized existing route:
+  https://github.com/home-assistant/epics/issues/146 and
+  https://contributors.home-assistant.io/apps/supervisor-api/.
+  Do not extract tokens, add credentials, enable SSH or execute Docker to
+  obtain them. Core/Supervisor/add-on transport remains evidence-dependent.
+- systemd socket activation can occur on connection, so an earlier service
+  state observation is not an atomic activation exclusion:
+  https://www.freedesktop.org/software/systemd/man/latest/systemd.socket.
+  The existing docker_proxy_guard is a policy/one-request handler, not a
+  deployed daemon-facing connector; never treat its synthetic success or
+  mere socket existence as activation proof. No direct Docker socket route.
+- PBS manager list and bounded task list are documented read-only:
+  https://pbs.proxmox.com/docs/proxmox-backup-manager/man1.html.
+  GC list includes datastore rows even when no GC job is scheduled; visible
+  GC row count is not a scheduled-job count. Existing remote authenticated
+  GET scope remains distinct from local observations. Snapshot and namespace
+  targets require existing authorized repository scope. No guessed local
+  identity or restoration proof.
+
+### Source vs evidence disposition (no change to fixed AC table)
+
+| Item | Disposition | Remaining acceptance evidence |
+| --- | --- | --- |
+| Linux/OPNsense fixed reads, HAOS metadata-only | source implemented; CI required | actual fixed binaries, QGA response and sandbox compatibility |
+| Python approved environment inventory | existing collector reused; conditional | existing verified envelope and roots; no new root discovery |
+| HAOS rich metadata | BLOCKED pending existing authorized safe transport | proof of installed supported API and already approved identity; no credential extraction |
+| Docker direct GET | BLOCKED_BY_POLICY without activation exclusion | existing independently approved GET proxy and daemon-facing safety proof |
+| PBS local version/job/history | source implemented; CI required | local CLI response/active services, correct source and bounded completeness |
+| PBS configured PVE target relation and snapshot scope | evidence-dependent, not satisfied by local count | existing approved profile, independent target identity and actual scoped remote observations |
+| Original instance register / installed caller | offline contracts implemented; CI required | original register bytes, actual installed trust/lock, actual report and same-instance evidence |
+| AC-08 | not frozen | all mandatory source conditions and exact-head/main/independent Kit checks; separate actual update approval |
+
+No assumption that all required source or live conditions are satisfied. In
+particular there is no production HAOS rich adapter if a verified approved
+route exists, and no independent proof of the PBS local-to-configured-target
+relation. These cannot be closed by a synthetic flag. Do not weaken policy
+or publish executable update commands until the existing freeze gate passes.

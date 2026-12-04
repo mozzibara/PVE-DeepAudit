@@ -147,10 +147,21 @@ def safe_observation(ob):
             "automatic_deployment_enabled":False}
 
 
-def make_plan(ob, *, allow_limited=False, admin_mode=False):
+def validate_admin_baseline(value):
+    exact(value,"run_id report_sha256 register_sha256")
+    require(type(value["run_id"]) is str and re.fullmatch(r"native-[0-9a-f]{32}",value["run_id"]))
+    pin(value["report_sha256"])
+    pin(value["register_sha256"])
+    return dict(value)
+
+
+def make_plan(ob, *, allow_limited=False, admin_mode=False, admin_baseline=None):
     enrolled=validate_observation(ob)
     require(type(allow_limited) is bool and type(admin_mode) is bool and ob["reviewed_commit"]!=ob["installed"]["commit"])
     require(not admin_mode or len(ob["guests"])<=256)
+    require(admin_mode==(admin_baseline is not None))
+    if admin_mode:
+        admin_baseline=validate_admin_baseline(admin_baseline)
     require(ob["guest_transport"]["status"]!="BLOCKED" and ob["pbs"]["status"]!="BLOCKED")
     guest_tls=ob["guest_transport"]["status"]=="CONFIGURED_UNVERIFIED" and bool(enrolled)
     pbs_enabled=ob["pbs"]["status"]=="CONFIGURED_UNVERIFIED"
@@ -177,14 +188,15 @@ def make_plan(ob, *, allow_limited=False, admin_mode=False):
             "provisioning_authorized":False,"automatic_deployment_enabled":False}
     if admin_mode:
         plan["admin_mode"]="fixed-admin-v1"
+        plan["admin_baseline"]=admin_baseline
     return plan
 
 
 def plan_digest(plan):
     fields="schema observation allow_limited guest_tls pbs_enabled targets provisioning_authorized automatic_deployment_enabled"
     admin="admin_mode" in plan
-    exact(plan,fields+(" admin_mode" if admin else ""))
-    require(plan==make_plan(plan["observation"],allow_limited=plan["allow_limited"],admin_mode=admin))
+    exact(plan,fields+(" admin_mode admin_baseline" if admin else ""))
+    require(plan==make_plan(plan["observation"],allow_limited=plan["allow_limited"],admin_mode=admin,admin_baseline=plan.get("admin_baseline")))
     return kit.sha(kit.canonical(plan))
 
 
@@ -585,6 +597,9 @@ def prepare_admin_crosscheck(rm,a,plan):
         require(all(x is None for x in pins))
         return None
     require(all(x is not None for x in pins))
+    baseline=validate_admin_baseline(plan.get("admin_baseline"))
+    require(baseline=={"run_id":a.baseline_run_id,"report_sha256":a.baseline_report_sha256,
+                       "register_sha256":a.baseline_register_sha256})
     pin(a.baseline_register_sha256)
     path=a.baseline_register
     require(path.is_absolute())
@@ -648,6 +663,9 @@ def main(argv=None):
             p.add_argument("--output",type=Path,required=True)
             p.add_argument("--allow-limited",action="store_true")
             p.add_argument("--admin-mode",action="store_true")
+            p.add_argument("--baseline-run-id")
+            p.add_argument("--baseline-report-sha256")
+            p.add_argument("--baseline-register-sha256")
         else:
             p.add_argument("--plan",type=Path,required=True)
             p.add_argument("--plan-sha256",required=True)
@@ -680,7 +698,10 @@ def main(argv=None):
             result=review_proposal(proposal,a.confirm)
         elif a.action=="plan":
             ob=op.load(kit.read_file(a.observation,2_000_000))
-            plan=make_plan(ob,allow_limited=a.allow_limited,admin_mode=a.admin_mode)
+            fields=(a.baseline_run_id,a.baseline_report_sha256,a.baseline_register_sha256)
+            require(all(v is not None for v in fields) if a.admin_mode else all(v is None for v in fields))
+            baseline=dict(zip(("run_id","report_sha256","register_sha256"),fields)) if a.admin_mode else None
+            plan=make_plan(ob,allow_limited=a.allow_limited,admin_mode=a.admin_mode,admin_baseline=baseline)
             require(a.output.is_absolute() and not os.path.lexists(a.output)
                     and not any(p.is_symlink() for p in a.output.parents))
             a.output.mkdir(mode=0o700)
