@@ -75,3 +75,26 @@ class AdminReadonlyProjectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan_admin_routes([{"type":"lxc","vmid":"123;ls","status":"running"}])
         self.assertEqual(plan_admin_routes([{"type":"lxc","vmid":"123","status":"running","lock":"backup"}])[0]["route"], "none")
+
+class SharedLinuxProjectionTests(unittest.TestCase):
+    def test_reuse_nonroot_package_projection(self):
+        from pve_deepaudit.guest_readonly_collector import project_os_packages
+        r = project_os_packages("deb", "example\t1.2-1\tamd64\tii \tbase (>= 1)\n", "observed")
+        self.assertEqual(r["status"], "observed")
+        self.assertEqual(r["packages"][0]["dependencies"], ["base"])
+        self.assertEqual(r["packages"][0]["direct_install"], "unknown")
+        self.assertEqual(project_os_packages("deb", "private", "truncated")["packages"], [])
+        with self.assertRaises(ValueError):
+            project_os_packages("other", "", "observed")
+
+    def test_reuse_systemd_projection(self):
+        from pve_deepaudit.guest_readonly_collector import project_systemd_services
+        r = project_systemd_services({
+            "service": (("example.service enabled\n", "observed"),
+                        ("example.service loaded failed failed private description\n", "observed")),
+            "timer": ((None, "timeout"), (None, "unavailable")),
+        })
+        self.assertEqual(r["status"], "partial")
+        self.assertEqual(r["failed"], ["example.service"])
+        self.assertNotIn("private description", str(r))
+        self.assertEqual(r["timer_files_status"], "timeout")
