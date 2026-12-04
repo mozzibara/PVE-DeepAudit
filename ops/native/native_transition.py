@@ -284,7 +284,7 @@ def close_failure(folder,bootstrap,command,confirmation,*,fixture=False,now=None
             completion={"schema":u.P+"desired-failure-completion-v1","failure_sha256":d.digest(doc),
                         "closed_at":fresh}
             op.private_new(closure/"completed.json",kit.canonical(completion));en.sync(closure);en.sync(folder)
-            require(g.desired_attempt(folder,trust,generation)==(g.desired_stem(generation,ordinal+1),fresh,d.digest(prior)))
+            require(g.desired_attempt(folder,trust,generation)==(g.desired_stem(generation,ordinal+1),doc["expires"],d.digest(prior)))
             return {"status":"UNPUBLISHED_DESIRED_FAILURE_CLOSED","generation":generation,
                     "attempt":ordinal,"failure_sha256":d.digest(doc),"pointer_changed":False,
                     "automatic_retry":False,**FLAGS}
@@ -360,7 +360,7 @@ def close_activation_failure(folder,bootstrap,command,confirmation,*,fixture=Fal
                         "closed_at":fresh}
             op.private_new(closure/"completed.json",kit.canonical(completion));en.sync(closure);en.sync(folder)
             require(g.activation_attempt(folder,config,trust,index,generation)==
-                    (g.activation_stem(generation,ordinal+1),ordinal+1,fresh,None if previous is None else d.digest(previous)))
+                    (g.activation_stem(generation,ordinal+1),ordinal+1,doc["expires"],None if previous is None else d.digest(previous)))
             return {"status":"UNPUBLISHED_ACTIVATION_FAILURE_CLOSED","generation":generation,
                     "attempt":ordinal,"failure_sha256":d.digest(doc),"pointer_changed":False,
                     "automatic_retry":False,**FLAGS}

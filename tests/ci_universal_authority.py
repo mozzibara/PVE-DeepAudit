@@ -250,8 +250,24 @@ def main(kit_source,pins_path):
             early,_=prepare_at(close_at+1)
             denied(lambda:act("stage",early,close_at+11))
             write(completion,original_completion)
-            fresh,_=prepare_at(close_at+301)
+            fresh,fresh_sig=prepare_at(close_at+301)
             act("stage",fresh,close_at+302)
+            if scenario=="second_failure_blocks":
+                nextfile=f/"generation-1-attempt-2.next.json"
+                original_new=a.op.private_new
+                def stop_second(path,raw):
+                    if path==nextfile:raise OSError("disposable second failure")
+                    return original_new(path,raw)
+                with patch.object(a.op,"private_new",stop_second):
+                    denied(lambda:act("commit",fresh,close_at+303))
+                write(ri/"original-approval.sig",fresh_sig)
+                (ri/"unsigned-failure.json").unlink()
+                denied(lambda:close("failure-review","REVIEW:"+d.digest(prior),close_at+304))
+                assert a.read_doc(f/"active.json")==prior and a.read_doc(reserved)==original
+                assert a.read_doc(f/"generation-1-attempt-2.reserved.json")==fresh
+                assert not (f/"generation-1-attempt-2.failed").exists()
+                denied(lambda:generation_module.desired_stem(1,3))
+                return
             act("commit",fresh,close_at+303)
             snap,*_=generation_module.desired(f,tr,1)
             assert snap==a.read_doc(f/"active.json") and snap["state"]["generation"]==1
@@ -263,7 +279,10 @@ def main(kit_source,pins_path):
         for failure_scenario in ("reserved_only","partial_stage","candidate_tampered",
                                  "expired","before_pointer","closure_interrupted"):
             prepublication_fixture(failure_scenario)
-        print(json.dumps({"actual_prepublication_desired_failure_closure":True,
+        prepublication_fixture("second_failure_blocks")
+        print(json.dumps({"second_failure_blocks_without_recursive_recovery":True,
+            "unsigned_completion_time_rollback_denied":True,
+            "actual_prepublication_desired_failure_closure":True,
             "actual_fresh_signed_generation_after_failure":True,
             "six_interruption_scenarios":True,"failure_signature_namespace_separated":True,
             "original_reservation_preserved":True,"closed_attempt_replay_denied":True,
@@ -707,6 +726,7 @@ def main(kit_source,pins_path):
                 assert ac("status")["generation"]==2
                 print(json.dumps({"actual_unpublished_activation_closed":True,
                     "previous_populated_runtime_preserved":True,"fresh_activation_after_expiry":True,
+                    "activation_completion_time_rollback_denied":True,
                     "failed_secret_material_preserved":True,"failed_material_tamper_denied":True,
                     "live_pve_verified":False}))
                 gen2=(root_store/"runtime-active.json").read_bytes()

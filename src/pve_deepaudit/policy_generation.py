@@ -161,7 +161,9 @@ def snapshot_check(snap,trust,generation):
 
 # Logical generations retain their historical first-attempt names. Only a
 # separately signed, fully settled failure can unlock the next attempt.
-MAX_DESIRED_ATTEMPTS=32
+# One original attempt plus one independently authorized fresh attempt.
+# A second failure remains blocked; no recursive failure recovery.
+MAX_DESIRED_ATTEMPTS=2
 RECOVERY_NAMESPACE="pve-deepaudit-universal-recovery"
 _POLICY_NAMESPACE="pve-deepaudit-universal-policy"
 _ATTEMPT_SUFFIXES={".reserved.json",".started.json",".next.json",".staged",".committed.json",".failed",".recovery"}
@@ -288,7 +290,9 @@ def desired_attempt(folder,trust,generation):
         require(completion["schema"]==P+"desired-failure-completion-v1" and
                 completion["failure_sha256"]==digest(doc) and type(completion["closed_at"]) is int and
                 doc["issued"]<=completion["closed_at"]<=doc["expires"])
-        closed_at=completion["closed_at"]
+        # The completion time is local metadata, not independently signed.
+        # The signed expiry is a conservative upper bound on durable closure.
+        closed_at=doc["expires"]
         prior_sha=doc["prior_snapshot_sha256"]
     raise ValueError("Desired attempt limit reached; independent operator review required")
 
@@ -531,7 +535,9 @@ def activation_attempt(folder,config,trust,index,generation):
         require(completion["schema"]==P+"activation-failure-completion-v1" and
                 completion["failure_sha256"]==digest(doc) and type(completion["closed_at"]) is int and
                 doc["issued"]<=completion["closed_at"]<=doc["expires"])
-        closed_at=completion["closed_at"]
+        # The completion time is local metadata, not independently signed.
+        # The signed expiry is a conservative upper bound on durable closure.
+        closed_at=doc["expires"]
         prior_sha=doc["prior_runtime_sha256"]
     raise ValueError("Activation attempt limit reached; independent operator review required")
 
