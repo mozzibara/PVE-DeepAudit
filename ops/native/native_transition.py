@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Independent local recovery and signed migration review; no automatic apply.
 
-Recovery is intentionally limited to publication already durably switched,
-with only the final committed marker missing. No pointer rewrite or retry.
+Recovery can complete a published marker or close an unpublished desired
+attempt under a separate signature. No pointer rewrite, deletion or replay.
 Migration review produces an exact continuity contract, not an installation.
 """
 from __future__ import annotations
@@ -122,7 +122,7 @@ def pending(folder,g,cfg,trust,kind):
         expected=a.approval_document(plan,prior,evidence,d.digest(trust),trust["approval_signer_sha256"],
                                      now=evidence["observed_at"])
         require(expected==approval)
-        stem="generation-"+str(generation)
+        stem=g.desired_attempt(folder,trust,generation)[0]
         stage=folder/(stem+".staged")
         a.stage_matches(stage,a.stage_files(plan,evidence,prior,approval,a.private_root_file(stage/"approval.sig",32768)))
     else:
@@ -130,12 +130,15 @@ def pending(folder,g,cfg,trust,kind):
         generation=approval["generation"]
         pointer=approval
         require(a.read_doc(folder/"active.json")==snap)
-        stem="activation-"+str(generation)
+        config,other,index=g.config_context(folder,cfg)
+        require(other==trust)
+        stem=g.activation_attempt(folder,config,trust,index,generation)[0]
     # Any later attempt, or a leftover uncommitted temporary pointer, is
     # ambiguous; never complete it from a guessed state.
     require(not os.path.lexists(folder/(stem+".next.json")))
     later=("generation-" if kind=="desired" else "activation-")+str(generation+1)
-    require(not any(os.path.lexists(folder/(later+x)) for x in (".reserved.json",".started.json",".committed.json",".staged",".next.json")))
+    require(not any(name.startswith(later+".") or name.startswith(later+"-attempt-")
+                    for name in os.listdir(folder)))
     return stem,generation,pointer,approval
 
 
@@ -200,9 +203,172 @@ def recover(folder,bootstrap,kind,command,confirmation,*,fixture=False,now=None)
                     "recovery_sha256":d.digest(doc),"pointer_changed":False,"automatic_retry":False,**FLAGS}
 
 
+def close_failure(folder,bootstrap,command,confirmation,*,fixture=False,now=None):
+    """Separately signed termination of an unpublished desired attempt.
+
+    A partial closure is consumed and blocks further attempts. The old
+    pointer, reservation, started marker and all partial bytes stay in place.
+    The original detached signature must be supplied again if staging was
+    interrupted before it was durably recorded.
+    """
+    a.protected_root(folder,fixture=fixture)
+    require(now is None or fixture)
+    now=int(time.time()) if now is None else now
+    require(command in ("failure-review","failure-close"))
+    with a.locked(folder):
+        trust=a.load_trust(folder,bootstrap,fixture=fixture)
+        sys.path.insert(0,str(bootstrap/"src"))
+        from pve_deepaudit import policy_generation as g,release_management as rm
+        if not fixture:
+            for module in (g,rm):
+                require(Path(module.__file__).resolve()==bootstrap/"src/pve_deepaudit"/(module.__name__.split(".")[-1]+".py"))
+        cfg=folder/"runtime-config.json" if fixture else g.RUNTIME_CONFIG
+        inbox=folder/"recovery-inbox"
+        en.protected_workspace(inbox)
+        def state():
+            prior=a.validate_snapshot(a.read_doc(folder/"active.json"))
+            generation=prior["state"]["generation"]+1
+            if generation>1:
+                require(g.desired(folder,trust,generation-1)[0]==prior)
+            runtime=None
+            if os.path.lexists(folder/"runtime-active.json"):
+                runtime,_,_=g.active(folder,cfg)
+            stem,floor,prior_sha=g.desired_attempt(folder,trust,generation)
+            ordinal=1 if stem==g.desired_stem(generation,1) else int(stem.rsplit("-",1)[1])
+            original=a.read_doc(folder/(stem+".reserved.json"),8192)
+            g.require_fresh_desired_attempt(original,floor,prior_sha)
+            require(ordinal<g.MAX_DESIRED_ATTEMPTS)
+            return prior,runtime,generation,ordinal,stem,original
+        prior,runtime,generation,ordinal,stem,original=state()
+        original_path=inbox/"original-approval.sig"
+        original_sig=a.private_root_file(original_path,32768)
+        g.verify_signature(folder,original,original_path,a.NAMESPACE)
+        def document(issued,expires):
+            return g.desired_failure_document(folder,trust,generation,ordinal,prior,runtime,
+                                               issued=issued,expires=expires)
+        if command=="failure-review":
+            doc=document(now,now+300)
+            require(confirmation=="REVIEW:"+d.digest(prior))
+            op.private_new(inbox/"unsigned-failure.json",kit.canonical(doc));en.sync(inbox)
+            return {"status":"UNSIGNED_FAILURE_REVIEW_ONLY","failure_sha256":d.digest(doc),**FLAGS}
+        doc=a.read_doc(inbox/"failure.json",32768)
+        sigpath=inbox/"failure.sig"
+        raw_sig=a.private_root_file(sigpath,32768)
+        require(doc["issued"]<=now<=doc["expires"] and
+                doc==document(doc["issued"],doc["expires"]) and
+                confirmation=="CLOSE:"+d.digest(doc))
+        g.verify_signature(folder,doc,sigpath,RECOVERY_NAMESPACE)
+        with (nullcontext() if fixture else rm.native_release_session(trust["source"]["commit"])):
+            if not fixture:
+                require(rm.native_services_inactive())
+                _,approved=rm._control_anchor()
+                require(approved==trust["source"]["commit"])
+            require(a.load_trust(folder,bootstrap,fixture=fixture)==trust and
+                    state()==(prior,runtime,generation,ordinal,stem,original))
+            closure=folder/(stem+".failed")
+            closure.mkdir(mode=0o700);en.sync(folder)
+            for name,raw in (("approval.json",kit.canonical(doc)),("approval.sig",raw_sig),
+                             ("original-approval.sig",original_sig),("prior.json",kit.canonical(prior)),
+                             ("prior-runtime.json",kit.canonical(runtime))):
+                op.private_new(closure/name,raw)
+            en.sync(closure)
+            fresh=now if fixture else int(time.time())
+            require(doc["issued"]<=fresh<=doc["expires"] and
+                    a.load_trust(folder,bootstrap,fixture=fixture)==trust and
+                    a.read_doc(folder/"active.json")==prior and
+                    (a.read_doc(folder/"runtime-active.json",8192) if runtime is not None else
+                     None if not os.path.lexists(folder/"runtime-active.json") else False)==runtime and
+                    document(doc["issued"],doc["expires"])==doc)
+            g.verify_signature(folder,original,closure/"original-approval.sig",a.NAMESPACE)
+            g.verify_signature(folder,doc,closure/"approval.sig",RECOVERY_NAMESPACE)
+            completion={"schema":u.P+"desired-failure-completion-v1","failure_sha256":d.digest(doc),
+                        "closed_at":fresh}
+            op.private_new(closure/"completed.json",kit.canonical(completion));en.sync(closure);en.sync(folder)
+            require(g.desired_attempt(folder,trust,generation)==(g.desired_stem(generation,ordinal+1),doc["expires"],d.digest(prior)))
+            return {"status":"UNPUBLISHED_DESIRED_FAILURE_CLOSED","generation":generation,
+                    "attempt":ordinal,"failure_sha256":d.digest(doc),"pointer_changed":False,
+                    "automatic_retry":False,**FLAGS}
+
+
+def close_activation_failure(folder,bootstrap,command,confirmation,*,fixture=False,now=None):
+    """Terminate a failed activation without changing the published runtime."""
+    import native_activation as activation
+    a.protected_root(folder,fixture=fixture)
+    require(now is None or fixture)
+    now=int(time.time()) if now is None else now
+    require(command in ("failure-review","failure-close"))
+    with a.locked(folder):
+        g,rm,cfg,config,trust,index=activation.context(folder,bootstrap,fixture)
+        inbox=folder/"recovery-inbox"
+        en.protected_workspace(inbox)
+        def state():
+            snap=a.validate_snapshot(a.read_doc(folder/"active.json"))
+            generation=snap["state"]["generation"]
+            require(g.desired(folder,trust,generation)[0]==snap)
+            previous=None
+            if os.path.lexists(folder/"runtime-active.json"):
+                previous,prior,_=g.active(folder,cfg)
+                require(previous["generation"]+1==generation and
+                        g.desired(folder,trust,generation)[1]==prior)
+            else:require(generation==1)
+            stem,ordinal,floor,prior_sha=g.activation_attempt(folder,config,trust,index,generation)
+            original=a.read_doc(folder/(stem+".reserved.json"),8192)
+            g.require_fresh_activation_attempt(original,ordinal,floor,prior_sha)
+            require(ordinal<g.MAX_DESIRED_ATTEMPTS)
+            return snap,previous,generation,ordinal,stem,original
+        snap,previous,generation,ordinal,stem,original=state()
+        original_path=inbox/"original-approval.sig"
+        original_sig=a.private_root_file(original_path,32768)
+        g.verify_signature(folder,original,original_path,activation.NAMESPACE)
+        def document(issued,expires):
+            return g.activation_failure_document(folder,config,trust,index,generation,ordinal,previous,
+                                                 issued=issued,expires=expires)
+        if command=="failure-review":
+            doc=document(now,now+300)
+            require(confirmation=="REVIEW:"+d.digest(previous))
+            op.private_new(inbox/"unsigned-failure.json",kit.canonical(doc));en.sync(inbox)
+            return {"status":"UNSIGNED_FAILURE_REVIEW_ONLY","failure_sha256":d.digest(doc),**FLAGS}
+        doc=a.read_doc(inbox/"failure.json",32768)
+        sigpath=inbox/"failure.sig"
+        raw_sig=a.private_root_file(sigpath,32768)
+        require(doc["issued"]<=now<=doc["expires"] and doc==document(doc["issued"],doc["expires"]) and
+                confirmation=="CLOSE:"+d.digest(doc))
+        g.verify_signature(folder,doc,sigpath,RECOVERY_NAMESPACE)
+        with (nullcontext() if fixture else rm.native_release_session(trust["source"]["commit"])):
+            if not fixture:
+                require(rm.native_services_inactive())
+                _,approved=rm._control_anchor()
+                require(approved==trust["source"]["commit"])
+            require(activation.context(folder,bootstrap,fixture)[3:]==(config,trust,index) and
+                    state()==(snap,previous,generation,ordinal,stem,original))
+            closure=folder/(stem+".failed")
+            closure.mkdir(mode=0o700);en.sync(folder)
+            for name,raw in (("approval.json",kit.canonical(doc)),("approval.sig",raw_sig),
+                             ("original-approval.sig",original_sig),("prior-runtime.json",kit.canonical(previous))):
+                op.private_new(closure/name,raw)
+            en.sync(closure)
+            fresh=now if fixture else int(time.time())
+            require(doc["issued"]<=fresh<=doc["expires"] and
+                    activation.context(folder,bootstrap,fixture)[3:]==(config,trust,index) and
+                    a.read_doc(folder/"active.json")==snap and
+                    (a.read_doc(folder/"runtime-active.json",8192) if previous is not None else
+                     None if not os.path.lexists(folder/"runtime-active.json") else False)==previous and
+                    document(doc["issued"],doc["expires"])==doc)
+            g.verify_signature(folder,original,closure/"original-approval.sig",activation.NAMESPACE)
+            g.verify_signature(folder,doc,closure/"approval.sig",RECOVERY_NAMESPACE)
+            completion={"schema":u.P+"activation-failure-completion-v1","failure_sha256":d.digest(doc),
+                        "closed_at":fresh}
+            op.private_new(closure/"completed.json",kit.canonical(completion));en.sync(closure);en.sync(folder)
+            require(g.activation_attempt(folder,config,trust,index,generation)==
+                    (g.activation_stem(generation,ordinal+1),ordinal+1,doc["expires"],None if previous is None else d.digest(previous)))
+            return {"status":"UNPUBLISHED_ACTIVATION_FAILURE_CLOSED","generation":generation,
+                    "attempt":ordinal,"failure_sha256":d.digest(doc),"pointer_changed":False,
+                    "automatic_retry":False,**FLAGS}
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command",choices=("review","complete","migration-review","migration-verify"))
+    p.add_argument("command",choices=("review","complete","failure-review","failure-close","migration-review","migration-verify"))
     p.add_argument("--kind",choices=("desired","activation"))
     p.add_argument("--confirm")
     p.add_argument("--fixture")
@@ -223,6 +389,11 @@ def main(argv=None):
             else:
                 result=verify_migration(u.read_private(args.document),prior,old,new,
                     *[u.path_value(x) for x in (args.old_kit,args.new_kit,args.old_anchors,args.new_anchors,args.old_sig,args.new_sig)],now=now)
+        elif args.command.startswith("failure-"):
+            require(args.kind in ("desired","activation"))
+            closer=close_failure if args.kind=="desired" else close_activation_failure
+            result=closer(Path(args.fixture) if args.fixture else a.PRODUCTION_ROOT,
+                Path(__file__).absolute().parents[2],args.command,args.confirm,fixture=args.fixture is not None)
         else:
             require(args.kind is not None)
             result=recover(Path(args.fixture) if args.fixture else a.PRODUCTION_ROOT,

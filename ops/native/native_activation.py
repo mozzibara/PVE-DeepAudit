@@ -35,16 +35,24 @@ def context(folder,bootstrap,fixture):
 def derive(folder,g,cfg,config,trust,index,*,now,fixture):
     current=a.read_doc(folder/"active.json")
     generation=current["state"]["generation"]
-    snap,prior,plan,evidence,approval=g.desired(folder,trust,generation)
-    require(current==snap and plan["issued"]<=now<=plan["expires"])
-    require(a.read_doc(folder/"evidence.json")==evidence)
+    snap,prior,plan,original_evidence,approval=g.desired(folder,trust,generation)
+    require(current==snap)
+    _,ordinal,closed_at,prior_sha=g.activation_attempt(folder,config,trust,index,generation)
+    evidence=a.read_doc(folder/"evidence.json")
+    if ordinal==1:
+        require(plan["issued"]<=now<=plan["expires"] and evidence==original_evidence)
+    else:
+        # The already committed desired policy cannot be rewritten. Its new
+        # activation review binds a fresh observation and exact new material.
+        # The old desired approval remains historical, never re-executed.
+        require(type(evidence.get("observed_at")) is int and evidence["observed_at"]>closed_at)
     a.validate_evidence(plan,evidence,now=now)
     if not fixture:
         u.revalidate_current_inventory(plan)
         now=int(time.time())
-        require(plan["issued"]<=now<=plan["expires"])
+        if ordinal==1:require(plan["issued"]<=now<=plan["expires"])
         a.validate_evidence(plan,evidence,now=now)
-    checked=g.material(folder,generation,snap,plan["intent"]["host_certificate_sha256"],index)
+    checked=g.material(folder,generation,snap,plan["intent"]["host_certificate_sha256"],index,attempt=ordinal)
     if os.path.lexists(folder/"runtime-active.json"):
         previous,old,previous_material=g.active(folder,cfg)
         require(previous["generation"]+1==generation and old==prior)
@@ -63,14 +71,17 @@ def derive(folder,g,cfg,config,trust,index,*,now,fixture):
     # Exact review is deterministic across stage/commit; a fresh desired plan
     # and protected observation are necessary for any new activation.
     issued=evidence["observed_at"]
-    expires=min(issued+300,plan["expires"])
+    expires=min(issued+300,plan["expires"]) if ordinal==1 else issued+300
     require(issued<expires and issued<=now<=expires)
     doc={"schema":u.P+"runtime-activation-v1","operation":"ACTIVATE_RUNTIME_POLICY",
          "installation_id":trust["installation_id"],"generation":generation,"source":trust["source"],
          "config_sha256":g.digest(config),"desired_snapshot_sha256":g.digest(snap),
          "desired_approval_sha256":g.digest(approval),"material_sha256":checked["sha256"],
          "prior_runtime_sha256":None if previous is None else g.digest(previous),"issued":issued,"expires":expires}
+    if ordinal>1:
+        doc.update(schema=u.P+"runtime-activation-v2",attempt=ordinal,evidence_sha256=g.digest(evidence))
     g.validate_activation(doc,config,trust)
+    g.require_fresh_activation_attempt(doc,ordinal,closed_at,prior_sha)
     return doc,previous
 
 
@@ -96,7 +107,11 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
         if command=="status":
             if not os.path.lexists(folder/"runtime-active.json"):
                 status="NOT_ACTIVATED"
-                if any(os.path.lexists(folder/("activation-1"+s)) for s in (".reserved.json",".started.json",".committed.json")):
+                try:
+                    stem,_,_,_=g.activation_attempt(folder,config,trust,index,1)
+                    if any(os.path.lexists(folder/(stem+s)) for s in (".reserved.json",".started.json",".committed.json",".staged",".next.json")):
+                        status="RECOVERY_REQUIRED"
+                except (OSError,ValueError,TypeError,KeyError):
                     status="RECOVERY_REQUIRED"
                 return {"status":status,"generation":0,"runtime_policy_active":False,**FLAGS}
             doc,_,_=g.active(folder,cfg)
@@ -112,7 +127,8 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
                     "runtime_policy_active":False,**FLAGS}
         doc,sig=signed(folder,g,config,trust,now)
         sha=g.digest(doc)
-        stem="activation-"+str(doc["generation"])
+        stem,ordinal,closed_at,prior_sha=g.activation_attempt(folder,config,trust,index,doc["generation"])
+        g.require_fresh_activation_attempt(doc,ordinal,closed_at,prior_sha)
         stage=folder/(stem+".staged")
         reserved=folder/(stem+".reserved.json")
         started=folder/(stem+".started.json")
@@ -135,6 +151,10 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
                 # derive checks the same fixed list again inside the release lock.
                 require(derive(folder,g,cfg,config,trust,index,now=int(time.time()),fixture=False)==(doc,previous))
             files={"approval.json":kit.canonical(doc),"approval.sig":sig,"prior-runtime.json":kit.canonical(previous)}
+            if ordinal>1:
+                evidence=a.read_doc(folder/"evidence.json")
+                require(g.digest(evidence)==doc["evidence_sha256"])
+                files["evidence.json"]=kit.canonical(evidence)
             if command=="stage":
                 require(not any(os.path.lexists(p) for p in (stage,reserved,started,committed,nextfile)))
                 op.private_new(reserved,kit.canonical(doc))

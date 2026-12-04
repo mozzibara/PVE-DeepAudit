@@ -250,11 +250,9 @@ def stage_matches(stage,expected):
     require(all(private_root_file(stage/name)==data for name,data in expected.items()))
 
 
-def pending_generation(folder,prior):
-    # A root-owned active snapshot is the only current generation. No skipped
-    # failed generation, no implicit replay and no ledger deletion.
-    generation=prior["state"]["generation"]+1
-    return "generation-"+str(generation)
+def pending_generation(folder,prior,g,trust):
+    # Logical generation continuity is independent of append-only attempts.
+    return g.desired_attempt(folder,trust,prior["state"]["generation"]+1)[0]
 
 
 def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None):
@@ -267,20 +265,24 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
         # Imports follow root-protected exact Kit verification. The independent
         # bootstrap must be reviewed before execution, not trusted by itself.
         sys.path.insert(0,str(bootstrap/"src"))
-        from pve_deepaudit import release_management as rm
+        from pve_deepaudit import release_management as rm,policy_generation as g
         if not fixture:
-            require(Path(rm.__file__).resolve()==(bootstrap/"src/pve_deepaudit/release_management.py").resolve())
+            for module in (rm,g):
+                require(Path(module.__file__).resolve()==(bootstrap/"src/pve_deepaudit"/(module.__name__.split(".")[-1]+".py")).resolve())
         if command=="status":
             active=validate_snapshot(read_doc(folder/"active.json"))
             require(active["state"]["installation_id"]==trust["installation_id"])
-            stem=pending_generation(folder,active)
             status="READY_FOR_SEPARATE_APPROVAL"
             # A started or reserved uncommitted attempt requires operator review.
-            if any(os.path.lexists(folder/(stem+s)) for s in (".reserved.json",".staged",".started.json",".next.json",".committed.json")):
+            try:
+                stem=pending_generation(folder,active,g,trust)
+                if any(os.path.lexists(folder/(stem+s)) for s in (".reserved.json",".staged",".started.json",".next.json",".committed.json")):
+                    status="RECOVERY_REQUIRED"
+            except (OSError,ValueError,TypeError,KeyError):
                 status="RECOVERY_REQUIRED"
             if active["state"]["generation"]:
-                last="generation-"+str(active["state"]["generation"])
                 try:
+                    last=g.desired_attempt(folder,trust,active["state"]["generation"])[0]
                     old=read_doc(folder/(last+".committed.json"),8192)
                     stage=folder/(last+".staged")
                     en.protected_workspace(stage)
@@ -306,6 +308,8 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
         if command=="review":
             plan,evidence,prior,approval=review_inbox(folder,trust,now=now)
             require(confirmation=="REVIEW:"+u.plan_digest(plan))
+            _,closed_at,prior_sha=g.desired_attempt(folder,trust,approval["generation"])
+            g.require_fresh_desired_attempt(approval,closed_at,prior_sha)
             if not fixture:u.revalidate_current_inventory(plan)
             # Unsigned bytes for the independently held operator signer.
             # Never call a private key or turn a review into an approval.
@@ -321,19 +325,24 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
             signed,_=authenticate_approval(folder,trust,now=now)
             signed_sha=d.digest(signed)
             require(confirmation=="COMMIT:"+signed_sha)
-            stem="generation-"+str(signed["generation"])
+            stem,closed_at,prior_sha=g.desired_attempt(folder,trust,signed["generation"])
+            g.require_fresh_desired_attempt(signed,closed_at,prior_sha)
             require(read_doc(folder/(stem+".reserved.json"),8192)==signed and
                     not os.path.lexists(folder/(stem+".committed.json")))
             op.private_new(folder/(stem+".started.json"),kit.canonical(signed))
             en.sync(folder)
         plan,evidence,prior,approval,sig=inbox(folder,trust,now=now)
         sha=d.digest(approval)
+        stem,closed_at,prior_sha=g.desired_attempt(folder,trust,approval["generation"])
+        g.require_fresh_desired_attempt(approval,closed_at,prior_sha)
+        if prior["state"]["generation"]:
+            require(g.desired(folder,trust,prior["state"]["generation"])[0]==prior)
         if command=="verify":
             if not fixture:u.revalidate_current_inventory(plan)
             return {"status":"INDEPENDENT_SIGNATURE_VERIFIED","approval_sha256":sha,
                     "runtime_policy_applied":False,**FLAGS}
         require(confirmation==command.upper()+":"+sha)
-        stem=pending_generation(folder,prior)
+        require(stem==pending_generation(folder,prior,g,trust))
         stage=folder/(stem+".staged")
         reserved=folder/(stem+".reserved.json")
         started=folder/(stem+".started.json")
