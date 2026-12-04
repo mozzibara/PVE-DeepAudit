@@ -436,20 +436,30 @@ def compare_finding_instances(items,baseline_report,current_report):
     pair is UNKNOWN_RETAINED. No implicit closure from absent new findings.
     """
     plan=plan_finding_crosschecks(items)
-    def findings(report):
+    from collections import Counter
+    def findings(report,*,baseline=False):
         if type(report) is not dict or type(report.get("findings")) is not list or len(report["findings"])>100000:
             raise ValueError("Invalid comparison report findings")
-        out=set()
+        out=Counter()
         for row in report["findings"]:
             if type(row) is not dict or type(row.get("rule_id")) is not str or type(row.get("evidence_ids")) is not list:
                 raise ValueError("Malformed comparison finding")
             refs=row["evidence_ids"]
             if len(refs)>64 or any(type(r) is not str or not re.fullmatch(r"[0-9]{4,8}",r) for r in refs):
                 raise ValueError("Malformed comparison evidence reference")
-            out.add((row["rule_id"],tuple(sorted(set(refs)))))
+            if len(refs)!=len(set(refs)):
+                raise ValueError("Repeated comparison evidence reference")
+            severity=row.get("severity")
+            if severity not in ("critical","warning","unknown","info","informational"):
+                raise ValueError("Invalid comparison finding severity")
+            if not baseline or severity in ("critical","warning","unknown"):
+                out[(row["rule_id"],tuple(sorted(refs)))]+=1
         return out
-    old=findings(baseline_report)
+    old=findings(baseline_report,baseline=True)
     new=findings(current_report)
+    register=Counter((row["rule"],tuple(row["evidence_ids"])) for row in plan["instances"])
+    if register!=old:
+        raise ValueError("Baseline register must preserve every critical/warning/unknown instance")
     new_rules={r for r,_ in new}
     for row in plan["instances"]:
         if (row["rule"],tuple(row["evidence_ids"])) not in old:

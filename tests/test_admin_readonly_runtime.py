@@ -664,14 +664,18 @@ class AdminRemainingRouteAcceptanceTests(unittest.TestCase):
         from pve_deepaudit.admin_readonly_projection import compare_finding_instances
         baseline=[{"instance":"F00","rule":"SAME_RULE","evidence_ids":["0001"]},
                   {"instance":"F01","rule":"SAME_RULE","evidence_ids":["0001"]}]
-        old={"findings":[{"rule_id":"SAME_RULE","evidence_ids":["0001"]}]}
-        new={"findings":[{"rule_id":"SAME_RULE","evidence_ids":["0001"]}]}
+        old={"findings":[{"rule_id":"SAME_RULE","severity":"warning","evidence_ids":["0001"]}]*2}
+        new={"findings":[{"rule_id":"SAME_RULE","severity":"warning","evidence_ids":["0001"]}]}
         result=compare_finding_instances(baseline,old,new)
         self.assertEqual([r["instance"] for r in result["instances"]],["F00","F01"])
         self.assertTrue(all(r["verdict"]=="UNKNOWN_RETAINED" for r in result["instances"]))
         self.assertEqual(len(result["shared_evidence_groups"]),1)
         self.assertFalse(result["cross_run_identity_verified"])
         self.assertTrue(result["final_crosscheck_completed"])
+        with self.assertRaises(ValueError):
+            compare_finding_instances(baseline[:1],old,new)
+        with self.assertRaises(ValueError):
+            compare_finding_instances(baseline,new,old)
         with self.assertRaises(ValueError):
             compare_finding_instances([{"instance":"F00","rule":"OTHER_RULE","evidence_ids":["0001"]}],old,new)
 
@@ -769,7 +773,7 @@ class AdminSinglePacketOfflineTests(unittest.TestCase):
             registry=[{"instance":"F00","rule":"FIXTURE_RULE","evidence_ids":["0001"]}]
             path=folder/"register.json"
             path.write_bytes(pg.canonical(registry))
-            old={"findings":[{"rule_id":"FIXTURE_RULE","evidence_ids":["0001"]}]}
+            old={"findings":[{"rule_id":"FIXTURE_RULE","severity":"unknown","evidence_ids":["0001"]}]}
             report={"findings":[]}
             args=SimpleNamespace(commit="c"*40,baseline_run_id=base,baseline_report_sha256="d"*64,
                 baseline_register=path,baseline_register_sha256=en.kit.sha(path.read_bytes()))
@@ -790,3 +794,34 @@ class AdminSinglePacketOfflineTests(unittest.TestCase):
                 args.baseline_register_sha256="f"*64
                 with self.assertRaises(ValueError):
                     en.prepare_admin_crosscheck(rm,args,plan)
+
+
+    def test_haos_agent_osinfo_only_no_guest_exec(self):
+        import json,time
+        from unittest.mock import patch
+        from pve_deepaudit import admin_readonly_runtime as r
+        inventory=[{"type":"qemu","vmid":"124","status":"running"}]
+        now=int(time.time())
+        doc=r.build_admin_approval(inventory,commit="a"*40,control_manifest="b"*64,release_manifest="c"*64,
+            prior_plan_sha256="d"*64,approval_id="e"*32,issued=now-1,expires=now+300,
+            old_commit="1"*40,bundle_approval_sha256="2"*64)
+        calls=[]
+        def capture(argv,timeout,cap):
+            self.assertTrue(r._registered_admin_argv(tuple(argv)))
+            if argv[0]=="/usr/bin/pvesh":
+                raw=json.dumps({"digest":"a"*40} if argv[2].endswith("/config") else
+                               {"status":"running","pid":12,"uptime":100})
+            elif argv[2]=="cmd":
+                calls.append(argv[4])
+                raw=json.dumps({"supported_commands":[{"name":n,"enabled":True} for n in
+                    ("guest-exec","guest-exec-status","guest-get-osinfo")]} if argv[4]=="info" else
+                    {"id":"haos","version-id":"18.2","kernel-release":"6.12.1-haos","machine":"x86_64","pretty-name":"PRIVATE"})
+            else:
+                self.fail("HAOS agent OS metadata must not execute a guest command")
+            return raw,"",0,False,False
+        with patch("pve_deepaudit.command.bounded_capture",side_effect=capture):
+            result=r._collect_claimed_linux(doc,inventory,secret=b"x"*32,read_inventory=lambda _: (inventory,"fixture"))
+        self.assertEqual(calls,["info","get-osinfo"])
+        self.assertEqual(result["rows"][0]["operations"],{"qga-osinfo":"observed"})
+        self.assertEqual(result["rows"][0]["reason"],"haos-cli-activation-unverified")
+        self.assertNotIn("PRIVATE",json.dumps(result))

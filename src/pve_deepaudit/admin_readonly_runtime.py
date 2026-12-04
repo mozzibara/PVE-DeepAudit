@@ -472,6 +472,7 @@ def admin_registry():
         "host_inventory":[list(_NODES),list(_RESOURCES)],
         "target_recheck":["/nodes/NODE/TYPE/VMID/config","/nodes/NODE/TYPE/VMID/status/current"],
         "qga_info":["/usr/sbin/qm","guest","cmd","VMID","info"],
+        "qga_osinfo":["/usr/sbin/qm","guest","cmd","VMID","get-osinfo"],
         "qga_output_encoding":"pve-text",
         "live_dispatch_families":["linux-pct","linux-qga","opnsense-qga","pbs-local-pct"],
         "pbs_local_gate":"installed-debian-server-package-and-two-active-services",
@@ -543,7 +544,7 @@ def _registered_admin_argv(argv):
             argv[3:]==("--output-format","json") and
             re.fullmatch(r"/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/(?:lxc|qemu)/[1-9][0-9]{2,8}/(?:config|status/current)",argv[2])):
         return True
-    if len(argv)==5 and argv[:3]==("/usr/sbin/qm","guest","cmd") and argv[4]=="info":
+    if len(argv)==5 and argv[:3]==("/usr/sbin/qm","guest","cmd") and argv[4] in ("info","get-osinfo"):
         return re.fullmatch(r"[1-9][0-9]{2,8}",argv[3]) is not None
     linux=set(_FIXED.values())
     if (len(argv)>4 and argv[:2]==("/usr/sbin/pct","exec") and argv[3]=="--" and
@@ -654,6 +655,22 @@ class _AdminLiveObservation(dict):
     """A local administrative source, distinct from synthetic or authenticated guest evidence."""
 
 
+def _haos_agent_platform(data):
+    """Use fixed QGA metadata, not the HAOS Docker-wrapped host CLI."""
+    if type(data) is not dict or data.get("id")!="haos":
+        return None
+    result={"distribution_id":"haos","distribution_version":None,"kernel_release":None,
+            "architecture":None,"status":"partial"}
+    for field,source,grammar in (("distribution_version","version-id",NAME),
+                                 ("kernel_release","kernel-release",VERSION),
+                                 ("architecture","machine",NAME)):
+        value=data.get(source)
+        result[field]=value if type(value) is str and grammar.fullmatch(value) else None
+    if all(v is not None for k,v in result.items() if k!="status"):
+        result["status"]="observed"
+    return result
+
+
 def _pbs_local_eligible(kind,packages,services):
     """No candidate from VM name, port probing or a merely installed client."""
     if (kind!="lxc" or type(packages) is not dict or packages.get("manager")!="deb" or
@@ -749,12 +766,29 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
         def appliance(op,platform):
             return capture_operation(op,fixed_appliance_candidate(target,op,
                 reviewed_platform=platform,capabilities=caps))
-        # Kernel first; a local package query identifies OPNsense before any PF or
-        # process command. FreeBSD alone is not sufficient appliance identity.
-        kernel,_=read(Operation.KERNEL)
+        # Prefer already supported agent OS metadata for HAOS, whose host
+        # uname executable path differs and whose ha CLI may launch Docker.
+        haos=None
+        if target["route"]=="qga-probe" and "guest-get-osinfo" in caps:
+            old=b.calls
+            raw,state=b.capture(("/usr/sbin/qm","guest","cmd",target["vmid"],"get-osinfo"))
+            if b.calls>old:
+                row["attempted"]=True
+                row["operations"]["qga-osinfo"]=state
+            if state=="observed":
+                try:haos=_haos_agent_platform(_strict_json(raw))
+                except (ValueError,TypeError):haos=None
+        # Kernel first for other guests; no fallback after uncertain execution.
+        kernel=None
+        if haos is None and not b.stopped:
+            kernel,_=read(Operation.KERNEL)
         freebsd=(re.fullmatch(r"FreeBSD ([A-Za-z0-9][A-Za-z0-9_.+~-]{0,199}) ([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\s*",kernel)
                  if type(kernel) is str and len(kernel)<=512 else None)
-        if freebsd and target["route"]=="qga-probe" and not b.stopped:
+        if haos is not None and not b.stopped:
+            row["observations"]={"platform":haos}
+            row["status"]="partial"
+            row["reason"]="haos-cli-activation-unverified"
+        elif freebsd and target["route"]=="qga-probe" and not b.stopped:
             raw,_=appliance(ApplianceOperation.FREEBSD_PACKAGES,"freebsd")
             packages=project_freebsd_packages(raw)
             matches=[x for x in packages["packages"] if x["name"] in ("opnsense","opnsense-business")]
