@@ -100,6 +100,39 @@ jobs:
             & "$env:RUNNER_TEMP/native-kit/ops/native/Invoke-UniversalRoute.ps1" -Distribution 'Fixture Linux' -User root -ReviewedBootstrap '/home/operator/native_deployment.py' -Profile '/home/operator/profile.json' -Preflight '/home/operator/preflight.json'
           } catch { $blocked=$true }
           if (-not $blocked) { throw 'Root WSL operator accepted' }
+      - name: Private Linux Kit transfer (real local filesystem)
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$HOME/.pve-transfer-ci-XXXXXXXX")"
+          chmod 700 "$work"
+          trap 'rm -rf "$work"' EXIT
+          digest="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$RUNNER_TEMP/native-kit-result.json")"
+          tree="$(git rev-parse HEAD^{tree})"
+          python -I -B ops/native/native_transfer.py --source "$RUNNER_TEMP/native-kit" --output "$work/copied" --commit "$(git rev-parse HEAD)" --manifest-sha256 "$digest" --tree "$tree"
+          if python -I -B ops/native/native_transfer.py --source "$RUNNER_TEMP/native-kit" --output "$work/copied" --commit "$(git rev-parse HEAD)" --manifest-sha256 "$digest" --tree "$tree"; then exit 1; fi
+          if python -I -B ops/native/native_transfer.py --source "$RUNNER_TEMP/native-unpacked/native-kit" --output "$work/tampered" --commit "$(git rev-parse HEAD)" --manifest-sha256 "$digest" --tree "$tree"; then exit 1; fi
+          test ! -e "$work/tampered"
+      - name: Fixed Windows WSL transfer wrapper (stub only)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $pins=Get-Content -Raw "$env:RUNNER_TEMP/native-kit-result.json" | ConvertFrom-Json
+          function global:wsl.exe {
+            $global:captured=@($args)
+            $global:LASTEXITCODE=0
+          }
+          $tool="$env:RUNNER_TEMP/native-kit/ops/native/Import-UniversalKit.ps1"
+          & $tool -Distribution 'Fixture Linux' -User operator -ReviewedBootstrap '/home/operator/native_transfer.py' -Source '/mnt/c/Review Kit' -Output '/home/operator/private/kit' -Commit $pins.commit -ManifestSha256 $pins.manifest_sha256 -Tree $pins.tree
+          $expected=@('--distribution','Fixture Linux','--user','operator','--exec','/usr/bin/python3','-I','-B','/home/operator/native_transfer.py','--source','/mnt/c/Review Kit','--output','/home/operator/private/kit','--commit',$pins.commit,'--manifest-sha256',$pins.manifest_sha256,'--tree',$pins.tree)
+          if (($global:captured -join '|') -cne ($expected -join '|')) { throw 'Unexpected WSL transfer args' }
+          $blocked=$false
+          try {
+            & $tool -Distribution 'Fixture Linux' -User root -ReviewedBootstrap '/home/operator/native_transfer.py' -Source '/mnt/c/Review Kit' -Output '/home/operator/private/kit' -Commit $pins.commit -ManifestSha256 $pins.manifest_sha256 -Tree $pins.tree
+          } catch { $blocked=$true }
+          if (-not $blocked) { throw 'Root WSL transfer accepted' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Native-Install-Kit-REVIEW-ONLY-${{ matrix.os }}

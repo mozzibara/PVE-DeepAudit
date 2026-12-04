@@ -67,9 +67,14 @@ def migration_document(prior,old_trust,new_trust,*,now,expires):
             "issued":now,"expires":expires,"candidate_snapshot":candidate,**FLAGS}
 
 
-def check_migration_side(trust,root,anchors):
+def check_migration_side(trust,root,anchors,*,historical=False):
     source=trust["source"]
-    checked=kit.verify(root,source["commit"],source["manifest_sha256"])
+    if historical:
+        # Historical exact Kit inventory is accepted only for the old side;
+        # candidate installations never use this compatibility path.
+        try:checked=kit.verify(root,source["commit"],source["manifest_sha256"])
+        except ValueError:checked=kit.verify_previous_universal(root,source["commit"],source["manifest_sha256"])
+    else:checked=kit.verify(root,source["commit"],source["manifest_sha256"])
     require(checked["tree"]==source["tree"])
     en.protected_workspace(anchors)
     require(set(os.listdir(anchors))=={role+"-allowed-signers" for role in ("approval","control","release")})
@@ -92,7 +97,7 @@ def signature(raw,anchor,sig,namespace):
 def verify_migration(doc,prior,old_trust,new_trust,old_kit,new_kit,old_anchors,new_anchors,old_sig,new_sig,*,now):
     require(doc==migration_document(prior,old_trust,new_trust,now=doc["issued"],expires=doc["expires"]) and
             type(now) is int and doc["issued"]<=now<=doc["expires"])
-    old=check_migration_side(old_trust,old_kit,old_anchors)
+    old=check_migration_side(old_trust,old_kit,old_anchors,historical=True)
     new=check_migration_side(new_trust,new_kit,new_anchors)
     # Role changes are not allowed even across the trust boundary.
     require(all(old[x]!=new[y] for x in old for y in new if x!=y))

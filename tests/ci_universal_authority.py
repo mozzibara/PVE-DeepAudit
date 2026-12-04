@@ -146,6 +146,79 @@ def main(kit_source,pins_path):
             return receipt["approval_sha256"],ev
         initial=state(commit=source["commit"])
         first=make(initial,inventory(guest(g)),intent(action("ADD",g,g)))
+        import native_transition as transition
+        from pve_deepaudit import policy_generation as generation_module
+        def recover_marker(folder,kind,pointer):
+            inbox=directory(folder/"recovery-inbox")
+            def rc(command,*args,ok=True):
+                raw=run(["/usr/bin/python3","-I","-B",bootstrap/"ops/native/native_transition.py",
+                         command,"--kind",kind,"--fixture",folder,*args],ok=ok)
+                return json.loads(raw)
+            sha=rc("review","--confirm","REVIEW:"+d.digest(pointer))["recovery_sha256"]
+            raw=(inbox/"unsigned-recovery.json").read_bytes()
+            def sign_with(namespace):
+                msg=keys/("recovery-"+secrets.token_hex(6))
+                write(msg,raw)
+                system(["/usr/bin/ssh-keygen","-Y","sign","-f",keys/"approval","-n",namespace,msg])
+                write(inbox/"recovery.json",raw)
+                write(inbox/"recovery.sig",Path(str(msg)+".sig").read_bytes())
+            sign_with(a.NAMESPACE)
+            rc("complete","--confirm","COMPLETE:"+sha,ok=False)
+            sign_with(transition.RECOVERY_NAMESPACE)
+            result=rc("complete","--confirm","COMPLETE:"+sha)
+            assert result["status"]=="PUBLISHED_MARKER_RECOVERED" and result["pointer_changed"] is False
+            rc("complete","--confirm","COMPLETE:"+sha,ok=False)
+        def interrupt_marker(original,marker):
+            def wrapped(path,raw):
+                if path==marker:
+                    raise OSError("disposable interruption before final marker")
+                return original(path,raw)
+            return wrapped
+        # Interrupt actual desired transaction after pointer publication, not
+        # by deleting a committed record. Separate new recovery signature.
+        rec,rt=setup(a.snapshot(initial,None))
+        sha,_=prepare(rec,first)
+        cli(rec,"stage","--confirm","STAGE:"+sha)
+        marker=rec/"generation-1.committed.json"
+        with patch.object(a.op,"private_new",side_effect=interrupt_marker(a.op.private_new,marker)):
+            try:a.operate(rec,bootstrap,"commit","COMMIT:"+sha,fixture=True)
+            except OSError:pass
+            else:raise AssertionError("fixture did not interrupt")
+        assert not marker.exists()
+        assert a.read_doc(rec/"active.json")==a.snapshot(first["candidate_state"],None)
+        recover_marker(rec,"desired",a.read_doc(rec/"active.json"))
+        assert marker.is_file() and (rec/"generation-1.recovery/approval.sig").is_file()
+        assert cli(rec,"status")["status"]=="READY_FOR_SEPARATE_APPROVAL"
+        # Review-only trust rotation: real old and new Ed25519 signatures and
+        # exact same Kit, no trust files altered in the active store.
+        newkey=keys/"new-approval"
+        system(["/usr/bin/ssh-keygen","-q","-t","ed25519","-N","","-f",newkey])
+        oldanchors=directory(root/"old-anchors")
+        newanchors=directory(root/"new-anchors")
+        for role,raw in anchors.items():
+            write(oldanchors/(role+"-allowed-signers"),raw)
+            write(newanchors/(role+"-allowed-signers"),raw)
+        newraw=a.IDENTITY.encode()+b" "+b" ".join(newkey.with_suffix(".pub").read_bytes().split()[:2])+b"\n"
+        write(newanchors/"approval-allowed-signers",newraw)
+        nexttrust={**rt,"approval_signer_sha256":kit.sha(newraw)}
+        prior=a.read_doc(rec/"active.json")
+        migration=transition.migration_document(prior,rt,nexttrust,now=int(time.time()),expires=int(time.time())+300)
+        signatures=[]
+        for key in (keys/"approval",newkey):
+            msg=keys/("migration-"+secrets.token_hex(6))
+            write(msg,migration)
+            system(["/usr/bin/ssh-keygen","-Y","sign","-f",key,"-n",transition.MIGRATION_NAMESPACE,msg])
+            sig=Path(str(msg)+".sig");sig.chmod(0o600)
+            signatures.append(sig)
+        assert transition.verify_migration(migration,prior,rt,nexttrust,bootstrap,bootstrap,oldanchors,newanchors,
+                *signatures,now=int(time.time()))["status"]=="DUAL_SIGNED_MIGRATION_REVIEW_ONLY"
+        try:transition.verify_migration(migration,prior,rt,nexttrust,bootstrap,bootstrap,oldanchors,newanchors,
+                signatures[0],signatures[0],now=int(time.time()))
+        except ValueError:pass
+        else:raise AssertionError("missing new approval accepted")
+        print(json.dumps({"actual_signed_desired_marker_recovery":True,"wrong_recovery_namespace_denied":True,
+              "recovery_replay_denied":True,"actual_dual_signed_trust_migration_review":True,
+              "old_new_approval_separation_verified":True,"runtime_migration_applied":False,"live_pve_verified":False}))
         folder,trust=setup(a.snapshot(initial,None))
         sha,ev=prepare(folder,first,key="control")
         cli(folder,"verify",ok=False)
@@ -391,7 +464,20 @@ def main(kit_source,pins_path):
             mat=materials(combined,key,tls/"guest.crt",pb)
             with patch.object(pg,"AUTHORITY_ROOT",root_store),patch.object(pg,"RUNTIME_CONFIG",cfg):
                 blocked(lambda:pg.resolve_roots(root/"legacy-host",root/"legacy-pbs"))
-                publish(activation_review(wrong_namespace=True))
+                actsha=activation_review(wrong_namespace=True)
+                ac("stage","--confirm","STAGE:"+actsha)
+                marker=root_store/"activation-1.committed.json"
+                with patch.object(a.op,"private_new",side_effect=interrupt_marker(a.op.private_new,marker)):
+                    try:activation.operate(root_store,bootstrap,"commit","COMMIT:"+actsha,fixture=True)
+                    except OSError:pass
+                    else:raise AssertionError("fixture did not interrupt runtime publication")
+                assert not marker.exists()
+                blocked(lambda:pg.resolve_roots(None,None))
+                recover_marker(root_store,"activation",a.read_doc(root_store/"runtime-active.json"))
+                assert marker.is_file() and (root_store/"activation-1.recovery/approval.sig").is_file()
+                ac("commit","--confirm","COMMIT:"+actsha,ok=False)
+                print(json.dumps({"actual_signed_activation_marker_recovery":True,
+                    "incomplete_runtime_denied":True,"runtime_policy_recovery_fixture_only":True}))
                 gen1=(root_store/"runtime-active.json").read_bytes()
                 assert ac("status")["generation"]==1
                 assert pg.resolve_roots(None,None)==(mat/"guest-transport",mat/"pbs-readonly")
