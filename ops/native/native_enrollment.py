@@ -147,9 +147,10 @@ def safe_observation(ob):
             "automatic_deployment_enabled":False}
 
 
-def make_plan(ob, *, allow_limited=False):
+def make_plan(ob, *, allow_limited=False, admin_mode=False):
     enrolled=validate_observation(ob)
-    require(type(allow_limited) is bool and ob["reviewed_commit"]!=ob["installed"]["commit"])
+    require(type(allow_limited) is bool and type(admin_mode) is bool and ob["reviewed_commit"]!=ob["installed"]["commit"])
+    require(not admin_mode or len(ob["guests"])<=256)
     require(ob["guest_transport"]["status"]!="BLOCKED" and ob["pbs"]["status"]!="BLOCKED")
     guest_tls=ob["guest_transport"]["status"]=="CONFIGURED_UNVERIFIED" and bool(enrolled)
     pbs_enabled=ob["pbs"]["status"]=="CONFIGURED_UNVERIFIED"
@@ -171,14 +172,19 @@ def make_plan(ob, *, allow_limited=False):
         action=("NOT_RUNNING" if row["state"]!="running" else
                 "VERIFY_EXISTING" if identity(row) in enrolled else "OPERATOR_ENROLL_OR_UNKNOWN")
         targets.append({**row,"action":action})
-    return {"schema":PLAN,"observation":ob,"allow_limited":allow_limited,
+    plan={"schema":PLAN,"observation":ob,"allow_limited":allow_limited,
             "guest_tls":guest_tls,"pbs_enabled":pbs_enabled,"targets":targets,
             "provisioning_authorized":False,"automatic_deployment_enabled":False}
+    if admin_mode:
+        plan["admin_mode"]="fixed-admin-v1"
+    return plan
 
 
 def plan_digest(plan):
-    exact(plan,"schema observation allow_limited guest_tls pbs_enabled targets provisioning_authorized automatic_deployment_enabled")
-    require(plan==make_plan(plan["observation"],allow_limited=plan["allow_limited"]))
+    fields="schema observation allow_limited guest_tls pbs_enabled targets provisioning_authorized automatic_deployment_enabled"
+    admin="admin_mode" in plan
+    exact(plan,fields+(" admin_mode" if admin else ""))
+    require(plan==make_plan(plan["observation"],allow_limited=plan["allow_limited"],admin_mode=admin))
     return kit.sha(kit.canonical(plan))
 
 
@@ -476,6 +482,85 @@ def verify_update_bundles(rm,a,plan):
     return approval
 
 
+
+def _admin_plan_inventory(plan):
+    plan_digest(plan)
+    require(plan.get("admin_mode")=="fixed-admin-v1")
+    return [{"type":row["type"],"vmid":row["vmid"],"status":row["state"]}
+            for row in plan["observation"]["guests"]]
+
+
+def prepare_admin_approval(rm,a,plan,bundle_digest):
+    """Existing offline keys only; bind the separate signature to exact plan/bundles."""
+    import time
+    import secrets
+    from pve_deepaudit.admin_readonly_runtime import build_admin_approval, ADMIN_APPROVAL_NAMESPACE
+    from pve_deepaudit.policy_generation import canonical,digest
+    bundle=op.load(kit.read_file(a.output/"approval.json",65536))
+    require(kit.sha(kit.read_file(a.output/"approval.json",65536))==bundle_digest)
+    now=int(time.time())
+    doc=build_admin_approval(_admin_plan_inventory(plan),commit=a.commit,
+        control_manifest=bundle["control_manifest_sha256"],release_manifest=bundle["release_manifest_sha256"],
+        prior_plan_sha256=plan_digest(plan),approval_id=secrets.token_hex(16),
+        issued=now,expires=now+3600,old_commit=plan["observation"]["installed"]["commit"],
+        bundle_approval_sha256=bundle_digest)
+    raw=canonical(doc)
+    dest=a.output/"admin-approval"
+    dest.mkdir(mode=0o700)
+    op.private_new(dest/"approval.json",raw)
+    for name,key in (("control",a.control_key),("release",a.release_key)):
+        signature=rm._command(["/usr/bin/ssh-keygen","-Y","sign","-f",str(key),
+                                "-n",ADMIN_APPROVAL_NAMESPACE],data=raw)
+        require(signature.startswith(b"-----BEGIN SSH SIGNATURE-----") and len(signature)<=32768)
+        op.private_new(dest/(name+".sig"),signature)
+        rm._command(["/usr/bin/ssh-keygen","-Y","verify","-f",str(a.output/(name+"-allowed-signers")),
+                     "-I","pve-deepaudit-release","-n",ADMIN_APPROVAL_NAMESPACE,
+                     "-s",str(dest/(name+".sig"))],data=raw)
+    sync(dest)
+    sync(a.output)
+    return digest(doc)
+
+
+def stage_admin_approval(rm,a,plan,bundle,folder,*,stage):
+    """Validate the same signed document before reserve and before consume.
+    No alternate signer, unsigned admin mode, overwrite, or implicit fallback.
+    """
+    import time
+    from pve_deepaudit.admin_readonly_runtime import validate_admin_approval,verify_admin_review_signatures,read_admin_inventory
+    from pve_deepaudit.policy_generation import root_dir,root_json,canonical,digest
+    incoming=a.bundles/"admin-approval"
+    requested=getattr(a,"admin_approval_sha256",None)
+    if plan.get("admin_mode") is None:
+        require(requested is None and not os.path.lexists(incoming))
+        return None
+    pin(requested)
+    root_dir(incoming)
+    doc=root_json(incoming/"approval.json",131072)
+    require(digest(doc)==requested and doc.get("production_execution_enabled") is True and
+            doc.get("old_commit")==plan["observation"]["installed"]["commit"] and
+            doc.get("bundle_approval_sha256")==a.bundle_approval_sha256)
+    kw=dict(commit=a.commit,control_manifest=bundle["control_manifest_sha256"],
+            release_manifest=bundle["release_manifest_sha256"],prior_plan_sha256=plan_digest(plan),now=int(time.time()))
+    checked=validate_admin_approval(doc,_admin_plan_inventory(plan),**kw)
+    fresh,_=read_admin_inventory()
+    validate_admin_approval(doc,fresh,**kw)
+    require(verify_admin_review_signatures(checked,incoming,control_signers=rm.CONTROL_TRUST,release_signers=rm.TRUST)==requested)
+    parent=folder/"admin-approvals"
+    dest=parent/requested
+    if stage:
+        op.protected_dir(rm,parent,0o700)
+        require(not os.path.lexists(dest))
+        dest.mkdir(mode=0o700)
+        for name,cap in (("approval.json",131072),("control.sig",32768),("release.sig",32768)):
+            op.private_new(dest/name,kit.read_file(incoming/name,cap))
+        sync(dest)
+        sync(parent)
+    root_dir(dest)
+    require(canonical(root_json(dest/"approval.json",131072))==canonical(checked))
+    require(verify_admin_review_signatures(checked,dest,control_signers=rm.CONTROL_TRUST,release_signers=rm.TRUST)==requested)
+    return requested
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
@@ -498,6 +583,7 @@ def main(argv=None):
             p.add_argument("--observation",type=Path,required=True)
             p.add_argument("--output",type=Path,required=True)
             p.add_argument("--allow-limited",action="store_true")
+            p.add_argument("--admin-mode",action="store_true")
         else:
             p.add_argument("--plan",type=Path,required=True)
             p.add_argument("--plan-sha256",required=True)
@@ -508,8 +594,7 @@ def main(argv=None):
             else:
                 p.add_argument("--bundles",type=Path,required=True)
                 p.add_argument("--bundle-approval-sha256",required=True)
-                if action=="audit-update":
-                    p.add_argument("--admin-approval-sha256")
+                p.add_argument("--admin-approval-sha256")
     a=parser.parse_args(argv)
     try:
         os.umask(0o077)
@@ -527,7 +612,7 @@ def main(argv=None):
             result=review_proposal(proposal,a.confirm)
         elif a.action=="plan":
             ob=op.load(kit.read_file(a.observation,2_000_000))
-            plan=make_plan(ob,allow_limited=a.allow_limited)
+            plan=make_plan(ob,allow_limited=a.allow_limited,admin_mode=a.admin_mode)
             require(a.output.is_absolute() and not os.path.lexists(a.output)
                     and not any(p.is_symlink() for p in a.output.parents))
             a.output.mkdir(mode=0o700)
@@ -558,6 +643,9 @@ def main(argv=None):
                     a.guest_tls=plan["guest_tls"]
                     a.confirm="PREPARE:"+a.commit
                     result=op.prepare(a,update_plan=a.plan_sha256)
+                    if plan.get("admin_mode") is not None:
+                        rm=op.checked_kit(a.kit,a.commit,a.manifest_sha256)
+                        result["admin_approval_sha256"]=prepare_admin_approval(rm,a,plan,result["approval_sha256"])
                 else:
                     require(os.geteuid()==0 and os.getegid()==0 and "SSH_ORIGINAL_COMMAND" not in os.environ)
                     op.protected_input(Path(__file__).resolve().parent)
@@ -569,6 +657,8 @@ def main(argv=None):
                     if a.action=="reserve-update":
                         check_scope(plan,fresh)
                         require(rm._version_tuple(approval["release_id"])>rm._version_tuple(ob["installed"]["release_id"]))
+                        require(a.confirm=="UPDATE_AND_AUDIT:"+ob["installed"]["commit"]+":"+a.commit+":"+a.plan_sha256)
+                        stage_admin_approval(rm,a,plan,approval,folder,stage=True)
                         reserve_attempt(folder,plan,a.bundle_approval_sha256,a.confirm)
                         result={"status":"RESERVED_NOT_APPLIED","commit":a.commit,"automatic_deployment_enabled":False}
                     else:
@@ -577,8 +667,8 @@ def main(argv=None):
                         require(fresh["installed"]["release_id"]==approval["release_id"])
                         for name in ("control","release"):
                             require(fresh["installed"][name+"_manifest"]==approval[name+"_manifest_sha256"])
+                        admin_digest=stage_admin_approval(rm,a,plan,approval,folder,stage=False)
                         consume_audit(folder,plan,a.bundle_approval_sha256)
-                        admin_digest=getattr(a,"admin_approval_sha256",None)
                         if admin_digest is None:
                             result=op.accept(rm,a.commit,plan["guest_tls"])
                         else:
