@@ -6,6 +6,8 @@ projector in memory. Private package rows are NOT portable evidence.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import re
 from typing import Any
@@ -127,12 +129,14 @@ def _unique_pairs(rows: list[tuple[str, Any]]) -> dict:
     return result
 
 
-def decode_qga_completion(raw: str) -> dict[str, Any]:
+def decode_qga_completion(raw: str, *, encoding: str = "pve-text") -> dict[str, Any]:
     """Require explicit completion and non-truncation; unknown means stop.
 
     Returned output is transient raw text, not a persistable record. The
     caller must never forward it to external AI or EvidenceStore.
     """
+    if encoding not in ("pve-text", "qga-base64"):
+        raise ValueError("Explicit QGA output encoding required")
     failure = {"status": "unknown", "execution_uncertain": True, "output": None}
     if not _bounded_text(raw):
         return failure
@@ -161,6 +165,15 @@ def decode_qga_completion(raw: str) -> dict[str, Any]:
         return failure
     if "err-data" in data and not _bounded_text(data["err-data"]):
         return failure
+    if encoding == "qga-base64":
+        try:
+            output = base64.b64decode(output, validate=True).decode("utf-8", errors="strict")
+            if "err-data" in data:
+                base64.b64decode(data["err-data"], validate=True).decode("utf-8", errors="strict")
+        except (ValueError, UnicodeError, binascii.Error):
+            return failure
+        if not _bounded_text(output):
+            return failure
     return {"status": "observed", "execution_uncertain": False, "output": output}
 
 

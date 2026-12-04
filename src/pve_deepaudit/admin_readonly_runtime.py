@@ -9,6 +9,7 @@ from __future__ import annotations
 from enum import Enum
 from types import MappingProxyType
 import re
+import hashlib
 import time
 from typing import Any, Callable
 
@@ -214,3 +215,128 @@ def rehearse_admin_inventory(inventory: list[dict[str, Any]], discover: Callable
     if not callable(discover) or not callable(capture):
         raise ValueError("Explicit rehearsal adapters required")
     return _rehearse(inventory, discover, capture, secret=secret)
+
+
+ADMIN_APPROVAL_SCHEMA = "pve-deepaudit-admin-approval-v1"
+ADMIN_APPROVAL_NAMESPACE = "pve-deepaudit-admin-audit-v1"
+
+
+def _pin(value, n):
+    if type(value) is not str or not re.fullmatch("[0-9a-f]{"+str(n)+"}", value):
+        raise ValueError("Invalid administrative approval pin")
+
+
+def build_admin_approval(inventory, *, commit, control_manifest, release_manifest,
+                         prior_plan_sha256, approval_id, issued, expires):
+    """Canonical review document; generating it does NOT authorize execution."""
+    for value,n in ((commit,40),(control_manifest,64),(release_manifest,64),
+                    (prior_plan_sha256,64),(approval_id,32)):
+        _pin(value,n)
+    if (type(issued) is not int or type(expires) is not int or
+            issued < 0 or not 0 < expires-issued <= 3600):
+        raise ValueError("Invalid administrative approval window")
+    from .policy_generation import digest
+    registry = {op.value:list(argv) for op,argv in _FIXED.items()}
+    return {"schema":ADMIN_APPROVAL_SCHEMA, "approval_id":approval_id,
+            "commit":commit,"control_manifest":control_manifest,
+            "release_manifest":release_manifest,"prior_plan_sha256":prior_plan_sha256,
+            "issued":issued,"expires":expires,"routes":_snapshot(inventory),
+            "registry_sha256":digest(registry),
+            "max_calls":MAX_CALLS,"max_seconds":MAX_SECONDS,
+            "max_output":MAX_OUTPUT,"command_seconds":COMMAND_SECONDS,
+            "profile":"fixed-linux-admin-v1",
+            "automatic_retry":False,"automatic_deployment_enabled":False,
+            "provisioning_authorized":False,"production_execution_enabled":False}
+
+
+def validate_admin_approval(doc, inventory, *, commit, control_manifest,
+                            release_manifest, prior_plan_sha256, now):
+    """Bind exact candidate source, review plan, inventory, registry and bounds."""
+    from .policy_generation import canonical
+    if type(doc) is not dict or type(now) is not int:
+        raise ValueError("Malformed administrative approval")
+    try:
+        expected = build_admin_approval(inventory,commit=commit,
+            control_manifest=control_manifest,release_manifest=release_manifest,
+            prior_plan_sha256=prior_plan_sha256,approval_id=doc["approval_id"],
+            issued=doc["issued"],expires=doc["expires"])
+        if canonical(doc)!=canonical(expected) or not doc["issued"]<=now<doc["expires"]:
+            raise ValueError("Administrative approval differs or expired")
+    except (KeyError,TypeError,OverflowError,RecursionError):
+        raise ValueError("Malformed administrative approval") from None
+    return expected
+
+
+def verify_admin_review_signatures(doc, directory, *, control_signers, release_signers):
+    """Verify exact detached review signatures using existing independent anchors.
+
+    Root-owned paths only; this review helper is not a live executor, does not
+    consume any existing approval and cannot activate a collection route.
+    The eventual installed caller must additionally bind these anchors to the
+    active Control/Release and reserve the one-use attempt before launch.
+    """
+    from pathlib import Path
+    from .policy_generation import root_dir, root_bytes, canonical
+    from .release_management import _command
+    directory,control_signers,release_signers = map(Path,(directory,control_signers,release_signers))
+    root_dir(directory)
+    identities=[]
+    for path in (control_signers,release_signers):
+        raw=root_bytes(path,8192)
+        fields=raw.decode("ascii").split()
+        if len(raw.splitlines())!=1 or len(fields)!=3 or fields[:2]!=["pve-deepaudit-release","ssh-ed25519"]:
+            raise ValueError("Invalid independent review signer")
+        identities.append(fields[2])
+    if identities[0]==identities[1]:
+        raise ValueError("Independent review keys required")
+    payload=canonical(doc)
+    if len(payload)>131072:
+        raise ValueError("Unbounded administrative approval")
+    if root_bytes(directory/"approval.json",131072)!=payload:
+        raise ValueError("Administrative approval bytes differ")
+    for name,anchor in (("control",control_signers),("release",release_signers)):
+        signature=directory/(name+".sig")
+        root_bytes(signature,32768)
+        _command(["/usr/bin/ssh-keygen","-Y","verify","-f",str(anchor),
+                  "-I","pve-deepaudit-release","-n",ADMIN_APPROVAL_NAMESPACE,
+                  "-s",str(signature)],data=payload)
+    return hashlib.sha256(payload).hexdigest()
+
+
+def fixed_qga_argv(target: dict[str, str], operation: Operation,
+                   capabilities: frozenset[str]) -> tuple[str, ...]:
+    """Build a fixed synchronous PVE CLI candidate, never submit a command."""
+    if (type(capabilities) is not frozenset or
+            not {"guest-exec", "guest-exec-status"} <= capabilities or
+            type(target) is not dict or target.get("type") != "qemu" or
+            target.get("route") != "qga-probe" or
+            target.get("state") != "running" or target.get("reason") != "candidate-only"):
+        raise ValueError("QGA candidate or capability unverified")
+    # Reuse the exact Linux fixed registry and selector validation.
+    argv = fixed_lxc_argv({**target,"type":"lxc","route":"pct"},operation)
+    if not 100<=int(target["vmid"])<=999999999:
+        raise ValueError("Invalid PVE VMID")
+    return ("/usr/sbin/qm","guest","exec",target["vmid"],"--synchronous","1",
+            "--timeout",str(COMMAND_SECONDS),"--",*argv[4:])
+
+
+def project_qga_capabilities(data: Any) -> frozenset[str]:
+    """Only explicitly enabled capabilities from a fixed agent info response."""
+    if type(data) is not dict or type(data.get("supported_commands")) is not list:
+        return frozenset()
+    rows=data["supported_commands"]
+    if len(rows)>512:
+        return frozenset()
+    seen=set()
+    enabled=set()
+    for row in rows:
+        if type(row) is not dict or type(row.get("name")) is not str:
+            return frozenset()
+        name=row["name"]
+        flag=row.get("enabled")
+        if name in seen or type(flag) not in (bool,int) or flag not in (0,1):
+            return frozenset()
+        seen.add(name)
+        if flag and name in {"guest-get-osinfo","guest-exec","guest-exec-status"}:
+            enabled.add(name)
+    return frozenset(enabled)
