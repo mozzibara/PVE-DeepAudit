@@ -112,7 +112,10 @@ class DirectEvidenceRedTests(unittest.TestCase):
         )
         self.assertEqual(set().union(*CATEGORY_OPERATIONS.values()),
                          OPERATIONS)
-        self.assertEqual(len(CATEGORY_OPERATIONS), 8)
+        self.assertEqual(len(CATEGORY_OPERATIONS), 9)
+        self.assertEqual(CATEGORY_OPERATIONS["admin-observation"],
+                         frozenset({"admin-projected-observation"}))
+        self.assertIn("admin-target-receipt", FIXED_NAMES)
         self.assertEqual(CATEGORY_OPERATIONS["autonomous-decision"],
                          frozenset({"audit-decision"}))
         self.assertIn("autonomous-decision-trace", FIXED_NAMES)
@@ -131,6 +134,12 @@ class DirectEvidenceRedTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 record_direct(store, "operator-policy", "unbound",
                               ["pbs-get"], "ok", "{}", "", 0, 0.0, 200)
+            with self.assertRaises(ValueError):
+                record_direct(store, "admin-observation", "admin-target-receipt",
+                              ["pbs-get"], "ok", "{}", "", 0, 0.0, 200)
+            with self.assertRaises(ValueError):
+                record_direct(store, "pbs-readonly", "admin-target-receipt",
+                              ["admin-projected-observation"], "ok", "{}", "", 0, 0.0, 200)
             self.assertEqual(len(store.manifest()), before)
 
     def test_legacy_adapter_integrity_metadata_is_bounded_and_preserved(self):
