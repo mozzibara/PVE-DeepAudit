@@ -508,6 +508,8 @@ def main(argv=None):
             else:
                 p.add_argument("--bundles",type=Path,required=True)
                 p.add_argument("--bundle-approval-sha256",required=True)
+                if action=="audit-update":
+                    p.add_argument("--admin-approval-sha256")
     a=parser.parse_args(argv)
     try:
         os.umask(0o077)
@@ -576,7 +578,11 @@ def main(argv=None):
                         for name in ("control","release"):
                             require(fresh["installed"][name+"_manifest"]==approval[name+"_manifest_sha256"])
                         consume_audit(folder,plan,a.bundle_approval_sha256)
-                        result=op.accept(rm,a.commit,plan["guest_tls"])
+                        admin_digest=getattr(a,"admin_approval_sha256",None)
+                        if admin_digest is None:
+                            result=op.accept(rm,a.commit,plan["guest_tls"])
+                        else:
+                            result=op.accept(rm,a.commit,plan["guest_tls"],admin_approval_sha256=admin_digest)
                         result["status"]="LOCAL_INTEGRATED_AUDIT_VERIFIED"
         print(json.dumps(result,sort_keys=True,allow_nan=False))
         return 0

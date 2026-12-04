@@ -255,14 +255,15 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
     native_declared = isinstance(native, dict) and not targeted_guest and (
         "source_sha256" in native or
         native.get("scope") == "authenticated-guest-inputs-only-not-complete-discovery")
-    if require_native or native_declared or technical.exists() or technical.is_symlink():
+    admin_declared=any(k in report.get("coverage",{}) for k in ("admin-rehearsal","admin-observation"))
+    if require_native or native_declared or admin_declared or technical.exists() or technical.is_symlink():
         try:
             from .technical_reports import technical_digest
             from .reports import render_markdown, render_html
             import hmac
             if technical.is_symlink() or not technical.is_dir():
                 raise ValueError("Invalid technical directory")
-            if require_native or native_declared:
+            if require_native or native_declared or admin_declared:
                 expected = native["source_sha256"]
                 if (type(expected) is not str or not re.fullmatch(r"[0-9a-f]{64}", expected) or
                         not hmac.compare_digest(expected, technical_digest(root))):
@@ -276,6 +277,15 @@ def verify_run(run_dir: Path, *, require_native: bool = False,
                 from .technical_reports import admin_rehearsal_coverage
                 if admin_coverage!=admin_rehearsal_coverage(admin_receipt):
                     raise ValueError("Administrative rehearsal coverage promotion")
+            live_receipt=system_doc.get("admin_observation")
+            live_coverage=report.get("coverage",{}).get("admin-observation")
+            if (live_receipt is None)!=(live_coverage is None):
+                raise ValueError("Administrative observation coverage binding missing")
+            if live_receipt is not None:
+                from .technical_reports import admin_observation_coverage,_validate_admin_observation_receipt
+                _validate_admin_observation_receipt(live_receipt,root.name,system_doc["guests"])
+                if live_coverage!=admin_observation_coverage(live_receipt):
+                    raise ValueError("Administrative observation coverage differs")
             for name, rendered in (("report.md", render_markdown(report)),
                                    ("report.html", render_html(report))):
                 if read_regular_bounded(root / name, 20_000_000, require_private=True, require_single_link=require_native or require_family is not None) != rendered.encode("utf-8"):

@@ -6,7 +6,7 @@ from functools import lru_cache
 # Host DOMAINS, CLI, P1 API/storage-detail/PBS producers and Native families.
 COVERAGE_AREAS = frozenset("""
 compute pressure hardware memory storage smart zfs lvm network security
-services logs docker backup guests guest-snapshots guest-inventory guest-internal admin-rehearsal
+services logs docker backup guests guest-snapshots guest-inventory guest-internal admin-rehearsal admin-observation
 pve-node-rrd-day pve-snapshot-config pve-guest-qga-lxc-runtime
 pve-guest-pending-runtime pve-storage-detail-status pve-backup-job-detail
 pve-volume-detail pve-prune-preview official-backup-disk-inclusion

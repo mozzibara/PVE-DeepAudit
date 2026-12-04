@@ -231,7 +231,7 @@ def apply(a, resume=False):
     return accept(rm,a.commit,approval["guest_tls"])
 
 
-def accept(rm,commit,guest_tls):
+def accept(rm,commit,guest_tls,*,admin_approval_sha256=None):
     """Fixed transient systemd service; no timer, enablement or arbitrary argv."""
     from pve_deepaudit.verify import verify_run
     from pve_deepaudit.ai_audit_tools import _bundle
@@ -244,12 +244,16 @@ def accept(rm,commit,guest_tls):
                 "ProtectKernelTunables=yes","ProtectKernelModules=yes","ProtectControlGroups=yes",
                 "MemoryMax=2G","TasksMax=128","CPUQuota=200%",
                 "ReadWritePaths="+str(rm.NATIVE_AUDIT_ROOT)+" "+str(rm.BASE/".release-switch.lock")+
-                (" "+str(rm.NATIVE_AUDIT_ROOT.parent/"challenges") if guest_tls else ""))
+                (" "+str(rm.NATIVE_AUDIT_ROOT.parent/"challenges") if guest_tls else "")+
+                (" "+str(rm.NATIVE_SESSION_LEDGER) if admin_approval_sha256 is not None else ""))
     args=["/usr/bin/systemd-run","--unit=pve-deepaudit-native","--wait","--pipe","--collect","--quiet"]
     args+=["--property="+p for p in properties]
     args+=["/usr/bin/python3","-I","-B",str(rm.CONTROL/"entrypoint.py"),"native-exec","--expected-commit",commit]
     if guest_tls:
         args.append("--guest-tls")
+    if admin_approval_sha256 is not None:
+        require(type(admin_approval_sha256) is str and re.fullmatch(r"[0-9a-f]{64}",admin_approval_sha256))
+        args.extend(["--admin-approval-sha256",admin_approval_sha256])
     proc=subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                         timeout=650,check=False,shell=False,env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C"})
     require(proc.returncode==0 and len(proc.stdout)<=4096)
