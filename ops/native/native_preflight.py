@@ -84,6 +84,70 @@ def pbs_storage_count(raw):
         return None
 
 
+def _inventory_projection(raw, *, require_node=False):
+    """Strict single-node list projection. Unknown status remains unknown."""
+    if type(raw) is not bytes or len(raw)>2_000_000:
+        raise ValueError("Incomplete guest inventory")
+    def unique(pairs):
+        out={}
+        for key,value in pairs:
+            if key in out:
+                raise ValueError("Duplicate guest field")
+            out[key]=value
+        return out
+    try:
+        rows=json.loads(raw,object_pairs_hook=unique,
+                        parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+    except (UnicodeError,RecursionError,TypeError) as exc:
+        raise ValueError("Invalid guest inventory") from exc
+    if type(rows) is not list or len(rows)>4096:
+        raise ValueError("Invalid guest inventory")
+    found=[];vmids=set();nodes=set()
+    for row in rows:
+        if type(row) is not dict:
+            raise ValueError("Invalid guest row")
+        kind=row.get("type")
+        value=row.get("vmid")
+        if kind not in ("qemu","lxc") or type(value) not in (int,str):
+            raise ValueError("Invalid guest identity")
+        vmid=str(value)
+        if not re.fullmatch(r"[1-9][0-9]{2,8}",vmid) or vmid in vmids:
+            raise ValueError("Duplicate or invalid VMID")
+        if "id" in row and row["id"]!=kind+"/"+vmid:
+            raise ValueError("Conflicting guest identity")
+        vmids.add(vmid)
+        node=row.get("node")
+        if require_node or "node" in row:
+            if type(node) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",node):
+                raise ValueError("Invalid node identity")
+            nodes.add(node)
+        if len(nodes)>1:
+            raise ValueError("Single node required")
+        status=row.get("status")
+        state=status if status in ("running","stopped","paused","suspended","unknown") else "unknown"
+        found.append({"type":kind,"vmid":vmid,"state":state})
+    return sorted(found,key=lambda r:(r["type"],r["vmid"])),tuple(sorted(nodes))
+
+
+def guest_inventory(raw):
+    return _inventory_projection(raw)[0]
+
+
+def read_inventory():
+    """Two bounded fixed read-only snapshots; no raw data retained."""
+    def sample():
+        rows,nodes=_inventory_projection(bounded_fixed(
+            ["/usr/bin/pvesh","get","/cluster/resources","--type","vm","--output-format","json"],2_000_000),
+            require_node=True)
+        count=pbs_storage_count(bounded_fixed(
+            ["/usr/bin/pvesh","get","/storage","--output-format","json"],2_000_000))
+        return rows,nodes,count
+    first=sample()
+    if sample()!=first:
+        raise ValueError("Inventory changed during observation")
+    return first[0],first[2]
+
+
 def inspect():
     checks={}
     for i,(path,mode) in enumerate(sorted(DIRS.items())):
@@ -130,9 +194,11 @@ def inspect():
             match=re.search(rb"(?m)^pve-manager: ([0-9]+)\.",version or b"")
             checks["pve_major"]=int(match.group(1)) if match else None
             data=bounded_fixed(["/usr/bin/pvesh","get","/cluster/resources","--type","vm","--output-format","json"],2_000_000)
-            rows=json.loads(data) if data else None
-            if type(rows) is list and len(rows)<=4096 and all(type(x) is dict and x.get("type") in ("qemu","lxc") for x in rows):
+            try:
+                rows,_=_inventory_projection(data,require_node=True)
                 checks["guest_inventory_counts"]={kind:sum(x["type"]==kind for x in rows) for kind in ("qemu","lxc")}
+            except ValueError:
+                pass  # Invalid/truncated/duplicate inventory remains unknown.
             # Reuse the existing fixed cluster-storage-config read-only API.
             try:
                 checks["pbs_storage_count"]=pbs_storage_count(bounded_fixed(

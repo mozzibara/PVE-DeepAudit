@@ -333,17 +333,10 @@ def observe(rm,commit,manifest,*,allow_stale=False):
                "control_manifest":control["manifest_sha256"],"release_manifest":release["manifest_sha256"],
                "control_signers":kit.sha(kit.read_file(trust,8192)),
                "release_signers":kit.sha(kit.read_file(rm.TRUST,8192))}
-    raw=preflight.bounded_fixed(["/usr/bin/pvesh","get","/cluster/resources","--type","vm","--output-format","json"],2_000_000)
-    require(raw is not None)
-    rows=op.load(raw)
-    require(type(rows) is list and len(rows)<=4096)
-    guests=[]
-    for row in rows:
-        require(type(row) is dict and type(row.get("vmid")) in (int,str))
-        state=row.get("status")
-        guests.append({"type":row["type"],"vmid":str(row["vmid"]),
-                       "state":state if state in STATES else "unknown"})
-    guests.sort(key=identity)
+    guests,pbs_count=preflight.read_inventory()
+    require(report["checks"]["guest_inventory_counts"]=={
+        kind:sum(row["type"]==kind for row in guests) for kind in ("qemu","lxc")} and
+        report["checks"]["pbs_storage_count"]==pbs_count)
     from pve_deepaudit import predeploy_integration as bridge
     from pve_deepaudit import autonomous_runtime as runtime
     from pve_deepaudit.policy_generation import resolve_roots

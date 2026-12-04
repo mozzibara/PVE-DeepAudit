@@ -39,6 +39,7 @@ def derive(folder,g,cfg,config,trust,index,*,now,fixture):
     require(current==snap and plan["issued"]<=now<=plan["expires"])
     require(a.read_doc(folder/"evidence.json")==evidence)
     a.validate_evidence(plan,evidence,now=now)
+    if not fixture:u.revalidate_current_inventory(plan)
     checked=g.material(folder,generation,snap,plan["intent"]["host_certificate_sha256"],index)
     if os.path.lexists(folder/"runtime-active.json"):
         previous,old,previous_material=g.active(folder,cfg)
@@ -125,7 +126,10 @@ def operate(folder,bootstrap,command,confirmation=None,*,fixture=False,now=None)
             return {"status":"INDEPENDENT_ACTIVATION_SIGNATURE_VERIFIED","approval_sha256":sha,
                     "runtime_policy_active":False,**FLAGS}
         with (nullcontext() if fixture else rm.native_release_session(trust["source"]["commit"])):
-            if not fixture:require(rm.native_services_inactive())
+            if not fixture:
+                require(rm.native_services_inactive())
+                # derive checks the same fixed list again inside the release lock.
+                require(derive(folder,g,cfg,config,trust,index,now=int(time.time()),fixture=False)==(doc,previous))
             files={"approval.json":kit.canonical(doc),"approval.sig":sig,"prior-runtime.json":kit.canonical(previous)}
             if command=="stage":
                 require(not any(os.path.lexists(p) for p in (stage,reserved,started,committed,nextfile)))
