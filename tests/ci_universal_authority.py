@@ -148,6 +148,117 @@ def main(kit_source,pins_path):
         first=make(initial,inventory(guest(g)),intent(action("ADD",g,g)))
         import native_transition as transition
         from pve_deepaudit import policy_generation as generation_module
+        # UVE-11: pre-publication failure closure must preserve the exact
+        # reserved attempt, authenticate both original and independent closure
+        # signatures, and allow only a separately observed, newly signed plan.
+        def prepublication_fixture(scenario):
+            f,tr=setup(a.snapshot(initial,None))
+            ri=directory(f/"recovery-inbox")
+            base_time=10000
+            def prepare_at(issued):
+                pl=u.make_plan(p,initial,inventory(),intent(),issued=issued,expires=issued+300)
+                ev=a.evidence_for_review(pl,issued+1,[],None)
+                doc=a.approval_document(pl,a.snapshot(initial,None),ev,d.digest(tr),
+                    tr["approval_signer_sha256"],now=issued+1)
+                msg=keys/("failure-original-"+secrets.token_hex(6))
+                write(msg,doc)
+                system(["/usr/bin/ssh-keygen","-Y","sign","-f",keys/"approval","-n",a.NAMESPACE,msg])
+                sig=Path(str(msg)+".sig").read_bytes()
+                for name,data in (("plan.json",pl),("approval.json",doc),("approval.sig",sig)):
+                    write(f/"inbox"/name,data)
+                write(f/"evidence.json",ev)
+                return doc,sig
+            def act(command,doc,at):
+                return a.operate(f,bootstrap,command,command.upper()+":"+d.digest(doc),fixture=True,now=at)
+            def denied(fn):
+                try:fn()
+                except (OSError,ValueError):return
+                raise AssertionError("unsafe attempt accepted")
+            original,sig=prepare_at(base_time)
+            old=f/"generation-1"
+            stage=f/(old.name+".staged")
+            if scenario=="reserved_only":
+                original_mkdir=Path.mkdir
+                def stop_mkdir(path,*args,**kwargs):
+                    if path==stage:raise OSError("disposable after reservation")
+                    return original_mkdir(path,*args,**kwargs)
+                with patch.object(Path,"mkdir",stop_mkdir):
+                    denied(lambda:act("stage",original,base_time+2))
+            elif scenario=="partial_stage":
+                original_new=a.op.private_new
+                def stop_new(path,raw):
+                    if path==stage/"candidate.json":raise OSError("disposable partial stage")
+                    return original_new(path,raw)
+                with patch.object(a.op,"private_new",stop_new):
+                    denied(lambda:act("stage",original,base_time+2))
+            else:
+                act("stage",original,base_time+2)
+                if scenario=="candidate_tampered":
+                    write(stage/"candidate.json",{"tampered":True})
+                    denied(lambda:act("commit",original,base_time+3))
+                elif scenario=="expired":
+                    denied(lambda:act("commit",original,base_time+301))
+                elif scenario=="before_pointer":
+                    replace=os.replace
+                    def stop_replace(src,dst):
+                        if dst==f/"active.json":raise OSError("disposable before pointer")
+                        return replace(src,dst)
+                    with patch.object(os,"replace",stop_replace):
+                        denied(lambda:act("commit",original,base_time+3))
+            prior=a.read_doc(f/"active.json")
+            reserved=f/(old.name+".reserved.json")
+            assert a.read_doc(reserved)==original and prior==a.snapshot(initial,None)
+            close_at=base_time+(310 if scenario=="expired" else 10)
+            write(ri/"original-approval.sig",sig)
+            def close(command,confirmation,at=close_at):
+                return transition.close_failure(f,bootstrap,command,confirmation,fixture=True,now=at)
+            reviewed=close("failure-review","REVIEW:"+d.digest(prior))
+            raw=(ri/"unsigned-failure.json").read_bytes()
+            receipt=reviewed["failure_sha256"]
+            def sign_close(namespace):
+                msg=keys/("failure-close-"+secrets.token_hex(6))
+                write(msg,raw)
+                system(["/usr/bin/ssh-keygen","-Y","sign","-f",keys/"approval","-n",namespace,msg])
+                write(ri/"failure.json",raw)
+                write(ri/"failure.sig",Path(str(msg)+".sig").read_bytes())
+            sign_close(a.NAMESPACE)
+            denied(lambda:close("failure-close","CLOSE:"+receipt))
+            sign_close(transition.RECOVERY_NAMESPACE)
+            if scenario=="closure_interrupted":
+                original_new=a.op.private_new
+                def stop_completion(path,raw):
+                    if path==f/"generation-1.failed/completed.json":
+                        raise OSError("disposable interrupted closure")
+                    return original_new(path,raw)
+                with patch.object(a.op,"private_new",stop_completion):
+                    denied(lambda:close("failure-close","CLOSE:"+receipt))
+                denied(lambda:close("failure-close","CLOSE:"+receipt))
+                fresh,_=prepare_at(close_at+1)
+                denied(lambda:act("stage",fresh,close_at+2))
+                assert a.read_doc(f/"active.json")==prior and a.read_doc(reserved)==original
+                return
+            assert close("failure-close","CLOSE:"+receipt)["status"]=="UNPUBLISHED_DESIRED_FAILURE_CLOSED"
+            assert a.read_doc(f/"active.json")==prior and a.read_doc(reserved)==original
+            denied(lambda:close("failure-close","CLOSE:"+receipt))
+            denied(lambda:act("stage",original,close_at+1))
+            fresh,_=prepare_at(close_at+1)
+            act("stage",fresh,close_at+2)
+            act("commit",fresh,close_at+3)
+            snap,*_=generation_module.desired(f,tr,1)
+            assert snap==a.read_doc(f/"active.json") and snap["state"]["generation"]==1
+            assert a.read_doc(reserved)==original and (f/"generation-1.failed/approval.sig").is_file()
+            assert a.read_doc(f/"generation-1-attempt-2.committed.json")==fresh
+            # Any changed historical attempt must block later verification.
+            write(reserved,{"tampered":True})
+            denied(lambda:generation_module.desired(f,tr,1))
+        for failure_scenario in ("reserved_only","partial_stage","candidate_tampered",
+                                 "expired","before_pointer","closure_interrupted"):
+            prepublication_fixture(failure_scenario)
+        print(json.dumps({"actual_prepublication_desired_failure_closure":True,
+            "actual_fresh_signed_generation_after_failure":True,
+            "six_interruption_scenarios":True,"failure_signature_namespace_separated":True,
+            "original_reservation_preserved":True,"closed_attempt_replay_denied":True,
+            "historical_attempt_tamper_denied":True,"live_pve_verified":False}))
         def recover_marker(folder,kind,pointer):
             inbox=directory(folder/"recovery-inbox")
             def rc(command,*args,ok=True):
