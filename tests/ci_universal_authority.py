@@ -237,13 +237,22 @@ def main(kit_source,pins_path):
                 denied(lambda:act("stage",fresh,close_at+2))
                 assert a.read_doc(f/"active.json")==prior and a.read_doc(reserved)==original
                 return
-            assert close("failure-close","CLOSE:"+receipt)["status"]=="UNPUBLISHED_DESIRED_FAILURE_CLOSED"
+            assert close("failure-close","CLOSE:"+receipt,close_at+10)["status"]=="UNPUBLISHED_DESIRED_FAILURE_CLOSED"
             assert a.read_doc(f/"active.json")==prior and a.read_doc(reserved)==original
-            denied(lambda:close("failure-close","CLOSE:"+receipt))
-            denied(lambda:act("stage",original,close_at+1))
-            fresh,_=prepare_at(close_at+1)
-            act("stage",fresh,close_at+2)
-            act("commit",fresh,close_at+3)
+            denied(lambda:close("failure-close","CLOSE:"+receipt,close_at+11))
+            denied(lambda:act("stage",original,close_at+11))
+            # The completion marker is root-private but not independently signed.
+            # Moving its time backwards within the signed window must never
+            # unlock an approval that predates durable closure.
+            completion=f/"generation-1.failed/completed.json"
+            original_completion=a.read_doc(completion)
+            write(completion,{**original_completion,"closed_at":close_at})
+            early,_=prepare_at(close_at+1)
+            denied(lambda:act("stage",early,close_at+11))
+            write(completion,original_completion)
+            fresh,_=prepare_at(close_at+301)
+            act("stage",fresh,close_at+302)
+            act("commit",fresh,close_at+303)
             snap,*_=generation_module.desired(f,tr,1)
             assert snap==a.read_doc(f/"active.json") and snap["state"]["generation"]==1
             assert a.read_doc(reserved)==original and (f/"generation-1.failed/approval.sig").is_file()
@@ -653,7 +662,7 @@ def main(kit_source,pins_path):
                 system(["/usr/bin/ssh-keygen","-Y","sign","-f",keys/"approval","-n",transition.RECOVERY_NAMESPACE,msg])
                 write(ri/"failure.json",raw);write(ri/"failure.sig",Path(str(msg)+".sig").read_bytes())
                 confirmation="CLOSE:"+review["failure_sha256"]
-                assert close_activation("failure-close",confirmation)["status"]=="UNPUBLISHED_ACTIVATION_FAILURE_CLOSED"
+                assert close_activation("failure-close",confirmation,close_at+10)["status"]=="UNPUBLISHED_ACTIVATION_FAILURE_CLOSED"
                 blocked(lambda:close_activation("failure-close",confirmation))
                 assert (root_store/"runtime-active.json").read_bytes()==gen1
                 assert a.read_doc(root_store/"activation-2.reserved.json")==old_doc
@@ -661,10 +670,20 @@ def main(kit_source,pins_path):
                 blocked(lambda:activation.operate(root_store,bootstrap,"stage","STAGE:"+old_sha,fixture=True,now=close_at))
                 for f in ("unsigned-activation.json","activation.json","activation.sig"):
                     (ainbox/f).unlink()
-                retry_time=close_at+2
+                completion=root_store/"activation-2.failed/completed.json"
+                original_completion=a.read_doc(completion)
+                write(completion,{**original_completion,"closed_at":close_at})
+                early_time=close_at+2
+                early_material=materials(change,key2,tls/"rotated.crt",pb,attempt=2)
+                early_evidence=a.evidence_for_review(change,early_time,readiness(change),None)
+                write(root_store/"evidence.json",early_evidence)
+                blocked(lambda:activation.operate(root_store,bootstrap,"review",
+                    "REVIEW:"+d.digest(a.read_doc(root_store/"active.json")),fixture=True,now=close_at+11))
+                write(completion,original_completion)
+                retry_time=close_at+301
                 # New independent observation and a new material directory;
                 # preserve all failed bytes and the still-active prior runtime.
-                mat2=materials(change,key2,tls/"rotated.crt",pb,attempt=2)
+                mat2=early_material
                 fresh=a.evidence_for_review(change,retry_time,readiness(change),None)
                 write(root_store/"evidence.json",fresh)
                 retry_review=activation.operate(root_store,bootstrap,"review",
