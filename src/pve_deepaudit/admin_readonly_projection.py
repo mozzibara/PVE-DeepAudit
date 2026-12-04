@@ -460,3 +460,94 @@ def compare_finding_instances(items,baseline_report,current_report):
     plan["final_crosscheck_completed"]=True
     plan["same_instance_verification_complete"]=False
     return plan
+
+
+def project_system_python_packages(packages):
+    """Installed interpreter package metadata, NOT runtime or venv enumeration."""
+    out={"status":"unknown","packages":[],"runtime_version_verified":False,
+         "approved_environment_inventory_collected":False}
+    if type(packages) is not dict or packages.get("manager") not in ("deb","rpm","apk") or packages.get("status") not in ("observed","partial","partial:package-cap"):
+        return out
+    rows=packages.get("packages")
+    if type(rows) is not list or len(rows)>MAX_ROWS:
+        raise ValueError("Invalid system Python source")
+    seen=set()
+    for row in rows:
+        if type(row) is not dict:raise ValueError("Invalid installed package row")
+        name=row.get("name")
+        if type(name) is not str or not re.fullmatch(r"python(?:[23](?:\.[0-9]{1,2})?)?(?:-minimal|-libs)?(?::[A-Za-z0-9_-]+)?",name):
+            continue
+        from .guest_readonly_collector import NAME, VERSION
+        version,arch=row.get("version"),row.get("architecture")
+        if not NAME.fullmatch(name) or type(version) is not str or not VERSION.fullmatch(version) or type(arch) is not str or not NAME.fullmatch(arch):
+            raise ValueError("Invalid interpreter package metadata")
+        identity=(name,arch,version)
+        if identity not in seen:
+            seen.add(identity)
+            out["packages"].append({"name":name,"version":version,"architecture":arch})
+    if out["packages"]:
+        out["status"]="partial"
+    out["packages"].sort(key=lambda r:(r["name"],r["architecture"],r["version"]))
+    return out
+
+
+def validate_pbs_local_projection(doc):
+    """Strict idempotent validation of the only persistable PBS local fields."""
+    if (type(doc) is not dict or set(doc)!={"status","versions","datastores","jobs","history",
+            "configured_pve_storage_link_verified","snapshot_scope","remote_tls_acl_verified","restore_verified"} or
+            doc["status"]!="partial" or doc["snapshot_scope"]!="not-collected" or
+            any(doc[k] is not False for k in ("configured_pve_storage_link_verified","remote_tls_acl_verified","restore_verified"))):
+        raise ValueError("Malformed local PBS projection")
+    v=doc["versions"]
+    keys=("installed","apt_installed","candidate","cli_package_reported","cli_running_reported")
+    if type(v) is not dict or any(v.get(k) is not None and not _match(v[k],_DEB_VERSION) for k in keys):
+        raise ValueError("Invalid PBS version projection")
+    reconstructed=project_pbs_versions(v.get("installed"),
+        "Installed: "+(v.get("apt_installed") or "(none)")+"\nCandidate: "+(v.get("candidate") or "(none)"),
+        v.get("cli_package_reported"),v.get("cli_running_reported"))
+    # Dict equality alone permits bool/int interchange, so compare canonical bytes.
+    from .policy_generation import canonical
+    if canonical(v)!=canonical(reconstructed):
+        raise ValueError("PBS version source relation differs")
+    def count(n,cap=256):
+        return type(n) is int and 0<=n<=cap
+    ds=doc["datastores"]
+    if (type(ds) is not dict or set(ds)!={"status","visible_count","refs","all_datastores_visible_proven"} or
+            ds["status"] not in ("partial","unknown") or ds["all_datastores_visible_proven"] is not False or
+            type(ds["refs"]) is not list or len(ds["refs"])>256 or
+            any(type(x) is not str or not re.fullmatch(r"[0-9a-f]{32}",x) for x in ds["refs"]) or
+            len(set(ds["refs"]))!=len(ds["refs"]) or ds["refs"]!=sorted(ds["refs"]) or
+            (ds["status"]=="partial" and (not count(ds["visible_count"]) or ds["visible_count"]!=len(ds["refs"]))) or
+            (ds["status"]=="unknown" and (ds["visible_count"] is not None or ds["refs"]))):
+        raise ValueError("Invalid PBS datastore projection")
+    jobs=doc["jobs"]
+    if type(jobs) is not dict or set(jobs)!={"verify","prune","gc","sync"}:
+        raise ValueError("PBS job inventory incomplete")
+    for kind,row in jobs.items():
+        fields=("visible_count","linked_visible_count","scheduled_count","retention_limit_count")
+        if (type(row) is not dict or set(row)!=set(fields)|{"status"} or row["status"] not in ("partial","unknown") or
+                any(row[k] is not None and not count(row[k]) for k in fields)):
+            raise ValueError("Invalid PBS job projection")
+        if row["status"]=="unknown":
+            if any(row[k] is not None for k in fields):raise ValueError("Unknown PBS job claims counts")
+        else:
+            n=row["visible_count"]
+            if n is None or any(row[k] is not None and row[k]>n for k in fields[1:]):
+                raise ValueError("PBS job count exceeds visible scope")
+            if ds["status"]=="unknown" and row["linked_visible_count"] is not None:
+                raise ValueError("Unverified PBS datastore relation")
+            if kind in ("verify","prune") and row["scheduled_count"] is None:
+                raise ValueError("PBS config schedule counts absent")
+            if kind in ("gc","sync") and row["scheduled_count"] is not None:
+                raise ValueError("Unsupported PBS config schedule proof")
+            if (kind=="prune")!=(row["retention_limit_count"] is not None):
+                raise ValueError("PBS retention count scope differs")
+    h=doc["history"]
+    fields=("visible_count","ok","failure","unknown")
+    if (type(h) is not dict or set(h)!=set(fields)|{"status","complete_history_proven"} or
+            h["status"] not in ("partial","unknown") or h["complete_history_proven"] is not False or
+            (h["status"]=="unknown" and any(h[k] is not None for k in fields)) or
+            (h["status"]=="partial" and (any(not count(h[k],64) for k in fields) or
+                sum(h[k] for k in fields[1:])!=h["visible_count"]))):
+        raise ValueError("Invalid bounded PBS task history")
+    return doc

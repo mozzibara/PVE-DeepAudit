@@ -541,7 +541,7 @@ def _admin_opnsense_detail(p):
 
 def _admin_linux_detail(observations):
     """Reproject existing Linux/OPNsense parser fields, never raw command output."""
-    if type(observations) is not dict or set(observations)-{"platform","packages","systemd","opnsense"}:
+    if type(observations) is not dict or set(observations)-{"platform","packages","systemd","opnsense","python_system","pbs_local"}:
         raise ValueError("Unknown administrative observation fields")
     out={}
     if "opnsense" in observations:
@@ -592,7 +592,40 @@ def _admin_linux_detail(observations):
             raise ValueError("Malformed administrative failed units")
         service["failed"]=[_label(v) for v in p["failed"]]
         out["systemd"]=service
+    if "python_system" in observations:
+        from .admin_readonly_projection import project_system_python_packages
+        from .policy_generation import canonical
+        expected=project_system_python_packages(out.get("packages"))
+        if canonical(expected)!=canonical(observations["python_system"]):
+            raise ValueError("System interpreter metadata differs from installed packages")
+        out["python_system"]=expected
+    if "pbs_local" in observations:
+        from .admin_readonly_projection import validate_pbs_local_projection
+        from .admin_readonly_runtime import _pbs_local_eligible
+        p=validate_pbs_local_projection(observations["pbs_local"])
+        if not _pbs_local_eligible("lxc",out.get("packages"),out.get("systemd")):
+            raise ValueError("Missing local PBS package/service evidence")
+        installed=next(x["version"] for x in out["packages"]["packages"] if x["name"]=="proxmox-backup-server")
+        if p["versions"]["installed"]!=installed:
+            raise ValueError("Local PBS installed version differs from same-target package inventory")
+        out["pbs_local"]=p
     return out
+
+
+def _admin_subscope_status(detail,guest):
+    """Reuse existing verified envelope data, without promoting admin provenance."""
+    verified=guest.get("guest_source",{}).get("source_status")=="verified"
+    running=guest.get("state")=="running"
+    py=guest.get("python",{})
+    docker=guest.get("docker",{})
+    python_status=("existing-authenticated-observation" if verified and type(py.get("environments")) is list
+        else "blocked-unapproved-environment-roots" if running else "not-collected")
+    docker_status=("existing-authenticated-observation" if verified and any(type(docker.get(k)) is list and
+            guest.get("coverage",{}).get("docker_routes",{}).get(k) in ("observed","partial")
+            for k in ("images","containers","volumes","networks"))
+        else "blocked-activation-unverified" if running else "not-collected")
+    return {"docker_status":docker_status,"python_environment_status":python_status,
+            "pbs_local_status":"partial" if "pbs_local" in detail.get("observations",{}) else "not-collected"}
 
 
 def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
@@ -663,7 +696,7 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
         if key not in bundle["guests"] or key in summary or row.get("state")!=bundle["guests"][key]["state"] or row.get("native_authenticated_guest_evidence") is not False or row.get("independent_incarnation_verified") is not False:
             raise ValueError("Administrative target identity differs")
         ops=row.get("operations")
-        if (type(ops) is not dict or set(ops)-({op.value for op in Operation}|{op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}) or
+        if (type(ops) is not dict or set(ops)-({op.value for op in Operation}|{op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}|{op.value for op in ApplianceOperation if op.value.startswith("pbs-")}) or
                 any(state not in ("observed","unknown","unavailable","timeout","truncated") for state in ops.values()) or
                 type(row.get("attempted")) is not bool or row["attempted"]!=bool(ops) or
                 (row["attempted"] and row["state"]!="running")):
@@ -673,7 +706,7 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
             raise ValueError("Administrative route type mismatch")
         reasons={"candidate-only","not-running-or-unverified","locked","route-stopped","target-unverified",
             "qga-capability-unverified","non-linux-or-platform-unverified","bounded-linux-observation-only",
-            "bounded-opnsense-observation-only","freebsd-appliance-unverified",
+            "bounded-opnsense-observation-only","freebsd-appliance-unverified","haos-cli-activation-unverified",
             "unsupported-linux-distribution","execution-uncertain","budget-or-wrapper-stop",
             "target-drift-or-unverified","inventory-drift-or-unverified"}
         if row.get("reason") not in reasons:
@@ -681,9 +714,10 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
         detail={"source":row["source"],"status":row["status"],"reason":row["reason"],
                 "attempted":row["attempted"],"operations":dict(ops),
                 "observations":_admin_linux_detail(row["observations"]),
-                "independent_incarnation_verified":False,"native_authenticated_guest_evidence":False,
-                "docker_status":"not-collected","pbs_local_status":"not-collected",
-                "python_environment_status":"not-collected"}
+                "independent_incarnation_verified":False,"native_authenticated_guest_evidence":False}
+        detail.update(_admin_subscope_status(detail,bundle["guests"][key]))
+        if "pbs_local" in detail["observations"] and (kind!="lxc" or row["source"]!="pve-admin-pct" or ops.get(ApplianceOperation.PBS_INSTALLED.value)!="observed"):
+            raise ValueError("Local PBS route proof missing")
         if "opnsense" in detail["observations"] and (kind!="qemu" or row["source"]!="pve-admin-qga" or ops.get(ApplianceOperation.FREEBSD_PACKAGES.value)!="observed"):
             raise ValueError("OPNsense route proof missing")
         if detail["observations"] and not row["attempted"]:
@@ -1032,8 +1066,12 @@ def technical_digest(run: Path) -> str:
                         admin.get("independent_incarnation_verified") is not False or
                         (layout is None and system["guests"][key].get("admin_observation")!=admin)):
                     raise ValueError("Administrative observation receipt differs from component")
-                if _admin_linux_detail(admin.get("observations"))!=admin.get("observations"):
-                    raise ValueError("Administrative detail is not minimally projected")
+                if (_admin_linux_detail(admin.get("observations"))!=admin.get("observations") or
+                        any(admin.get(k)!=v for k,v in _admin_subscope_status(admin,detail).items())):
+                    raise ValueError("Administrative detail or separate route status differs")
+                if "pbs_local" in admin["observations"] and (detail.get("type")!="lxc" or
+                        admin.get("source")!="pve-admin-pct" or admin.get("operations",{}).get("pbs-installed")!="observed"):
+                    raise ValueError("Invalid local PBS receipt target")
                 eid=row["evidence_ids"][0]
                 evidence=json.loads(read_regular_bounded(run/"evidence"/(eid+".json"),1_000_000,
                     require_private=True,require_single_link=True))

@@ -14,7 +14,8 @@ import time
 from typing import Any, Callable
 
 from .admin_readonly_projection import (plan_admin_routes, project_freebsd_packages,
-                                        project_process_labels, project_pf_info, project_pbs_local)
+                                        project_process_labels, project_pf_info, project_pbs_local,
+                                        project_system_python_packages)
 from .guest_readonly_collector import (
     NAME, VERSION, project_os_packages, project_systemd_services,
 )
@@ -670,7 +671,7 @@ def _pbs_local_eligible(kind,packages,services):
     return True
 
 
-def _collect_local_pbs(appliance,secret):
+def _collect_local_pbs(appliance,secret,expected_version):
     def read(op):
         raw,state=appliance(op,"pbs")
         return raw if state=="observed" else None
@@ -680,6 +681,8 @@ def _collect_local_pbs(appliance,secret):
         try:return _strict_json(raw)
         except (ValueError,TypeError):return None
     installed=read(ApplianceOperation.PBS_INSTALLED)
+    if type(installed) is not str or installed.strip()!=expected_version:
+        return None
     apt=read(ApplianceOperation.PBS_CANDIDATE)
     versions=read(ApplianceOperation.PBS_VERSIONS)
     return project_pbs_local(installed,apt,versions,data(ApplianceOperation.PBS_DATASTORES),
@@ -784,13 +787,17 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                 raw,state=read(op)
                 if not b.stopped:
                     observations["packages"]=project_os_packages(manager,raw,state)
+                    observations["python_system"]=project_system_python_packages(observations["packages"])
             if manager in ("deb","rpm") and not b.stopped:
                 outputs={"service":(read(Operation.SERVICE_FILES),read(Operation.SERVICE_UNITS)),
                          "timer":(read(Operation.TIMER_FILES),read(Operation.TIMER_UNITS))}
                 if not b.stopped:
                     observations["systemd"]=project_systemd_services(outputs)
             if _pbs_local_eligible(target["type"],observations.get("packages"),observations.get("systemd")) and not b.stopped:
-                observations["pbs_local"]=_collect_local_pbs(appliance,secret)
+                version=next(p["version"] for p in observations["packages"]["packages"] if p["name"]=="proxmox-backup-server")
+                pbs=_collect_local_pbs(appliance,secret,version)
+                if pbs is not None:
+                    observations["pbs_local"]=pbs
             row["observations"]=observations
             row["status"]="partial" if platform["status"]=="observed" else "unknown"
             row["reason"]="bounded-linux-observation-only" if manager else "unsupported-linux-distribution"
