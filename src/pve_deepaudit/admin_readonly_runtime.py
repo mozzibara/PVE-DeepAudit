@@ -14,7 +14,7 @@ import time
 from typing import Any, Callable
 
 from .admin_readonly_projection import (plan_admin_routes, project_freebsd_packages,
-                                        project_process_labels, project_pf_info)
+                                        project_process_labels, project_pf_info, project_pbs_local)
 from .guest_readonly_collector import (
     NAME, VERSION, project_os_packages, project_systemd_services,
 )
@@ -366,6 +366,8 @@ class ApplianceOperation(Enum):
     HA_ADDONS = "ha-addons"
     PBS_INSTALLED = "pbs-installed"
     PBS_CANDIDATE = "pbs-candidate"
+    PBS_VERSIONS = "pbs-versions"
+    PBS_HISTORY = "pbs-history"
     PBS_DATASTORES = "pbs-datastores"
     PBS_VERIFY = "pbs-verify"
     PBS_PRUNE = "pbs-prune"
@@ -384,11 +386,13 @@ _APPLIANCE_FIXED = MappingProxyType({
     ApplianceOperation.HA_ADDONS: ("haos", ("/usr/bin/ha","addons","list","--raw-json")),
     ApplianceOperation.PBS_INSTALLED: ("pbs", ("/usr/bin/dpkg-query","-W","-f=${Version}\n","proxmox-backup-server")),
     ApplianceOperation.PBS_CANDIDATE: ("pbs", ("/usr/bin/apt-cache","policy","proxmox-backup-server")),
-    ApplianceOperation.PBS_DATASTORES: ("pbs", ("/usr/bin/proxmox-backup-manager","datastore","list","--output-format","json")),
-    ApplianceOperation.PBS_VERIFY: ("pbs", ("/usr/bin/proxmox-backup-manager","verify-job","list","--output-format","json")),
-    ApplianceOperation.PBS_PRUNE: ("pbs", ("/usr/bin/proxmox-backup-manager","prune-job","list","--output-format","json")),
-    ApplianceOperation.PBS_GC: ("pbs", ("/usr/bin/proxmox-backup-manager","garbage-collection","list","--output-format","json")),
-    ApplianceOperation.PBS_SYNC: ("pbs", ("/usr/bin/proxmox-backup-manager","sync-job","list","--output-format","json")),
+    ApplianceOperation.PBS_VERSIONS: ("pbs", ("/usr/sbin/proxmox-backup-manager","versions")),
+    ApplianceOperation.PBS_HISTORY: ("pbs", ("/usr/sbin/proxmox-backup-manager","task","list","--all","true","--limit","64","--output-format","json")),
+    ApplianceOperation.PBS_DATASTORES: ("pbs", ("/usr/sbin/proxmox-backup-manager","datastore","list","--output-format","json")),
+    ApplianceOperation.PBS_VERIFY: ("pbs", ("/usr/sbin/proxmox-backup-manager","verify-job","list","--output-format","json")),
+    ApplianceOperation.PBS_PRUNE: ("pbs", ("/usr/sbin/proxmox-backup-manager","prune-job","list","--output-format","json")),
+    ApplianceOperation.PBS_GC: ("pbs", ("/usr/sbin/proxmox-backup-manager","garbage-collection","list","--output-format","json")),
+    ApplianceOperation.PBS_SYNC: ("pbs", ("/usr/sbin/proxmox-backup-manager","sync-job","list","--output-format","json")),
 })
 
 
@@ -468,7 +472,8 @@ def admin_registry():
         "target_recheck":["/nodes/NODE/TYPE/VMID/config","/nodes/NODE/TYPE/VMID/status/current"],
         "qga_info":["/usr/sbin/qm","guest","cmd","VMID","info"],
         "qga_output_encoding":"pve-text",
-        "live_dispatch_families":["linux-pct","linux-qga","opnsense-qga"],
+        "live_dispatch_families":["linux-pct","linux-qga","opnsense-qga","pbs-local-pct"],
+        "pbs_local_gate":"installed-debian-server-package-and-two-active-services",
         "freebsd_platform_probe":"kernel-and-installed-opnsense-package",
         "docker":{"method":"GET","paths":dict(_DOCKER_GET_PATHS),
                   "daemon_active_required":True,"activation_exclusion_required":True},
@@ -542,7 +547,8 @@ def _registered_admin_argv(argv):
     linux=set(_FIXED.values())
     if (len(argv)>4 and argv[:2]==("/usr/sbin/pct","exec") and argv[3]=="--" and
             re.fullmatch(r"[1-9][0-9]{2,8}",argv[2])):
-        return argv[4:] in linux
+        pbs={v[1] for v in _APPLIANCE_FIXED.values() if v[0]=="pbs"}
+        return argv[4:] in linux|pbs
     if (len(argv)>9 and argv[:3]==("/usr/sbin/qm","guest","exec") and
             re.fullmatch(r"[1-9][0-9]{2,8}",argv[3]) and
             argv[4:9]==("--synchronous","1","--timeout",str(COMMAND_SECONDS),"--")):
@@ -647,13 +653,48 @@ class _AdminLiveObservation(dict):
     """A local administrative source, distinct from synthetic or authenticated guest evidence."""
 
 
+def _pbs_local_eligible(kind,packages,services):
+    """No candidate from VM name, port probing or a merely installed client."""
+    if (kind!="lxc" or type(packages) is not dict or packages.get("manager")!="deb" or
+            packages.get("status")!="observed" or type(services) is not dict or
+            services.get("runtime_status")!="observed" or type(services.get("runtime")) is not list):
+        return False
+    installed=[p for p in packages.get("packages",[]) if p.get("name")=="proxmox-backup-server"]
+    if len(installed)!=1:
+        return False
+    for unit in ("proxmox-backup.service","proxmox-backup-proxy.service"):
+        matches=[x for x in services["runtime"] if x.get("unit")==unit]
+        if len(matches)!=1 or any(matches[0].get(k)!=v for k,v in
+                                  (("load","loaded"),("active","active"),("sub","running"))):
+            return False
+    return True
+
+
+def _collect_local_pbs(appliance,secret):
+    def read(op):
+        raw,state=appliance(op,"pbs")
+        return raw if state=="observed" else None
+    def data(op):
+        raw=read(op)
+        if raw is None:return None
+        try:return _strict_json(raw)
+        except (ValueError,TypeError):return None
+    installed=read(ApplianceOperation.PBS_INSTALLED)
+    apt=read(ApplianceOperation.PBS_CANDIDATE)
+    versions=read(ApplianceOperation.PBS_VERSIONS)
+    return project_pbs_local(installed,apt,versions,data(ApplianceOperation.PBS_DATASTORES),
+        data(ApplianceOperation.PBS_VERIFY),data(ApplianceOperation.PBS_PRUNE),
+        data(ApplianceOperation.PBS_GC),data(ApplianceOperation.PBS_SYNC),
+        data(ApplianceOperation.PBS_HISTORY),secret=secret)
+
+
 def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_inventory):
-    """Actual fixed pct/QGA dispatcher for the already reviewed Linux scope.
+    """Actual fixed pct/QGA dispatcher for the reviewed Linux and appliance scope.
 
     Internal caller must have verified the run-bound durable Control claim.
     Tests replace only host capture/discovery. No public arbitrary argv API.
-    Appliance-specific operations, daemon socket access and PBS linkage stay
-    explicitly blocked rather than silently falling back to unsafe commands.
+    HAOS CLI and Docker socket activation remain blocked; local PBS does not
+    establish configured PVE storage, remote TLS/ACL or restore identity.
     """
     import os
     from datetime import datetime,timezone
@@ -748,9 +789,13 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                          "timer":(read(Operation.TIMER_FILES),read(Operation.TIMER_UNITS))}
                 if not b.stopped:
                     observations["systemd"]=project_systemd_services(outputs)
+            if _pbs_local_eligible(target["type"],observations.get("packages"),observations.get("systemd")) and not b.stopped:
+                observations["pbs_local"]=_collect_local_pbs(appliance,secret)
             row["observations"]=observations
             row["status"]="partial" if platform["status"]=="observed" else "unknown"
             row["reason"]="bounded-linux-observation-only" if manager else "unsupported-linux-distribution"
+            if distribution=="haos":
+                row["reason"]="haos-cli-activation-unverified"
         if b.stopped:
             row["observations"]={}
             row["status"]="unknown"

@@ -367,3 +367,96 @@ def plan_finding_crosschecks(items: list[dict[str, Any]]) -> dict[str, Any]:
             "shared_evidence_groups": [{"evidence_ids": list(k), "instances": v} for k, v in sorted(groups.items())],
             "final_crosscheck_completed": False, "cross_run_identity_verified": False,
             "automatic_retry": False}
+
+
+def project_pbs_local(dpkg,apt,cli,datastores,verify,prune,gc,sync,history,*,secret):
+    """Local PBS guest metadata; never remote TLS/ACL or PVE storage identity.
+
+    Only bounded aggregates and same-run datastore HMACs survive. A visible
+    empty list is not an assertion about all configured data or snapshots.
+    """
+    if type(secret) is not bytes or len(secret)<32:
+        raise ValueError("Independent run key required")
+    cli_package=cli_running=None
+    if _bounded_text(cli):
+        lines=[line for line in cli.splitlines() if re.match(r"^proxmox-backup-server(?:[: ]|$)",line)]
+        if len(lines)==1:
+            m=re.fullmatch(r"proxmox-backup-server:?[ \t]+(\S+)(?:[ \t]+(?:\(running version: ([^()\s]+)\)|running version: ([^()\s]+)))?[ \t]*",lines[0])
+            if m:
+                cli_package,cli_running=m[1],m[2] or m[3]
+    versions=project_pbs_versions(dpkg,apt,cli_package,cli_running)
+    names=None
+    if type(datastores) is list and len(datastores)<=256:
+        found=set()
+        for row in datastores:
+            name=_match(row.get("name"),_PACKAGE) if type(row) is dict else None
+            if name is None or name in found:
+                break
+            found.add(name)
+        else:
+            names=found
+    ds={"status":"partial" if names is not None else "unknown",
+        "visible_count":len(names) if names is not None else None,
+        "refs":sorted(token(secret,"admin-pbs-datastore",n) for n in names) if names is not None else [],
+        "all_datastores_visible_proven":False}
+    from .pbs_job_assurance import project_job_config
+    jobs={}
+    for kind,data in (("verify",verify),("prune",prune),("gc",gc),("sync",sync)):
+        row={"status":"unknown","visible_count":None,"linked_visible_count":None,
+             "scheduled_count":None,"retention_limit_count":None}
+        if type(data) is list and len(data)<=256 and all(type(x) is dict for x in data):
+            cfg=project_job_config(data,kind) if kind in ("verify","prune") else None
+            stores=[_match(x.get("store"),_PACKAGE) for x in data]
+            if (kind in ("verify","prune") and cfg is not None) or (kind in ("gc","sync") and all(s is not None for s in stores)):
+                row.update(status="partial",visible_count=len(data),
+                    linked_visible_count=sum(s in names for s in stores) if names is not None and all(s is not None for s in stores) else None)
+                if cfg is not None:
+                    row["scheduled_count"]=cfg["scheduled_jobs"]
+                    if kind=="prune":
+                        row["retention_limit_count"]=len(data)-cfg["no_retention_limit_configured_jobs"]
+        jobs[kind]=row
+    task={"status":"unknown","visible_count":None,"ok":None,"failure":None,"unknown":None,
+          "complete_history_proven":False}
+    if type(history) is list and len(history)<=64 and all(type(x) is dict for x in history):
+        task.update(status="partial",visible_count=len(history),ok=0,failure=0,unknown=0)
+        for item in history:
+            s=item.get("status")
+            label=("ok" if s=="OK" else "failure" if type(s) is str and s.startswith(("ERROR","FAIL")) else "unknown")
+            task[label]+=1
+    return {"status":"partial","versions":versions,"datastores":ds,"jobs":jobs,"history":task,
+            "configured_pve_storage_link_verified":False,"snapshot_scope":"not-collected",
+            "remote_tls_acl_verified":False,"restore_verified":False}
+
+
+def compare_finding_instances(items,baseline_report,current_report):
+    """Conservative offline comparison of two separately verified report bytes.
+
+    Rule IDs and evidence numbers are run-local, not cross-run identity.
+    Without independent same-instance evidence, even an identical rule/ref
+    pair is UNKNOWN_RETAINED. No implicit closure from absent new findings.
+    """
+    plan=plan_finding_crosschecks(items)
+    def findings(report):
+        if type(report) is not dict or type(report.get("findings")) is not list or len(report["findings"])>100000:
+            raise ValueError("Invalid comparison report findings")
+        out=set()
+        for row in report["findings"]:
+            if type(row) is not dict or type(row.get("rule_id")) is not str or type(row.get("evidence_ids")) is not list:
+                raise ValueError("Malformed comparison finding")
+            refs=row["evidence_ids"]
+            if len(refs)>64 or any(type(r) is not str or not re.fullmatch(r"[0-9]{4,8}",r) for r in refs):
+                raise ValueError("Malformed comparison evidence reference")
+            out.add((row["rule_id"],tuple(sorted(set(refs)))))
+        return out
+    old=findings(baseline_report)
+    new=findings(current_report)
+    new_rules={r for r,_ in new}
+    for row in plan["instances"]:
+        if (row["rule"],tuple(row["evidence_ids"])) not in old:
+            raise ValueError("Baseline register differs from original findings")
+        row["review_status"]="reviewed-identity-unverified"
+        row["same_rule_reported"]=row["rule"] in new_rules
+    plan["schema"]="pve-deepaudit-admin-crosscheck-result-v1"
+    plan["final_crosscheck_completed"]=True
+    plan["same_instance_verification_complete"]=False
+    return plan

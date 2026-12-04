@@ -137,7 +137,7 @@ class AdminFixedApplianceTests(unittest.TestCase):
         self.assertEqual(fixed_appliance_candidate(q,ApplianceOperation.FREEBSD_PF,
             reviewed_platform="opnsense",capabilities=caps)[-3:],("/sbin/pfctl","-s","info"))
         self.assertEqual(fixed_appliance_candidate(ct,ApplianceOperation.PBS_VERIFY,
-            reviewed_platform="pbs")[-5:],("/usr/bin/proxmox-backup-manager","verify-job","list","--output-format","json"))
+            reviewed_platform="pbs")[-5:],("/usr/sbin/proxmox-backup-manager","verify-job","list","--output-format","json"))
         for op in ApplianceOperation:
             with self.assertRaises(ValueError):
                 fixed_appliance_candidate(q,op,reviewed_platform="unknown",capabilities=caps)
