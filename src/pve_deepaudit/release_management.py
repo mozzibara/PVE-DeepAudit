@@ -840,7 +840,8 @@ def _run_native_child(argv, timeout, cancelled):
 
 
 def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: bool = False,
-                family: str | None = None, timeout: float = 600, cancelled=None) -> dict:
+                family: str | None = None, timeout: float = 600, cancelled=None,
+                admin_approval_sha256: str | None = None) -> dict:
     """Verify exact installed release before executing fixed scan as child.
 
     Intended only for the separately reviewed control entrypoint under the
@@ -855,6 +856,9 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
         raise ReleaseDenied("Invalid Native collection scope or budget")
     if type(guest_intake) is not bool or type(guest_tls) is not bool or (guest_intake and guest_tls):
         raise ReleaseDenied("Choose one operator-approved guest mode")
+    if admin_approval_sha256 is not None and (family is not None or guest_intake or
+            type(admin_approval_sha256) is not str or not re.fullmatch(r"[0-9a-f]{64}",admin_approval_sha256)):
+        raise ReleaseDenied("Exact full Native administrative approval required")
     with native_release_session(expected_commit, base=BASE, trusted_signers=TRUST) as verified:
         root = native_audit_root()
         run_id = "native-" + secrets.token_hex(16)
@@ -877,6 +881,12 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
             argv.append("--guest-tls")
         if guest_intake is True:
             argv.extend(["--guest-intake", "/var/lib/pve-deepaudit/intake/intake.json"])
+        if admin_approval_sha256 is not None:
+            from .admin_readonly_runtime import read_admin_inventory
+            inventory,_=read_admin_inventory()
+            _claim_admin_update_approval(expected_commit,verified,inventory,
+                admin_approval_sha256,now=int(time.time()),run_id=run_id)
+            argv.extend(["--native-admin-approval",admin_approval_sha256])
         try:
             returncode = _run_native_child(argv, timeout, cancelled)
         except (OSError, subprocess.TimeoutExpired):
@@ -895,6 +905,14 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
             if not verify_run(run, require_native=family is None, expected_report=payload,
                               require_family=family, require_guest_tls=guest_tls and family == "guests")["ok"]:
                 raise ValueError("Unverified Native report")
+            if admin_approval_sha256 is not None:
+                system=json.loads(read_regular_bounded(run/"technical/system.json",20_000_000,
+                    require_private=True,require_single_link=True))
+                receipt=system.get("admin_observation")
+                if (type(receipt) is not dict or receipt.get("run_id")!=run_id or
+                        receipt.get("commit")!=expected_commit or
+                        receipt.get("approval_sha256")!=admin_approval_sha256):
+                    raise ValueError("Required administrative receipt missing or differs")
         except (OSError, ValueError, TypeError):
             raise ReleaseDenied("Native scan result verification failed") from None
         return {"status": "SCAN_EXITED_ZERO", "commit": expected_commit,
@@ -903,7 +921,7 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
 
 
 def _claim_admin_update_approval(expected_commit: str, verified: dict, inventory,
-                                 approval_sha256: str, *, now: int) -> dict:
+                                 approval_sha256: str, *, now: int, run_id: str) -> dict:
     """Consume one exact admin update/audit slot under native_release_session.
 
     Private control-only entry, not a public CLI or a privilege grant by itself.
@@ -915,8 +933,9 @@ def _claim_admin_update_approval(expected_commit: str, verified: dict, inventory
     from .policy_generation import root_dir, root_json, canonical, digest
     _require_root()
     _verify_control_origin()
-    if type(approval_sha256) is not str or not re.fullmatch(r"[0-9a-f]{64}", approval_sha256):
-        raise ReleaseDenied("Exact administrative approval required")
+    if (type(approval_sha256) is not str or not re.fullmatch(r"[0-9a-f]{64}", approval_sha256) or
+            type(run_id) is not str or not re.fullmatch(r"native-[0-9a-f]{32}",run_id)):
+        raise ReleaseDenied("Exact administrative approval and run required")
     if verified.get("commit") != expected_commit:
         raise ReleaseDenied("Administrative release mismatch")
     control_anchor, control_commit = _control_anchor()
@@ -952,9 +971,80 @@ def _claim_admin_update_approval(expected_commit: str, verified: dict, inventory
     # Re-signing a different approval ID cannot reopen the same update slot.
     # Reuse the existing durable exclusive ledger writer, domain-separated by
     # exact commit rather than trusting a caller-chosen nonce.
-    slot = hashlib.sha256(("admin-update-once-v1:"+expected_commit).encode("ascii")).hexdigest()[:32]
+    slot = _admin_slot(expected_commit)
     root_dir(NATIVE_SESSION_LEDGER)
-    _claim_native_session(NATIVE_SESSION_LEDGER, slot)
+    _claim_native_session(NATIVE_SESSION_LEDGER, slot, receipt=canonical(
+        _admin_launch_record(checked,approval_sha256,run_id)))
+    return checked
+
+
+def _admin_slot(commit):
+    if type(commit) is not str or not SHA40.fullmatch(commit):
+        raise ReleaseDenied("Invalid administrative slot commit")
+    return hashlib.sha256(("admin-update-once-v1:"+commit).encode("ascii")).hexdigest()[:32]
+
+
+def _admin_launch_record(doc,approval_sha256,run_id):
+    return {"schema":"pve-deepaudit-admin-launch-v1","commit":doc["commit"],
+            "control_manifest":doc["control_manifest"],"release_manifest":doc["release_manifest"],
+            "approval_sha256":approval_sha256,"run_id":run_id,"expires":doc["expires"]}
+
+
+def _verify_admin_launch(approval_sha256,run_id,inventory):
+    """Signed release child: verify the exact run-bound durable Control claim.
+
+    No alternate paths, supplied keys, or new consumption. The parent must
+    still hold the existing exclusive release lock. A different run cannot
+    use this marker, and EvidenceStore creates each run directory exclusively.
+    """
+    from .policy_generation import root_dir,root_json,canonical,digest
+    from .admin_readonly_runtime import validate_admin_approval,verify_admin_review_signatures
+    _require_root()
+    if (type(approval_sha256) is not str or not re.fullmatch(r"[0-9a-f]{64}",approval_sha256) or
+            type(run_id) is not str or not re.fullmatch(r"native-[0-9a-f]{32}",run_id)):
+        raise ReleaseDenied("Invalid administrative launch pin")
+    current=_current(BASE)
+    if current is None:
+        raise ReleaseDenied("No active administrative release")
+    release_path=BASE/"releases"/current
+    if Path(__file__).resolve()!=release_path/"src/pve_deepaudit/release_management.py":
+        raise ReleaseDenied("Administrative child is not exact installed release")
+    _host_trust_anchor(TRUST)
+    release=verify_bundle(release_path,TRUST,require_root_owned=True)
+    control_anchor,approved=_control_anchor()
+    control=verify_bundle(CONTROL,control_anchor,require_root_owned=True)
+    commit=release["commit"]
+    if control["commit"]!=commit or approved!=commit or release["release_id"]!=current:
+        raise ReleaseDenied("Administrative active lineage differs")
+    # A root-only marker is not sufficient without the existing release lock.
+    lock=BASE/".release-switch.lock"
+    fd=os.open(lock,os.O_RDONLY|os.O_NOFOLLOW)
+    try:
+        if not _trusted_lock(os.fstat(fd)):
+            raise ReleaseDenied("Untrusted administrative release lock")
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise ReleaseDenied("Administrative launch has no active release lock")
+    finally:
+        os.close(fd)
+    directory=NATIVE_AUDIT_ROOT.parent/"admin-approvals"/approval_sha256
+    root_dir(directory)
+    doc=root_json(directory/"approval.json",131072)
+    if digest(doc)!=approval_sha256 or doc.get("production_execution_enabled") is not True:
+        raise ReleaseDenied("Administrative launch approval differs")
+    root_dir(NATIVE_SESSION_LEDGER)
+    marker=NATIVE_SESSION_LEDGER/(hashlib.sha256(_admin_slot(commit).encode("ascii")).hexdigest()+".used")
+    if canonical(root_json(marker,4096))!=canonical(_admin_launch_record(doc,approval_sha256,run_id)):
+        raise ReleaseDenied("Administrative launch marker differs from run")
+    checked=validate_admin_approval(doc,inventory,commit=commit,
+        control_manifest=control["manifest_sha256"],release_manifest=release["manifest_sha256"],
+        prior_plan_sha256=doc["prior_plan_sha256"],now=int(time.time()))
+    if verify_admin_review_signatures(checked,directory,control_signers=control_anchor,
+            release_signers=TRUST)!=approval_sha256:
+        raise ReleaseDenied("Administrative child signature differs")
     return checked
 
 
@@ -1012,10 +1102,12 @@ def _load_native_session_policy():
     return data
 
 
-def _claim_native_session(directory: Path, approval_id: str) -> None:
+def _claim_native_session(directory: Path, approval_id: str, *, receipt: bytes | None = None) -> None:
     """Durable one-use marker; failure never automatically refunds approval."""
     if type(approval_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", approval_id):
         raise ReleaseDenied("Invalid Native approval identity")
+    if receipt is not None and (type(receipt) is not bytes or not 0<len(receipt)<=4096):
+        raise ReleaseDenied("Invalid Native claim receipt")
     meta = directory.lstat()
     if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid() or
             stat.S_IMODE(meta.st_mode) != 0o700):
@@ -1033,10 +1125,12 @@ def _claim_native_session(directory: Path, approval_id: str) -> None:
         except FileExistsError:
             raise ReleaseDenied("Native session approval already consumed") from None
         try:
+            if receipt is not None and os.write(fd,receipt)!=len(receipt):
+                raise ReleaseDenied("Administrative claim write incomplete; slot consumed")
             os.fsync(fd)
         finally:
             os.close(fd)
-        os.fsync(directory_fd)
+            os.fsync(directory_fd)
     finally:
         os.close(directory_fd)
 

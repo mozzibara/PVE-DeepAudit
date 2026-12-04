@@ -294,16 +294,20 @@ class AdminFinalAuthorityTests(unittest.TestCase):
                 consumed="integration-update-"+"a"*40+".audit-consumed"
                 data[consumed]={**record,"plan_sha256":"f"*64}
                 with self.assertRaises(ValueError):
-                    rm._claim_admin_update_approval("a"*40,verified,guests(),pg.digest(doc),now=1100)
+                    rm._claim_admin_update_approval("a"*40,verified,guests(),pg.digest(doc),now=1100,run_id="native-"+"a"*32)
                 self.assertEqual(list(ledger.iterdir()),[])
                 verify.assert_not_called()
                 data[consumed]=record
-                self.assertEqual(rm._claim_admin_update_approval("a"*40,verified,guests(),pg.digest(doc),now=1100),doc)
+                self.assertEqual(rm._claim_admin_update_approval("a"*40,verified,guests(),pg.digest(doc),now=1100,run_id="native-"+"a"*32),doc)
                 self.assertEqual(len(list(ledger.iterdir())),1)
+                import json
+                marker=json.loads(next(ledger.iterdir()).read_bytes())
+                self.assertEqual(marker["run_id"],"native-"+"a"*32)
+                self.assertEqual(marker["approval_sha256"],pg.digest(doc))
                 revised={**doc,"approval_id":"f"*32}
                 data["approval.json"]=revised
                 with self.assertRaises(ValueError):
-                    rm._claim_admin_update_approval("a"*40,verified,guests(),pg.digest(revised),now=1100)
+                    rm._claim_admin_update_approval("a"*40,verified,guests(),pg.digest(revised),now=1100,run_id="native-"+"b"*32)
                 self.assertEqual(len(list(ledger.iterdir())),1)
 
     def test_pve_selector_range(self):

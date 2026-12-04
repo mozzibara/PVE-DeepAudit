@@ -80,6 +80,15 @@ def scan(args: argparse.Namespace) -> int:
         args.pbs_snapshot_target = config.get("snapshot_targets", ())
         args.pbs_namespace_children = config.get("namespace_children", False)
     native_run_id = getattr(args, "native_run_id", None)
+    admin_approval=getattr(args,"native_admin_approval",None)
+    if admin_approval is not None:
+        from .release_management import native_audit_root
+        import re as _re
+        if (type(admin_approval) is not str or not _re.fullmatch(r"[0-9a-f]{64}",admin_approval) or
+                not native_run_id or not getattr(args,"technical_report",False) or
+                args.guest_probes or getattr(args,"guest_intake",None) is not None or
+                Path(args.output)!=native_audit_root()):
+            raise ValueError("Administrative collection requires exact full Native run")
     if (tls or native_run_id is not None) and not getattr(args, "technical_report", False):
         raise ValueError("Native transport/run identity requires technical report")
     if tls and getattr(args, "guest_intake", None) is not None:
@@ -616,9 +625,14 @@ def scan(args: argparse.Namespace) -> int:
             transport_outcomes = {}
             intake = collect_guest_tls_batch(collector, report, outcomes=transport_outcomes)
         # Only explicitly provisioned sources are used; missing input UNKNOWN.
+        admin_observation=None
+        if admin_approval is not None:
+            from .admin_readonly_runtime import collect_native_admin
+            admin_observation=collect_native_admin(collector.guests,approval_sha256=admin_approval,
+                run_id=native_run_id,secret=runner._volume_join_key)
         report["coverage"]["guest-inventory"] = write_native_technical(
             collector, report, *intake, now=datetime.now(timezone.utc),
-            transport_outcomes=transport_outcomes)
+            transport_outcomes=transport_outcomes,admin_observation=admin_observation)
     from .privacy_projection import project_portable_report
     # Analysis uses the in-process raw view for rule compatibility, while the
     # exported report is a different, HMAC-projected object. No unprojected
@@ -695,6 +709,7 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--technical-report", action="store_true",
                         help="Write private technical documents; absent signed guest inputs remain UNKNOWN")
     p_scan.add_argument("--native-run-id", help=argparse.SUPPRESS)
+    p_scan.add_argument("--native-admin-approval",help=argparse.SUPPRESS)
     p_scan.add_argument("--native-pbs", action="store_true", help=argparse.SUPPRESS)
     p_scan.add_argument("--guest-tls", action="store_true", help="Fixed operator-provisioned Native guest mTLS profile")
     p_scan.add_argument("--guest-intake", type=Path,
@@ -1000,9 +1015,13 @@ def main(argv: list[str] | None = None) -> int:
     p_native.add_argument("--guest-tls", action="store_true", help="Use fixed trusted host TLS policy")
     p_native.add_argument("--guest-intake", action="store_true",
                           help="Use fixed operator-provisioned one-use Native intake")
+    p_native.add_argument("--admin-approval-sha256",help="Exact dual-signed one-use local update approval")
     def do_native_scan(a: argparse.Namespace) -> int:
         from .release_management import native_exec
-        print(json.dumps(native_exec(a.expected_commit, guest_intake=a.guest_intake, guest_tls=a.guest_tls)))
+        kwargs={"guest_intake":a.guest_intake,"guest_tls":a.guest_tls}
+        if a.admin_approval_sha256 is not None:
+            kwargs["admin_approval_sha256"]=a.admin_approval_sha256
+        print(json.dumps(native_exec(a.expected_commit,**kwargs)))
         return 0
     p_native.set_defaults(func=do_native_scan)
     p_session = commands.add_parser("native-session-stdio", help="Trusted local control, one inherited approved Unix connection")

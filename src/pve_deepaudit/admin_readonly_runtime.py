@@ -466,6 +466,7 @@ def admin_registry():
         "target_recheck":["/nodes/NODE/TYPE/VMID/config","/nodes/NODE/TYPE/VMID/status/current"],
         "qga_info":["/usr/sbin/qm","guest","cmd","VMID","info"],
         "qga_output_encoding":"pve-text",
+        "live_dispatch_families":["linux-pct","linux-qga"],
         "docker":{"method":"GET","paths":dict(_DOCKER_GET_PATHS),
                   "daemon_active_required":True,"activation_exclusion_required":True},
         "max_calls":MAX_CALLS,"max_seconds":MAX_SECONDS,"max_output":MAX_OUTPUT,
@@ -742,3 +743,13 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
         "execution_uncertain":b.uncertain,"native_authenticated_guest_evidence":False,
         "remote_pbs_tls_acl_verified":False,"restore_verified":False,
     })
+
+
+def collect_native_admin(inventory, *, approval_sha256, run_id, secret):
+    """Only the verified signed child may dispatch the claimed live routes."""
+    from .release_management import _verify_admin_launch
+    doc=_verify_admin_launch(approval_sha256,run_id,inventory)
+    observation=_collect_claimed_linux(doc,inventory,secret=secret)
+    observation["approval_sha256"]=approval_sha256
+    observation["run_id"]=run_id
+    return observation
