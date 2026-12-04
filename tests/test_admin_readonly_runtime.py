@@ -912,3 +912,68 @@ class AdminSignedPacketFixtureTests(unittest.TestCase):
             en.consume_audit(folder,plan,bd)
             with self.assertRaises(OSError):
                 en.consume_audit(folder,plan,bd)
+
+
+class AdminFinalBoundaryTests(unittest.TestCase):
+    def test_haos_metadata_only_capability_does_not_require_exec(self):
+        import json,time
+        from unittest.mock import patch
+        from pve_deepaudit import admin_readonly_runtime as r
+        inventory=[{"type":"qemu","vmid":"124","status":"running"}]
+        now=int(time.time())
+        doc=r.build_admin_approval(inventory,commit="a"*40,control_manifest="b"*64,release_manifest="c"*64,
+            prior_plan_sha256="d"*64,approval_id="e"*32,issued=now-1,expires=now+300,
+            old_commit="1"*40,bundle_approval_sha256="2"*64)
+        for os_id in ("haos","debian"):
+            calls=[]
+            def capture(argv,timeout,cap):
+                if argv[0]=="/usr/bin/pvesh":
+                    raw=json.dumps({"digest":"a"*40} if argv[2].endswith("/config") else
+                                   {"status":"running","pid":12,"uptime":100})
+                elif argv[2]=="cmd":
+                    calls.append(argv[4])
+                    raw=json.dumps({"supported_commands":[{"name":"guest-get-osinfo","enabled":True},
+                      {"name":"guest-exec","enabled":False},{"name":"guest-exec-status","enabled":False}]}
+                      if argv[4]=="info" else {"id":os_id,"version-id":"18.2","kernel-release":"6.12.1","machine":"x86_64"})
+                else:
+                    self.fail("A metadata-only agent must never execute a guest command")
+                return raw,"",0,False,False
+            with patch("pve_deepaudit.command.bounded_capture",side_effect=capture):
+                result=r._collect_claimed_linux(doc,inventory,secret=b"x"*32,read_inventory=lambda _: (inventory,"fixture"))
+            row=result["rows"][0]
+            self.assertEqual(calls,["info","get-osinfo"])
+            self.assertEqual(row["operations"],{"qga-osinfo":"observed"})
+            if os_id=="haos":
+                self.assertEqual(row["observations"]["platform"]["distribution_id"],"haos")
+                self.assertEqual(row["status"],"partial")
+            else:
+                self.assertEqual(row["observations"],{})
+                self.assertEqual(row["status"],"unknown")
+            self.assertFalse(result["execution_uncertain"])
+
+    def test_pbs_projection_requires_observed_source_per_field(self):
+        from pve_deepaudit.admin_readonly_projection import project_pbs_local,project_system_python_packages
+        from pve_deepaudit.guest_readonly_collector import project_os_packages,project_systemd_services
+        from pve_deepaudit.technical_reports import _validate_admin_detail_sources
+        packages=project_os_packages("deb","proxmox-backup-server\t4.0.20-1\tamd64\tii \tbase\n","observed")
+        services=project_systemd_services({"service":(("","observed"),("proxmox-backup.service loaded active running\nproxmox-backup-proxy.service loaded active running\n","observed")),
+                   "timer":(("","observed"),("","observed"))})
+        pbs=project_pbs_local("4.0.20-1","Installed: 4.0.20-1\nCandidate: 4.2.15-1",
+            "proxmox-backup-server 4.2.15-1 running version: 4.0.20",[{"name":"fixture"}],[],[],[],[],[],secret=b"x"*32)
+        ops={key:"observed" for key in ("linux-deb","linux-service-files","linux-service-units","linux-timer-files","linux-timer-units","pbs-installed","pbs-candidate","pbs-versions","pbs-datastores","pbs-verify","pbs-prune","pbs-gc","pbs-sync","pbs-history")}
+        row={"source":"pve-admin-pct","attempted":True,"operations":ops,"observations":{
+            "packages":packages,"systemd":services,"python_system":project_system_python_packages(packages),"pbs_local":pbs}}
+        _validate_admin_detail_sources("lxc",row)
+        for key in ops:
+            altered={**row,"operations":{**ops,key:"unavailable"}}
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                _validate_admin_detail_sources("lxc",altered)
+        with self.assertRaises(ValueError):
+            _validate_admin_detail_sources("qemu",{**row,"source":"pve-admin-qga"})
+
+    def test_blocked_admin_routes_cannot_claim_observed_data(self):
+        from pve_deepaudit.technical_reports import _validate_admin_detail_sources
+        for key in ("ha-core","ha-supervisor","ha-addons","docker-images"):
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                _validate_admin_detail_sources("qemu",{"source":"pve-admin-qga","attempted":True,
+                    "operations":{key:"observed"},"observations":{}})
