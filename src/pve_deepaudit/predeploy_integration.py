@@ -289,7 +289,9 @@ def write_native_technical(
         host_report["coverage"]["admin-rehearsal"]=admin_rehearsal_coverage(admin_receipt)
     if admin_observation is not None:
         from .technical_reports import attach_admin_observation,admin_observation_coverage
-        admin_receipt=attach_admin_observation(detailed,admin_observation,run_id=collector.runner.store.path.name)
+        admin_receipt=attach_admin_observation(detailed,admin_observation,run_id=collector.runner.store.path.name,
+                                               store=collector.runner.store)
+        host_report["evidence_manifest"]=collector.runner.store.manifest()
         host_report["coverage"]["admin-observation"]=admin_observation_coverage(admin_receipt)
     folder.mkdir(mode=0o700)
     write_technical_bundle(folder, detailed)

@@ -431,6 +431,19 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
             self.assertNotIn("fixture-private-package",json.dumps(safe))
             system=json.loads((store.path/"technical/system.json").read_bytes())
             self.assertFalse(system["admin_observation"]["native_authenticated_guest_evidence"])
+            receipt=system["admin_observation"]["rows"]["lxc:102"]
+            self.assertEqual(len(receipt["evidence_ids"]),1)
+            self.assertTrue(set(receipt["evidence_ids"]).isdisjoint(receipt["inventory_evidence_ids"]))
+            evidence=store.path/"evidence"/(receipt["evidence_ids"][0]+".json")
+            original=evidence.read_bytes()
+            evidence_doc=json.loads(original)
+            self.assertEqual(evidence_doc["category"],"admin-observation")
+            self.assertNotIn("fixture-private-package",json.dumps(evidence_doc))
+            evidence_doc["stdout"]="{}"
+            evidence.write_text(json.dumps(evidence_doc))
+            self.assertFalse(verify_run(store.path,require_native=True)["ok"])
+            evidence.write_bytes(original)
+            self.assertTrue(verify_run(store.path,require_native=True)["ok"])
             private=store.path/"technical/guests/lxc-102.json"
             data=json.loads(private.read_bytes())
             self.assertEqual(data["admin_observation"]["observations"]["packages"]["packages"][0]["name"],"fixture-private-package")

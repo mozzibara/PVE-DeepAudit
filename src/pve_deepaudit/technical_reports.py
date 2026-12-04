@@ -557,21 +557,37 @@ def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
     if type(observed_at) is not str or len(observed_at)>64 or datetime.fromisoformat(observed_at).tzinfo is None:
         raise ValueError("Administrative observation time missing")
     for row in receipt["rows"].values():
-        if (type(row) is not dict or set(row)!={"source","status","attempted","evidence_ids","detail_sha256"} or
+        if (type(row) is not dict or set(row)!={"source","status","attempted","evidence_ids","inventory_evidence_ids","detail_sha256"} or
                 row["source"] not in ("none","pve-admin-pct","pve-admin-qga") or row["status"] not in ("unknown","partial") or
                 type(row["attempted"]) is not bool or
                 (row["status"]=="partial" and (not row["attempted"] or not receipt["inventory_stable"])) or
                 (row["attempted"] and row["source"]=="none") or
-                type(row["evidence_ids"]) is not list or len(row["evidence_ids"])>4 or
+                type(row["evidence_ids"]) is not list or len(row["evidence_ids"])!=1 or
+                type(row["inventory_evidence_ids"]) is not list or len(row["inventory_evidence_ids"])>4 or
+                any(type(i) is not str or not re.fullmatch(r"[0-9]{4,8}",i) for i in row["inventory_evidence_ids"]) or
+                len(set(row["inventory_evidence_ids"]))!=len(row["inventory_evidence_ids"]) or
+                (row["attempted"] and not row["inventory_evidence_ids"]) or
+                bool(set(row["evidence_ids"])&set(row["inventory_evidence_ids"])) or
                 any(type(i) is not str or not re.fullmatch(r"[0-9]{4,8}",i) for i in row["evidence_ids"]) or
                 len(set(row["evidence_ids"]))!=len(row["evidence_ids"]) or
                 (row["attempted"] and not row["evidence_ids"]) or
                 type(row["detail_sha256"]) is not str or not re.fullmatch(r"[0-9a-f]{64}",row["detail_sha256"])):
             raise ValueError("Malformed administrative target receipt")
+    all_ids=[eid for row in receipt["rows"].values() for eid in row["evidence_ids"]]
+    if len(set(all_ids))!=len(all_ids):
+        raise ValueError("Administrative receipt evidence ID reused")
     return receipt
 
 
-def attach_admin_observation(bundle,observation,*,run_id):
+def _admin_evidence_payload(run_id,key,row):
+    from .policy_generation import digest
+    return {"source":row["source"],"status":row["status"],"attempted":row["attempted"],
+            "source_sha256":digest({"run_id":run_id,"target":key,
+                                    "detail_sha256":row["detail_sha256"],
+                                    "inventory_evidence_ids":row["inventory_evidence_ids"]})}
+
+
+def attach_admin_observation(bundle,observation,*,run_id,store):
     """Keep local privileged observations distinct from authenticated envelopes."""
     from .admin_readonly_runtime import _AdminLiveObservation, Operation
     from .policy_generation import digest
@@ -580,7 +596,10 @@ def attach_admin_observation(bundle,observation,*,run_id):
             observation.get("schema")!="pve-deepaudit-admin-observation-v1" or observation.get("run_id")!=run_id or
             type(observation.get("rows")) is not list or len(observation["rows"])>256):
         raise ValueError("Invalid in-process administrative observation")
+    if store.path.name!=run_id:
+        raise ValueError("Administrative evidence store differs from run")
     summary={}
+    pending={}
     for row in observation["rows"]:
         if type(row) is not dict:
             raise ValueError("Malformed administrative target")
@@ -613,8 +632,24 @@ def attach_admin_observation(bundle,observation,*,run_id):
             raise ValueError("Unattempted administrative observations")
         refs=list(bundle["guests"][key]["evidence_ids"])
         summary[key]={"source":row["source"],"status":row["status"],"attempted":row["attempted"],
-                      "evidence_ids":refs,"detail_sha256":digest(detail)}
-        bundle["guests"][key]["admin_observation"]=detail
+                      "inventory_evidence_ids":refs,"evidence_ids":[],"detail_sha256":digest(detail)}
+        pending[key]=detail
+    if set(pending)!=set(bundle["guests"]):
+        raise ValueError("Administrative target receipts must enumerate every guest")
+    # Validate the complete projection before writing any receipt evidence.
+    for key,row in summary.items():
+        if row["attempted"] and not row["inventory_evidence_ids"]:
+            raise ValueError("Administrative target lacks authoritative inventory evidence")
+    from .direct_evidence import record_direct
+    for key,row in summary.items():
+        payload=_admin_evidence_payload(run_id,key,row)
+        # Outer status is receipt projection success, never guest command
+        # success. The inner status and attempted flag preserve uncertainty.
+        recorded=record_direct(store,"admin-observation","admin-target-receipt",
+            ["admin-projected-observation"],"ok",json.dumps(payload,sort_keys=True),
+            "",0,0.0,4096)
+        row["evidence_ids"]=[recorded["id"]]
+        bundle["guests"][key]["admin_observation"]=pending[key]
     receipt={k:observation.get(k) for k in ("commit","run_id","approval_sha256","observed_at",
         "calls","inventory_stable","execution_uncertain","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified")}
     receipt.update(schema="pve-deepaudit-admin-observation-receipt-v1",rows=summary)
@@ -933,7 +968,7 @@ def technical_digest(run: Path) -> str:
                 row=live_receipt["rows"].get(key)
                 admin=detail.get("admin_observation")
                 if (type(row) is not dict or type(admin) is not dict or
-                        digest(admin)!=row["detail_sha256"] or detail.get("evidence_ids")!=row["evidence_ids"] or
+                        digest(admin)!=row["detail_sha256"] or detail.get("evidence_ids")!=row["inventory_evidence_ids"] or
                         any(admin.get(k)!=row[k] for k in ("source","status","attempted")) or
                         admin.get("native_authenticated_guest_evidence") is not False or
                         admin.get("independent_incarnation_verified") is not False or
@@ -941,6 +976,18 @@ def technical_digest(run: Path) -> str:
                     raise ValueError("Administrative observation receipt differs from component")
                 if _admin_linux_detail(admin.get("observations"))!=admin.get("observations"):
                     raise ValueError("Administrative detail is not minimally projected")
+                eid=row["evidence_ids"][0]
+                evidence=json.loads(read_regular_bounded(run/"evidence"/(eid+".json"),1_000_000,
+                    require_private=True,require_single_link=True))
+                if (type(evidence) is not dict or evidence.get("id")!=eid or
+                        evidence.get("category")!="admin-observation" or
+                        evidence.get("name")!="admin-target-receipt" or
+                        evidence.get("argv")!=["admin-projected-observation","projection=direct-evidence-v1"] or
+                        evidence.get("status")!="ok" or evidence.get("returncode")!=0 or
+                        evidence.get("probe_type")!="direct-admin-projected-observation" or
+                        evidence.get("stderr")!="" or evidence.get("truncated") is not False or
+                        json.loads(evidence.get("stdout"))!=_admin_evidence_payload(run.name,key,row)):
+                    raise ValueError("Administrative receipt evidence differs from target projection")
             elif "admin_observation" in detail:
                 raise ValueError("Administrative observation receipt missing")
         rows.append((relative, len(data), hashlib.sha256(data).hexdigest()))

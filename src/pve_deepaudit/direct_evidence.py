@@ -28,6 +28,7 @@ CATEGORY_OPERATIONS = {
     "management-external-tls": frozenset({"tls-ca-verified"}),
     "operator-policy": frozenset({"private-bounded-expectation-json"}),
     "autonomous-decision": frozenset({"audit-decision"}),
+    "admin-observation": frozenset({"admin-projected-observation"}),
 }
 CATEGORIES = frozenset(CATEGORY_OPERATIONS)
 OPERATIONS = frozenset().union(*CATEGORY_OPERATIONS.values())
@@ -39,7 +40,7 @@ FIXED_NAMES = frozenset({
     "pbs-configuration-rejected", "archive-config-rejected",
     "remote-tls-config-error", "remote-tls-target-missing",
     "trusted-management-remote", "backup-expectations",
-    "autonomous-decision-trace",
+    "autonomous-decision-trace", "admin-target-receipt",
     "pbs-version", "pbs-inventory-version", "pbs-visible-datastores",
     "pbs-job-config-version", "pbs-verify", "pbs-prune", "pbs-gc",
 })
@@ -115,7 +116,8 @@ not-established
 pve-deepaudit-guest-import-coverage-v1
 verified-partial connect-unavailable tls-rejected collection-timeout envelope-rejected
 response-budget-exceeded not-running not-enrolled host-inventory-unverified budget-exhausted policy-blocked
-guest-os guest-python guest-systemd guest-docker
+pve-admin-pct pve-admin-qga
+ guest-os guest-python guest-systemd guest-docker
 guest-docker-images guest-docker-containers guest-docker-volumes guest-docker-networks
 """ .split())
 FIXED_SCOPE_STRINGS = frozenset({
