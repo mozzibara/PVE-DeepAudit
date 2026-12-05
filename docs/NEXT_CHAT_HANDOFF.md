@@ -1,5 +1,8 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+> 2026-12-05 — AC-02/06 settlement correction: verified partial reports are retained but stopped/uncertain/drifted admin collection cannot settle as an integrated audit success. Exact predecessor CI and both 132-file Kits verified; new candidate requires fresh exact CI and both Kits. See [SESSION C/D contract](governance/ADMIN_READONLY_SESSION_CD.md). No new PVE commands, approval, or deployment. AC-08 BLOCKED.
+
+
 > 2026-12-05 — SESSION B-FINAL CLOSED_WITH_LIMITATIONS: operator safe observation recorded in [ADMIN_READONLY_SESSION_CD](governance/ADMIN_READONLY_SESSION_CD.md). Uploaded exact script independently verified, 29/29 isolated tests PASS; no repeat, no new host access or approval consumption. PBS local relationship corroborated historically; Docker/HAOS blocked as documented. AC-05/06 candidate adds final installed-version recheck and receipt binding, full CI pending. PR #153 remains draft; v0.5.47 unchanged, AC-08 BLOCKED, no executable Session C packet until exact newer source/Kit freeze.
 
 

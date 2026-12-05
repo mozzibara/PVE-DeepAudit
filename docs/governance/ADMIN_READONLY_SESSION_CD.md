@@ -279,3 +279,33 @@ and per-field evidence tests extended without removing cases. Exact-head
 CI must still pass. No new privilege, transport, target selector, or
 approval. LOCAL_RELATION_CORROBORATED remains historical only; generic
 configured-target identity and remote TLS/ACL remain unverified.
+
+### 2026-12-05 — AC-02/06 stop settlement defect
+
+ACCEPT_PREDEVELOP: the exact verified review Kit for 0847a315fab5afea1068f94f5d659d6ad887a619
+was used in an isolated Linux fixture with a real temporary release lock,
+synthetic claim/child/report verifier and no host commands. Before repair,
+native_exec returned SCAN_EXITED_ZERO for all four invalid cases (unstable
+inventory, uncertain execution, collection stop, missing stop marker).
+After the minimal candidate repair all five cases passed including the
+normal case. Preserve verified private partial report bytes and the existing
+consumed claim; do not settle the operator update as an integrated success
+if the collection stopped, inventory drifted, uncertainty arose, or the
+explicit stop marker is absent. Carry a strictly validated collection_stopped
+boolean in the new administrative observation receipt. This changes the
+unreleased #153 candidate schema only; the installed historical v0.5.47
+report and non-admin contract remain unchanged. Added caller-order regression
+with synthetic dependencies; no real installed caller or production
+acceptance claimed. No retry or rollback; release gate remains BLOCKED.
+
+### Exact predecessor evidence (not transferable to this new candidate)
+
+0847a315fab5afea1068f94f5d659d6ad887a619: all 8 PR workflows success.
+Native Kit run 47468570060, Ubuntu artifact 15909713966, Windows artifact
+15911066230 independently downloaded: both 132/132 file sizes, SHA-256,
+Git blob IDs and complete expected Git tree path/blob/size inventory matched.
+Tree fc8b4fd7c599533eb9ce365ebaccd41511302023; manifest
+ef57e0a49ebf1de1e7335f4a16693d25e4dd891ba3895a3364151b3054df8fca.
+The isolated exact verified artifact's PBS final-version fixture passed 3/3.
+New exact-head CI and both new Kits are required. Neither candidate is an
+operational release or deployment approval.

@@ -880,7 +880,8 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
         "schema":"pve-deepaudit-admin-observation-v1","commit":doc["commit"],
         "observed_at":datetime.now(timezone.utc).isoformat(),
         "rows":rows,"calls":b.calls,"inventory_stable":stable,
-        "execution_uncertain":b.uncertain,"native_authenticated_guest_evidence":False,
+        "execution_uncertain":b.uncertain,"collection_stopped":b.stopped or not stable,
+        "native_authenticated_guest_evidence":False,
         "remote_pbs_tls_acl_verified":False,"restore_verified":False,
     })
 

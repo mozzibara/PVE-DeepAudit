@@ -440,7 +440,7 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
                 rows.append(row)
             obs=_AdminLiveObservation({"schema":"pve-deepaudit-admin-observation-v1","commit":"b"*40,
                 "run_id":run_id,"approval_sha256":"c"*64,"observed_at":NOW.isoformat(),"rows":rows,
-                "calls":20,"inventory_stable":True,"execution_uncertain":False,
+                "calls":20,"inventory_stable":True,"execution_uncertain":False,"collection_stopped":False,
                 "native_authenticated_guest_evidence":False,"remote_pbs_tls_acl_verified":False,"restore_verified":False})
             host["coverage"]["guest-inventory"]=write_native_technical(
                 collector,host,[signed_payload("qemu","101")],{("qemu","101"):KEY_Q},
@@ -1009,3 +1009,74 @@ class AdminFinalBoundaryTests(unittest.TestCase):
             with self.subTest(key=key),self.assertRaises(ValueError):
                 _validate_admin_detail_sources("qemu",{"source":"pve-admin-qga","attempted":True,
                     "operations":{key:"observed"},"observations":{}})
+
+    def test_native_admin_stop_preserves_private_report_and_denies_success(self):
+        import json,tempfile
+        from pathlib import Path
+        from contextlib import contextmanager,ExitStack
+        from unittest.mock import patch
+        from pve_deepaudit import release_management as rm, policy_generation as pg
+        from pve_deepaudit import admin_readonly_runtime as ar, verify
+        commit,approval="a"*40,"b"*64
+        release="v0.5.47-"+commit[:12]
+        for stable,uncertain,stopped,accepted in (
+                (True,False,False,True),(False,False,True,False),
+                (True,True,True,False),(True,False,True,False),
+                (True,False,None,False)):
+            with self.subTest(stable=stable,uncertain=uncertain,stopped=stopped):
+                with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+                    root=Path(tmp)
+                    order=[]
+                    locked=False
+                    @contextmanager
+                    def session(*args,**kwargs):
+                        nonlocal locked
+                        locked=True
+                        order.append("lock")
+                        try:
+                            yield {"commit":commit,"release_id":release}
+                        finally:
+                            locked=False
+                            order.append("unlock")
+                    def claim(*args,**kwargs):
+                        self.assertTrue(locked)
+                        order.append("claim")
+                    def child(argv,*args):
+                        self.assertTrue(locked)
+                        order.append("child")
+                        self.assertEqual(argv[-2:],["--native-admin-approval",approval])
+                        run_id=argv[argv.index("--native-run-id")+1]
+                        run=root/run_id
+                        run.mkdir(mode=0o700)
+                        (run/"technical").mkdir(mode=0o700)
+                        (run/"report.json").write_bytes(b"{}")
+                        (run/"report.json").chmod(0o600)
+                        target=run/"technical/system.json"
+                        target.write_text(json.dumps({"admin_observation":{
+                            "run_id":run_id,"commit":commit,"approval_sha256":approval,
+                            "inventory_stable":stable,"execution_uncertain":uncertain,
+                            "collection_stopped":stopped}}),encoding="utf-8")
+                        target.chmod(0o600)
+                        return 0
+                    def check(*args,**kwargs):
+                        self.assertTrue(locked)
+                        order.append("verify")
+                        return {"ok":True}
+                    stack.enter_context(patch.object(rm,"_require_root"))
+                    stack.enter_context(patch.object(rm,"_verify_control_origin"))
+                    stack.enter_context(patch.object(rm,"_root_tree"))
+                    stack.enter_context(patch.object(rm,"native_release_session",side_effect=session))
+                    stack.enter_context(patch.object(rm,"native_audit_root",return_value=root))
+                    stack.enter_context(patch.object(rm,"_claim_admin_update_approval",side_effect=claim))
+                    stack.enter_context(patch.object(rm,"_run_native_child",side_effect=child))
+                    stack.enter_context(patch.object(pg,"resolve_roots",return_value=(None,None)))
+                    stack.enter_context(patch.object(ar,"read_admin_inventory",return_value=([],"fixture")))
+                    stack.enter_context(patch.object(verify,"verify_run",side_effect=check))
+                    if accepted:
+                        self.assertEqual(rm.native_exec(commit,admin_approval_sha256=approval)["status"],"SCAN_EXITED_ZERO")
+                    else:
+                        with self.assertRaises(rm.ReleaseDenied):
+                            rm.native_exec(commit,admin_approval_sha256=approval)
+                    self.assertEqual(order,["lock","claim","child","verify","unlock"])
+                    self.assertFalse(locked)
+                    self.assertEqual(len(list(root.glob("native-*/report.json"))),1)

@@ -702,13 +702,16 @@ def _admin_subscope_status(detail,guest):
 def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
     from .admin_readonly_runtime import MAX_CALLS
     if (type(receipt) is not dict or set(receipt)!={"schema","commit","run_id","approval_sha256","observed_at","rows",
-            "calls","inventory_stable","execution_uncertain","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified"} or
+            "calls","inventory_stable","execution_uncertain","collection_stopped","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified"} or
             receipt["schema"]!="pve-deepaudit-admin-observation-receipt-v1" or receipt["run_id"]!=run_id or
             type(run_id) is not str or not re.fullmatch(r"native-[0-9a-f]{32}",run_id) or
             type(receipt["commit"]) is not str or not re.fullmatch(r"[0-9a-f]{40}",receipt["commit"]) or
             type(receipt["approval_sha256"]) is not str or not re.fullmatch(r"[0-9a-f]{64}",receipt["approval_sha256"]) or
             type(receipt["calls"]) is not int or not 0<=receipt["calls"]<=MAX_CALLS or
             type(receipt["inventory_stable"]) is not bool or type(receipt["execution_uncertain"]) is not bool or
+            type(receipt["collection_stopped"]) is not bool or
+            (not receipt["collection_stopped"] and
+             (not receipt["inventory_stable"] or receipt["execution_uncertain"])) or
             any(receipt[k] is not False for k in ("native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified")) or
             type(receipt["rows"]) is not dict or set(receipt["rows"])!=set(guest_keys)):
         raise ValueError("Malformed administrative observation receipt")
@@ -815,7 +818,7 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
         row["evidence_ids"]=[recorded["id"]]
         bundle["guests"][key]["admin_observation"]=pending[key]
     receipt={k:observation.get(k) for k in ("commit","run_id","approval_sha256","observed_at",
-        "calls","inventory_stable","execution_uncertain","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified")}
+        "calls","inventory_stable","execution_uncertain","collection_stopped","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified")}
     receipt.update(schema="pve-deepaudit-admin-observation-receipt-v1",rows=summary)
     _validate_admin_observation_receipt(receipt,run_id,bundle["guests"])
     bundle["admin_observation"]=receipt
