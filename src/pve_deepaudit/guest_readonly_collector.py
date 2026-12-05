@@ -88,6 +88,68 @@ def _depends(raw: str) -> tuple[list[str], bool]:
     return sorted(set(results)), partial
 
 
+def project_os_packages(manager: str, output: str | None, state: str) -> dict[str, Any]:
+    """Pure existing Linux package projection, also usable by a reviewed admin route.
+
+    No command execution or authority grant. Do not accept a successful state
+    for absent/truncated output from an unverified capture.
+    """
+    if manager not in {"deb", "rpm", "apk"}:
+        raise ValueError("Unregistered package manager")
+    if state not in {"observed", "unavailable", "timeout", "truncated"}:
+        raise ValueError("Unregistered package capture outcome")
+    if state != "observed" or type(output) is not str or len(output) > MAX_OUTPUT:
+        output = None
+        if state == "observed":
+            state = "unavailable"
+    if output is None:
+        return {"status": state, "manager": manager, "packages": [],
+                "malformed": 0, "dependency_constraints_partial": True}
+    entries, bad, complex_dependencies = [], 0, False
+    for line in output.splitlines():
+        if len(entries) >= MAX_PACKAGES:
+            return {"status": "partial:package-cap", "manager": manager,
+                    "packages": entries, "malformed": bad,
+                    "dependency_constraints_partial": True}
+        if manager == "deb":
+            fields = line.split("\t", 4)
+            if len(fields) != 5:
+                bad += 1
+                continue
+            name, version, arch, installed, raw_depends = fields
+            if not installed.startswith("ii"):
+                continue
+            deps, partial = _depends(raw_depends)
+            complex_dependencies |= partial
+        elif manager == "rpm":
+            fields = line.split("\t")
+            if len(fields) != 3:
+                bad += 1
+                continue
+            name, version, arch = fields
+            deps = []
+            complex_dependencies = True
+        else:
+            match = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9+_.-]*)-([0-9][A-Za-z0-9_.+~:-]*-r[0-9]+)", line)
+            if match is None:
+                bad += 1
+                continue
+            name, version = match.groups()
+            arch, deps = "unknown", []
+            complex_dependencies = True
+        if not (_clean(name, NAME) and _clean(version, VERSION) and
+                _clean(arch, NAME)):
+            bad += 1
+            continue
+        entries.append({"ecosystem": manager, "environment": "os",
+                        "name": name, "version": version,
+                        "architecture": arch, "dependencies": deps,
+                        "direct_install": "unknown"})
+    return {"status": "partial" if bad else "observed",
+            "manager": manager, "packages": entries, "malformed": bad,
+            "dependency_constraints_partial": complex_dependencies}
+
+
 def os_packages() -> dict[str, Any]:
     sources = [
         ("deb", ("/usr/bin/dpkg-query", "-W",
@@ -100,52 +162,7 @@ def os_packages() -> dict[str, Any]:
         if not Path(argv[0]).is_file():
             continue
         output, state = _fixed_run(argv)
-        if output is None:
-            return {"status": state, "manager": manager, "packages": [],
-                    "malformed": 0, "dependency_constraints_partial": True}
-        entries, bad, complex_dependencies = [], 0, False
-        for line in output.splitlines():
-            if len(entries) >= MAX_PACKAGES:
-                return {"status": "partial:package-cap", "manager": manager,
-                        "packages": entries, "malformed": bad,
-                        "dependency_constraints_partial": True}
-            if manager == "deb":
-                fields = line.split("\t", 4)
-                if len(fields) != 5:
-                    bad += 1
-                    continue
-                name, version, arch, installed, raw_depends = fields
-                if not installed.startswith("ii"):
-                    continue
-                deps, partial = _depends(raw_depends)
-                complex_dependencies |= partial
-            elif manager == "rpm":
-                fields = line.split("\t")
-                if len(fields) != 3:
-                    bad += 1
-                    continue
-                name, version, arch = fields
-                deps = []
-                complex_dependencies = True
-            else:
-                match = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9+_.-]*)-([0-9][A-Za-z0-9_.+~:-]*-r[0-9]+)", line)
-                if match is None:
-                    bad += 1
-                    continue
-                name, version = match.groups()
-                arch, deps = "unknown", []
-                complex_dependencies = True
-            if not (_clean(name, NAME) and _clean(version, VERSION) and
-                    _clean(arch, NAME)):
-                bad += 1
-                continue
-            entries.append({"ecosystem": manager, "environment": "os",
-                            "name": name, "version": version,
-                            "architecture": arch, "dependencies": deps,
-                            "direct_install": "unknown"})
-        return {"status": "partial" if bad else "observed",
-                "manager": manager, "packages": entries, "malformed": bad,
-                "dependency_constraints_partial": complex_dependencies}
+        return project_os_packages(manager, output, state)
     return {"status": "unavailable", "manager": "none", "packages": [],
             "malformed": 0, "dependency_constraints_partial": True}
 
@@ -401,6 +418,32 @@ def systemd_services() -> dict[str, Any]:
                 "unit_files_status": "unavailable", "runtime_status": "unavailable",
                 "timer_files_status": "unavailable",
                 "timer_runtime_status": "unavailable", "malformed": 0}
+    outputs = {}
+    for kind in ("service", "timer"):
+        outputs[kind] = (
+            _fixed_run(("/usr/bin/systemctl", "list-unit-files", f"--type={kind}",
+                        "--all", "--no-legend", "--no-pager", "--plain")),
+            _fixed_run(("/usr/bin/systemctl", "list-units", f"--type={kind}",
+                        "--all", "--no-legend", "--no-pager", "--plain")),
+        )
+    return project_systemd_services(outputs)
+
+
+def project_systemd_services(outputs: dict[str, Any]) -> dict[str, Any]:
+    """Pure shared service/timer parser. No host or guest command execution."""
+    if type(outputs) is not dict or set(outputs) != {"service", "timer"}:
+        raise ValueError("Incomplete systemd source map")
+    def validated(value):
+        if type(value) is not tuple or len(value) != 2:
+            raise ValueError("Invalid systemd source result")
+        raw, state = value
+        if state not in {"observed", "unavailable", "timeout", "truncated"}:
+            raise ValueError("Unregistered systemd capture outcome")
+        if state != "observed":
+            return None, state
+        if type(raw) is not str or len(raw) > MAX_OUTPUT:
+            return None, "unavailable"
+        return raw, state
     result: dict[str, Any] = {
         "status": "observed", "installed": [], "runtime": [],
         "timers": [], "timer_runtime": [], "failed": [], "malformed": 0,
@@ -411,12 +454,11 @@ def systemd_services() -> dict[str, Any]:
                  "timer_files_status", "timer_runtime_status"))
     capped = False
     for kind, installed_key, runtime_key, installed_status, runtime_status in requests:
-        defined, state1 = _fixed_run((
-            "/usr/bin/systemctl", "list-unit-files", f"--type={kind}",
-            "--all", "--no-legend", "--no-pager", "--plain"))
-        live, state2 = _fixed_run((
-            "/usr/bin/systemctl", "list-units", f"--type={kind}",
-            "--all", "--no-legend", "--no-pager", "--plain"))
+        pair = outputs[kind]
+        if type(pair) is not tuple or len(pair) != 2:
+            raise ValueError("Invalid systemd source pair")
+        defined, state1 = validated(pair[0])
+        live, state2 = validated(pair[1])
         result[installed_status] = state1
         result[runtime_status] = state2
         if state1 != "observed" or state2 != "observed":
@@ -530,6 +572,14 @@ def docker_images(*, enabled: bool) -> dict[str, Any]:
     if not enabled:
         return result
     images, state = _docker_get("/images/json?all=1")
+    return project_docker_images(images, state)
+
+
+def project_docker_images(images: Any, state: str) -> dict[str, Any]:
+    """Pure fixed Docker list projection; no socket access or daemon activation."""
+    result: dict[str, Any] = {"status": "unavailable", "images": [], "proxy_required": True}
+    if state not in {"observed", "unavailable", "partial:response-cap"}:
+        return result
     if state != "observed":
         return {**result, "status": state}
     if type(images) is not list:

@@ -1,5 +1,24 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+> 2026-12-05 — v0.5.48 candidate: operator approved conditional merge and source/nonproduction freeze. Predecessor 79bc7868 CI 8/8, jobs 12/12, full 2093 and Native 2007 tests on both Python versions, independent 132-file Kits. New exact PR and main gates must pass; no operational approval or installed version change. See [SESSION C/D contract](governance/ADMIN_READONLY_SESSION_CD.md) and #84. B-FINAL closed, live acceptance remains pending.
+
+
+> 2026-12-05 — PBS local target association: bounded generic source, signed registry, private HMAC links, drift/ambiguity rejection, source binding and mixed-report acceptance tests added; see [SESSION C/D contract](governance/ADMIN_READONLY_SESSION_CD.md). Exact-head CI/Kit pending. Local correlation is not remote TLS/ACL/restore or independent identity. No repeat B-FINAL, no host operations or new approval. AC-08 BLOCKED.
+
+
+> 2026-12-05 — AC-02/06 settlement correction: verified partial reports are retained but stopped/uncertain/drifted admin collection cannot settle as an integrated audit success. Exact predecessor CI and both 132-file Kits verified; new candidate requires fresh exact CI and both Kits. See [SESSION C/D contract](governance/ADMIN_READONLY_SESSION_CD.md). No new PVE commands, approval, or deployment. AC-08 BLOCKED.
+
+
+> 2026-12-05 — SESSION B-FINAL CLOSED_WITH_LIMITATIONS: operator safe observation recorded in [ADMIN_READONLY_SESSION_CD](governance/ADMIN_READONLY_SESSION_CD.md). Uploaded exact script independently verified, 29/29 isolated tests PASS; no repeat, no new host access or approval consumption. PBS local relationship corroborated historically; Docker/HAOS blocked as documented. AC-05/06 candidate adds final installed-version recheck and receipt binding, full CI pending. PR #153 remains draft; v0.5.47 unchanged, AC-08 BLOCKED, no executable Session C packet until exact newer source/Kit freeze.
+
+
+> 2026-12-04 PR #153 update: bounded PBS local CLI, HAOS QGA OS metadata, installed Python package projection, private receipt integration, exact baseline crosscheck and consolidated review-only acceptance packet are implemented on the draft branch. See [ADMIN_READONLY_SESSION_CD](governance/ADMIN_READONLY_SESSION_CD.md). Actual PVE acceptance and AC-08 release freeze remain blocked; do not repeat A/B or deploy this candidate. Existing installed v0.5.47 remains unchanged.
+
+## 2026-12-04 — RO-01 merged; RO bounded projection/rehearsal increment
+
+#152 merged 6eb883a17d271ecfc532905f41ab77ae2e4235bc, exact main 10/10 workflows and 14/14 jobs successful, Ubuntu/Windows 130-file Kits independently verified (manifest 335beb203071a4530f39c42b96bf0fcec5ae96489c4f9f3043d290b2f635aa58). Installed historical v0.5.47 unchanged. #153 is bounded data projection and synthetic LXC route rehearsal only, no production wiring or authentication/TLS/restore claim. RED 8052b20343f8284c8b27ae2fff993088d2f5e0f3; new module count/classification corrected, shared Linux parsers preserve existing nonroot boundary. Read [SESSION C/D gate and remaining RO scope](governance/ADMIN_READONLY_SESSION_CD.md). Exact final PR CI and Kit required. No new update/audit/provisioning approval. #84 OPEN.
+
+
 ## 2026-12-04 — SESSION B targeted review received; RO candidate
 
 Read [RO-2026-12-04](governance/ADMIN_READONLY_COLLECTION_2026-12-04.md). Reuse frozen v0.5.47 and operator evidence; do not repeat SESSION A or targeted SESSION B. Package epoch projection recovered, process projection partial, PBS candidate vs installed distinction observed. RO-01 policy candidate only; RO-02–12 need exact source comparison and bounded implementation, regression and independent Kit verification before separately approved Session C. Keep existing signed policy, prior releases and evidence. No new actual update/audit, automatic deployment, authentication or restore claims.

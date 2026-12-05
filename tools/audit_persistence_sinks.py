@@ -17,11 +17,23 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 125
+EXPECTED_CALLSITES = 133
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
 REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
+    ("admin_readonly_runtime", "read_admin_inventory", "b.json"):
+        ("bounded-read-parser", "in-memory authoritative node/resource JSON", "no-write", "process"),
+    ("admin_readonly_runtime", "_target_guard", "budget.json"):
+        ("bounded-read-parser", "in-memory target config/status JSON", "no-write", "process"),
+    ("admin_readonly_runtime", "_collect_claimed_linux", "b.json"):
+        ("bounded-read-parser", "in-memory fixed QGA capability JSON", "no-write", "process"),
+    ("release_management", "_verify_admin_launch", "os.open"):
+        ("read-only-lock-descriptor", "existing protected release lock", "O_RDONLY/O_NOFOLLOW", "process"),
+    ("release_management", "_verify_admin_launch", "fcntl.flock"):
+        ("nonblocking-lock-check", "existing release lock", "no-data-write", "process"),
+    ("release_management", "_claim_native_session", "os.write"):
+        ("operator-private-consumption-receipt", "fixed exclusive approval marker; hashes/run id only", "0600/O_EXCL", "installation"),
     # v0.5.43 guest-local only: normalized package/systemd/image metadata,
     # operator-only path whose existing parent is owned by caller and mode 0700.
     # Never model-facing; report/persistence integration is explicitly separate.

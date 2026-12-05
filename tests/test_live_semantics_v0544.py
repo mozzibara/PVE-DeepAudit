@@ -76,7 +76,9 @@ class LiveSemanticsV0544(unittest.TestCase):
 
     def test_catalog_includes_all_base_domains_and_fixed_opt_ins(self):
         self.assertTrue(set(DOMAINS) <= COVERAGE_AREAS)
-        self.assertEqual(len(COVERAGE_AREAS), 64)
+        self.assertEqual(len(COVERAGE_AREAS), 66)
+        self.assertIn("admin-observation", COVERAGE_AREAS)
+        self.assertIn("admin-rehearsal", COVERAGE_AREAS)
         coverage = {key: {"status": "not-collected", "attempted": 0,
                            "successful": 0, "evidence_ids": []}
                     for key in COVERAGE_AREAS}

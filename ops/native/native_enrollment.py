@@ -147,9 +147,21 @@ def safe_observation(ob):
             "automatic_deployment_enabled":False}
 
 
-def make_plan(ob, *, allow_limited=False):
+def validate_admin_baseline(value):
+    exact(value,"run_id report_sha256 register_sha256")
+    require(type(value["run_id"]) is str and re.fullmatch(r"native-[0-9a-f]{32}",value["run_id"]))
+    pin(value["report_sha256"])
+    pin(value["register_sha256"])
+    return dict(value)
+
+
+def make_plan(ob, *, allow_limited=False, admin_mode=False, admin_baseline=None):
     enrolled=validate_observation(ob)
-    require(type(allow_limited) is bool and ob["reviewed_commit"]!=ob["installed"]["commit"])
+    require(type(allow_limited) is bool and type(admin_mode) is bool and ob["reviewed_commit"]!=ob["installed"]["commit"])
+    require(not admin_mode or len(ob["guests"])<=256)
+    require(admin_mode==(admin_baseline is not None))
+    if admin_mode:
+        admin_baseline=validate_admin_baseline(admin_baseline)
     require(ob["guest_transport"]["status"]!="BLOCKED" and ob["pbs"]["status"]!="BLOCKED")
     guest_tls=ob["guest_transport"]["status"]=="CONFIGURED_UNVERIFIED" and bool(enrolled)
     pbs_enabled=ob["pbs"]["status"]=="CONFIGURED_UNVERIFIED"
@@ -171,14 +183,20 @@ def make_plan(ob, *, allow_limited=False):
         action=("NOT_RUNNING" if row["state"]!="running" else
                 "VERIFY_EXISTING" if identity(row) in enrolled else "OPERATOR_ENROLL_OR_UNKNOWN")
         targets.append({**row,"action":action})
-    return {"schema":PLAN,"observation":ob,"allow_limited":allow_limited,
+    plan={"schema":PLAN,"observation":ob,"allow_limited":allow_limited,
             "guest_tls":guest_tls,"pbs_enabled":pbs_enabled,"targets":targets,
             "provisioning_authorized":False,"automatic_deployment_enabled":False}
+    if admin_mode:
+        plan["admin_mode"]="fixed-admin-v1"
+        plan["admin_baseline"]=admin_baseline
+    return plan
 
 
 def plan_digest(plan):
-    exact(plan,"schema observation allow_limited guest_tls pbs_enabled targets provisioning_authorized automatic_deployment_enabled")
-    require(plan==make_plan(plan["observation"],allow_limited=plan["allow_limited"]))
+    fields="schema observation allow_limited guest_tls pbs_enabled targets provisioning_authorized automatic_deployment_enabled"
+    admin="admin_mode" in plan
+    exact(plan,fields+(" admin_mode admin_baseline" if admin else ""))
+    require(plan==make_plan(plan["observation"],allow_limited=plan["allow_limited"],admin_mode=admin,admin_baseline=plan.get("admin_baseline")))
     return kit.sha(kit.canonical(plan))
 
 
@@ -476,6 +494,152 @@ def verify_update_bundles(rm,a,plan):
     return approval
 
 
+
+def _admin_plan_inventory(plan):
+    plan_digest(plan)
+    require(plan.get("admin_mode")=="fixed-admin-v1")
+    return [{"type":row["type"],"vmid":row["vmid"],"status":row["state"]}
+            for row in plan["observation"]["guests"]]
+
+
+def prepare_admin_approval(rm,a,plan,bundle_digest):
+    """Existing offline keys only; bind the separate signature to exact plan/bundles."""
+    import time
+    import secrets
+    from pve_deepaudit.admin_readonly_runtime import build_admin_approval, ADMIN_APPROVAL_NAMESPACE
+    from pve_deepaudit.policy_generation import canonical,digest
+    bundle=op.load(kit.read_file(a.output/"approval.json",65536))
+    require(kit.sha(kit.read_file(a.output/"approval.json",65536))==bundle_digest)
+    now=int(time.time())
+    doc=build_admin_approval(_admin_plan_inventory(plan),commit=a.commit,
+        control_manifest=bundle["control_manifest_sha256"],release_manifest=bundle["release_manifest_sha256"],
+        prior_plan_sha256=plan_digest(plan),approval_id=secrets.token_hex(16),
+        issued=now,expires=now+3600,old_commit=plan["observation"]["installed"]["commit"],
+        bundle_approval_sha256=bundle_digest)
+    raw=canonical(doc)
+    dest=a.output/"admin-approval"
+    dest.mkdir(mode=0o700)
+    op.private_new(dest/"approval.json",raw)
+    for name,key in (("control",a.control_key),("release",a.release_key)):
+        signature=rm._command(["/usr/bin/ssh-keygen","-Y","sign","-f",str(key),
+                                "-n",ADMIN_APPROVAL_NAMESPACE],data=raw)
+        require(signature.startswith(b"-----BEGIN SSH SIGNATURE-----") and len(signature)<=32768)
+        op.private_new(dest/(name+".sig"),signature)
+        rm._command(["/usr/bin/ssh-keygen","-Y","verify","-f",str(a.output/(name+"-allowed-signers")),
+                     "-I","pve-deepaudit-release","-n",ADMIN_APPROVAL_NAMESPACE,
+                     "-s",str(dest/(name+".sig"))],data=raw)
+    sync(dest)
+    sync(a.output)
+    return digest(doc)
+
+
+def stage_admin_approval(rm,a,plan,bundle,folder,*,stage):
+    """Validate the same signed document before reserve and before consume.
+    No alternate signer, unsigned admin mode, overwrite, or implicit fallback.
+    """
+    import time
+    from pve_deepaudit.admin_readonly_runtime import validate_admin_approval,verify_admin_review_signatures,read_admin_inventory
+    from pve_deepaudit.policy_generation import root_dir,root_json,canonical,digest
+    incoming=a.bundles/"admin-approval"
+    requested=getattr(a,"admin_approval_sha256",None)
+    if plan.get("admin_mode") is None:
+        require(requested is None and not os.path.lexists(incoming))
+        return None
+    pin(requested)
+    root_dir(incoming)
+    doc=root_json(incoming/"approval.json",131072)
+    require(digest(doc)==requested and doc.get("production_execution_enabled") is True and
+            doc.get("old_commit")==plan["observation"]["installed"]["commit"] and
+            doc.get("bundle_approval_sha256")==a.bundle_approval_sha256)
+    kw=dict(commit=a.commit,control_manifest=bundle["control_manifest_sha256"],
+            release_manifest=bundle["release_manifest_sha256"],prior_plan_sha256=plan_digest(plan),now=int(time.time()))
+    checked=validate_admin_approval(doc,_admin_plan_inventory(plan),**kw)
+    fresh,_=read_admin_inventory()
+    validate_admin_approval(doc,fresh,**kw)
+    require(verify_admin_review_signatures(checked,incoming,control_signers=rm.CONTROL_TRUST,release_signers=rm.TRUST)==requested)
+    parent=folder/"admin-approvals"
+    dest=parent/requested
+    if stage:
+        op.protected_dir(rm,parent,0o700)
+        require(not os.path.lexists(dest))
+        dest.mkdir(mode=0o700)
+        for name,cap in (("approval.json",131072),("control.sig",32768),("release.sig",32768)):
+            op.private_new(dest/name,kit.read_file(incoming/name,cap))
+        sync(dest)
+        sync(parent)
+    root_dir(dest)
+    require(canonical(root_json(dest/"approval.json",131072))==canonical(checked))
+    require(verify_admin_review_signatures(checked,dest,control_signers=rm.CONTROL_TRUST,release_signers=rm.TRUST)==requested)
+    return requested
+
+
+def checked_comparison_report(root,run_id,sha256):
+    """Local, exact report bytes; no latest lookup or new observations."""
+    from pve_deepaudit.policy_generation import root_dir,root_bytes
+    from pve_deepaudit.verify import verify_run
+    pin(sha256)
+    require(type(run_id) is str and re.fullmatch(r"native-[0-9a-f]{32}",run_id))
+    root_dir(root)
+    run=root/run_id
+    root_dir(run)
+    payload=root_bytes(run/"report.json",8_000_000)
+    require(kit.sha(payload)==sha256)
+    require(verify_run(run,require_native=True,expected_report=payload)["ok"])
+    return op.load(payload)
+
+
+def prepare_admin_crosscheck(rm,a,plan):
+    """Validate private historic register before the update or audit slot is consumed."""
+    from pve_deepaudit.policy_generation import root_dir,root_bytes
+    from pve_deepaudit.admin_readonly_projection import compare_finding_instances
+    pins=(a.baseline_run_id,a.baseline_report_sha256,a.baseline_register,a.baseline_register_sha256)
+    if plan.get("admin_mode") is None:
+        require(all(x is None for x in pins))
+        return None
+    require(all(x is not None for x in pins))
+    baseline=validate_admin_baseline(plan.get("admin_baseline"))
+    require(baseline=={"run_id":a.baseline_run_id,"report_sha256":a.baseline_report_sha256,
+                       "register_sha256":a.baseline_register_sha256})
+    pin(a.baseline_register_sha256)
+    path=a.baseline_register
+    require(path.is_absolute())
+    root_dir(path.parent)
+    raw=root_bytes(path,262144)
+    require(kit.sha(raw)==a.baseline_register_sha256)
+    register=op.load(raw)
+    # The canonical normalized instance list is mandatory; never guess a
+    # historical register format or silently drop an unsupported row.
+    require(type(register) is list)
+    report=checked_comparison_report(rm.native_audit_root(),a.baseline_run_id,a.baseline_report_sha256)
+    compare_finding_instances(register,report,report)
+    return register,report
+
+
+def finalize_admin_crosscheck(rm,a,prepared,result,folder):
+    """Single local post-audit step; persist private comparison, return counters only."""
+    from pve_deepaudit.admin_readonly_projection import compare_finding_instances
+    run_id=result.pop("_private_run_id")
+    sha256=result.pop("_private_report_sha256")
+    require(run_id!=a.baseline_run_id)
+    current=checked_comparison_report(rm.native_audit_root(),run_id,sha256)
+    register,baseline=prepared
+    comparison=compare_finding_instances(register,baseline,current)
+    comparison["baseline_report_sha256"]=a.baseline_report_sha256
+    comparison["baseline_register_sha256"]=a.baseline_register_sha256
+    comparison["current_report_sha256"]=sha256
+    comparison["current_run_id"]=run_id
+    protected_workspace(folder)
+    out=folder/("integration-update-"+a.commit+".crosscheck.private.json")
+    op.private_new(out,kit.canonical(comparison))
+    sync(folder)
+    return {"status":"REVIEWED_IDENTITY_UNVERIFIED","instances":len(comparison["instances"]),
+            "unknown_retained":sum(x["verdict"]=="UNKNOWN_RETAINED" for x in comparison["instances"]),
+            "shared_evidence_groups":len(comparison["shared_evidence_groups"]),
+            "same_instance_verification_complete":False,"cross_run_identity_verified":False,
+            "comparison_sha256":kit.sha(kit.canonical(comparison)),
+            "automatic_retry":False}
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
@@ -498,6 +662,10 @@ def main(argv=None):
             p.add_argument("--observation",type=Path,required=True)
             p.add_argument("--output",type=Path,required=True)
             p.add_argument("--allow-limited",action="store_true")
+            p.add_argument("--admin-mode",action="store_true")
+            p.add_argument("--baseline-run-id")
+            p.add_argument("--baseline-report-sha256")
+            p.add_argument("--baseline-register-sha256")
         else:
             p.add_argument("--plan",type=Path,required=True)
             p.add_argument("--plan-sha256",required=True)
@@ -508,6 +676,11 @@ def main(argv=None):
             else:
                 p.add_argument("--bundles",type=Path,required=True)
                 p.add_argument("--bundle-approval-sha256",required=True)
+                p.add_argument("--admin-approval-sha256")
+                p.add_argument("--baseline-run-id")
+                p.add_argument("--baseline-report-sha256")
+                p.add_argument("--baseline-register",type=Path)
+                p.add_argument("--baseline-register-sha256")
     a=parser.parse_args(argv)
     try:
         os.umask(0o077)
@@ -525,7 +698,10 @@ def main(argv=None):
             result=review_proposal(proposal,a.confirm)
         elif a.action=="plan":
             ob=op.load(kit.read_file(a.observation,2_000_000))
-            plan=make_plan(ob,allow_limited=a.allow_limited)
+            fields=(a.baseline_run_id,a.baseline_report_sha256,a.baseline_register_sha256)
+            require(all(v is not None for v in fields) if a.admin_mode else all(v is None for v in fields))
+            baseline=dict(zip(("run_id","report_sha256","register_sha256"),fields)) if a.admin_mode else None
+            plan=make_plan(ob,allow_limited=a.allow_limited,admin_mode=a.admin_mode,admin_baseline=baseline)
             require(a.output.is_absolute() and not os.path.lexists(a.output)
                     and not any(p.is_symlink() for p in a.output.parents))
             a.output.mkdir(mode=0o700)
@@ -556,6 +732,9 @@ def main(argv=None):
                     a.guest_tls=plan["guest_tls"]
                     a.confirm="PREPARE:"+a.commit
                     result=op.prepare(a,update_plan=a.plan_sha256)
+                    if plan.get("admin_mode") is not None:
+                        rm=op.checked_kit(a.kit,a.commit,a.manifest_sha256)
+                        result["admin_approval_sha256"]=prepare_admin_approval(rm,a,plan,result["approval_sha256"])
                 else:
                     require(os.geteuid()==0 and os.getegid()==0 and "SSH_ORIGINAL_COMMAND" not in os.environ)
                     op.protected_input(Path(__file__).resolve().parent)
@@ -564,9 +743,14 @@ def main(argv=None):
                     approval=verify_update_bundles(rm,a,plan)
                     folder=rm.native_audit_root().parent
                     rm._protected_parent(folder)
+                    comparison=prepare_admin_crosscheck(rm,a,plan)
+                    if comparison is not None:
+                        require(not os.path.lexists(folder/("integration-update-"+a.commit+".crosscheck.private.json")))
                     if a.action=="reserve-update":
                         check_scope(plan,fresh)
                         require(rm._version_tuple(approval["release_id"])>rm._version_tuple(ob["installed"]["release_id"]))
+                        require(a.confirm=="UPDATE_AND_AUDIT:"+ob["installed"]["commit"]+":"+a.commit+":"+a.plan_sha256)
+                        stage_admin_approval(rm,a,plan,approval,folder,stage=True)
                         reserve_attempt(folder,plan,a.bundle_approval_sha256,a.confirm)
                         result={"status":"RESERVED_NOT_APPLIED","commit":a.commit,"automatic_deployment_enabled":False}
                     else:
@@ -575,8 +759,13 @@ def main(argv=None):
                         require(fresh["installed"]["release_id"]==approval["release_id"])
                         for name in ("control","release"):
                             require(fresh["installed"][name+"_manifest"]==approval[name+"_manifest_sha256"])
+                        admin_digest=stage_admin_approval(rm,a,plan,approval,folder,stage=False)
                         consume_audit(folder,plan,a.bundle_approval_sha256)
-                        result=op.accept(rm,a.commit,plan["guest_tls"])
+                        if admin_digest is None:
+                            result=op.accept(rm,a.commit,plan["guest_tls"])
+                        else:
+                            result=op.accept(rm,a.commit,plan["guest_tls"],admin_approval_sha256=admin_digest)
+                            result["crosscheck"]=finalize_admin_crosscheck(rm,a,comparison,result,folder)
                         result["status"]="LOCAL_INTEGRATED_AUDIT_VERIFIED"
         print(json.dumps(result,sort_keys=True,allow_nan=False))
         return 0

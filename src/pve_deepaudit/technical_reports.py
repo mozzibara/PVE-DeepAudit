@@ -419,6 +419,439 @@ def build_technical_bundle(
     })
 
 
+def attach_admin_rehearsal(bundle, rehearsal, *, run_id, commit, approval_sha256):
+    """Attach only bounded synthetic observations, never promote guest trust.
+
+    Exact identities must be in the authoritative technical inventory.
+    Only integer aggregates cross the private report boundary in this
+    increment; raw captured text and arbitrary fixture fields never persist.
+    """
+    from .admin_readonly_runtime import _AdminRehearsal, MAX_CALLS
+    from .admin_readonly_projection import MAX_GUESTS
+    if type(bundle) is not _PrivateBundle or type(rehearsal) is not _AdminRehearsal:
+        raise ValueError("In-process rehearsal required")
+    if ("admin_rehearsal" in bundle or
+            not re.fullmatch(r"native-[0-9a-f]{32}", run_id) or
+            not re.fullmatch(r"[0-9a-f]{40}", commit) or
+            not re.fullmatch(r"[0-9a-f]{64}", approval_sha256) or
+            rehearsal.get("schema") != "pve-deepaudit-admin-rehearsal-v1" or
+            rehearsal.get("proof_level") != "SYNTHETIC_ONLY"):
+        raise ValueError("Invalid administrative rehearsal binding")
+    safe = rehearsal.get("safe")
+    rows = rehearsal.get("private_rows")
+    if (type(safe) is not dict or type(rows) is not list or len(rows)>MAX_GUESTS or
+            safe.get("native_authenticated_guest_evidence") is not False or
+            safe.get("production_execution_enabled") is not False or
+            safe.get("restore_verified") is not False or
+            type(safe.get("calls")) is not int or not 0<=safe["calls"]<=MAX_CALLS or
+            type(safe.get("execution_uncertain")) is not bool or
+            type(safe.get("inventory_drift_or_unverified")) is not bool):
+        raise ValueError("Invalid administrative rehearsal result")
+    projected = {}
+    for row in rows:
+        if type(row) is not dict:
+            raise ValueError("Invalid administrative rehearsal row")
+        kind,vmid = _identity(row.get("type"),row.get("vmid"))
+        key = kind+":"+vmid
+        if key not in bundle["guests"] or key in projected or row.get("status") not in ("partial","unknown") or row.get("native_authenticated_guest_evidence") is not False or row.get("independent_incarnation_verified") is not False:
+            raise ValueError("Administrative rehearsal identity or provenance differs")
+        obs=row.get("observations")
+        if type(obs) is not dict:
+            raise ValueError("Invalid administrative observations")
+        counts={}
+        for field,source in (("packages","packages"),("services","installed"),("runtime_units","runtime"),("timers","timers")):
+            section=obs.get("packages" if field=="packages" else "systemd")
+            values=section.get(source) if type(section) is dict else None
+            count=len(values) if type(values) is list else None
+            if count is not None and count>10000:
+                raise ValueError("Administrative observation count exceeds bounds")
+            counts[field]=count
+        projected[key]={"source":"synthetic-admin-rehearsal","status":row["status"],"counts":counts,
+                        "live_verified":False,"native_authenticated_guest_evidence":False}
+    if set(projected)!=set(bundle["guests"]):
+        raise ValueError("Administrative rehearsal must enumerate every discovered guest")
+    receipt={"schema":"pve-deepaudit-admin-rehearsal-receipt-v1","run_id":run_id,
+             "commit":commit,"approval_sha256":approval_sha256,
+             "created_at":bundle["created_at"],"rows":projected,
+             "synthetic_calls":safe["calls"],"execution_uncertain":safe["execution_uncertain"],
+             "inventory_drift_or_unverified":safe["inventory_drift_or_unverified"],
+             "live_verified":False,"native_authenticated_guest_evidence":False,"restore_verified":False}
+    bundle["admin_rehearsal"]=receipt
+    for key,row in projected.items():
+        bundle["guests"][key]["admin_rehearsal"]=row
+    return receipt
+
+
+def admin_rehearsal_coverage(receipt):
+    """Synthetic data never counts as a successful live audit."""
+    return {"status":"not-collected","attempted":0,"successful":0,
+            "evidence_ids":[]}
+
+
+def _admin_opnsense_detail(p):
+    from .admin_readonly_projection import _PACKAGE, _FREEBSD_VERSION
+    if type(p) is not dict or set(p)!={"kernel_release","architecture","packages","processes","pf"}:
+        raise ValueError("Malformed OPNsense observation")
+    kernel=_label(p["kernel_release"])
+    arch=_label(p["architecture"])
+    def counts(row,fields,categories):
+        if (type(row) is not dict or set(row)!=fields|{"status","count","rejected","rejection_categories"} or
+                row["status"] not in ("observed","partial","unknown") or
+                any(type(row[k]) is not int or not 0<=row[k]<=10000 for k in ("count","rejected")) or
+                type(row["rejection_categories"]) is not dict or
+                set(row["rejection_categories"])-categories or
+                any(type(v) is not int or not 1<=v<=10000 for v in row["rejection_categories"].values()) or
+                ("ROW_CAP" in row["rejection_categories"] and (row["count"]!=0 or row["rejected"]!=0 or
+                    row["rejection_categories"]!={"ROW_CAP":1} or row["status"]!="partial")) or
+                ("ROW_CAP" not in row["rejection_categories"] and sum(row["rejection_categories"].values())!=row["rejected"]) or
+                (row["status"]=="observed" and (row["rejected"] or row["rejection_categories"])) or
+                (row["status"]=="unknown" and (row["count"] or row["rejected"] or row["rejection_categories"]))):
+            raise ValueError("Invalid OPNsense projection counters")
+    pkg=p["packages"]
+    counts(pkg,{"packages","epoch_grammar_recovered"},{"ROW_CAP","PACKAGE_GRAMMAR","DUPLICATE_PACKAGE"})
+    if type(pkg["packages"]) is not list or len(pkg["packages"])!=pkg["count"]:
+        raise ValueError("OPNsense package rows differ from count")
+    names=set()
+    for row in pkg["packages"]:
+        if (type(row) is not dict or set(row)!={"name","version"} or
+                type(row["name"]) is not str or not _PACKAGE.fullmatch(row["name"]) or
+                type(row["version"]) is not str or not _FREEBSD_VERSION.fullmatch(row["version"]) or row["name"] in names):
+            raise ValueError("Invalid OPNsense package row")
+        names.add(row["name"])
+    if (len(names&{"opnsense","opnsense-business"})!=1 or
+            type(pkg["epoch_grammar_recovered"]) is not int or
+            pkg["epoch_grammar_recovered"]!=sum("," in x["version"] for x in pkg["packages"])):
+        raise ValueError("OPNsense identity or epoch evidence differs")
+    proc=p["processes"]
+    counts(proc,{"labels"},{"ROW_CAP","PROCESS_LABEL_GRAMMAR"})
+    if (type(proc["labels"]) is not list or len(proc["labels"])!=proc["count"] or
+            any(type(v) is not str or not re.fullmatch(r"[0-9a-f]{32}",v) for v in proc["labels"])):
+        raise ValueError("Invalid private process HMAC labels")
+    pf=p["pf"]
+    if (type(pf) is not dict or set(pf)!={"status","enabled","state_entries"} or
+            pf["enabled"] is not None and type(pf["enabled"]) is not bool or
+            pf["state_entries"] is not None and (type(pf["state_entries"]) is not int or not 0<=pf["state_entries"]<10**12)):
+        raise ValueError("Invalid PF counters")
+    expected=("observed" if pf["enabled"] is not None and pf["state_entries"] is not None else
+              "partial" if pf["enabled"] is not None or pf["state_entries"] is not None else "unknown")
+    if pf["status"]!=expected:
+        raise ValueError("PF coverage differs from fields")
+    return {"kernel_release":kernel,"architecture":arch,"packages":pkg,"processes":proc,"pf":pf}
+
+
+def _admin_linux_detail(observations):
+    """Reproject existing Linux/OPNsense parser fields, never raw command output."""
+    if type(observations) is not dict or set(observations)-{"platform","packages","systemd","opnsense","python_system","pbs_local"}:
+        raise ValueError("Unknown administrative observation fields")
+    out={}
+    if "opnsense" in observations:
+        if set(observations)!={"opnsense"}:
+            raise ValueError("Mixed administrative platform observations")
+        return {"opnsense":_admin_opnsense_detail(observations["opnsense"])}
+    if "platform" in observations:
+        p=observations["platform"]
+        fields=("distribution_id","distribution_version","kernel_release","architecture")
+        if type(p) is not dict or set(p)!=set(fields)|{"status"} or p["status"] not in ("partial","observed"):
+            raise ValueError("Malformed administrative platform")
+        out["platform"]={"status":p["status"],**{k:_label(p[k]) if p[k] is not None else None for k in fields}}
+    if "packages" in observations:
+        p=observations["packages"]
+        if (type(p) is not dict or p.get("manager") not in ("deb","rpm","apk") or
+                p.get("status") not in ("observed","partial","partial:package-cap","unavailable","timeout","truncated") or
+                type(p.get("packages")) is not list or len(p["packages"])>10000 or
+                type(p.get("malformed")) is not int or not 0<=p["malformed"]<=120000 or
+                type(p.get("dependency_constraints_partial")) is not bool):
+            raise ValueError("Malformed administrative package projection")
+        rows=[]
+        for item in p["packages"]:
+            if (type(item) is not dict or set(item)!={"ecosystem","environment","name","version","architecture","dependencies","direct_install"} or
+                    item["ecosystem"]!=p["manager"] or item["environment"]!="os" or item["direct_install"]!="unknown" or
+                    type(item["dependencies"]) is not list or len(item["dependencies"])>1000):
+                raise ValueError("Unreviewed administrative package row")
+            row=_entries([item],("ecosystem","environment","name","version","architecture","direct_install"),package_names=True)[0]
+            row["dependencies"]=[_package_name(d) for d in item["dependencies"]]
+            rows.append(row)
+        out["packages"]={"status":p["status"],"manager":p["manager"],"packages":rows,
+                         "malformed":p["malformed"],"dependency_constraints_partial":p["dependency_constraints_partial"]}
+    if "systemd" in observations:
+        p=observations["systemd"]
+        if type(p) is not dict or type(p.get("malformed")) is not int or not 0<=p["malformed"]<=20000:
+            raise ValueError("Malformed administrative service projection")
+        fields=("unit_files_status","runtime_status","timer_files_status","timer_runtime_status")
+        states={"observed","partial","partial:unit-cap","unavailable","timeout","truncated","unknown"}
+        if p.get("status") not in states or any(p.get(k) not in states for k in fields):
+            raise ValueError("Unreviewed administrative service status")
+        service={"status":p["status"],"malformed":p["malformed"],**{k:p[k] for k in fields}}
+        for key,keys in (("installed",("unit","state")),("timers",("unit","state")),
+                         ("runtime",("unit","load","active","sub")),("timer_runtime",("unit","load","active","sub"))):
+            values=p.get(key)
+            if type(values) is not list or len(values)>5000:
+                raise ValueError("Administrative service inventory exceeds bounds")
+            service[key]=_entries(values,keys)
+        if type(p.get("failed")) is not list or len(p["failed"])>10000:
+            raise ValueError("Malformed administrative failed units")
+        service["failed"]=[_label(v) for v in p["failed"]]
+        out["systemd"]=service
+    if "python_system" in observations:
+        from .admin_readonly_projection import project_system_python_packages
+        from .policy_generation import canonical
+        expected=project_system_python_packages(out.get("packages"))
+        if canonical(expected)!=canonical(observations["python_system"]):
+            raise ValueError("System interpreter metadata differs from installed packages")
+        out["python_system"]=expected
+    if "pbs_local" in observations:
+        from .admin_readonly_projection import validate_pbs_local_projection
+        from .admin_readonly_runtime import _pbs_local_eligible
+        p=validate_pbs_local_projection(observations["pbs_local"])
+        if not _pbs_local_eligible("lxc",out.get("packages"),out.get("systemd")):
+            raise ValueError("Missing local PBS package/service evidence")
+        installed=next(x["version"] for x in out["packages"]["packages"] if x["name"]=="proxmox-backup-server")
+        if p["versions"]["installed"]!=installed:
+            raise ValueError("Local PBS installed version differs from same-target package inventory")
+        out["pbs_local"]=p
+    return out
+
+
+def _validate_admin_detail_sources(kind,detail):
+    """Bind each projected field to its own reviewed observed operation.
+
+    The separate authenticated route cannot supply an administrative receipt.
+    In particular a failed PBS list is not evidence of an observed empty list,
+    and blocked HA/Docker candidates are never actual administrative operations.
+    """
+    from .admin_readonly_runtime import Operation, ApplianceOperation, PBS_RELATION_OPERATIONS
+    ops=detail.get("operations")
+    obs=detail.get("observations")
+    source=detail.get("source")
+    linux={op.value for op in Operation}
+    pbs={op.value for op in ApplianceOperation if op.value.startswith("pbs-")}
+    appliance={op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,
+                                  ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}
+    if kind not in ("lxc","qemu") or type(ops) is not dict or type(obs) is not dict:
+        raise ValueError("Malformed administrative source bindings")
+    permitted=linux|pbs|PBS_RELATION_OPERATIONS if kind=="lxc" else linux|appliance|{"qga-osinfo"}
+    expected="pve-admin-pct" if kind=="lxc" else "pve-admin-qga"
+    if (set(ops)-permitted or any(v not in ("observed","unknown","unavailable","timeout","truncated") for v in ops.values())
+            or source not in ("none",expected) or type(detail.get("attempted")) is not bool
+            or detail["attempted"]!=bool(ops) or (source=="none" and (ops or obs))
+            or (obs and not detail["attempted"])):
+        raise ValueError("Unreviewed administrative source or operation")
+    def observed(op):
+        if ops.get(op)!="observed":
+            raise ValueError("Administrative field lacks observed source operation")
+    if "platform" in obs:
+        p=obs["platform"]
+        if p.get("distribution_id")=="haos" and ops.get("qga-osinfo")=="observed":
+            if kind!="qemu":raise ValueError("HAOS metadata source differs")
+        else:
+            observed("linux-kernel")
+            # OS metadata can be missing after a completed, denied QGA read.
+            if p.get("distribution_id") is not None or p.get("distribution_version") is not None:
+                observed("linux-os")
+    if "packages" in obs:
+        p=obs["packages"]
+        op="linux-"+p["manager"]
+        if p["status"] in ("observed","partial","partial:package-cap") or p["packages"]:
+            observed(op)
+    if "systemd" in obs:
+        p=obs["systemd"]
+        for field,status,op in (("installed","unit_files_status","linux-service-files"),
+                                ("runtime","runtime_status","linux-service-units"),
+                                ("timers","timer_files_status","linux-timer-files"),
+                                ("timer_runtime","timer_runtime_status","linux-timer-units")):
+            if p[status] in ("observed","partial","partial:unit-cap") or p[field]:
+                observed(op)
+    if "opnsense" in obs:
+        p=obs["opnsense"]
+        observed("linux-kernel")
+        observed("freebsd-packages")
+        if p["processes"]["status"]!="unknown":observed("freebsd-processes")
+        if p["pf"]["status"]!="unknown":observed("freebsd-pf")
+    if "pbs_local" in obs:
+        if kind!="lxc":raise ValueError("Local PBS source differs")
+        p=obs["pbs_local"]
+        observed("pbs-installed")
+        observed("pbs-installed-final")
+        v=p["versions"]
+        if v["apt_installed"] is not None or v["candidate"] is not None:
+            observed("pbs-candidate")
+        if v["cli_package_reported"] is not None or v["cli_running_reported"] is not None:
+            observed("pbs-versions")
+        if p["datastores"]["status"]!="unknown":observed("pbs-datastores")
+        for name,job in p["jobs"].items():
+            if job["status"]!="unknown":observed("pbs-"+name)
+        if p["history"]["status"]!="unknown":observed("pbs-history")
+        if p["local_relation"]["status"]=="LOCAL_RELATION_CORROBORATED":
+            observed("pbs-datastores")
+            for op in PBS_RELATION_OPERATIONS:observed(op)
+
+
+def _admin_subscope_status(detail,guest):
+    """Reuse existing verified envelope data, without promoting admin provenance."""
+    verified=guest.get("guest_source",{}).get("source_status")=="verified"
+    running=guest.get("state")=="running"
+    py=guest.get("python",{})
+    docker=guest.get("docker",{})
+    python_status=("existing-authenticated-observation" if verified and type(py.get("environments")) is list
+        else "blocked-unapproved-environment-roots" if running else "not-collected")
+    docker_status=("existing-authenticated-observation" if verified and any(type(docker.get(k)) is list and
+            guest.get("coverage",{}).get("docker_routes",{}).get(k) in ("observed","partial")
+            for k in ("images","containers","volumes","networks"))
+        else "blocked-activation-unverified" if running else "not-collected")
+    return {"docker_status":docker_status,"python_environment_status":python_status,
+            "pbs_local_status":"partial" if "pbs_local" in detail.get("observations",{}) else "not-collected"}
+
+
+def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
+    from .admin_readonly_runtime import MAX_CALLS
+    if (type(receipt) is not dict or set(receipt)!={"schema","commit","run_id","approval_sha256","observed_at","rows",
+            "calls","inventory_stable","execution_uncertain","collection_stopped","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified"} or
+            receipt["schema"]!="pve-deepaudit-admin-observation-receipt-v1" or receipt["run_id"]!=run_id or
+            type(run_id) is not str or not re.fullmatch(r"native-[0-9a-f]{32}",run_id) or
+            type(receipt["commit"]) is not str or not re.fullmatch(r"[0-9a-f]{40}",receipt["commit"]) or
+            type(receipt["approval_sha256"]) is not str or not re.fullmatch(r"[0-9a-f]{64}",receipt["approval_sha256"]) or
+            type(receipt["calls"]) is not int or not 0<=receipt["calls"]<=MAX_CALLS or
+            type(receipt["inventory_stable"]) is not bool or type(receipt["execution_uncertain"]) is not bool or
+            type(receipt["collection_stopped"]) is not bool or
+            (not receipt["collection_stopped"] and
+             (not receipt["inventory_stable"] or receipt["execution_uncertain"])) or
+            any(receipt[k] is not False for k in ("native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified")) or
+            type(receipt["rows"]) is not dict or set(receipt["rows"])!=set(guest_keys)):
+        raise ValueError("Malformed administrative observation receipt")
+    observed_at=receipt["observed_at"]
+    if type(observed_at) is not str or len(observed_at)>64 or datetime.fromisoformat(observed_at).tzinfo is None:
+        raise ValueError("Administrative observation time missing")
+    for row in receipt["rows"].values():
+        if (type(row) is not dict or set(row)!={"source","status","attempted","evidence_ids","inventory_evidence_ids","detail_sha256"} or
+                row["source"] not in ("none","pve-admin-pct","pve-admin-qga") or row["status"] not in ("unknown","partial") or
+                type(row["attempted"]) is not bool or
+                (row["status"]=="partial" and (not row["attempted"] or not receipt["inventory_stable"])) or
+                (row["attempted"] and row["source"]=="none") or
+                type(row["evidence_ids"]) is not list or len(row["evidence_ids"])!=1 or
+                type(row["inventory_evidence_ids"]) is not list or len(row["inventory_evidence_ids"])>4 or
+                any(type(i) is not str or not re.fullmatch(r"[0-9]{4,8}",i) for i in row["inventory_evidence_ids"]) or
+                len(set(row["inventory_evidence_ids"]))!=len(row["inventory_evidence_ids"]) or
+                (row["attempted"] and not row["inventory_evidence_ids"]) or
+                bool(set(row["evidence_ids"])&set(row["inventory_evidence_ids"])) or
+                any(type(i) is not str or not re.fullmatch(r"[0-9]{4,8}",i) for i in row["evidence_ids"]) or
+                len(set(row["evidence_ids"]))!=len(row["evidence_ids"]) or
+                (row["attempted"] and not row["evidence_ids"]) or
+                type(row["detail_sha256"]) is not str or not re.fullmatch(r"[0-9a-f]{64}",row["detail_sha256"])):
+            raise ValueError("Malformed administrative target receipt")
+    all_ids=[eid for row in receipt["rows"].values() for eid in row["evidence_ids"]]
+    if len(set(all_ids))!=len(all_ids):
+        raise ValueError("Administrative receipt evidence ID reused")
+    return receipt
+
+
+def _admin_evidence_payload(run_id,key,row):
+    from .policy_generation import digest
+    return {"source":row["source"],"status":row["status"],"attempted":row["attempted"],
+            "source_sha256":digest({"run_id":run_id,"target":key,
+                                    "detail_sha256":row["detail_sha256"],
+                                    "inventory_evidence_ids":row["inventory_evidence_ids"]})}
+
+
+def _validate_pbs_relation_uniqueness(detail,seen):
+    """One storage reference cannot bind to two guest receipts in one run."""
+    pbs=detail["observations"].get("pbs_local")
+    if pbs is None:
+        return
+    for link in pbs["local_relation"]["links"]:
+        ref=link["storage_ref"]
+        if ref in seen:
+            raise ValueError("Ambiguous PBS storage relation across guest receipts")
+        seen.add(ref)
+
+
+def attach_admin_observation(bundle,observation,*,run_id,store):
+    """Keep local privileged observations distinct from authenticated envelopes."""
+    from .admin_readonly_runtime import _AdminLiveObservation, Operation, ApplianceOperation, PBS_RELATION_OPERATIONS
+    from .policy_generation import digest
+    if (type(bundle) is not _PrivateBundle or type(observation) is not _AdminLiveObservation or
+            "admin_observation" in bundle or "admin_rehearsal" in bundle or
+            observation.get("schema")!="pve-deepaudit-admin-observation-v1" or observation.get("run_id")!=run_id or
+            type(observation.get("rows")) is not list or len(observation["rows"])>256):
+        raise ValueError("Invalid in-process administrative observation")
+    if store.path.name!=run_id:
+        raise ValueError("Administrative evidence store differs from run")
+    summary={}
+    pending={}
+    pbs_relation_refs=set()
+    for row in observation["rows"]:
+        if type(row) is not dict:
+            raise ValueError("Malformed administrative target")
+        kind,vmid=_identity(row.get("type"),row.get("vmid"))
+        key=kind+":"+vmid
+        if key not in bundle["guests"] or key in summary or row.get("state")!=bundle["guests"][key]["state"] or row.get("native_authenticated_guest_evidence") is not False or row.get("independent_incarnation_verified") is not False:
+            raise ValueError("Administrative target identity differs")
+        ops=row.get("operations")
+        if (type(ops) is not dict or set(ops)-({op.value for op in Operation}|{op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}|{op.value for op in ApplianceOperation if op.value.startswith("pbs-")}|PBS_RELATION_OPERATIONS|{"qga-osinfo"}) or
+                any(state not in ("observed","unknown","unavailable","timeout","truncated") for state in ops.values()) or
+                type(row.get("attempted")) is not bool or row["attempted"]!=bool(ops) or
+                (row["attempted"] and row["state"]!="running")):
+            raise ValueError("Administrative operation receipt differs")
+        expected_source="pve-admin-pct" if kind=="lxc" else "pve-admin-qga"
+        if row.get("source") not in ("none",expected_source):
+            raise ValueError("Administrative route type mismatch")
+        reasons={"candidate-only","not-running-or-unverified","locked","route-stopped","target-unverified",
+            "qga-capability-unverified","non-linux-or-platform-unverified","bounded-linux-observation-only",
+            "bounded-opnsense-observation-only","freebsd-appliance-unverified","haos-cli-activation-unverified",
+            "unsupported-linux-distribution","execution-uncertain","budget-or-wrapper-stop",
+            "target-drift-or-unverified","inventory-drift-or-unverified"}
+        if row.get("reason") not in reasons:
+            raise ValueError("Unregistered administrative reason")
+        detail={"source":row["source"],"status":row["status"],"reason":row["reason"],
+                "attempted":row["attempted"],"operations":dict(ops),
+                "observations":_admin_linux_detail(row["observations"]),
+                "independent_incarnation_verified":False,"native_authenticated_guest_evidence":False}
+        _validate_admin_detail_sources(kind,detail)
+        _validate_pbs_relation_uniqueness(detail,pbs_relation_refs)
+        detail.update(_admin_subscope_status(detail,bundle["guests"][key]))
+        if "pbs_local" in detail["observations"] and (kind!="lxc" or row["source"]!="pve-admin-pct" or ops.get(ApplianceOperation.PBS_INSTALLED.value)!="observed"):
+            raise ValueError("Local PBS route proof missing")
+        if "opnsense" in detail["observations"] and (kind!="qemu" or row["source"]!="pve-admin-qga" or ops.get(ApplianceOperation.FREEBSD_PACKAGES.value)!="observed"):
+            raise ValueError("OPNsense route proof missing")
+        if detail["observations"] and not row["attempted"]:
+            raise ValueError("Unattempted administrative observations")
+        refs=list(bundle["guests"][key]["evidence_ids"])
+        summary[key]={"source":row["source"],"status":row["status"],"attempted":row["attempted"],
+                      "inventory_evidence_ids":refs,"evidence_ids":[],"detail_sha256":digest(detail)}
+        pending[key]=detail
+    if set(pending)!=set(bundle["guests"]):
+        raise ValueError("Administrative target receipts must enumerate every guest")
+    # Validate the complete projection before writing any receipt evidence.
+    for key,row in summary.items():
+        if row["attempted"] and not row["inventory_evidence_ids"]:
+            raise ValueError("Administrative target lacks authoritative inventory evidence")
+    from .direct_evidence import record_direct
+    for key,row in summary.items():
+        payload=_admin_evidence_payload(run_id,key,row)
+        # Outer status is receipt projection success, never guest command
+        # success. The inner status and attempted flag preserve uncertainty.
+        recorded=record_direct(store,"admin-observation","admin-target-receipt",
+            ["admin-projected-observation"],"ok",json.dumps(payload,sort_keys=True),
+            "",0,0.0,4096)
+        row["evidence_ids"]=[recorded["id"]]
+        bundle["guests"][key]["admin_observation"]=pending[key]
+    receipt={k:observation.get(k) for k in ("commit","run_id","approval_sha256","observed_at",
+        "calls","inventory_stable","execution_uncertain","collection_stopped","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified")}
+    receipt.update(schema="pve-deepaudit-admin-observation-receipt-v1",rows=summary)
+    _validate_admin_observation_receipt(receipt,run_id,bundle["guests"])
+    bundle["admin_observation"]=receipt
+    return receipt
+
+
+def admin_observation_coverage(receipt):
+    """Only projected aggregate coverage; no raw identifiers or details."""
+    rows=list(receipt["rows"].values())
+    attempted=sum(r["attempted"] for r in rows)
+    successful=sum(r["status"]=="partial" for r in rows)
+    refs=sorted({i for r in rows for i in r["evidence_ids"]})
+    return {"status":"partial" if successful else "unavailable" if attempted else "not-collected",
+            "attempted":attempted,"successful":successful,"evidence_ids":refs}
+
+
 def _json_section(lines: list[str], title: str, data: Any) -> None:
     """Preserve already validated/projection-safe structure in private Markdown."""
     lines.extend(["", "## " + _markdown(title), "", "```json",
@@ -527,6 +960,10 @@ def render_technical_markdown(doc: dict[str, Any]) -> str:
         _json_section(lines, "Source fields and unknowns", doc)
     else:
         lines.extend(["Status: UNKNOWN", ""])
+    if "admin_rehearsal" in doc:
+        _json_section(lines, "Synthetic administrative rehearsal (NOT live evidence)", doc["admin_rehearsal"])
+    if "admin_observation" in doc:
+        _json_section(lines, "PVE local administrative observation (not authenticated guest evidence)", doc["admin_observation"])
     lines.extend(["", "## Limitations", "",
                   "- Source claims are not independent actual runtime verification.",
                   "- Missing collections are not confirmed empty, patched, inactive or normal.",
@@ -645,6 +1082,18 @@ def technical_digest(run: Path) -> str:
     if (type(system) is not dict or system.get("schema") != SCHEMA or
             type(system.get("guests")) is not dict or type(system.get("services")) is not dict):
         raise ValueError("Malformed Native technical inventory")
+    admin_receipt = system.get("admin_rehearsal")
+    if admin_receipt is not None:
+        if (type(admin_receipt) is not dict or admin_receipt.get("schema")!="pve-deepaudit-admin-rehearsal-receipt-v1" or
+                admin_receipt.get("run_id")!=run.name or admin_receipt.get("live_verified") is not False or
+                admin_receipt.get("native_authenticated_guest_evidence") is not False or admin_receipt.get("restore_verified") is not False or
+                type(admin_receipt.get("rows")) is not dict or set(admin_receipt["rows"])!=set(system["guests"])):
+            raise ValueError("Invalid administrative rehearsal receipt")
+    live_receipt=system.get("admin_observation")
+    if live_receipt is not None:
+        if admin_receipt is not None:
+            raise ValueError("Mixed synthetic/live administrative receipt")
+        _validate_admin_observation_receipt(live_receipt,run.name,system["guests"])
     layout = system.get("document_layout")
     if layout not in (None, SYSTEM_INDEX_LAYOUT):
         raise ValueError("Unknown Native technical document layout")
@@ -674,6 +1123,7 @@ def technical_digest(run: Path) -> str:
     if {p.relative_to(run).as_posix() for p in paths} != expected:
         raise ValueError("Native technical inventory incomplete or unexpected")
     rows, total = [], 0
+    pbs_relation_refs=set()
     for path in sorted(paths):
         meta = path.lstat()
         if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or
@@ -689,5 +1139,47 @@ def technical_digest(run: Path) -> str:
             detail = json.loads(data)
             if type(detail) is not dict or any(detail.get(field) != summary[field] for field in fields):
                 raise ValueError("Indexed technical summary differs from component")
+        if relative.startswith("technical/guests/") and relative.endswith(".json"):
+            detail=json.loads(data)
+            if admin_receipt is not None:
+                guest_key=detail.get("guest")
+                if guest_key not in admin_receipt["rows"] or detail.get("admin_rehearsal")!=admin_receipt["rows"][guest_key]:
+                    raise ValueError("Administrative rehearsal receipt differs from guest document")
+            elif "admin_rehearsal" in detail:
+                raise ValueError("Administrative rehearsal receipt missing")
+            if live_receipt is not None:
+                from .policy_generation import digest
+                key=detail.get("guest")
+                row=live_receipt["rows"].get(key)
+                admin=detail.get("admin_observation")
+                if (type(row) is not dict or type(admin) is not dict or
+                        digest(admin)!=row["detail_sha256"] or detail.get("evidence_ids")!=row["inventory_evidence_ids"] or
+                        any(admin.get(k)!=row[k] for k in ("source","status","attempted")) or
+                        admin.get("native_authenticated_guest_evidence") is not False or
+                        admin.get("independent_incarnation_verified") is not False or
+                        (layout is None and system["guests"][key].get("admin_observation")!=admin)):
+                    raise ValueError("Administrative observation receipt differs from component")
+                if (_admin_linux_detail(admin.get("observations"))!=admin.get("observations") or
+                        any(admin.get(k)!=v for k,v in _admin_subscope_status(admin,detail).items())):
+                    raise ValueError("Administrative detail or separate route status differs")
+                _validate_admin_detail_sources(detail.get("type"),admin)
+                _validate_pbs_relation_uniqueness(admin,pbs_relation_refs)
+                if "pbs_local" in admin["observations"] and (detail.get("type")!="lxc" or
+                        admin.get("source")!="pve-admin-pct" or admin.get("operations",{}).get("pbs-installed")!="observed"):
+                    raise ValueError("Invalid local PBS receipt target")
+                eid=row["evidence_ids"][0]
+                evidence=json.loads(read_regular_bounded(run/"evidence"/(eid+".json"),1_000_000,
+                    require_private=True,require_single_link=True))
+                if (type(evidence) is not dict or evidence.get("id")!=eid or
+                        evidence.get("category")!="admin-observation" or
+                        evidence.get("name")!="admin-target-receipt" or
+                        evidence.get("argv")!=["admin-projected-observation","projection=direct-evidence-v1"] or
+                        evidence.get("status")!="ok" or evidence.get("returncode")!=0 or
+                        evidence.get("probe_type")!="direct-admin-projected-observation" or
+                        evidence.get("stderr")!="" or evidence.get("truncated") is not False or
+                        json.loads(evidence.get("stdout"))!=_admin_evidence_payload(run.name,key,row)):
+                    raise ValueError("Administrative receipt evidence differs from target projection")
+            elif "admin_observation" in detail:
+                raise ValueError("Administrative observation receipt missing")
         rows.append((relative, len(data), hashlib.sha256(data).hexdigest()))
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
