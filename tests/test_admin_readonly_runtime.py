@@ -716,15 +716,15 @@ class AdminRemainingRouteAcceptanceTests(unittest.TestCase):
 
     def test_pbs_final_installed_version_must_match_or_discard(self):
         from pve_deepaudit import admin_readonly_runtime as r
-        for final,state,accepted in (("4.0.20-1\\n","observed",True),
-                                      ("4.1.0-1\\n","observed",False),
+        for final,state,accepted in (("4.0.20-1\n","observed",True),
+                                      ("4.1.0-1\n","observed",False),
                                       (None,"unavailable",False)):
             calls=[]
             def appliance(op,platform):
                 self.assertEqual(platform,"pbs")
                 calls.append(op)
                 if op==r.ApplianceOperation.PBS_INSTALLED:
-                    return "4.0.20-1\\n","observed"
+                    return "4.0.20-1\n","observed"
                 if op==r.ApplianceOperation.PBS_INSTALLED_FINAL:
                     return final,state
                 return "[]","observed"
