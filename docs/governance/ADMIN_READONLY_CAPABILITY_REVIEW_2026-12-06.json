@@ -1,0 +1,2153 @@
+{
+  "schema": "pve-deepaudit-admin-capability-review-v1",
+  "date": "2026-12-06",
+  "base_commit": "6b3540de1646ccdfa76b95f891c7564e99fca0fc",
+  "provenance": {
+    "historical_comparison_blob": "ec8729e30e5d3b13a6abca7d67fb3ac9b449a6e2",
+    "historical_candidates_blob": "94bea94f884ee82a9cbb2279fb07326af1ff37d2",
+    "scope_lock_blob": "23663673918a2b1125b95538862859a79bc4e17d"
+  },
+  "coverage": {
+    "repository_rows": 100,
+    "candidate_groups": 27,
+    "scope_counts": {
+      "REQUIRED": 15,
+      "DEFERRED": 9,
+      "RETIRED": 3
+    }
+  },
+  "limits": [
+    "Reuses historical selected-source mappings, not a new all-line upstream source audit.",
+    "Current candidate-level source review used the exact Native Kit and selected current source functions. Historical test paths are references, not proof of fresh test execution.",
+    "No live capability or complete audit certified. Only the F13 candidate is modified here; all other groups retain explicit dispositions and unresolved limitations."
+  ],
+  "groups": [
+    {
+      "id": "F07",
+      "title": "호스트 디스크 ZFS·LVM·mdRAID 위험 연계",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_LIVE_OPEN",
+      "current_code": "storage_risk_assurance.evaluate_storage_correlations, mdraid_state, zfs_disk_aliases",
+      "remaining_or_limit": "Existing cross-correlation and guarded UNKNOWN; actual disk attribution remains unverified.",
+      "old_reference_projects": "OpenZFS, PVE Storage, Ceph"
+    },
+    {
+      "id": "F01",
+      "title": "PVE 8/9 API·권한별 응답 스키마 실제 검수",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_LIVE_OPEN",
+      "current_code": "command.PVE_PATHS, collect.Collector, realhost",
+      "remaining_or_limit": "PVE 8/9 schema and permission differences need approved actual observations; no new API operation.",
+      "old_reference_projects": "Proxmox 공식 API, Proxmox ACL tests"
+    },
+    {
+      "id": "F02",
+      "title": "USB 2베이 UASP·SAT/SMART 식별 안정성",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_LIVE_OPEN",
+      "current_code": "usb_assurance, smart_state, smart_attribute_assurance",
+      "remaining_or_limit": "Physical bridge/identity/reconnect evidence cannot be proved offline; no wake/reconnect action.",
+      "old_reference_projects": "smartctl_exporter, Scrutiny, Linux NVMe"
+    },
+    {
+      "id": "F03",
+      "title": "백업·PBS 스냅샷 검증 증거 사슬",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_LIVE_OPEN",
+      "current_code": "backup_proof_chain.build_backup_proof_chain, pbs_readonly.collect_pbs_readonly, admin_readonly_runtime._collect_local_pbs",
+      "remaining_or_limit": "Remote TLS/ACL, namespaces/snapshots and actual restore stay distinct; local route still lacks snapshot/namespace inventory.",
+      "old_reference_projects": "PBS official, restic, Borg, Kopia"
+    },
+    {
+      "id": "F04",
+      "title": "스토리지·볼륨·VM 연결 고아 자산 식별",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_LIVE_OPEN",
+      "current_code": "volume_assurance.assess_volume_references, storage_detail_preview, cli.scan",
+      "remaining_or_limit": "Existing reference correlation; actual permissions/content visibility remain unproved.",
+      "old_reference_projects": "PVE Storage, cv4pve-diag"
+    },
+    {
+      "id": "F05",
+      "title": "VLAN·SDN·OVS·방화벽 실제 적용 경계",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_LIVE_OPEN",
+      "current_code": "bridge_vlan_runtime.runtime_bridge_vlans, network_runtime_assurance.network_runtime_assurance, sdn_assurance",
+      "remaining_or_limit": "Existing kernel/config evidence; no packet-path claim from configuration.",
+      "old_reference_projects": "PVE Network, PVE Firewall, OVS"
+    },
+    {
+      "id": "F06",
+      "title": "사용자별 TFA·토큰·유효 ACL 확인",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_LIVE_OPEN",
+      "current_code": "auth_assurance.tfa_principal_coverage, root_token_assurance.root_token_metrics, command.PVE_PATHS",
+      "remaining_or_limit": "Existing bounded principal and token projection; real effective ACL visibility remains evidence-dependent.",
+      "old_reference_projects": "PVE Access Control official tests"
+    },
+    {
+      "id": "F08",
+      "title": "백업 이력 목록의 페이지 드리프트·관측 완전성",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_LIVE_OPEN",
+      "current_code": "backup_history_quality.page_continuity, backup_history_quality.backup_history_quality",
+      "remaining_or_limit": "Existing bounded pagination continuity; concurrent drift and caller visibility remain limitations.",
+      "old_reference_projects": "PVE Manager, Pulse"
+    },
+    {
+      "id": "F09",
+      "title": "예약 백업/스캔 누락·알림 근거",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_LIVE_OPEN",
+      "current_code": "schedule_execution_assurance.schedule_execution_assurance, backup_expectations, heartbeat",
+      "remaining_or_limit": "Existing expected schedule and observed run evidence; independent notification delivery not claimed.",
+      "old_reference_projects": "healthchecks, Alertmanager"
+    },
+    {
+      "id": "F13",
+      "title": "QGA·LXC 런타임 사실과 설정 불일치",
+      "scope": "REQUIRED",
+      "disposition": "IMPLEMENTED_CANDIDATE",
+      "current_code": "admin_readonly_runtime._target_guard, _collect_claimed_linux; technical_reports.attach_admin_observation; release_management.native_exec",
+      "remaining_or_limit": "Observed local-target failure propagation fixed; guarded uncertainty and global inventory stop retained. Exact CI and live proof pending.",
+      "old_reference_projects": "QEMU, PVE Container, OCI runtime"
+    },
+    {
+      "id": "F14",
+      "title": "SMART 제조사별 속성·리셋·펌웨어 추세",
+      "scope": "DEFERRED",
+      "disposition": "DEFERRED",
+      "current_code": "smart_model_assurance.smart_model_assurance, smart_attribute_assurance",
+      "remaining_or_limit": "Additional vendor transformations need evidence; retain current conservative semantics.",
+      "old_reference_projects": "Scrutiny, smartctl_exporter, nvme-cli"
+    },
+    {
+      "id": "F10",
+      "title": "호스트 커널·서비스 패치 재시작 증거",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_WITH_LIMITATIONS",
+      "current_code": "health.reboot_request_checks, collect.Collector, pve_status",
+      "remaining_or_limit": "Reboot sentinel and version observations exist; exhaustive installed/running kernel and service restart attribution not established.",
+      "old_reference_projects": "PVE Kernel, systemd, Lynis"
+    },
+    {
+      "id": "F19",
+      "title": "관리 설정 파일·구성 드리프트 증명",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_LIVE_OPEN",
+      "current_code": "config_archive.inspect_host_archives, history.diff_reports",
+      "remaining_or_limit": "Existing guarded source/compare; external independent cross-run identity and field equivalence not established.",
+      "old_reference_projects": "Ansible, OpenTofu, Argo CD"
+    },
+    {
+      "id": "F11",
+      "title": "외부 사본·복제·보존 정책 검증",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_LIVE_OPEN",
+      "current_code": "config_archive.inspect_host_archives, recovery_assurance.import_recovery_evidence",
+      "remaining_or_limit": "Existing external copy/recovery evidence intake; actual independent copy/restore evidence still external.",
+      "old_reference_projects": "rclone, restic, Kopia, proxsave"
+    },
+    {
+      "id": "F12",
+      "title": "원격 관리 TLS/서비스 도달성 실측",
+      "scope": "DEFERRED",
+      "disposition": "DEFERRED",
+      "current_code": "management_remote_tls.probe_management_tls",
+      "remaining_or_limit": "Additional remote vantage only if authorized; no network probe in this increment.",
+      "old_reference_projects": "OpenVPN, Blackbox, cert-manager"
+    },
+    {
+      "id": "F20",
+      "title": "Codex·외부 입력·출처 신뢰 경계",
+      "scope": "REQUIRED",
+      "disposition": "REUSE_LIVE_OPEN",
+      "current_code": "ai_audit_tools._bundle, verify.verify_run, attest",
+      "remaining_or_limit": "Closed Safe Bundle verification retained; optional external AI/Codex setup not required.",
+      "old_reference_projects": "OpenAI Codex, OpenSSF Scorecard"
+    },
+    {
+      "id": "F15",
+      "title": "검증된 취약점 DB·SBOM·KEV 시점 메타",
+      "scope": "DEFERRED",
+      "disposition": "DEFERRED",
+      "current_code": "external_security_adapters, guest_package_assurance",
+      "remaining_or_limit": "Retain current advisory/import boundaries; no speculative external scanner.",
+      "old_reference_projects": "Trivy, OSV, Grype"
+    },
+    {
+      "id": "F17",
+      "title": "2회 측정 I/O·네트워크 누적 카운터 신뢰성",
+      "scope": "DEFERRED",
+      "disposition": "DEFERRED",
+      "current_code": "system_counters.counter_snapshot, history.diff_reports",
+      "remaining_or_limit": "Additional time-series/cross-run identity not established.",
+      "old_reference_projects": "node_exporter, Telegraf, Prometheus"
+    },
+    {
+      "id": "F25",
+      "title": "안전한 복원 시험의 외부 증거 수입",
+      "scope": "DEFERRED",
+      "disposition": "DEFERRED",
+      "current_code": "recovery_assurance.import_recovery_evidence",
+      "remaining_or_limit": "Restore execution outside authority; only independent evidence intake.",
+      "old_reference_projects": "PVE Backup, PVE-Backup-Proofing"
+    },
+    {
+      "id": "F16",
+      "title": "인증된 Debian/PVE 컴플라이언스 정책 묶음",
+      "scope": "DEFERRED",
+      "disposition": "DEFERRED",
+      "current_code": "compliance_profiles",
+      "remaining_or_limit": "Additional benchmark rules require concrete applicability.",
+      "old_reference_projects": "OpenSCAP, ComplianceAsCode, OPA"
+    },
+    {
+      "id": "F22",
+      "title": "확장 공급망 의존성 신뢰 평가",
+      "scope": "DEFERRED",
+      "disposition": "DEFERRED",
+      "current_code": "feature_priority, existing reference registry",
+      "remaining_or_limit": "Additional supply-chain tooling not a mandatory audit feature.",
+      "old_reference_projects": "OpenSSF Scorecard"
+    },
+    {
+      "id": "F18",
+      "title": "안전한 장기 로그/이벤트 요약 인터페이스",
+      "scope": "DEFERRED",
+      "disposition": "DEFERRED",
+      "current_code": "collect.Collector, health",
+      "remaining_or_limit": "Existing bounded logs retained; no raw log archival.",
+      "old_reference_projects": "Loki, Fluent Bit, OTel"
+    },
+    {
+      "id": "F21",
+      "title": "호스트·Docker 읽기 전용 서비스 인벤토리 확대",
+      "scope": "REQUIRED",
+      "disposition": "REQUIRED_GAP_OPEN",
+      "current_code": "docker_inventory.docker_inventory, guest_readonly_collector.docker_inventory, admin_readonly_projection.project_admin_docker",
+      "remaining_or_limit": "Existing host and approved GET-only authenticated path; admin Docker live path remains blocked by activation/identity proof. Do not invoke raw daemon/socket.",
+      "old_reference_projects": "Moby, Trove"
+    },
+    {
+      "id": "F23",
+      "title": "Ceph OSD·PG·복구 흐름 심화 (선택)",
+      "scope": "DEFERRED",
+      "disposition": "DEFERRED",
+      "current_code": "pve_resilience",
+      "remaining_or_limit": "Ceph-specific expansion only with applicable evidence.",
+      "old_reference_projects": "Ceph, PVE HA"
+    },
+    {
+      "id": "F24",
+      "title": "CMDB·스위치·멀티노드 통합 (선택)",
+      "scope": "RETIRED",
+      "disposition": "RETIRED",
+      "current_code": "network_topology",
+      "remaining_or_limit": "External CMDB/multi-node independent feature excluded.",
+      "old_reference_projects": "NetBox, Oxidized, Kubernetes"
+    },
+    {
+      "id": "F26",
+      "title": "상주 exporter·SIEM·강제 remediation",
+      "scope": "RETIRED",
+      "disposition": "RETIRED",
+      "current_code": "metrics, reports",
+      "remaining_or_limit": "No resident monitoring/remediation.",
+      "old_reference_projects": "Wazuh, Netdata, Falco, Kubernetes"
+    },
+    {
+      "id": "F27",
+      "title": "원격 MCP·게스트/VM 변경·임의 명령 도구",
+      "scope": "RETIRED",
+      "disposition": "RETIRED",
+      "current_code": "command, native_protocol",
+      "remaining_or_limit": "No arbitrary privileged exec/mutation.",
+      "old_reference_projects": "Proxmox MCP ecosystem"
+    }
+  ],
+  "repositories": [
+    {
+      "repository": "openai/codex",
+      "source_url": "https://github.com/openai/codex",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/attest.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_ai.py"
+      ],
+      "candidates": [
+        {
+          "id": "F20",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "kubernetes/kubernetes",
+      "source_url": "https://github.com/kubernetes/kubernetes",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/pve_status.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F24",
+          "disposition": "RETIRED"
+        },
+        {
+          "id": "F26",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "netdata/netdata",
+      "source_url": "https://github.com/netdata/netdata",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/reports.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F26",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "grafana/grafana",
+      "source_url": "https://github.com/grafana/grafana",
+      "historical_verdict": "deferred_not_applicable",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/reports.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F26",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "moby/moby",
+      "source_url": "https://github.com/moby/moby",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/docker_inventory.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F21",
+          "disposition": "REQUIRED_GAP_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "ansible/ansible",
+      "source_url": "https://github.com/ansible/ansible",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F19",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "prometheus/prometheus",
+      "source_url": "https://github.com/prometheus/prometheus",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/system_counters.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F17",
+          "disposition": "DEFERRED"
+        },
+        {
+          "id": "F26",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "rclone/rclone",
+      "source_url": "https://github.com/rclone/rclone",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/recovery_assurance.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F11",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "etcd-io/etcd",
+      "source_url": "https://github.com/etcd-io/etcd",
+      "historical_verdict": "deferred_not_applicable",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/pve_resilience.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F24",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "aquasecurity/trivy",
+      "source_url": "https://github.com/aquasecurity/trivy",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/adapters.py",
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_trivy.py"
+      ],
+      "candidates": [
+        {
+          "id": "F15",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "firecracker-microvm/firecracker",
+      "source_url": "https://github.com/firecracker-microvm/firecracker",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/realhost.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F13",
+          "disposition": "IMPLEMENTED_CANDIDATE"
+        }
+      ]
+    },
+    {
+      "repository": "restic/restic",
+      "source_url": "https://github.com/restic/restic",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F03",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F25",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "opentofu/opentofu",
+      "source_url": "https://github.com/opentofu/opentofu",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F19",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "grafana/loki",
+      "source_url": "https://github.com/grafana/loki",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F18",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "cilium/cilium",
+      "source_url": "https://github.com/cilium/cilium",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/network_topology.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F05",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "argoproj/argo-cd",
+      "source_url": "https://github.com/argoproj/argo-cd",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F19",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "osquery/osquery",
+      "source_url": "https://github.com/osquery/osquery",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/osquery_adapter.py",
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_osquery_adapter.py"
+      ],
+      "candidates": [
+        {
+          "id": "F15",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "netbox-community/netbox",
+      "source_url": "https://github.com/netbox-community/netbox",
+      "historical_verdict": "deferred_not_applicable",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/network_topology.py",
+        "src/pve_deepaudit/sdn_assurance.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F24",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "fail2ban/fail2ban",
+      "source_url": "https://github.com/fail2ban/fail2ban",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/security_extensions.py",
+        "src/pve_deepaudit/management_security.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F10",
+          "disposition": "REUSE_WITH_LIMITATIONS"
+        }
+      ]
+    },
+    {
+      "repository": "influxdata/telegraf",
+      "source_url": "https://github.com/influxdata/telegraf",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/reports.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F26",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "wazuh/wazuh",
+      "source_url": "https://github.com/wazuh/wazuh",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/security_extensions.py",
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F26",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "ceph/ceph",
+      "source_url": "https://github.com/ceph/ceph",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F23",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "systemd/systemd",
+      "source_url": "https://github.com/systemd/systemd",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/pve_status.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F10",
+          "disposition": "REUSE_WITH_LIMITATIONS"
+        }
+      ]
+    },
+    {
+      "repository": "CISOfy/lynis",
+      "source_url": "https://github.com/CISOfy/lynis",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/adapters.py",
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/compliance_profiles.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_lynis.py"
+      ],
+      "candidates": [
+        {
+          "id": "F16",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "crowdsecurity/crowdsec",
+      "source_url": "https://github.com/crowdsecurity/crowdsec",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/security_extensions.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F26",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "OpenVPN/openvpn",
+      "source_url": "https://github.com/OpenVPN/openvpn",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F12",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "kopia/kopia",
+      "source_url": "https://github.com/kopia/kopia",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F03",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F25",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "coredns/coredns",
+      "source_url": "https://github.com/coredns/coredns",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F12",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "cert-manager/cert-manager",
+      "source_url": "https://github.com/cert-manager/cert-manager",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py",
+        "src/pve_deepaudit/tls_probe.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F12",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "qemu/qemu",
+      "source_url": "https://github.com/qemu/qemu",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/qga_assurance.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F13",
+          "disposition": "IMPLEMENTED_CANDIDATE"
+        }
+      ]
+    },
+    {
+      "repository": "prometheus/node_exporter",
+      "source_url": "https://github.com/prometheus/node_exporter",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/system_counters.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_counter_rates.py"
+      ],
+      "candidates": [
+        {
+          "id": "F17",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "borgbackup/borg",
+      "source_url": "https://github.com/borgbackup/borg",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F03",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F25",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "opencontainers/runc",
+      "source_url": "https://github.com/opencontainers/runc",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/lxc_mount_assurance.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F13",
+          "disposition": "IMPLEMENTED_CANDIDATE"
+        }
+      ]
+    },
+    {
+      "repository": "anchore/grype",
+      "source_url": "https://github.com/anchore/grype",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/adapters.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "candidates": [
+        {
+          "id": "F15",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "openzfs/zfs",
+      "source_url": "https://github.com/openzfs/zfs",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/mdraid_state.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F07",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "open-policy-agent/opa",
+      "source_url": "https://github.com/open-policy-agent/opa",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/compliance_profiles.py",
+        "src/pve_deepaudit/management_security.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F16",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "google/osv-scanner",
+      "source_url": "https://github.com/google/osv-scanner",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/osquery_adapter.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "candidates": [
+        {
+          "id": "F15",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "healthchecks/healthchecks",
+      "source_url": "https://github.com/healthchecks/healthchecks",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/heartbeat.py",
+        "src/pve_deepaudit/backup_expectations.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_heartbeat.py"
+      ],
+      "candidates": [
+        {
+          "id": "F09",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "bpftrace/bpftrace",
+      "source_url": "https://github.com/bpftrace/bpftrace",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F26",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "falcosecurity/falco",
+      "source_url": "https://github.com/falcosecurity/falco",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/security_extensions.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F26",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "kata-containers/kata-containers",
+      "source_url": "https://github.com/kata-containers/kata-containers",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/lxc_mount_assurance.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F13",
+          "disposition": "IMPLEMENTED_CANDIDATE"
+        }
+      ]
+    },
+    {
+      "repository": "prometheus/alertmanager",
+      "source_url": "https://github.com/prometheus/alertmanager",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/heartbeat.py",
+        "src/pve_deepaudit/backup_expectations.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F09",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "AnalogJ/scrutiny",
+      "source_url": "https://github.com/AnalogJ/scrutiny",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/smart_attribute_assurance.py",
+        "src/pve_deepaudit/history.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_scrutiny_safety.py"
+      ],
+      "candidates": [
+        {
+          "id": "F14",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "kyverno/kyverno",
+      "source_url": "https://github.com/kyverno/kyverno",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/compliance_profiles.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F16",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "fluent/fluent-bit",
+      "source_url": "https://github.com/fluent/fluent-bit",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F18",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "open-telemetry/opentelemetry-collector",
+      "source_url": "https://github.com/open-telemetry/opentelemetry-collector",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/system_counters.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F17",
+          "disposition": "DEFERRED"
+        },
+        {
+          "id": "F26",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "rcourtman/Pulse",
+      "source_url": "https://github.com/rcourtman/Pulse",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/task_response.py",
+        "src/pve_deepaudit/backup_history_quality.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_private_task_evidence.py"
+      ],
+      "candidates": [
+        {
+          "id": "F08",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "prometheus/blackbox_exporter",
+      "source_url": "https://github.com/prometheus/blackbox_exporter",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py",
+        "src/pve_deepaudit/tls_probe.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_management_remote_tls.py"
+      ],
+      "candidates": [
+        {
+          "id": "F12",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "ossf/scorecard",
+      "source_url": "https://github.com/ossf/scorecard",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/adapters.py",
+        "src/pve_deepaudit/attest.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F22",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "openvswitch/ovs",
+      "source_url": "https://github.com/openvswitch/ovs",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/network_topology.py",
+        "src/pve_deepaudit/bridge_vlan_runtime.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F05",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "ytti/oxidized",
+      "source_url": "https://github.com/ytti/oxidized",
+      "historical_verdict": "deferred_not_applicable",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/network_topology.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F24",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "ComplianceAsCode/content",
+      "source_url": "https://github.com/ComplianceAsCode/content",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/compliance_profiles.py",
+        "src/pve_deepaudit/external_security_adapters.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_compliance_profiles.py"
+      ],
+      "candidates": [
+        {
+          "id": "F16",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "pytest-dev/pytest-testinfra",
+      "source_url": "https://github.com/pytest-dev/pytest-testinfra",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/verify.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F01",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "linux-nvme/nvme-cli",
+      "source_url": "https://github.com/linux-nvme/nvme-cli",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/smart_state.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F02",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F14",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "OpenSCAP/openscap",
+      "source_url": "https://github.com/OpenSCAP/openscap",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/external_security_adapters.py",
+        "src/pve_deepaudit/compliance_profiles.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_external_security_adapters.py"
+      ],
+      "candidates": [
+        {
+          "id": "F16",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "libvirt/libvirt",
+      "source_url": "https://github.com/libvirt/libvirt",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "new-upstream-README-or-root-tree",
+      "historical_code_paths": [
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F13",
+          "disposition": "IMPLEMENTED_CANDIDATE"
+        }
+      ]
+    },
+    {
+      "repository": "prometheus-pve/prometheus-pve-exporter",
+      "source_url": "https://github.com/prometheus-pve/prometheus-pve-exporter",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/pve_status.py",
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/metrics.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_counter_rates.py"
+      ],
+      "candidates": [
+        {
+          "id": "F17",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "proxmoxer/proxmoxer",
+      "source_url": "https://github.com/proxmoxer/proxmoxer",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F27",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "RekklesNA/ProxmoxMCP-Plus",
+      "source_url": "https://github.com/RekklesNA/ProxmoxMCP-Plus",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/qga_assurance.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F27",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "prometheus-community/smartctl_exporter",
+      "source_url": "https://github.com/prometheus-community/smartctl_exporter",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/smart_attribute_assurance.py",
+        "src/pve_deepaudit/metrics.py",
+        "src/pve_deepaudit/smart_state.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_smartctl_exporter_shapes.py",
+        "tests/test_scrutiny_safety.py"
+      ],
+      "candidates": [
+        {
+          "id": "F02",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F14",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "HomeSecExplorer/Proxmox-Hardening-Guide",
+      "source_url": "https://github.com/HomeSecExplorer/Proxmox-Hardening-Guide",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/compliance_profiles.py",
+        "src/pve_deepaudit/security_extensions.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F16",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "tis24dev/proxsave",
+      "source_url": "https://github.com/tis24dev/proxsave",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/config_archive.py",
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/attest.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_config_archive.py"
+      ],
+      "candidates": [
+        {
+          "id": "F11",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F25",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/qemu-server",
+      "source_url": "https://github.com/proxmox/qemu-server",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/qga_assurance.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_collect.py"
+      ],
+      "candidates": [
+        {
+          "id": "F13",
+          "disposition": "IMPLEMENTED_CANDIDATE"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/proxmox-backup",
+      "source_url": "https://github.com/proxmox/proxmox-backup",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/pbs_readonly.py",
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/recovery_assurance.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_pbs_readonly.py"
+      ],
+      "candidates": [
+        {
+          "id": "F03",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F25",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/pve-kernel",
+      "source_url": "https://github.com/proxmox/pve-kernel",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-official-recursive-tree-and-selected-source-file",
+      "historical_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F10",
+          "disposition": "REUSE_WITH_LIMITATIONS"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/pve-manager",
+      "source_url": "https://github.com/proxmox/pve-manager",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/task_response.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_independent_audit_tasks.py"
+      ],
+      "candidates": [
+        {
+          "id": "F01",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F08",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/pve-common",
+      "source_url": "https://github.com/proxmox/pve-common",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-official-recursive-tree-and-selected-source-file",
+      "historical_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F01",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "ry-ops/proxmox-mcp-server",
+      "source_url": "https://github.com/ry-ops/proxmox-mcp-server",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/pve_resilience.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_v053_resilience.py"
+      ],
+      "candidates": [
+        {
+          "id": "F01",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F05",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/pve-docs",
+      "source_url": "https://github.com/proxmox/pve-docs",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-official-recursive-tree-and-selected-source-file",
+      "historical_code_paths": [
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/command.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F01",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/pve-container",
+      "source_url": "https://github.com/proxmox/pve-container",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/lxc_mount_assurance.py",
+        "src/pve_deepaudit/health.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_collect.py",
+        "tests/test_upstream_v058_security.py"
+      ],
+      "candidates": [
+        {
+          "id": "F13",
+          "disposition": "IMPLEMENTED_CANDIDATE"
+        }
+      ]
+    },
+    {
+      "repository": "Corsinvest/cv4pve-report",
+      "source_url": "https://github.com/Corsinvest/cv4pve-report",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/network_topology.py",
+        "src/pve_deepaudit/bridge_vlan_runtime.py",
+        "src/pve_deepaudit/sdn_assurance.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_network_topology.py",
+        "tests/test_upstream_v0510_vlan_runtime.py"
+      ],
+      "candidates": [
+        {
+          "id": "F05",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "Techdox/trove",
+      "source_url": "https://github.com/Techdox/trove",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/docker_inventory.py",
+        "src/pve_deepaudit/heartbeat.py",
+        "src/pve_deepaudit/history.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_docker_projection.py"
+      ],
+      "candidates": [
+        {
+          "id": "F21",
+          "disposition": "REQUIRED_GAP_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/pve-cluster",
+      "source_url": "https://github.com/proxmox/pve-cluster",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-official-recursive-tree-and-selected-source-file",
+      "historical_code_paths": [
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F01",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F24",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "Corsinvest/cv4pve-diag",
+      "source_url": "https://github.com/Corsinvest/cv4pve-diag",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/checks.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_reboot_sentinel.py"
+      ],
+      "candidates": [
+        {
+          "id": "F04",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F10",
+          "disposition": "REUSE_WITH_LIMITATIONS"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/pve-firewall",
+      "source_url": "https://github.com/proxmox/pve-firewall",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-official-recursive-tree-and-selected-source-file",
+      "historical_code_paths": [
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/bridge_vlan_runtime.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F05",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/pve-access-control",
+      "source_url": "https://github.com/proxmox/pve-access-control",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-official-recursive-tree-and-selected-source-file",
+      "historical_code_paths": [
+        "src/pve_deepaudit/auth_assurance.py",
+        "src/pve_deepaudit/management_security.py",
+        "src/pve_deepaudit/root_token_assurance.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F06",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F01",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/pve-ha-manager",
+      "source_url": "https://github.com/proxmox/pve-ha-manager",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-official-recursive-tree-and-selected-source-file",
+      "historical_code_paths": [
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F23",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "Palleri/Proxmox-restore-test",
+      "source_url": "https://github.com/Palleri/Proxmox-restore-test",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F25",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/pve-storage",
+      "source_url": "https://github.com/proxmox/pve-storage",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-official-recursive-tree-and-selected-source-file",
+      "historical_code_paths": [
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F04",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F07",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/pve-network",
+      "source_url": "https://github.com/proxmox/pve-network",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-official-recursive-tree-and-selected-source-file",
+      "historical_code_paths": [
+        "src/pve_deepaudit/sdn_assurance.py",
+        "src/pve_deepaudit/network_topology.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F05",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "Lazarev-Cloud/proxmox-prometheus-exporter",
+      "source_url": "https://github.com/Lazarev-Cloud/proxmox-prometheus-exporter",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/mdraid_state.py",
+        "src/pve_deepaudit/mdraid_history.py",
+        "src/pve_deepaudit/smart_state.py",
+        "src/pve_deepaudit/usb_assurance.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_mdraid_progress_window.py"
+      ],
+      "candidates": [
+        {
+          "id": "F02",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F07",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "danielrosehill/Proxmox-Mgmt-Plugin",
+      "source_url": "https://github.com/danielrosehill/Proxmox-Mgmt-Plugin",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/management_remote_tls.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F20",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "eddygk/proxmox-ops",
+      "source_url": "https://github.com/eddygk/proxmox-ops",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/realhost.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F27",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "Sunwood-ai-labs/proxmox-skill",
+      "source_url": "https://github.com/Sunwood-ai-labs/proxmox-skill",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/ai.py",
+        "src/pve_deepaudit/command.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F27",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "lidless-labs/proxmox-mcp",
+      "source_url": "https://github.com/lidless-labs/proxmox-mcp",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/ai.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F27",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "proxmox/pve-guest-common",
+      "source_url": "https://github.com/proxmox/pve-guest-common",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "new-official-recursive-tree-and-selected-source-file",
+      "historical_code_paths": [
+        "src/pve_deepaudit/collect.py",
+        "src/pve_deepaudit/lxc_mount_assurance.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F13",
+          "disposition": "IMPLEMENTED_CANDIDATE"
+        },
+        {
+          "id": "F04",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "Breadth-Security/PVE-Backup-Proofing",
+      "source_url": "https://github.com/Breadth-Security/PVE-Backup-Proofing",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_pbs_readonly.py"
+      ],
+      "candidates": [
+        {
+          "id": "F25",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "kevwillow/proxmox-manager-agent-skill",
+      "source_url": "https://github.com/kevwillow/proxmox-manager-agent-skill",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/realhost.py",
+        "src/pve_deepaudit/command.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F01",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F27",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "akmalovaa/proxmox-mcp",
+      "source_url": "https://github.com/akmalovaa/proxmox-mcp",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/command.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F27",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "Bldg-7/proxmox-mcp",
+      "source_url": "https://github.com/Bldg-7/proxmox-mcp",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/security_extensions.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F27",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "ahmetem/homelab-proxmox-mcp",
+      "source_url": "https://github.com/ahmetem/homelab-proxmox-mcp",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/smart_state.py",
+        "src/pve_deepaudit/health.py",
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/collect.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_collect.py",
+        "tests/test_upstream_pbs_readonly.py"
+      ],
+      "candidates": [
+        {
+          "id": "F02",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F07",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "lidless-labs/proxguard",
+      "source_url": "https://github.com/lidless-labs/proxguard",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/auth_assurance.py",
+        "src/pve_deepaudit/root_token_assurance.py",
+        "src/pve_deepaudit/management_security.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_proxguard_scope.py",
+        "tests/test_upstream_v058_security.py"
+      ],
+      "candidates": [
+        {
+          "id": "F06",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "NANDI-Services/proxmox-mcp",
+      "source_url": "https://github.com/NANDI-Services/proxmox-mcp",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/command.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F27",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "wvogel/backup-sentinel",
+      "source_url": "https://github.com/wvogel/backup-sentinel",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/pbs_readonly.py",
+        "src/pve_deepaudit/recovery_assurance.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_pbs_readonly.py",
+        "tests/test_upstream_v059_backup_expectations.py"
+      ],
+      "candidates": [
+        {
+          "id": "F03",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F11",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "ascii42/check_pve_health",
+      "source_url": "https://github.com/ascii42/check_pve_health",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/pressure.py",
+        "src/pve_deepaudit/pve_status.py",
+        "src/pve_deepaudit/pve_resilience.py",
+        "src/pve_deepaudit/system_counters.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_counter_rates.py",
+        "tests/test_v053_resilience.py"
+      ],
+      "candidates": [
+        {
+          "id": "F10",
+          "disposition": "REUSE_WITH_LIMITATIONS"
+        },
+        {
+          "id": "F17",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "Enzojol/claude-homelab-skills",
+      "source_url": "https://github.com/Enzojol/claude-homelab-skills",
+      "historical_verdict": "design_reference",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/recovery_assurance.py",
+        "src/pve_deepaudit/realhost.py"
+      ],
+      "historical_test_paths": [],
+      "candidates": [
+        {
+          "id": "F25",
+          "disposition": "DEFERRED"
+        }
+      ]
+    },
+    {
+      "repository": "3kirt/proxmox-mcp",
+      "source_url": "https://github.com/3kirt/proxmox-mcp",
+      "historical_verdict": "excluded_by_policy",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/command.py",
+        "src/pve_deepaudit/safeio.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_command.py"
+      ],
+      "candidates": [
+        {
+          "id": "F27",
+          "disposition": "RETIRED"
+        }
+      ]
+    },
+    {
+      "repository": "didimozg/proxmox-maintenance-scripts",
+      "source_url": "https://github.com/didimozg/proxmox-maintenance-scripts",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/backup_expectations.py",
+        "src/pve_deepaudit/heartbeat.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_backup_history_quality.py"
+      ],
+      "candidates": [
+        {
+          "id": "F09",
+          "disposition": "REUSE_LIVE_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "edymol/proxmox-mcp",
+      "source_url": "https://github.com/edymol/proxmox-mcp",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/docker_inventory.py",
+        "src/pve_deepaudit/evidence.py",
+        "src/pve_deepaudit/ai.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_docker_projection.py"
+      ],
+      "candidates": [
+        {
+          "id": "F21",
+          "disposition": "REQUIRED_GAP_OPEN"
+        }
+      ]
+    },
+    {
+      "repository": "mlab-sh/mlab-proxmox",
+      "source_url": "https://github.com/mlab-sh/mlab-proxmox",
+      "historical_verdict": "bounded_partial",
+      "historical_verification_level": "prior-selected-upstream-source-and-tree; no new full upstream scan",
+      "historical_code_paths": [
+        "src/pve_deepaudit/management_remote_tls.py",
+        "src/pve_deepaudit/backup.py",
+        "src/pve_deepaudit/pbs_readonly.py"
+      ],
+      "historical_test_paths": [
+        "tests/test_upstream_management_remote_tls.py"
+      ],
+      "candidates": [
+        {
+          "id": "F03",
+          "disposition": "REUSE_LIVE_OPEN"
+        },
+        {
+          "id": "F12",
+          "disposition": "DEFERRED"
+        }
+      ]
+    }
+  ]
+}

@@ -508,6 +508,7 @@ def admin_registry():
         "max_calls":MAX_CALLS,"max_seconds":MAX_SECONDS,"max_output":MAX_OUTPUT,
         "command_seconds":COMMAND_SECONDS,"final_inventory_reserved_calls":2,
         "final_inventory_reserved_seconds":2*COMMAND_SECONDS,
+        "settlement_contract":"isolated-targets-v2",
     }
 
 
@@ -588,6 +589,77 @@ def _registered_admin_argv(argv):
     return False
 
 
+TARGET_FAILURE_REASONS = frozenset({
+    "target-executable-unavailable", "target-permission-denied", "target-read-only-filesystem",
+    "target-runtime-lock", "target-api-unavailable", "target-nonzero-exit", "target-json-invalid",
+    "target-json-duplicate-key", "target-response-type", "target-locked", "target-state-mismatch",
+    "target-digest-missing", "target-digest-invalid", "target-pid-missing", "target-pid-invalid",
+    "target-pid-missing-read-only-filesystem", "target-uptime-missing", "target-uptime-invalid",
+    "target-metadata-unavailable",
+})
+
+
+class _TargetReadFailure(ValueError):
+    def __init__(self, reason):
+        if reason not in TARGET_FAILURE_REASONS:
+            raise ValueError("Unregistered target metadata failure")
+        self.reason = reason
+        super().__init__(reason)
+
+
+def _target_stderr_category(stderr):
+    """Only fixed categories leave the in-memory command boundary."""
+    value = stderr.lower()
+    if "read-only file system" in value or "read-only filesystem" in value:
+        return "target-read-only-filesystem"
+    if "permission denied" in value or "operation not permitted" in value:
+        return "target-permission-denied"
+    if "lock" in value and ("failed" in value or "unable" in value or "timeout" in value):
+        return "target-runtime-lock"
+    if "no such file or directory" in value or "not implemented" in value or "no such endpoint" in value:
+        return "target-api-unavailable"
+    return None
+
+
+def admin_target_outcome(row):
+    """Bounded route completion is not full audit coverage or authentication."""
+    if (row.get("state") in ("stopped", "paused", "suspended") and
+            row.get("reason") == "not-running-or-unverified" and not row.get("attempted")):
+        return "not-applicable"
+    if (row.get("state") != "running" or row.get("status") != "partial" or
+            not row.get("attempted") or not row.get("operations") or
+            any(v != "observed" for v in row["operations"].values())):
+        return "incomplete"
+    obs = row.get("observations", {})
+    if row.get("reason") == "bounded-linux-observation-only":
+        if (obs.get("platform", {}).get("status") == "observed" and
+                obs.get("packages", {}).get("status") == "observed" and
+                (obs["packages"].get("manager") == "apk" or
+                 obs.get("systemd", {}).get("status") == "observed")):
+            if _pbs_local_eligible(row.get("type"), obs.get("packages"), obs.get("systemd")):
+                pbs=obs.get("pbs_local")
+                if (pbs is None or pbs["datastores"]["status"]=="unknown" or
+                        pbs["history"]["status"]=="unknown" or
+                        any(job["status"]=="unknown" for job in pbs["jobs"].values())):
+                    return "incomplete"
+            return "bounded-complete"
+    if row.get("reason") == "bounded-opnsense-observation-only":
+        opnsense = obs.get("opnsense", {})
+        if (opnsense.get("packages", {}).get("status") == "observed" and
+                opnsense.get("processes", {}).get("status") == "observed" and
+                opnsense.get("pf", {}).get("status") == "observed"):
+            return "bounded-complete"
+    return "incomplete"
+
+
+def admin_collection_completion(outcomes, *, inventory_stable, execution_uncertain, collection_stopped):
+    if not inventory_stable or execution_uncertain or collection_stopped:
+        return "STOPPED"
+    if any(outcome == "incomplete" for outcome in outcomes):
+        return "PARTIAL"
+    return "COMPLETED_BOUNDED_ROUTES"
+
+
 class _AdminBudget:
     def __init__(self, expires=None):
         self.deadline=time.monotonic()+MAX_SECONDS
@@ -597,12 +669,21 @@ class _AdminBudget:
         self.uncertain=False
         self.finalizing=False
         self.settlement_failed=False
+        self.target_failure=None
+        self.target_warning=None
 
     def capture(self,argv,*,guest=False,qga=False):
         from .command import bounded_capture
         from .admin_readonly_projection import decode_qga_completion
         if not _registered_admin_argv(argv):
             raise ValueError("Administrative command not registered for live use")
+        self.target_failure=None
+        self.target_warning=None
+        # Only fixed per-target metadata reads may fail locally without stopping
+        # independent targets. Host authority and guest-exec remain fail closed.
+        target_metadata=(not guest and not qga and not self.finalizing and
+            ((argv[:2]==("/usr/bin/pvesh","get") and argv[2].startswith("/nodes/")) or
+             argv[:3]==("/usr/sbin/qm","guest","cmd") or argv in _PBS_RELATION_HOST.values()))
         # After a guest failure only the reserved, fixed host inventory
         # settlement reads may continue. No new guest action or retry.
         if self.finalizing and (guest or qga or argv not in (_NODES,_RESOURCES)):
@@ -617,7 +698,11 @@ class _AdminBudget:
         self.calls+=1
         try:
             result=bounded_capture(list(argv),min(COMMAND_SECONDS,remaining),MAX_OUTPUT)
-        except (OSError,ValueError,TimeoutError):
+        except (OSError,ValueError,TimeoutError) as exc:
+            if target_metadata and isinstance(exc,(FileNotFoundError,PermissionError)):
+                self.target_failure=("target-executable-unavailable" if isinstance(exc,FileNotFoundError)
+                                     else "target-permission-denied")
+                return None,"unavailable"
             self.stopped=True
             self.settlement_failed|=self.finalizing
             self.uncertain|=guest
@@ -631,13 +716,22 @@ class _AdminBudget:
         if (type(raw) is not str or type(err) is not str or type(code) is not int or
                 type(truncated) is not bool or type(timed_out) is not bool or
                 len(raw.encode("utf-8"))>MAX_OUTPUT or len(err.encode("utf-8"))>MAX_OUTPUT or
-                truncated or timed_out or code!=0 or time.monotonic()>=self.deadline or
+                truncated or timed_out or time.monotonic()>=self.deadline or
                 (self.expires is not None and time.time()>=self.expires)):
             # A failed host wrapper is not proof a guest command terminated.
             self.stopped=True
             self.settlement_failed|=self.finalizing
             self.uncertain|=guest
             return None,"timeout" if timed_out is True else "truncated" if truncated is True else "unavailable"
+        self.target_warning=_target_stderr_category(err) if target_metadata else None
+        if code!=0:
+            if target_metadata and code>0:
+                self.target_failure=self.target_warning or "target-nonzero-exit"
+                return None,"unavailable"
+            self.stopped=True
+            self.settlement_failed|=self.finalizing
+            self.uncertain|=guest
+            return None,"unavailable"
         if qga:
             decoded=decode_qga_completion(raw)
             if decoded["execution_uncertain"]:
@@ -648,8 +742,16 @@ class _AdminBudget:
     def json(self,argv):
         raw,state=self.capture(argv)
         if state!="observed":
+            if self.target_failure is not None:
+                raise _TargetReadFailure(self.target_failure)
             raise ValueError("Administrative metadata unavailable")
-        return _strict_json(raw)
+        try:
+            return _strict_json(raw)
+        except (ValueError,TypeError) as exc:
+            if argv not in (_NODES,_RESOURCES):
+                raise _TargetReadFailure("target-json-duplicate-key" if str(exc)=="Duplicate QGA field"
+                                         else "target-json-invalid") from None
+            raise
 
 
 def read_admin_inventory(budget=None):
@@ -665,13 +767,25 @@ def read_admin_inventory(budget=None):
 def _target_guard(budget,node,target):
     config=budget.json(_target_path(node,target,"config"))
     status=budget.json(_target_path(node,target,"status/current"))
-    if (type(config) is not dict or type(status) is not dict or
-            config.get("lock") not in (None,"") or status.get("lock") not in (None,"") or
-            status.get("status")!="running" or status.get("qmpstatus") not in (None,"running") or
-            type(config.get("digest")) is not str or not re.fullmatch(r"[0-9a-f]{40}",config["digest"]) or
-            type(status.get("pid")) is not int or status["pid"]<=0 or
-            type(status.get("uptime")) is not int or status["uptime"]<0):
-        raise ValueError("Running target identity or configuration unverified")
+    if type(config) is not dict or type(status) is not dict:
+        raise _TargetReadFailure("target-response-type")
+    if config.get("lock") not in (None,"") or status.get("lock") not in (None,""):
+        raise _TargetReadFailure("target-locked")
+    if status.get("status")!="running" or status.get("qmpstatus") not in (None,"running"):
+        raise _TargetReadFailure("target-state-mismatch")
+    if "digest" not in config:
+        raise _TargetReadFailure("target-digest-missing")
+    if type(config["digest"]) is not str or not re.fullmatch(r"[0-9a-f]{40}",config["digest"]):
+        raise _TargetReadFailure("target-digest-invalid")
+    if "pid" not in status:
+        raise _TargetReadFailure("target-pid-missing-read-only-filesystem"
+                                 if budget.target_warning=="target-read-only-filesystem" else "target-pid-missing")
+    if type(status["pid"]) is not int or status["pid"]<=0:
+        raise _TargetReadFailure("target-pid-invalid")
+    if "uptime" not in status:
+        raise _TargetReadFailure("target-uptime-missing")
+    if type(status["uptime"]) is not int or status["uptime"]<0:
+        raise _TargetReadFailure("target-uptime-invalid")
     # In-memory only; even matching PID/digest/uptime is not independent
     # cross-run incarnation evidence.
     return config["digest"],status["pid"],status["uptime"],config
@@ -814,6 +928,9 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
             continue
         try:
             before=_target_guard(b,node,target)
+        except _TargetReadFailure as exc:
+            row["reason"]=exc.reason
+            continue
         except (OSError,ValueError,TypeError):
             row["reason"]="target-unverified"
             b.stopped=True
@@ -822,6 +939,9 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
         if target["route"]=="qga-probe":
             try:
                 caps=project_qga_capabilities(b.json(("/usr/sbin/qm","guest","cmd",target["vmid"],"info")))
+            except _TargetReadFailure as exc:
+                row["reason"]=exc.reason
+                continue
             except (OSError,ValueError,TypeError):
                 caps=frozenset()
             if not {"guest-exec","guest-exec-status"}<=caps and "guest-get-osinfo" not in caps:
@@ -927,7 +1047,13 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
         try:
             after=_target_guard(b,node,target)
             if after[:2]!=before[:2] or after[2]<before[2]:
-                raise ValueError("Target changed during collection")
+                row["observations"]={}
+                row["status"]="unknown"
+                row["reason"]="target-drift-or-unverified"
+        except _TargetReadFailure as exc:
+            row["observations"]={}
+            row["status"]="unknown"
+            row["reason"]=exc.reason
         except (OSError,ValueError,TypeError):
             row["observations"]={}
             row["status"]="unknown"
@@ -948,7 +1074,9 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
             row["reason"]="inventory-drift-or-unverified"
     _discard_ambiguous_pbs_links(rows)
     return _AdminLiveObservation({
-        "schema":"pve-deepaudit-admin-observation-v1","commit":doc["commit"],
+        "schema":"pve-deepaudit-admin-observation-v2","commit":doc["commit"],
+        "completion":admin_collection_completion((admin_target_outcome(row) for row in rows),
+            inventory_stable=stable,execution_uncertain=b.uncertain,collection_stopped=b.stopped or not stable),
         "observed_at":datetime.now(timezone.utc).isoformat(),
         "rows":rows,"calls":b.calls,"inventory_stable":stable,
         "execution_uncertain":b.uncertain,"collection_stopped":b.stopped or not stable,
