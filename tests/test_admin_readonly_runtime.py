@@ -1064,9 +1064,11 @@ class AdminFinalBoundaryTests(unittest.TestCase):
                         finally:
                             locked=False
                             order.append("unlock")
+                    capacity=ar.admin_capacity_plan([])
                     def claim(*args,**kwargs):
                         self.assertTrue(locked)
                         order.append("claim")
+                        return {"capacity":capacity}
                     def child(argv,*args):
                         self.assertTrue(locked)
                         order.append("child")
@@ -1082,7 +1084,8 @@ class AdminFinalBoundaryTests(unittest.TestCase):
                             "run_id":run_id,"commit":commit,"approval_sha256":approval,
                             "inventory_stable":stable,"execution_uncertain":uncertain,
                             "collection_stopped":stopped,
-                            "schema":"pve-deepaudit-admin-observation-receipt-v2",
+                            "schema":"pve-deepaudit-admin-observation-receipt-v3",
+                            "capacity":capacity,"inventory_calls":4,
                             "completion":"COMPLETED_BOUNDED_ROUTES" if accepted else "STOPPED"}}),encoding="utf-8")
                         target.chmod(0o600)
                         return 0

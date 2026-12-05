@@ -40,9 +40,14 @@ class AdminFailureIsolationTests(unittest.TestCase):
                 if argv[0] == "/usr/sbin/qm":
                     raw = json.dumps({"exited": 1, "exitcode": 0, "out-truncated": 0, "out-data": raw})
             return raw, "", 0, False, False
+        def read_inventory(b):
+            # Synthetic authoritative inventory adapter accounts for both fixed
+            # host reads; the new capacity tests exercise the real capture path.
+            b.calls += 2
+            return (final if b.finalizing and final is not None else inventory, "fixture")
         with patch("pve_deepaudit.command.bounded_capture", side_effect=capture):
             result = r._collect_claimed_linux(doc, inventory, secret=b"x" * 32,
-                read_inventory=lambda b: (final if b.finalizing and final is not None else inventory, "fixture"))
+                read_inventory=read_inventory)
         return result, commands
 
     def test_missing_pid_isolates_lxc_and_allows_lxc_and_qemu(self):
@@ -135,10 +140,12 @@ class AdminFailureIsolationTests(unittest.TestCase):
         self.assertEqual(result["completion"], "STOPPED")
         self.assertFalse(result["rows"][1]["attempted"])
         self.assertEqual(sum(cmd[:2] == ("/usr/sbin/pct", "exec") for cmd in commands), 1)
-        with patch.object(r, "MAX_CALLS", 13):
-            result, _ = self.collect([("lxc", 123), ("lxc", 124)])
-        self.assertEqual(result["completion"], "STOPPED")
-        self.assertFalse(result["rows"][1]["attempted"])
+        # An infeasible signed plan is now denied before collection rather
+        # than letting early targets consume the global fixed limit.
+        with patch.object(r, "DYNAMIC_MAX_CALLS", 13), patch("pve_deepaudit.command.bounded_capture") as capture:
+            with self.assertRaises(ValueError):
+                self.collect([("lxc", 123), ("lxc", 124)])
+            capture.assert_not_called()
 
     def test_incomplete_projection_cannot_be_promoted(self):
         def fault(argv, _):
@@ -212,13 +219,15 @@ class AdminFailureIsolationTests(unittest.TestCase):
                 self.assertNotIn(private, json.dumps(safe))
             self.assertNotIn("/private/fixture", json.dumps(bundle))
 
-    def test_native_settlement_only_accepts_completed_v2_receipt(self):
+    def test_native_settlement_only_accepts_completed_signed_v3_receipt(self):
         from pve_deepaudit import release_management as rm, policy_generation as pg, verify
         commit, approval = "a" * 40, "b" * 64
+        capacity = r.admin_capacity_plan([])
         for schema, completion, stopped, allowed in (
-            ("v2", "COMPLETED_BOUNDED_ROUTES", False, True),
-            ("v2", "PARTIAL", False, False), ("v2", "STOPPED", True, False),
-            ("v1", None, False, False), ("v2", None, False, False)):
+            ("v3", "COMPLETED_BOUNDED_ROUTES", False, True),
+            ("v3", "PARTIAL", False, False), ("v3", "STOPPED", True, False),
+            ("v1", None, False, False), ("v2", "COMPLETED_BOUNDED_ROUTES", False, False),
+            ("v3", None, False, False)):
             with self.subTest(schema=schema, completion=completion), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 root = Path(tmp)
                 order = []
@@ -240,6 +249,8 @@ class AdminFailureIsolationTests(unittest.TestCase):
                     receipt = {"schema": "pve-deepaudit-admin-observation-receipt-" + schema,
                         "run_id": run_id, "commit": commit, "approval_sha256": approval,
                         "inventory_stable": True, "execution_uncertain": False, "collection_stopped": stopped}
+                    if schema == "v3":
+                        receipt.update(capacity=capacity, inventory_calls=4)
                     if completion is not None:
                         receipt["completion"] = completion
                     target = run / "technical/system.json"
@@ -248,6 +259,7 @@ class AdminFailureIsolationTests(unittest.TestCase):
                     return 0
                 def claim(*args, **kwargs):
                     order.append("claim")
+                    return {"capacity":capacity}
                 def check(*args, **kwargs):
                     order.append("verify")
                     return {"ok": True}

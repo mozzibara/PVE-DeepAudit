@@ -751,16 +751,17 @@ def _admin_subscope_status(detail,guest):
 
 
 def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
-    from .admin_readonly_runtime import MAX_CALLS, admin_collection_completion
-    v2=type(receipt) is dict and receipt.get("schema")=="pve-deepaudit-admin-observation-receipt-v2"
-    extra={"completion"} if v2 else set()
+    from .admin_readonly_runtime import MAX_CALLS, DYNAMIC_MAX_CALLS, admin_collection_completion
+    v3=type(receipt) is dict and receipt.get("schema")=="pve-deepaudit-admin-observation-receipt-v3"
+    v2=v3 or (type(receipt) is dict and receipt.get("schema")=="pve-deepaudit-admin-observation-receipt-v2")
+    extra=({"completion"} if v2 else set()) | ({"capacity","inventory_calls"} if v3 else set())
     if (type(receipt) is not dict or set(receipt)!={"schema","commit","run_id","approval_sha256","observed_at","rows",
             "calls","inventory_stable","execution_uncertain","collection_stopped","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified"}|extra or
-            receipt["schema"] not in ("pve-deepaudit-admin-observation-receipt-v1","pve-deepaudit-admin-observation-receipt-v2") or receipt["run_id"]!=run_id or
+            receipt["schema"] not in ("pve-deepaudit-admin-observation-receipt-v1","pve-deepaudit-admin-observation-receipt-v2","pve-deepaudit-admin-observation-receipt-v3") or receipt["run_id"]!=run_id or
             type(run_id) is not str or not re.fullmatch(r"native-[0-9a-f]{32}",run_id) or
             type(receipt["commit"]) is not str or not re.fullmatch(r"[0-9a-f]{40}",receipt["commit"]) or
             type(receipt["approval_sha256"]) is not str or not re.fullmatch(r"[0-9a-f]{64}",receipt["approval_sha256"]) or
-            type(receipt["calls"]) is not int or not 0<=receipt["calls"]<=MAX_CALLS or
+            type(receipt["calls"]) is not int or not 0<=receipt["calls"]<=(DYNAMIC_MAX_CALLS if v3 else MAX_CALLS) or
             type(receipt["inventory_stable"]) is not bool or type(receipt["execution_uncertain"]) is not bool or
             type(receipt["collection_stopped"]) is not bool or
             (not receipt["collection_stopped"] and
@@ -772,7 +773,7 @@ def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
     if type(observed_at) is not str or len(observed_at)>64 or datetime.fromisoformat(observed_at).tzinfo is None:
         raise ValueError("Administrative observation time missing")
     for row in receipt["rows"].values():
-        if (type(row) is not dict or set(row)!={"source","status","attempted","evidence_ids","inventory_evidence_ids","detail_sha256"}|({"outcome"} if v2 else set()) or
+        if (type(row) is not dict or set(row)!={"source","status","attempted","evidence_ids","inventory_evidence_ids","detail_sha256"}|({"outcome"} if v2 else set())|({"target_calls"} if v3 else set()) or
                 row["source"] not in ("none","pve-admin-pct","pve-admin-qga") or row["status"] not in ("unknown","partial") or
                 type(row["attempted"]) is not bool or
                 (row["status"]=="partial" and (not row["attempted"] or not receipt["inventory_stable"])) or
@@ -796,10 +797,23 @@ def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
             inventory_stable=receipt["inventory_stable"],execution_uncertain=receipt["execution_uncertain"],
             collection_stopped=receipt["collection_stopped"]):
         raise ValueError("Administrative collection completion differs")
+    if v3:_validate_admin_capacity_receipt(receipt,receipt["rows"])
     all_ids=[eid for row in receipt["rows"].values() for eid in row["evidence_ids"]]
     if len(set(all_ids))!=len(all_ids):
         raise ValueError("Administrative receipt evidence ID reused")
     return receipt
+
+
+def _validate_admin_capacity_receipt(receipt,rows):
+    from .admin_readonly_runtime import validate_admin_capacity
+    capacity=validate_admin_capacity(receipt.get("capacity"),rows)
+    inv=receipt.get("inventory_calls")
+    if (type(inv) is not int or not 0<=inv<=4 or (receipt.get("inventory_stable") is True and inv!=4) or
+            type(receipt.get("calls")) is not int or receipt["calls"]>capacity["max_calls"] or
+            any(type(row.get("target_calls")) is not int or not 0<=row["target_calls"]<=capacity["targets"][key]["calls"]
+                for key,row in rows.items()) or receipt["calls"]!=inv+sum(row["target_calls"] for row in rows.values())):
+        raise ValueError("Administrative capacity receipt totals differ")
+    return capacity
 
 
 def _admin_evidence_payload(run_id,key,row):
@@ -825,17 +839,20 @@ def _validate_pbs_relation_uniqueness(detail,seen):
 def attach_admin_observation(bundle,observation,*,run_id,store):
     """Keep local privileged observations distinct from authenticated envelopes."""
     from .admin_readonly_runtime import (_AdminLiveObservation, Operation, ApplianceOperation,
-        PBS_RELATION_OPERATIONS, TARGET_FAILURE_REASONS, admin_target_outcome, admin_collection_completion)
+        PBS_RELATION_OPERATIONS, TARGET_FAILURE_REASONS, admin_target_outcome, admin_collection_completion,
+        validate_admin_capacity, admin_accounted_outcome)
     from .admin_readonly_projection import QGA_METADATA_COMMANDS
     from .policy_generation import digest
-    v2=type(observation) is _AdminLiveObservation and observation.get("schema")=="pve-deepaudit-admin-observation-v2"
+    v3=type(observation) is _AdminLiveObservation and observation.get("schema")=="pve-deepaudit-admin-observation-v3"
+    v2=v3 or (type(observation) is _AdminLiveObservation and observation.get("schema")=="pve-deepaudit-admin-observation-v2")
     if (type(bundle) is not _PrivateBundle or type(observation) is not _AdminLiveObservation or
             "admin_observation" in bundle or "admin_rehearsal" in bundle or
-            observation.get("schema") not in ("pve-deepaudit-admin-observation-v1","pve-deepaudit-admin-observation-v2") or observation.get("run_id")!=run_id or
+            observation.get("schema") not in ("pve-deepaudit-admin-observation-v1","pve-deepaudit-admin-observation-v2","pve-deepaudit-admin-observation-v3") or observation.get("run_id")!=run_id or
             type(observation.get("rows")) is not list or len(observation["rows"])>256):
         raise ValueError("Invalid in-process administrative observation")
     if store.path.name!=run_id:
         raise ValueError("Administrative evidence store differs from run")
+    capacity=validate_admin_capacity(observation.get("capacity"),bundle["guests"]) if v3 else None
     summary={}
     pending={}
     pbs_relation_refs=set()
@@ -877,15 +894,22 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
             raise ValueError("OPNsense route proof missing")
         if detail["observations"] and not row["attempted"]:
             raise ValueError("Unattempted administrative observations")
+        if v3:
+            detail["execution"]=row.get("execution")
+            outcome=admin_accounted_outcome({**detail,"type":kind,"state":row["state"]},capacity["targets"][key])
         refs=list(bundle["guests"][key]["evidence_ids"])
         summary[key]={"source":row["source"],"status":row["status"],"attempted":row["attempted"],
                       "inventory_evidence_ids":refs,"evidence_ids":[],"detail_sha256":digest(detail)}
-        if v2:
+        if v3:
+            summary[key]["outcome"]=outcome
+            summary[key]["target_calls"]=detail["execution"]["calls"]
+        elif v2:
             summary[key]["outcome"]=admin_target_outcome({**detail,"type":kind,"state":row["state"]})
         pending[key]=detail
     if set(pending)!=set(bundle["guests"]):
         raise ValueError("Administrative target receipts must enumerate every guest")
     # Validate the complete projection before writing any receipt evidence.
+    if v3:_validate_admin_capacity_receipt(observation,summary)
     if v2:
         flags={k:observation.get(k) for k in ("inventory_stable","execution_uncertain","collection_stopped")}
         if (any(type(v) is not bool for v in flags.values()) or
@@ -906,7 +930,10 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
         bundle["guests"][key]["admin_observation"]=pending[key]
     receipt={k:observation.get(k) for k in ("commit","run_id","approval_sha256","observed_at",
         "calls","inventory_stable","execution_uncertain","collection_stopped","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified")}
-    receipt.update(schema="pve-deepaudit-admin-observation-receipt-v2" if v2 else "pve-deepaudit-admin-observation-receipt-v1",rows=summary)
+    receipt.update(schema=("pve-deepaudit-admin-observation-receipt-v3" if v3 else
+        "pve-deepaudit-admin-observation-receipt-v2" if v2 else "pve-deepaudit-admin-observation-receipt-v1"),rows=summary)
+    if v3:
+        receipt.update(capacity=capacity,inventory_calls=observation["inventory_calls"])
     if v2:
         receipt["completion"]=observation["completion"]
     _validate_admin_observation_receipt(receipt,run_id,bundle["guests"])
@@ -922,7 +949,7 @@ def admin_observation_coverage(receipt):
     refs=sorted({i for r in rows for i in r["evidence_ids"]})
     coverage={"status":"partial" if successful else "unavailable" if attempted else "not-collected",
               "attempted":attempted,"successful":successful,"evidence_ids":refs}
-    if receipt.get("schema")=="pve-deepaudit-admin-observation-receipt-v2":
+    if receipt.get("schema") in ("pve-deepaudit-admin-observation-receipt-v2","pve-deepaudit-admin-observation-receipt-v3"):
         coverage["unverified_count"]=sum(r["outcome"]=="incomplete" for r in rows)
         if not successful and (coverage["unverified_count"] or receipt["completion"]=="STOPPED"):
             coverage["status"]="unavailable"
@@ -1240,7 +1267,12 @@ def technical_digest(run: Path) -> str:
                         any(admin.get(k)!=v for k,v in _admin_subscope_status(admin,detail).items())):
                     raise ValueError("Administrative detail or separate route status differs")
                 _validate_admin_detail_sources(detail.get("type"),admin)
-                if live_receipt["schema"]=="pve-deepaudit-admin-observation-receipt-v2":
+                if live_receipt["schema"]=="pve-deepaudit-admin-observation-receipt-v3":
+                    from .admin_readonly_runtime import admin_accounted_outcome
+                    if (row["outcome"]!=admin_accounted_outcome({**admin,"type":detail.get("type"),"state":detail.get("state")},live_receipt["capacity"]["targets"][key]) or
+                            row["target_calls"]!=admin["execution"]["calls"]):
+                        raise ValueError("Administrative execution receipt differs from verified detail")
+                elif live_receipt["schema"]=="pve-deepaudit-admin-observation-receipt-v2":
                     from .admin_readonly_runtime import admin_target_outcome
                     if row["outcome"]!=admin_target_outcome({**admin,"type":detail.get("type"),"state":detail.get("state")}):
                         raise ValueError("Administrative target outcome differs from verified detail")

@@ -28,6 +28,80 @@ MAX_CALLS = 96
 MAX_SECONDS = 120
 MAX_OUTPUT = 120_000
 COMMAND_SECONDS = 8
+# Historical rehearsal/receipt limits above stay unchanged. New signed plans
+# have a finite, independently recomputable capacity; no operator argv input.
+DYNAMIC_MAX_CALLS = 512
+DYNAMIC_MAX_SECONDS = 360
+TARGET_CALLS = MappingProxyType({"pct": 32, "qga-probe": 20, "none": 0})
+CAPACITY_SCHEMA = "pve-deepaudit-admin-capacity-v1"
+
+
+def admin_operation_rules():
+    """Signed conditional operation catalogue, with no blocked HA/Docker CLI."""
+    return {
+        "linux_core":["linux-kernel","linux-os"],
+        "linux_packages":{"deb":"linux-deb","rpm":"linux-rpm","apk":"linux-apk"},
+        "linux_systemd":["linux-service-files","linux-service-units","linux-timer-files","linux-timer-units"],
+        "linux_metadata_packages":dict(LINUX_METADATA_PACKAGES),
+        "qga_capability_operations":{"guest-get-osinfo":"qga-osinfo",**{"guest-"+cmd:"qga-"+cmd for cmd in QGA_METADATA_COMMANDS}},
+        "opnsense":["linux-kernel","freebsd-packages","freebsd-processes","freebsd-pf","freebsd-listeners"],
+        "pbs_core":sorted(op.value for op in ApplianceOperation if op.value.startswith("pbs-") and op.value not in PBS_RELATION_OPERATIONS),
+        "pbs_relation":sorted(PBS_RELATION_OPERATIONS),
+        "haos_qga_exec":["linux-service-units"],
+    }
+
+
+def admin_capacity_plan(routes):
+    """Worst-case call ceilings; time slices are bounded, not success promises."""
+    if type(routes) is not list or len(routes)>256:
+        raise ValueError("Unbounded administrative routes")
+    rules=admin_operation_rules()
+    linux=set(rules["linux_core"]+list(rules["linux_packages"].values())+rules["linux_systemd"]+list(rules["linux_metadata_packages"]))
+    allowed={"none":[],"pct":sorted(linux|set(rules["pbs_core"]+rules["pbs_relation"])),
+             "qga-probe":sorted(linux|set(rules["opnsense"]+rules["haos_qga_exec"]+list(rules["qga_capability_operations"].values())))}
+    targets={}
+    for row in routes:
+        kind,vmid,route=row["type"],row["vmid"],row["route"]
+        if (kind not in ("lxc","qemu") or type(vmid) is not str or
+                not re.fullmatch(r"[1-9][0-9]{2,8}",vmid) or
+                route not in ("none","pct" if kind=="lxc" else "qga-probe") or
+                any(key.endswith(":"+vmid) for key in targets)):
+            raise ValueError("Invalid capacity target")
+        targets[kind+":"+vmid]={"route":route,"calls":TARGET_CALLS[route],"seconds":0,"operations":list(allowed[route])}
+    n=sum(v["calls"]>0 for v in targets.values())
+    calls=4+sum(v["calls"] for v in targets.values())
+    seconds=min(DYNAMIC_MAX_SECONDS,max(MAX_SECONDS,4*COMMAND_SECONDS+48*n))
+    share=(seconds-4*COMMAND_SECONDS)//n if n else 0
+    if calls>DYNAMIC_MAX_CALLS or (n and share<3*COMMAND_SECONDS):
+        raise ValueError("Administrative capacity exceeds finite review limits")
+    for value in targets.values():
+        if value["calls"]:value["seconds"]=share
+    return {"schema":CAPACITY_SCHEMA,"max_calls":calls,"max_seconds":seconds,
+            "inventory_calls":4,"inventory_seconds":4*COMMAND_SECONDS,"rules":rules,"targets":targets}
+
+
+def validate_admin_capacity(plan, guest_keys):
+    from .policy_generation import canonical
+    if type(plan) is not dict or type(plan.get("targets")) is not dict or set(plan["targets"])!=set(guest_keys):
+        raise ValueError("Administrative capacity target mismatch")
+    try:
+        routes=[{"type":key.split(":")[0],"vmid":key.split(":")[1],"route":value["route"]}
+                for key,value in plan["targets"].items()]
+        expected=admin_capacity_plan(routes)
+        if canonical(plan)!=canonical(expected):raise ValueError("Administrative capacity differs")
+    except (TypeError,KeyError,IndexError,AttributeError,RecursionError):
+        raise ValueError("Malformed administrative capacity") from None
+    return expected
+
+
+def _admin_output_limit(argv):
+    # Preserve the existing parser/capture ceiling. Small fixed metadata
+    # commands have a tighter ceiling; no increase to package/JSON limits.
+    if (argv[-2:]==("/bin/cat","/etc/os-release") or
+            argv[-2:]==("/usr/bin/uname","-srm") or
+            argv[:3]==("/usr/sbin/qm","guest","cmd") and argv[-1]=="get-osinfo"):
+        return 16384
+    return MAX_OUTPUT
 
 
 class Operation(Enum):
@@ -261,13 +335,15 @@ def build_admin_approval(inventory, *, commit, control_manifest, release_manifes
         if old_commit==commit:
             raise ValueError("Administrative update must have a distinct prior release")
     registry = admin_registry()
+    routes=_snapshot(inventory)
+    capacity=admin_capacity_plan(routes)
     return {"schema":ADMIN_APPROVAL_SCHEMA, "approval_id":approval_id,
             "commit":commit,"control_manifest":control_manifest,
             "release_manifest":release_manifest,"prior_plan_sha256":prior_plan_sha256,
             "old_commit":old_commit,"bundle_approval_sha256":bundle_approval_sha256,
-            "issued":issued,"expires":expires,"routes":_snapshot(inventory),
+            "issued":issued,"expires":expires,"routes":routes,"capacity":capacity,
             "registry_sha256":digest(registry),
-            "max_calls":MAX_CALLS,"max_seconds":MAX_SECONDS,
+            "max_calls":capacity["max_calls"],"max_seconds":capacity["max_seconds"],
             "max_output":MAX_OUTPUT,"command_seconds":COMMAND_SECONDS,
             "profile":"fixed-admin-v1",
             "automatic_retry":False,"automatic_deployment_enabled":False,
@@ -526,7 +602,12 @@ def admin_registry():
         "max_calls":MAX_CALLS,"max_seconds":MAX_SECONDS,"max_output":MAX_OUTPUT,
         "command_seconds":COMMAND_SECONDS,"final_inventory_reserved_calls":2,
         "final_inventory_reserved_seconds":2*COMMAND_SECONDS,
-        "settlement_contract":"isolated-targets-v2",
+        "settlement_contract":"signed-capacity-v3",
+        "capacity_policy":{"schema":CAPACITY_SCHEMA,"max_calls":DYNAMIC_MAX_CALLS,
+            "max_seconds":DYNAMIC_MAX_SECONDS,"target_calls":dict(TARGET_CALLS),
+            "target_seconds_rule":"equal nonborrowable slices; 32s total inventory reserve; minimum 24s per eligible target",
+            "target_post_guard_calls":2,"target_post_guard_seconds":2*COMMAND_SECONDS,
+            "small_metadata_output":16384},
     }
 
 
@@ -613,7 +694,7 @@ TARGET_FAILURE_REASONS = frozenset({
     "target-json-duplicate-key", "target-response-type", "target-locked", "target-state-mismatch",
     "target-digest-missing", "target-digest-invalid", "target-pid-missing", "target-pid-invalid",
     "target-pid-missing-read-only-filesystem", "target-uptime-missing", "target-uptime-invalid",
-    "target-metadata-unavailable",
+    "target-metadata-unavailable", "target-budget-exhausted",
 })
 
 
@@ -670,6 +751,89 @@ def admin_target_outcome(row):
     return "incomplete"
 
 
+def admin_required_operations(row, capabilities):
+    """Reconstruct mandatory applicable fixed operations from projected evidence.
+
+    Unknown platform/capability is never sufficient for bounded completion.
+    Conditional fields are activated only by the existing reviewed dispatcher.
+    """
+    ops=set()
+    rules=admin_operation_rules()
+    obs=row.get("observations",{})
+    if row.get("source")=="pve-admin-qga":
+        ops.update(op for cap,op in rules["qga_capability_operations"].items() if cap in capabilities)
+    if row.get("source")=="pve-admin-pct":
+        ops.update(rules["linux_core"])
+    elif (row.get("source")=="pve-admin-qga" and {"guest-exec","guest-exec-status"}<=set(capabilities) and
+            not ("qga-osinfo" in row["operations"] and obs.get("platform",{}).get("distribution_id")=="haos")):
+        ops.add("linux-kernel")
+    if row.get("reason")=="bounded-linux-observation-only":
+        ops.update(rules["linux_core"])
+        packages=obs.get("packages",{})
+        manager=packages.get("manager")
+        if manager in rules["linux_packages"]:ops.add(rules["linux_packages"][manager])
+        if manager in ("deb","rpm"):
+            ops.update(rules["linux_systemd"])
+        if manager=="deb" and packages.get("status")=="observed":
+            installed={p["name"].split(":",1)[0] for p in packages["packages"]}
+            ops.update(name for name,package in LINUX_METADATA_PACKAGES.items() if package in installed)
+        if _pbs_local_eligible(row.get("type"),packages,obs.get("systemd")):
+            ops.update(rules["pbs_core"])
+            if obs.get("pbs_local",{}).get("datastores",{}).get("visible_count",0):
+                ops.update(rules["pbs_relation"])
+    elif row.get("reason")=="bounded-opnsense-observation-only":
+        ops.update(rules["opnsense"])
+    elif row.get("reason")=="haos-cli-activation-unverified" and "guest-get-osinfo" in capabilities:
+        if {"guest-exec","guest-exec-status"}<=set(capabilities):ops.update(rules["haos_qga_exec"])
+    return sorted(ops)
+
+
+def admin_execution_detail(row, capabilities, calls, guarded, exhausted=False):
+    required=admin_required_operations(row,capabilities)
+    return {"capabilities":sorted(capabilities),"calls":calls,"guard_verified":guarded,"budget_exhausted":exhausted,
+            "required":required,"missing":[op for op in required if row["operations"].get(op)!="observed"]}
+
+
+def validate_admin_execution(row, allocation):
+    detail=row.get("execution")
+    if type(detail) is not dict or set(detail)!={"capabilities","calls","guard_verified","budget_exhausted","required","missing"}:
+        raise ValueError("Missing administrative execution accounting")
+    caps=detail["capabilities"]
+    permitted={"guest-exec","guest-exec-status","guest-get-osinfo"}|{"guest-"+cmd for cmd in QGA_METADATA_COMMANDS}
+    if (type(caps) is not list or any(type(v) is not str or v not in permitted for v in caps) or
+            caps!=sorted(set(caps)) or (row.get("type")!="qemu" and caps) or
+            type(detail["calls"]) is not int or not len(row["operations"])<=detail["calls"]<=allocation["calls"] or
+            type(detail["guard_verified"]) is not bool or type(detail["budget_exhausted"]) is not bool or
+            (detail["guard_verified"] and detail["calls"]<len(row["operations"])+4+(row.get("type")=="qemu")) or
+            set(row["operations"])-set(allocation["operations"]) or
+            (allocation["route"]!="none" and row.get("state")!="running") or
+            (row.get("source")!="none" and allocation["route"]=="none") or
+            (detail["guard_verified"] and row.get("source")=="none")):
+        raise ValueError("Administrative execution accounting differs")
+    if any(op in row["operations"] and cap not in caps for cap,op in admin_operation_rules()["qga_capability_operations"].items()):
+        raise ValueError("QGA metadata lacks advertised capability")
+    if row.get("type")=="qemu" and any(op.startswith(("linux-","freebsd-")) for op in row["operations"]) and not {"guest-exec","guest-exec-status"}<=set(caps):
+        raise ValueError("QGA execution lacks advertised capability")
+    from .policy_generation import canonical
+    if canonical(detail)!=canonical(admin_execution_detail(row,caps,detail["calls"],detail["guard_verified"],detail["budget_exhausted"])):
+        raise ValueError("Administrative required operation list differs")
+    return detail
+
+
+def admin_accounted_outcome(row, allocation):
+    detail=validate_admin_execution(row,allocation)
+    outcome=admin_target_outcome(row)
+    if outcome=="bounded-complete" and (not detail["guard_verified"] or detail["budget_exhausted"] or detail["missing"] or
+            set(detail["required"])!=set(row["operations"]) or
+            detail["calls"]!=len(row["operations"])+4+(row.get("type")=="qemu") or
+            (row.get("reason")=="bounded-linux-observation-only" and "python_system" not in row["observations"])):
+        return "incomplete"
+    if outcome=="bounded-complete" and "pbs_local" in row["observations"]:
+        pbs=row["observations"]["pbs_local"]
+        if pbs["versions"]["status"]!="observed":return "incomplete"
+    return outcome
+
+
 def admin_collection_completion(outcomes, *, inventory_stable, execution_uncertain, collection_stopped):
     if not inventory_stable or execution_uncertain or collection_stopped:
         return "STOPPED"
@@ -679,8 +843,15 @@ def admin_collection_completion(outcomes, *, inventory_stable, execution_uncerta
 
 
 class _AdminBudget:
-    def __init__(self, expires=None):
-        self.deadline=time.monotonic()+MAX_SECONDS
+    def __init__(self, expires=None, capacity=None):
+        self.capacity=capacity
+        self.max_calls=capacity["max_calls"] if capacity else MAX_CALLS
+        self.deadline=time.monotonic()+(capacity["max_seconds"] if capacity else MAX_SECONDS)
+        self.target=None
+        self.target_counts={}
+        self.exhausted_targets=set()
+        self.target_exhausted=False
+        self.post_guard=False
         self.expires=expires
         self.calls=0
         self.stopped=False
@@ -689,6 +860,14 @@ class _AdminBudget:
         self.settlement_failed=False
         self.target_failure=None
         self.target_warning=None
+
+    def begin_target(self,target):
+        self.target=target["type"]+":"+target["vmid"] if self.capacity else None
+        self.target_exhausted=False
+        self.post_guard=False
+        if self.target is not None:
+            self.target_counts[self.target]=0
+            self.target_deadline=time.monotonic()+self.capacity["targets"][self.target]["seconds"]
 
     def capture(self,argv,*,guest=False,qga=False):
         from .command import bounded_capture
@@ -707,15 +886,41 @@ class _AdminBudget:
         if self.finalizing and (guest or qga or argv not in (_NODES,_RESOURCES)):
             raise ValueError("Only final authoritative host inventory reads allowed")
         remaining=int(self.deadline-time.monotonic())-(0 if self.finalizing else 2*COMMAND_SECONDS)
-        ceiling=MAX_CALLS if self.finalizing else MAX_CALLS-2
+        ceiling=self.max_calls if self.finalizing else self.max_calls-2
         if ((self.stopped and not self.finalizing) or self.settlement_failed or
                 self.calls>=ceiling or remaining<=0 or
                 (self.expires is not None and time.time()>=self.expires)):
             self.stopped=True
             return None,"unavailable"
+        if self.capacity is not None and not self.finalizing and self.target is None and argv not in (_NODES,_RESOURCES):
+            raise ValueError("Target required for administrative command")
+        if self.target is not None and not self.finalizing:
+            allocation=self.capacity["targets"][self.target]
+            kind,vmid=self.target.split(":")
+            if argv[:2]==("/usr/sbin/pct","exec"):
+                bound=kind=="lxc" and argv[2]==vmid
+            elif argv[:2]==("/usr/sbin/qm","guest"):
+                bound=kind=="qemu" and argv[3]==vmid
+            elif argv[:2]==("/usr/bin/pvesh","get") and argv[2].startswith("/nodes/"):
+                bound=argv[2].split("/")[3:5]==[kind,vmid]
+            else:
+                bound=kind=="lxc" and argv in _PBS_RELATION_HOST.values()
+            if not bound or allocation["route"]=="none":
+                raise ValueError("Administrative command differs from allocated target")
+            reserve=0 if self.post_guard else 2
+            local_remaining=int(self.target_deadline-time.monotonic())-reserve*COMMAND_SECONDS
+            if (self.target_counts[self.target]>=allocation["calls"]-reserve or local_remaining<=0 or
+                    (self.target_exhausted and not self.post_guard)):
+                self.target_exhausted=True
+                self.exhausted_targets.add(self.target)
+                self.target_failure="target-budget-exhausted"
+                return None,"unavailable"
+            remaining=min(remaining,local_remaining)
+            self.target_counts[self.target]+=1
+        cap=_admin_output_limit(argv)
         self.calls+=1
         try:
-            result=bounded_capture(list(argv),min(COMMAND_SECONDS,remaining),MAX_OUTPUT)
+            result=bounded_capture(list(argv),min(COMMAND_SECONDS,remaining),cap)
         except (OSError,ValueError,TimeoutError) as exc:
             if target_metadata and isinstance(exc,(FileNotFoundError,PermissionError)):
                 self.target_failure=("target-executable-unavailable" if isinstance(exc,FileNotFoundError)
@@ -733,7 +938,7 @@ class _AdminBudget:
         raw,err,code,truncated,timed_out=result
         if (type(raw) is not str or type(err) is not str or type(code) is not int or
                 type(truncated) is not bool or type(timed_out) is not bool or
-                len(raw.encode("utf-8"))>MAX_OUTPUT or len(err.encode("utf-8"))>MAX_OUTPUT or
+                len(raw.encode("utf-8"))>cap or len(err.encode("utf-8"))>cap or
                 truncated or timed_out or time.monotonic()>=self.deadline or
                 (self.expires is not None and time.time()>=self.expires)):
             # A failed host wrapper is not proof a guest command terminated.
@@ -741,6 +946,16 @@ class _AdminBudget:
             self.settlement_failed|=self.finalizing
             self.uncertain|=guest
             return None,"timeout" if timed_out is True else "truncated" if truncated is True else "unavailable"
+        # Even a wrapper that returns normally must not certify a target
+        # after its signed time slice. A late guest wrapper is fail closed.
+        if self.target is not None and not self.finalizing and time.monotonic()>=self.target_deadline:
+            self.target_exhausted=True
+            self.exhausted_targets.add(self.target)
+            self.target_failure="target-budget-exhausted"
+            if guest:
+                self.stopped=self.uncertain=True
+                return None,"timeout"
+            return None,"unavailable"
         self.target_warning=_target_stderr_category(err) if target_metadata else None
         if code!=0:
             if target_metadata and code>0:
@@ -916,7 +1131,7 @@ def _discard_ambiguous_pbs_links(rows):
             relation["status"]="UNKNOWN"
 
 
-def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_inventory):
+def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_inventory, outer_deadline=None):
     """Actual fixed pct/QGA dispatcher for the reviewed Linux and appliance scope.
 
     Internal caller must have verified the run-bound durable Control claim.
@@ -930,7 +1145,14 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
         raise ValueError("Exact consumed administrative scope required")
     if type(secret) is not bytes or len(secret)<32:
         raise ValueError("Independent run key required")
-    b=_AdminBudget(doc["expires"])
+    capacity=admin_capacity_plan(doc["routes"])
+    from .policy_generation import canonical
+    if (canonical(doc.get("capacity"))!=canonical(capacity) or doc.get("max_calls")!=capacity["max_calls"] or
+            doc.get("max_seconds")!=capacity["max_seconds"]):
+        raise ValueError("Signed administrative capacity differs")
+    if outer_deadline is not None and time.monotonic()+capacity["max_seconds"]>outer_deadline:
+        raise ValueError("Insufficient remaining Native scan time for signed administrative capacity")
+    b=_AdminBudget(doc["expires"],capacity)
     fresh,node=read_inventory(b)
     if _snapshot(fresh)!=doc["routes"]:
         raise ValueError("Administrative inventory drift before dispatch")
@@ -941,6 +1163,8 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
              "attempted":False,"operations":{},"observations":{},
              "native_authenticated_guest_evidence":False,"independent_incarnation_verified":False}
         rows.append(row)
+        b.begin_target(target)
+        row["execution"]=admin_execution_detail(row,[],0,False)
         if b.stopped or target["route"]=="none":
             if b.stopped:row["reason"]="route-stopped"
             continue
@@ -966,9 +1190,13 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                     and not any("guest-"+cmd in caps for cmd in QGA_METADATA_COMMANDS)):
                 row["reason"]="qga-capability-unverified"
                 continue
+        row["execution"]["capabilities"]=sorted(caps)
         row["source"]="pve-admin-pct" if target["route"]=="pct" else "pve-admin-qga"
         def capture_operation(op,argv,*,guest=True):
-            if b.stopped:return None,"unavailable"
+            if b.stopped or b.target_exhausted:return None,"unavailable"
+            name=op.value if isinstance(op,Enum) else op
+            if name not in capacity["targets"][b.target]["operations"] or name in row["operations"]:
+                raise ValueError("Administrative operation outside signed capacity or repeated")
             old=b.calls
             raw,state=b.capture(argv,guest=guest,qga=guest and target["route"]=="qga-probe")
             if b.calls>old:
@@ -985,11 +1213,7 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
         # uname executable path differs and whose ha CLI may launch Docker.
         haos=None
         if target["route"]=="qga-probe" and "guest-get-osinfo" in caps:
-            old=b.calls
-            raw,state=b.capture(("/usr/sbin/qm","guest","cmd",target["vmid"],"get-osinfo"))
-            if b.calls>old:
-                row["attempted"]=True
-                row["operations"]["qga-osinfo"]=state
+            raw,state=capture_operation("qga-osinfo",("/usr/sbin/qm","guest","cmd",target["vmid"],"get-osinfo"),guest=False)
             if state=="observed":
                 try:haos=_haos_agent_platform(_strict_json(raw))
                 except (ValueError,TypeError):haos=None
@@ -1113,12 +1337,17 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
             row["status"]="unknown"
             row["reason"]="execution-uncertain" if b.uncertain else "budget-or-wrapper-stop"
             continue
+        b.post_guard=True
+        if b.target_exhausted and not row["observations"]:
+            row["reason"]="target-budget-exhausted"
         try:
             after=_target_guard(b,node,target)
             if after[:2]!=before[:2] or after[2]<before[2]:
                 row["observations"]={}
                 row["status"]="unknown"
                 row["reason"]="target-drift-or-unverified"
+            else:
+                row["execution"]["guard_verified"]=True
         except _TargetReadFailure as exc:
             row["observations"]={}
             row["status"]="unknown"
@@ -1142,9 +1371,14 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
             row["status"]="unknown"
             row["reason"]="inventory-drift-or-unverified"
     _discard_ambiguous_pbs_links(rows)
+    for row in rows:
+        key=row["type"]+":"+row["vmid"]
+        old=row["execution"]
+        row["execution"]=admin_execution_detail(row,old["capabilities"],b.target_counts[key],old["guard_verified"],key in b.exhausted_targets)
     return _AdminLiveObservation({
-        "schema":"pve-deepaudit-admin-observation-v2","commit":doc["commit"],
-        "completion":admin_collection_completion((admin_target_outcome(row) for row in rows),
+        "schema":"pve-deepaudit-admin-observation-v3","commit":doc["commit"],
+        "capacity":capacity,"inventory_calls":b.calls-sum(b.target_counts.values()),
+        "completion":admin_collection_completion((admin_accounted_outcome(row,capacity["targets"][row["type"]+":"+row["vmid"]]) for row in rows),
             inventory_stable=stable,execution_uncertain=b.uncertain,collection_stopped=b.stopped or not stable),
         "observed_at":datetime.now(timezone.utc).isoformat(),
         "rows":rows,"calls":b.calls,"inventory_stable":stable,
@@ -1154,11 +1388,11 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
     })
 
 
-def collect_native_admin(inventory, *, approval_sha256, run_id, secret):
+def collect_native_admin(inventory, *, approval_sha256, run_id, secret, outer_deadline=None):
     """Only the verified signed child may dispatch the claimed live routes."""
     from .release_management import _verify_admin_launch
     doc=_verify_admin_launch(approval_sha256,run_id,inventory)
-    observation=_collect_claimed_linux(doc,inventory,secret=secret)
+    observation=_collect_claimed_linux(doc,inventory,secret=secret,outer_deadline=outer_deadline)
     observation["approval_sha256"]=approval_sha256
     observation["run_id"]=run_id
     return observation

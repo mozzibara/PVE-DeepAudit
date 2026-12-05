@@ -873,17 +873,17 @@
     {
       "id": "OFF-01",
       "title": "Docker cumulative deadline regression",
-      "state": "FIX_CANDIDATE_TARGETED_GREEN_CI_PENDING"
+      "state": "VERIFIED_PREDECESSOR_CI_PASS"
     },
     {
       "id": "OFF-02",
       "title": "Signed capacity/budget and per-target fair allocation",
-      "state": "OPEN"
+      "state": "IMPLEMENTED_CANDIDATE_TARGETED_GREEN_CI_PENDING"
     },
     {
       "id": "OFF-03",
       "title": "Mixed-route settlement and coverage/source verification for final budget and enabled routes",
-      "state": "OPEN_INTEGRATION"
+      "state": "IMPLEMENTED_CANDIDATE_TARGETED_GREEN_CI_PENDING"
     },
     {
       "id": "OFF-04",
@@ -903,5 +903,16 @@
   ],
   "source_freeze_complete": false,
   "live_acceptance_complete": false,
-  "installation_authorized": false
+  "installation_authorized": false,
+  "implementation_followup": {
+    "predecessor": "7f3d417c2e9b5546dfea4731382830dde69fe885",
+    "predecessor_ci": "8/8 workflows; 12/12 jobs; full 2130 and native worker-free 2044 on Python 3.11 and 3.13",
+    "predecessor_kit_manifest_sha256": "65c66827a5f1c89cb7172d623d96096052054392b0bad842989ce9266d476070",
+    "capacity_contract": "signed-capacity-v3",
+    "receipt_schema": "pve-deepaudit-admin-observation-receipt-v3",
+    "targeted_red": "9 tests, 2 failures, 7 errors",
+    "targeted_green": "9/9 synthetic tests",
+    "live_evidence": "NONE_NEW",
+    "exact_candidate_ci": "REQUIRED"
+  }
 }

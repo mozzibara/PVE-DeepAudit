@@ -62,6 +62,8 @@ from .release_management import (build_bundle, verify_bundle, stage_release,
                                  plan_switch, switch_release)
 
 def scan(args: argparse.Namespace) -> int:
+    import time
+    scan_started=time.monotonic()
     intake = ([], {}, {})
     transport_outcomes = None
     tls = getattr(args, "guest_tls", False)
@@ -629,7 +631,7 @@ def scan(args: argparse.Namespace) -> int:
         if admin_approval is not None:
             from .admin_readonly_runtime import collect_native_admin
             admin_observation=collect_native_admin(collector.guests,approval_sha256=admin_approval,
-                run_id=native_run_id,secret=runner._volume_join_key)
+                run_id=native_run_id,secret=runner._volume_join_key,outer_deadline=scan_started+540)
         report["coverage"]["guest-inventory"] = write_native_technical(
             collector, report, *intake, now=datetime.now(timezone.utc),
             transport_outcomes=transport_outcomes,admin_observation=admin_observation)
