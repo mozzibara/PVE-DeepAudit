@@ -1,6 +1,6 @@
 """R4 regression: only a protected existing LXC runtime lock directory is writable."""
 import importlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import stat
 import sys
 from types import SimpleNamespace
@@ -39,10 +39,10 @@ class NativeLxcRuntimeLockTests(unittest.TestCase):
             seen.extend(argv)
             raise StopBeforeLaunch()
 
-        rm = SimpleNamespace(NATIVE_AUDIT_ROOT=Path("/var/lib/pve-deepaudit/audits"),
-                             BASE=Path("/opt/pve-deepaudit"),
-                             CONTROL=Path("/opt/pve-deepaudit-control"),
-                             NATIVE_SESSION_LEDGER=Path("/var/lib/pve-deepaudit/native-sessions"))
+        rm = SimpleNamespace(NATIVE_AUDIT_ROOT=PurePosixPath("/var/lib/pve-deepaudit/audits"),
+                             BASE=PurePosixPath("/opt/pve-deepaudit"),
+                             CONTROL=PurePosixPath("/opt/pve-deepaudit-control"),
+                             NATIVE_SESSION_LEDGER=PurePosixPath("/var/lib/pve-deepaudit/native-sessions"))
         with patch.object(Path, "lstat", lstat), patch.object(operator.subprocess, "run", launch):
             with self.assertRaises(StopBeforeLaunch):
                 operator.accept(rm, "b" * 40, guest_tls, admin_approval_sha256=approval)
