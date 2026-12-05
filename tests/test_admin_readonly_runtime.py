@@ -1080,3 +1080,80 @@ class AdminFinalBoundaryTests(unittest.TestCase):
                     self.assertEqual(order,["lock","claim","child","verify","unlock"])
                     self.assertFalse(locked)
                     self.assertEqual(len(list(root.glob("native-*/report.json"))),1)
+
+
+class AdminPBSRelationAcceptanceTests(unittest.TestCase):
+    """All metadata is synthetic; no actual host or guest operation."""
+    def inputs(self):
+        storage=[{"type":"pbs","storage":"fixture-storage","server":"192.0.2.11",
+                  "fingerprint":"ab"*32,"datastore":"fixture-store","digest":"a"*40}]
+        ds=[{"name":"fixture-store","path":"/fixture/guest"}]
+        config={"mp0":"/fixture/host,mp=/fixture/guest"}
+        addresses=[{"addr_info":[{"local":"192.0.2.11"}]}]
+        cert="Fingerprint (SHA-256): "+":".join(["AB"]*32)
+        host="10 1 8:1 / /fixture/host rw - ext4 /dev/fixture rw\n"
+        guest="20 1 8:1 / /fixture/guest rw - ext4 /dev/fixture rw\n"
+        return dict(storage_before=storage,storage_after=storage,datastores=ds,
+                    datastores_after=ds,config=config,addresses=addresses,
+                    certificate=cert,host_mountinfo=host,guest_mountinfo=guest,
+                    node="fixture",secret=b"x"*32)
+
+    def test_pbs_local_relation_projection_and_negative_cases(self):
+        import copy,json
+        from pve_deepaudit.admin_readonly_projection import project_pbs_relation
+        kw=self.inputs()
+        good=project_pbs_relation(**kw)
+        self.assertEqual(good["status"],"LOCAL_RELATION_CORROBORATED")
+        self.assertEqual(len(good["links"]),1)
+        for text in ("fixture-storage","fixture-store","192.0.2.11","/fixture/","/dev/fixture","AB:AB"):
+            self.assertNotIn(text,json.dumps(good))
+        for field,value in (
+            ("storage_after",[]),("datastores_after",[]),
+            ("addresses",[{"addr_info":[{"local":"192.0.2.12"}]}]),
+            ("addresses",[{"addr_info":[{"local":"192.0.2.11"},{"local":"192.0.2.11"}]}]),
+            ("certificate","Fingerprint: "+"cd"*32),
+            ("certificate",None),
+            ("config",{"mp0":"/fixture/host,mp=/fixture/other"}),
+            ("config",{"mp0":"/fixture/host,mp=/fixture/guest","mp1":"/fixture/host,mp=/fixture/guest"}),
+            ("host_mountinfo",kw["host_mountinfo"]*2),
+            ("guest_mountinfo",kw["guest_mountinfo"].replace("8:1","8:2")),
+            ("guest_mountinfo",kw["guest_mountinfo"].replace(" / "," /other ")),
+            ("guest_mountinfo",None)):
+            with self.subTest(field=field):
+                result=project_pbs_relation(**{**kw,field:value})
+                self.assertEqual(result["links"],[])
+                self.assertEqual(result["status"],"UNKNOWN")
+        for field,value in (("disable",1),("nodes","other"),("port",9000),
+                            ("server","fixture.example"),("fingerprint","not-a-pin")):
+            altered=copy.deepcopy(kw["storage_before"])
+            altered[0][field]=value
+            self.assertEqual(project_pbs_relation(**{**kw,"storage_before":altered,
+                "storage_after":altered})["links"],[])
+        dup=kw["storage_before"]*2
+        self.assertEqual(project_pbs_relation(**{**kw,"storage_before":dup,"storage_after":dup})["links"],[])
+
+    def test_pbs_relation_requires_bound_sources_and_datastore(self):
+        from pve_deepaudit.admin_readonly_projection import project_pbs_relation,project_pbs_local
+        from pve_deepaudit.guest_readonly_collector import project_os_packages,project_systemd_services
+        from pve_deepaudit.technical_reports import _admin_linux_detail,_validate_admin_detail_sources
+        from pve_deepaudit.admin_readonly_runtime import PBS_RELATION_OPERATIONS
+        kw=self.inputs()
+        packages=project_os_packages("deb","proxmox-backup-server\t4.0.20-1\tamd64\tii \tbase\n","observed")
+        services=project_systemd_services({"service":(("","observed"),("proxmox-backup.service loaded active running\nproxmox-backup-proxy.service loaded active running\n","observed")),
+                   "timer":(("","observed"),("","observed"))})
+        pbs=project_pbs_local("4.0.20-1",None,None,kw["datastores"],None,None,None,None,None,secret=kw["secret"])
+        pbs["local_relation"]=project_pbs_relation(**kw)
+        observations={"packages":packages,"systemd":services,"pbs_local":pbs}
+        ops={k:"observed" for k in ("linux-deb","linux-service-files","linux-service-units",
+              "linux-timer-files","linux-timer-units","pbs-installed","pbs-installed-final","pbs-datastores",*PBS_RELATION_OPERATIONS)}
+        row={"source":"pve-admin-pct","attempted":True,"operations":ops,"observations":observations}
+        self.assertEqual(_admin_linux_detail(observations),observations)
+        _validate_admin_detail_sources("lxc",row)
+        for key in PBS_RELATION_OPERATIONS:
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                _validate_admin_detail_sources("lxc",{**row,"operations":{**ops,key:"unavailable"}})
+        with self.assertRaises(ValueError):
+            _validate_admin_detail_sources("qemu",{**row,"source":"pve-admin-qga"})
+        pbs["local_relation"]["links"][0]["datastore_ref"]="f"*32
+        with self.assertRaises(ValueError):
+            _admin_linux_detail(observations)
