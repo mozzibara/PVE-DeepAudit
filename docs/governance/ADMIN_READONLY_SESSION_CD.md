@@ -185,3 +185,77 @@ particular there is no production HAOS rich adapter if a verified approved
 route exists, and no independent proof of the PBS local-to-configured-target
 relation. These cannot be closed by a synthetic flag. Do not weaken policy
 or publish executable update commands until the existing freeze gate passes.
+
+
+## 2026-12-05 — SESSION B-FINAL closed with limitations (operator evidence)
+
+The operator supplied the completed safe summary from the exact standalone
+preflight script (SHA-256
+`3c9157e3e8c4b8deb2a18a234c6117d003b5e02b795acf331149e17d44b8426f`).
+Both transfer-side checks were reported OK. Independent isolated execution
+of the uploaded script's --self-test: 29/29 passed, no failures/errors/skips,
+zero PVE commands, no production acceptance. The private receipt remains on
+the operator's host; operator-reported receipt SHA-256
+`0db40c4e093131b25d8738b170666bf6af0d5d4d109f05a54ee6d580f306abfe`.
+Neither private receipt bytes nor live host state were independently obtained
+by this source review. No raw target identifiers, paths, addresses,
+fingerprints, credentials, historical scripts or private report content are
+published.
+
+- Status: PREFLIGHT_COMPLETED_WITH_LIMITATIONS; inventory stable; exact
+  Control pin and shared release lock observed; 32/32 bounded commands;
+  no uncertain execution, stop, retry, new full audit, update or approval
+  consumption. SESSION B-FINAL is closed; no repeat of A/B/B-FINAL.
+- Baseline: historical report hash and safe report reference match; primary
+  script hashes match (two primary scripts, not proof of every historic
+  file); three recognized summaries. Full verify_run and installed release
+  byte verification were not performed by this preflight.
+- Docker: active daemons and sockets, socket trigger relationships observed
+  on all scoped targets; passive listener checks completed only within
+  budget. No designated read-only proxy listener observed on checked
+  targets; remaining listener check deliberately skipped, not negative.
+  No verified activation exclusion or proxy authority. BLOCKED_BY_POLICY;
+  no direct socket connection, new proxy, or daemon change. Existing safe
+  authenticated evidence paths retained.
+- HAOS: historical summary recognized; no literal HA query candidate in
+  the bounded AST recognizer. Not proof that the command or route is absent.
+  Actual argv, existing authorized route and activation exclusion remain
+  unverified. BLOCKED_PENDING_SAFE_TRANSPORT for rich metadata; existing
+  supported QGA OS metadata path is a distinct conditional observation.
+- PBS: stable target and matching storage configuration, server address,
+  local certificate fingerprint, active services, datastore, configured
+  bind and runtime mount relation. LOCAL_RELATION_CORROBORATED (operator
+  historical evidence), not independent configured-target identity, remote
+  TLS/ACL, namespace/snapshot scope or restoration verification. Neither
+  tested protected legacy-profile nor universal-runtime metadata path was
+  observed; not proof of credential absence elsewhere. No token issuance.
+- The standalone script hardcodes source_conditions_all_met=false and
+  release_gate=BLOCKED; it cannot grant release authority. Do not modify
+  those flags or rerun the completed preflight to obtain a green verdict.
+
+AC-05 gains corroborating local PBS evidence, AC-02 gains an observation of
+the old Control pin/shared lock, AC-06 gains a historical hash/receipt
+reference. No fresh Native admin receipt, authenticated guest proof,
+same-instance closure, full audit, or release gate is promoted by this
+evidence. Preserve original report and private instance register locally.
+The deployed historical v0.5.47 remains unchanged. PR #153 remains a draft
+candidate until its required source gates, exact CI, independent Kits and
+newer-version freeze are verified. Existing signed policy, keys and
+approval ledger must be preserved. #84 remains OPEN; automatic deployment,
+retry and rollback remain disabled.
+
+### SESSION C/D review packet prerequisites (not an executable packet)
+
+Use existing signed update workflow and independent Control/Release keys.
+Require a strictly newer version, exact merged commit/tree, independently
+verified Windows/Ubuntu Kit manifests/artifacts and exact-main CI. Bind
+fresh current-state observation, admin registry, signed plan and approval
+to the existing baseline run/report/register pins. Obtain separate explicit
+approval for one update and one integrated audit; no inferred authority.
+Use only the established transfer and root-local Native operator path.
+Stop and preserve state on mismatch or consumed failure. Compare existing
+findings by instance using the verified new report; retain UNKNOWN unless
+independent identity and evidence support a stronger verdict. Return only
+verified Safe Bundle and minimized comparison counters. No additional
+SESSION D collection. No executable commands or placeholder source pins
+are authorized by this record.
