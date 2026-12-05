@@ -1,0 +1,907 @@
+{
+  "schema": "pve-deepaudit-offline-exit-review-v1",
+  "reviewed_commit": "78107fbd7cc486aafd65ea51958e9e02bcb57fea",
+  "scope_lock_blob": "23663673918a2b1125b95538862859a79bc4e17d",
+  "upstream_review_blob": "d84ddf3c2e88ae0e27bc28943d014f9ec9b266af",
+  "ro_contract_blob": "4805d5d942fdc39816fd75ddfa7a4518e994264b",
+  "session_cd_blob": "141570281552b3a00c01cf175ce3acc7e98e0cf6",
+  "counts": {
+    "REQUIRED": 52,
+    "DEFERRED": 55,
+    "RETIRED": 7
+  },
+  "source_repository_mappings": 100,
+  "original_candidate_groups": 27,
+  "notes": [
+    "These are overlapping historical ID namespaces, not counts of new features or remaining bugs.",
+    "Classification preserves scope decisions. A REQUIRED row is not a claim that the current implementation or live acceptance is complete. The cross-cutting OFF gates apply independently.",
+    "Existing authenticated routes need no redundant privileged replacement solely to obtain equivalent information; explicitly unresolved required fields remain open."
+  ],
+  "rows": [
+    {
+      "id": "F07",
+      "title": "호스트 디스크 ZFS·LVM·mdRAID 위험 연계",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "F01",
+      "title": "PVE 8/9 API·권한별 응답 스키마 실제 검수",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "F02",
+      "title": "USB 2베이 UASP·SAT/SMART 식별 안정성",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "F03",
+      "title": "백업·PBS 스냅샷 검증 증거 사슬",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "backup",
+      "exit": "Verified visible scope, separate TLS/ACL, backup/verify and restore claims; no restore action."
+    },
+    {
+      "id": "F04",
+      "title": "스토리지·볼륨·VM 연결 고아 자산 식별",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "F05",
+      "title": "VLAN·SDN·OVS·방화벽 실제 적용 경계",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "F06",
+      "title": "사용자별 TFA·토큰·유효 ACL 확인",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "F08",
+      "title": "백업 이력 목록의 페이지 드리프트·관측 완전성",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "backup",
+      "exit": "Verified visible scope, separate TLS/ACL, backup/verify and restore claims; no restore action."
+    },
+    {
+      "id": "F09",
+      "title": "예약 백업/스캔 누락·알림 근거",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "backup",
+      "exit": "Verified visible scope, separate TLS/ACL, backup/verify and restore claims; no restore action."
+    },
+    {
+      "id": "F13",
+      "title": "QGA·LXC 런타임 사실과 설정 불일치",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "F14",
+      "title": "SMART 제조사별 속성·리셋·펌웨어 추세",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "F10",
+      "title": "호스트 커널·서비스 패치 재시작 증거",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "F19",
+      "title": "관리 설정 파일·구성 드리프트 증명",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "F11",
+      "title": "외부 사본·복제·보존 정책 검증",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "backup",
+      "exit": "Verified visible scope, separate TLS/ACL, backup/verify and restore claims; no restore action."
+    },
+    {
+      "id": "F12",
+      "title": "원격 관리 TLS/서비스 도달성 실측",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "F20",
+      "title": "Codex·외부 입력·출처 신뢰 경계",
+      "scope": "REQUIRED",
+      "lane": "OFFLINE_REGRESSION_AND_LIVE_REPORT",
+      "family": "report",
+      "exit": "Exact CI/privacy/tamper/receipt verification; actual report evidence and provenance under SL-06/07."
+    },
+    {
+      "id": "F15",
+      "title": "검증된 취약점 DB·SBOM·KEV 시점 메타",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "F17",
+      "title": "2회 측정 I/O·네트워크 누적 카운터 신뢰성",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "F25",
+      "title": "안전한 복원 시험의 외부 증거 수입",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "F16",
+      "title": "인증된 Debian/PVE 컴플라이언스 정책 묶음",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "F22",
+      "title": "확장 공급망 의존성 신뢰 평가",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "F18",
+      "title": "안전한 장기 로그/이벤트 요약 인터페이스",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "F21",
+      "title": "호스트·Docker 읽기 전용 서비스 인벤토리 확대",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "F23",
+      "title": "Ceph OSD·PG·복구 흐름 심화 (선택)",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "F24",
+      "title": "CMDB·스위치·멀티노드 통합 (선택)",
+      "scope": "RETIRED",
+      "lane": "RETIRED_NO_EXPANSION",
+      "exit": "Historical trace and existing protections preserved; no new project."
+    },
+    {
+      "id": "F26",
+      "title": "상주 exporter·SIEM·강제 remediation",
+      "scope": "RETIRED",
+      "lane": "RETIRED_NO_EXPANSION",
+      "exit": "Historical trace and existing protections preserved; no new project."
+    },
+    {
+      "id": "F27",
+      "title": "원격 MCP·게스트/VM 변경·임의 명령 도구",
+      "scope": "RETIRED",
+      "lane": "RETIRED_NO_EXPANSION",
+      "exit": "Historical trace and existing protections preserved; no new project."
+    },
+    {
+      "id": "AI-P0-01",
+      "title": "Safe local AI-tool façade over existing CLI",
+      "scope": "REQUIRED",
+      "lane": "OFFLINE_REGRESSION_AND_LIVE_REPORT",
+      "family": "report",
+      "exit": "Exact CI/privacy/tamper/receipt verification; actual report evidence and provenance under SL-06/07."
+    },
+    {
+      "id": "AI-P0-02",
+      "title": "Passive-first plan and side-effect preflight",
+      "scope": "REQUIRED",
+      "lane": "OFFLINE_REGRESSION_AND_LIVE_REPORT",
+      "family": "report",
+      "exit": "Exact CI/privacy/tamper/receipt verification; actual report evidence and provenance under SL-06/07."
+    },
+    {
+      "id": "AI-P0-03",
+      "title": "Report handoff/export verifier",
+      "scope": "REQUIRED",
+      "lane": "OFFLINE_REGRESSION_AND_LIVE_REPORT",
+      "family": "report",
+      "exit": "Exact CI/privacy/tamper/receipt verification; actual report evidence and provenance under SL-06/07."
+    },
+    {
+      "id": "AI-P0-04",
+      "title": "AI tool invocation audit trail",
+      "scope": "REQUIRED",
+      "lane": "OFFLINE_REGRESSION_AND_LIVE_REPORT",
+      "family": "report",
+      "exit": "Exact CI/privacy/tamper/receipt verification; actual report evidence and provenance under SL-06/07."
+    },
+    {
+      "id": "SERVICE-P0-01",
+      "title": "systemd complete service inventory",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "SERVICE-P0-02",
+      "title": "Docker Compose and container relationship",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "SERVICE-P0-03",
+      "title": "Docker restart policy and healthcheck configuration",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "SERVICE-P0-04",
+      "title": "Docker volume and bind mount audit",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "AI-P1-01",
+      "title": "Operator-approved selective re-probe from AI",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "AI-P1-02",
+      "title": "Opt-in stdio MCP / authorized bridge to Work",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "AI-P1-03",
+      "title": "Runtime producer differential expansion",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "SERVICE-P1-01",
+      "title": "Service port/socket consistency",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "SERVICE-P1-02",
+      "title": "Docker image version/update evidence",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "SERVICE-P1-03",
+      "title": "Container resource/OOM limits",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "SERVICE-P1-04",
+      "title": "systemd unit dependency and restart history",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "SERVICE-P1-05",
+      "title": "VM service and Docker examination through separate guest credentials",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "SERVICE-P1-06",
+      "title": "Installed packages and running-service correspondence",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "UP04-token-policy",
+      "title": "루트 발급 토큰의 과도 권한·만료 정책",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "UP51-privileged-mount",
+      "title": "LXC 바인드·디바이스 마운트와 특권 모드 위험",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "UP02-vlan-semantics",
+      "title": "VM/LXC VLAN 정책·물리 네트워크 오연결 탐지",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "UP04-tfa-by-user",
+      "title": "계정별 MFA 누락 위험",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "UP48-sentinel-dates",
+      "title": "백업 기대 시각과 실제 복원점 간 차이",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "backup",
+      "exit": "Verified visible scope, separate TLS/ACL, backup/verify and restore claims; no restore action."
+    },
+    {
+      "id": "UP03-backup-snapshot",
+      "title": "일회성 성공 로그 대신 실제 복구 가능성 증빙",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "backup",
+      "exit": "Verified visible scope, separate TLS/ACL, backup/verify and restore claims; no restore action."
+    },
+    {
+      "id": "UP28-smart-timeseries",
+      "title": "디스크 고장 징후 증가 추세의 안정적 비교",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP53-pbs-acl",
+      "title": "PBS 저장소 가시성 오판 예방",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "backup",
+      "exit": "Verified visible scope, separate TLS/ACL, backup/verify and restore claims; no restore action."
+    },
+    {
+      "id": "UP01-live-pve8-pve9",
+      "title": "정확한 PVE 버전별 검증은 운영 장비 필수",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "UP03-acl-schema",
+      "title": "권한별 PVE8/9 응답 실장비 확인",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "UP20-usb-sat-uasp",
+      "title": "2베이 외장 케이스의 실제 SMART/UASP/독립 ID 검수",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "UP26-restore-run",
+      "title": "설정 아카이브 복원 격리 검증 없이는 완결 불가",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP29-vendor-model",
+      "title": "모델별 SMART 해석에는 공급자 근거가 필요",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP31-history-variance",
+      "title": "카운터 reset/장치 재활용으로 인한 오탐 방지",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP46-offset-drift",
+      "title": "백업 목록 offset 기반 누락 증명 위험",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP46-real-history",
+      "title": "PVE 실제 task 필터/권한 검증",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "backup",
+      "exit": "Verified visible scope, separate TLS/ACL, backup/verify and restore claims; no restore action."
+    },
+    {
+      "id": "UP47-proof-chain",
+      "title": "백업·verify·restore 증거 일치성 확보",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "backup",
+      "exit": "Verified visible scope, separate TLS/ACL, backup/verify and restore claims; no restore action."
+    },
+    {
+      "id": "UP47-restore-evidence",
+      "title": "격리 복원 성공 없이 복구 확신 불가",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP49-pve-version",
+      "title": "PVE 8/9 권한 및 JSON 형태 실측 필요",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "UP52-sandbox-proof",
+      "title": "Codex 실행 권한·OS 격리 실환경 검수",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP53-verify-truth",
+      "title": "verify 완료와 복구 가능성의 차이",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "backup",
+      "exit": "Verified visible scope, separate TLS/ACL, backup/verify and restore claims; no restore action."
+    },
+    {
+      "id": "UP03-chain-context",
+      "title": "접속할 TLS 체인 신뢰도와 실제 원격 접근 구분",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP10-pbs-provenance",
+      "title": "PBS 저장소별 권한 범위와 검증 진실성 확보",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "backup",
+      "exit": "Verified visible scope, separate TLS/ACL, backup/verify and restore claims; no restore action."
+    },
+    {
+      "id": "UP21-acl-metrics",
+      "title": "API 누락 지표를 건강 오탐으로 방치하지 않음",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "UP26-offsite-copy",
+      "title": "별도 위치 존재·변경 불가 보호의 독립 증거",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP34-db-timestamp",
+      "title": "외부 Trivy DB 최신성 검증을 먼저 확보",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP40-schedule-aware",
+      "title": "스캔 누락 탐지 기준을 명시적 일정에 연결",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP48-topology",
+      "title": "PBS namespace/replication 관계와 사본 확인",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP53-pbs-topology",
+      "title": "백업 사본과 namespace 관계의 실체 확인",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP20-ups-arc",
+      "title": "UPS 가용성 및 ARC 상태의 읽기 전용 확인",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP25-per-node-alert",
+      "title": "백업 일정과 실제 수행 일자 비교",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP42-osv-db",
+      "title": "OSV 결과의 시점·DB 출처가 필수",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP50-guest-schema",
+      "title": "QGA 버전별 실패/필드 조합 검증",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "UP52-runtime-drift",
+      "title": "Codex CLI 옵션 변경을 안전하게 추적",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP01-orphan-volume",
+      "title": "고아 볼륨에 따른 저장소 낭비·복구 혼선",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "UP07-compose-health",
+      "title": "Docker 상태를 실제 건강 보증으로 오판하지 않도록 개선",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "UP21-timeseries",
+      "title": "누적 자원 추세로 이상 징후 확인",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP22-runtime-health",
+      "title": "Docker 런타임 건강 신호 정합성",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "UP07-inspect-readonly",
+      "title": "컨테이너 헬스체크 구조 정보와 설정 최소화",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP32-external-vantage",
+      "title": "원격 관점 외부 인증서는 독립 머신 필요",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP33-cve-join",
+      "title": "취약점 조인 시 DB 최신성·패키지 식별 중요",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP43-epss-kev",
+      "title": "외부 최신 KEV·EPSS 확인 필요",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP49-task-cursor",
+      "title": "PVE API 무한 이력 보장 불가능한 범위",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP01-kernel-reboot",
+      "title": "재부팅 필요 여부를 추정하지 않는 커널 정합성 확인",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "host",
+      "exit": "Verified bounded host observations; gaps require actual applicable version/hardware/permission evidence. No state change."
+    },
+    {
+      "id": "UP25-history-exhaustive",
+      "title": "보존·권한별 제약으로 무기한 수집은 실장비 필요",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP38-rule-provenance",
+      "title": "정책 결과와 출처·버전 추적",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP39-policy-exceptions",
+      "title": "사용자 승인 예외 이력과 규칙 개정 관리",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP50-guest-stopped",
+      "title": "정지 VM은 승인된 오프라인 증거 필요",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "UP51-stopped-ct",
+      "title": "중단 CT 내부 조사에 오프라인 자료 필요",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "UP01-diagnostic-catalog",
+      "title": "원본 규칙의 적용성별 근거 매핑",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP02-historical-network",
+      "title": "추세 관측은 유용하나 실시간 장애 감지로 확대하면 위험",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP02-sdn-vnets",
+      "title": "SDN 운영 시 중요하지만 단일 노드에서는 조건부",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP06-read-scope",
+      "title": "필요한 공식 GET만 엄격하게 확장",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP10-zfs-advanced",
+      "title": "ZFS 사용시에만 ARC·vdev 지표 유용",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP23-benchmark-trace",
+      "title": "PVE/Debian별 감사 규칙의 근거 관리",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP33-guest-inventory",
+      "title": "게스트 패키지 변경은 승인된 export로 추적",
+      "scope": "REQUIRED",
+      "lane": "EXISTING_BOUNDED_SOURCE_REUSE_LIVE_OR_CONDITIONAL",
+      "family": "guest",
+      "exit": "Bounded observed source or explicit UNKNOWN with reason, no stopped-target start; preserve authenticated alternatives. Offline budget and receipt gates apply. Reopen field loss only with concrete required contract."
+    },
+    {
+      "id": "UP34-sbom",
+      "title": "파일 해시 기반 패키지·SBOM 대응",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP38-cpe",
+      "title": "플랫폼 오탐 없는 SCAP 적합성 판단",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP39-platform-mapping",
+      "title": "Debian/PVE 정책 준거 확인",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP43-sbom-verify",
+      "title": "보안 스캔 대상 SBOM 신뢰 증명",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP32-dns-icmp",
+      "title": "이중화 없는 단일 노드 접속 장애 확인을 위한 옵션",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP31-full-collector",
+      "title": "모든 exporter 수집기를 가져오는 것은 범위 과다",
+      "scope": "RETIRED",
+      "lane": "RETIRED_NO_EXPANSION",
+      "exit": "Historical trace and existing protections preserved; no new project."
+    },
+    {
+      "id": "UP42-reachability",
+      "title": "취약점 도달 가능성은 실행/소스 문맥 요구",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP14-sdn-network",
+      "title": "단일 노드 SDN 여부 확인 후 보강",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP22-agent-heartbeat",
+      "title": "추가 상주 에이전트 없이 제한적 구현 가능",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP40-fleet-sla",
+      "title": "단일 노드 환경 대비 다중 호스트 SLA 낮은 효용",
+      "scope": "RETIRED",
+      "lane": "RETIRED_NO_EXPANSION",
+      "exit": "Historical trace and existing protections preserved; no new project."
+    },
+    {
+      "id": "UP23-full-audit",
+      "title": "Lynis 전체를 복제하기보다 기존 수출 사용",
+      "scope": "RETIRED",
+      "lane": "RETIRED_NO_EXPANSION",
+      "exit": "Historical trace and existing protections preserved; no new project."
+    },
+    {
+      "id": "UP28-sas-enumeration",
+      "title": "현재 SATA USB 목적 대비 SAS 확장 효용 낮음",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP51-full-runtime",
+      "title": "전체 LXC 실행 프로세스 감사는 외부 증빙 필요",
+      "scope": "DEFERRED",
+      "lane": "EVIDENCE_TRIGGERED_DEFERRED",
+      "exit": "Preserve existing supported source and negative tests; reopen only under Charter §5."
+    },
+    {
+      "id": "UP05-cross-node",
+      "title": "단일 노드 범위에서 클러스터 다중 노드 비교 비실용",
+      "scope": "RETIRED",
+      "lane": "RETIRED_NO_EXPANSION",
+      "exit": "Historical trace and existing protections preserved; no new project."
+    }
+  ],
+  "offline_blockers": [
+    {
+      "id": "OFF-01",
+      "title": "Docker cumulative deadline regression",
+      "state": "FIX_CANDIDATE_TARGETED_GREEN_CI_PENDING"
+    },
+    {
+      "id": "OFF-02",
+      "title": "Signed capacity/budget and per-target fair allocation",
+      "state": "OPEN"
+    },
+    {
+      "id": "OFF-03",
+      "title": "Mixed-route settlement and coverage/source verification for final budget and enabled routes",
+      "state": "OPEN_INTEGRATION"
+    },
+    {
+      "id": "OFF-04",
+      "title": "Exact release/version and operator packet readiness",
+      "state": "OPEN"
+    },
+    {
+      "id": "OFF-05",
+      "title": "Exact PR/head CI and independent kits",
+      "state": "OPEN"
+    },
+    {
+      "id": "OFF-06",
+      "title": "Expected-head merge and exact main CI, kits and freeze",
+      "state": "OPEN"
+    }
+  ],
+  "source_freeze_complete": false,
+  "live_acceptance_complete": false,
+  "installation_authorized": false
+}
