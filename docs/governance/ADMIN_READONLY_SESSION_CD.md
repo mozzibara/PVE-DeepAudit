@@ -259,3 +259,23 @@ independent identity and evidence support a stronger verdict. Return only
 verified Safe Bundle and minimized comparison counters. No additional
 SESSION D collection. No executable commands or placeholder source pins
 are authorized by this record.
+
+
+### 2026-12-05 — AC-05/06 installed-version settlement defect
+
+ACCEPT_PREDEVELOP (Charter PBS metadata and exact source binding): exact
+pre-change _collect_local_pbs checked installed package identity before lists
+but not after the last history read. A package change during collection
+could retain a stale local PBS projection. Isolated reproduction using the
+exact retrieved function with synthetic capture/projector stubs: 3/3 cases
+failed the required final check; the minimal repaired function passed 3/3.
+This is not a real PBS observation or full repository test. The candidate
+reuses the same already registered read-only dpkg-query argv as a distinct
+pbs-installed-final operation within the unchanged budget, discards the PBS
+projection on mismatch/unavailable, and requires both observed operations in
+the report/detail verification path. Repository regression:
+test_pbs_final_installed_version_must_match_or_discard; existing dispatcher
+and per-field evidence tests extended without removing cases. Exact-head
+CI must still pass. No new privilege, transport, target selector, or
+approval. LOCAL_RELATION_CORROBORATED remains historical only; generic
+configured-target identity and remote TLS/ACL remain unverified.

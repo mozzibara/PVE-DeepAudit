@@ -1,5 +1,8 @@
 # PVE DeepAudit — 현재 개발 상태 및 후속 작업 추적
 
+> 2026-12-05 — SESSION B-FINAL CLOSED_WITH_LIMITATIONS: operator safe observation recorded in [ADMIN_READONLY_SESSION_CD](governance/ADMIN_READONLY_SESSION_CD.md). Uploaded exact script independently verified, 29/29 isolated tests PASS; no repeat, no new host access or approval consumption. PBS local relationship corroborated historically; Docker/HAOS blocked as documented. AC-05/06 candidate adds final installed-version recheck and receipt binding, full CI pending. PR #153 remains draft; v0.5.47 unchanged, AC-08 BLOCKED, no executable Session C packet until exact newer source/Kit freeze.
+
+
 > 2026-12-04 PR #153 update: bounded PBS local CLI, HAOS QGA OS metadata, installed Python package projection, private receipt integration, exact baseline crosscheck and consolidated review-only acceptance packet are implemented on the draft branch. See [ADMIN_READONLY_SESSION_CD](governance/ADMIN_READONLY_SESSION_CD.md). Actual PVE acceptance and AC-08 release freeze remain blocked; do not repeat A/B or deploy this candidate. Existing installed v0.5.47 remains unchanged.
 
 ## 2026-12-04 — RO-01 merged; RO bounded projection/rehearsal increment

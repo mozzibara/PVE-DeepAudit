@@ -366,6 +366,7 @@ class ApplianceOperation(Enum):
     HA_SUPERVISOR = "ha-supervisor"
     HA_ADDONS = "ha-addons"
     PBS_INSTALLED = "pbs-installed"
+    PBS_INSTALLED_FINAL = "pbs-installed-final"
     PBS_CANDIDATE = "pbs-candidate"
     PBS_VERSIONS = "pbs-versions"
     PBS_HISTORY = "pbs-history"
@@ -386,6 +387,7 @@ _APPLIANCE_FIXED = MappingProxyType({
     ApplianceOperation.HA_SUPERVISOR: ("haos", ("/usr/bin/ha","supervisor","info","--raw-json")),
     ApplianceOperation.HA_ADDONS: ("haos", ("/usr/bin/ha","addons","list","--raw-json")),
     ApplianceOperation.PBS_INSTALLED: ("pbs", ("/usr/bin/dpkg-query","-W","-f=${Version}\n","proxmox-backup-server")),
+    ApplianceOperation.PBS_INSTALLED_FINAL: ("pbs", ("/usr/bin/dpkg-query","-W","-f=${Version}\n","proxmox-backup-server")),
     ApplianceOperation.PBS_CANDIDATE: ("pbs", ("/usr/bin/apt-cache","policy","proxmox-backup-server")),
     ApplianceOperation.PBS_VERSIONS: ("pbs", ("/usr/sbin/proxmox-backup-manager","versions")),
     ApplianceOperation.PBS_HISTORY: ("pbs", ("/usr/sbin/proxmox-backup-manager","task","list","--all","true","--limit","64","--output-format","json")),
@@ -703,10 +705,16 @@ def _collect_local_pbs(appliance,secret,expected_version):
         return None
     apt=read(ApplianceOperation.PBS_CANDIDATE)
     versions=read(ApplianceOperation.PBS_VERSIONS)
-    return project_pbs_local(installed,apt,versions,data(ApplianceOperation.PBS_DATASTORES),
+    projected=project_pbs_local(installed,apt,versions,data(ApplianceOperation.PBS_DATASTORES),
         data(ApplianceOperation.PBS_VERIFY),data(ApplianceOperation.PBS_PRUNE),
         data(ApplianceOperation.PBS_GC),data(ApplianceOperation.PBS_SYNC),
         data(ApplianceOperation.PBS_HISTORY),secret=secret)
+    # Recheck the installed package after the bounded reads. The distinct
+    # signed registry operation binds both observed reads to the receipt.
+    final=read(ApplianceOperation.PBS_INSTALLED_FINAL)
+    if type(final) is not str or final.strip()!=expected_version:
+        return None
+    return projected
 
 
 def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_inventory):

@@ -671,6 +671,7 @@ def _validate_admin_detail_sources(kind,detail):
         if kind!="lxc":raise ValueError("Local PBS source differs")
         p=obs["pbs_local"]
         observed("pbs-installed")
+        observed("pbs-installed-final")
         v=p["versions"]
         if v["apt_installed"] is not None or v["candidate"] is not None:
             observed("pbs-candidate")

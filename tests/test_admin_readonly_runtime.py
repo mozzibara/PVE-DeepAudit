@@ -714,6 +714,26 @@ class AdminRemainingRouteAcceptanceTests(unittest.TestCase):
             compare_finding_instances([{"instance":"F00","rule":"OTHER_RULE","evidence_ids":["0001"]}],old,new)
 
 
+    def test_pbs_final_installed_version_must_match_or_discard(self):
+        from pve_deepaudit import admin_readonly_runtime as r
+        for final,state,accepted in (("4.0.20-1\\n","observed",True),
+                                      ("4.1.0-1\\n","observed",False),
+                                      (None,"unavailable",False)):
+            calls=[]
+            def appliance(op,platform):
+                self.assertEqual(platform,"pbs")
+                calls.append(op)
+                if op==r.ApplianceOperation.PBS_INSTALLED:
+                    return "4.0.20-1\\n","observed"
+                if op==r.ApplianceOperation.PBS_INSTALLED_FINAL:
+                    return final,state
+                return "[]","observed"
+            with self.subTest(final=final,state=state):
+                result=r._collect_local_pbs(appliance,b"x"*32,"4.0.20-1")
+                self.assertEqual(result is not None,accepted)
+                self.assertEqual(calls[-1],r.ApplianceOperation.PBS_INSTALLED_FINAL)
+                self.assertEqual(len(calls),10)
+
     def test_actual_fixed_pbs_dispatch_and_projection_with_version_drift(self):
         import json,time
         from unittest.mock import patch
@@ -753,7 +773,7 @@ class AdminRemainingRouteAcceptanceTests(unittest.TestCase):
             self.assertFalse(obs["python_system"]["runtime_version_verified"])
             self.assertEqual("pbs_local" in obs,active and not drift)
             count=sum(cmd in [v[1] for v in r._APPLIANCE_FIXED.values() if v[0]=="pbs"] for cmd in calls)
-            self.assertEqual(count,9 if active and not drift else 1 if active else 0)
+            self.assertEqual(count,10 if active and not drift else 1 if active else 0)
             if "pbs_local" in obs:
                 obs["pbs_local"]["remote_tls_acl_verified"]=True
                 with self.assertRaises(ValueError):
@@ -972,7 +992,7 @@ class AdminFinalBoundaryTests(unittest.TestCase):
                    "timer":(("","observed"),("","observed"))})
         pbs=project_pbs_local("4.0.20-1","Installed: 4.0.20-1\nCandidate: 4.2.15-1",
             "proxmox-backup-server 4.2.15-1 running version: 4.0.20",[{"name":"fixture"}],[],[],[],[],[],secret=b"x"*32)
-        ops={key:"observed" for key in ("linux-deb","linux-service-files","linux-service-units","linux-timer-files","linux-timer-units","pbs-installed","pbs-candidate","pbs-versions","pbs-datastores","pbs-verify","pbs-prune","pbs-gc","pbs-sync","pbs-history")}
+        ops={key:"observed" for key in ("linux-deb","linux-service-files","linux-service-units","linux-timer-files","linux-timer-units","pbs-installed","pbs-installed-final","pbs-candidate","pbs-versions","pbs-datastores","pbs-verify","pbs-prune","pbs-gc","pbs-sync","pbs-history")}
         row={"source":"pve-admin-pct","attempted":True,"operations":ops,"observations":{
             "packages":packages,"systemd":services,"python_system":project_system_python_packages(packages),"pbs_local":pbs}}
         _validate_admin_detail_sources("lxc",row)
