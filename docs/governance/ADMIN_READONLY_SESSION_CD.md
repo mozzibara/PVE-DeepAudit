@@ -309,3 +309,57 @@ ef57e0a49ebf1de1e7335f4a16693d25e4dd891ba3895a3364151b3054df8fca.
 The isolated exact verified artifact's PBS final-version fixture passed 3/3.
 New exact-head CI and both new Kits are required. Neither candidate is an
 operational release or deployment approval.
+
+
+## 2026-12-05 — AC-05/06 bounded PBS local target association
+
+Classification ACCEPT_OBSERVED_GAP (Charter PBS coverage and source binding).
+Predecessor 5cd52cbfd79094ed8d531ccda8b1979ec7690f9c passed 8/8 workflows,
+12/12 jobs and both independently verified 132-file Kits (#84 comment
+7430556162). Exact standalone B-FINAL bytes show a local comparison of
+configured server, certificate, datastore, bind and mount namespace; it
+hardcodes deployment-specific selectors and cannot serve as a product
+collector or proof of remote identity. No repeat of that preflight.
+
+RED 802601f80d3ced4342f306082fc23d8ff9095f40 run 47470936544:
+2006 tests, two expected missing-function errors. Candidate f92a400256e30aa5dd02c2411a5c19aa1bf8fbfc
+adds environment-independent read-only local correlation. Reuse authoritative
+signed running LXC scope, installed package and two active service checks,
+the existing datastore list and target recheck. Extra fixed budgeted reads:
+PVE storage configuration before/after, local IP metadata, local certificate
+info, guest and current host-process mountinfo, and datastore list recheck.
+No dynamic storage/guest/path command selector, DNS, connection, data traversal,
+new credentials or activation; existing max calls/time/output unchanged.
+Use configured literal IP, pin, datastore/path, exact unique bind mount,
+device/root/fs/source match. Fail closed on ambiguous, malformed, drifted,
+missing or unsupported metadata. Do not infer storage content, host mount
+namespace equality, exclusive identity, snapshot/namespace scope, TLS/ACL
+or restore. Multiple links may be represented; a storage reference
+corroborated by multiple guests is discarded. Persist only same-run HMAC
+storage/datastore references with LOCAL_RELATION_CORROBORATED or UNKNOWN.
+Require each exact operation, datastore reference, receipt detail digest and
+unique storage-to-guest association at attachment and technical_digest.
+Old installed v0.5.47 has no administrative receipt; no old schema promotion.
+Separate configured_pve_storage_link_verified remains false, since local
+corroboration cannot prove independent remote identity.
+
+Upstream contracts reviewed:
+https://github.com/proxmox/pve-storage/blob/master/src/PVE/API2/Storage/Config.pm
+(GET index returns storage config, no activation call);
+https://pbs.proxmox.com/docs/proxmox-backup-manager/man1.html
+(datastore list, cert info);
+https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html
+(mount namespace observation). Original B-FINAL fixed argv evidence supports
+the local reads; actual compatibility of full list output, namespace and
+installed binaries remains evidence-dependent.
+
+Added synthetic dispatcher with exact argv, source binding and drift/ambiguity
+negative cases, and extended existing mixed authenticated/admin full
+report/Safe Bundle roundtrip with positive local relation and tamper rejection.
+All new exact-head CI and independent Kit evidence required. Source-side
+local association is implemented; actual identity of configured remote target,
+existing approved transport, scoped snapshots/ACL, HAOS rich metadata,
+Docker activation exclusion, actual installed caller and original instance
+comparison remain unverified. No gate weakening or automatic operations.
+AC-08 remains BLOCKED until exact source acceptance, newer version, merge,
+exact main CI and independently verified Kits; no executable packet now.

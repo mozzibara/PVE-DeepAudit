@@ -752,6 +752,18 @@ def _admin_evidence_payload(run_id,key,row):
                                     "inventory_evidence_ids":row["inventory_evidence_ids"]})}
 
 
+def _validate_pbs_relation_uniqueness(detail,seen):
+    """One storage reference cannot bind to two guest receipts in one run."""
+    pbs=detail["observations"].get("pbs_local")
+    if pbs is None:
+        return
+    for link in pbs["local_relation"]["links"]:
+        ref=link["storage_ref"]
+        if ref in seen:
+            raise ValueError("Ambiguous PBS storage relation across guest receipts")
+        seen.add(ref)
+
+
 def attach_admin_observation(bundle,observation,*,run_id,store):
     """Keep local privileged observations distinct from authenticated envelopes."""
     from .admin_readonly_runtime import _AdminLiveObservation, Operation, ApplianceOperation, PBS_RELATION_OPERATIONS
@@ -765,6 +777,7 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
         raise ValueError("Administrative evidence store differs from run")
     summary={}
     pending={}
+    pbs_relation_refs=set()
     for row in observation["rows"]:
         if type(row) is not dict:
             raise ValueError("Malformed administrative target")
@@ -793,6 +806,7 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
                 "observations":_admin_linux_detail(row["observations"]),
                 "independent_incarnation_verified":False,"native_authenticated_guest_evidence":False}
         _validate_admin_detail_sources(kind,detail)
+        _validate_pbs_relation_uniqueness(detail,pbs_relation_refs)
         detail.update(_admin_subscope_status(detail,bundle["guests"][key]))
         if "pbs_local" in detail["observations"] and (kind!="lxc" or row["source"]!="pve-admin-pct" or ops.get(ApplianceOperation.PBS_INSTALLED.value)!="observed"):
             raise ValueError("Local PBS route proof missing")
@@ -1109,6 +1123,7 @@ def technical_digest(run: Path) -> str:
     if {p.relative_to(run).as_posix() for p in paths} != expected:
         raise ValueError("Native technical inventory incomplete or unexpected")
     rows, total = [], 0
+    pbs_relation_refs=set()
     for path in sorted(paths):
         meta = path.lstat()
         if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or
@@ -1148,6 +1163,7 @@ def technical_digest(run: Path) -> str:
                         any(admin.get(k)!=v for k,v in _admin_subscope_status(admin,detail).items())):
                     raise ValueError("Administrative detail or separate route status differs")
                 _validate_admin_detail_sources(detail.get("type"),admin)
+                _validate_pbs_relation_uniqueness(admin,pbs_relation_refs)
                 if "pbs_local" in admin["observations"] and (detail.get("type")!="lxc" or
                         admin.get("source")!="pve-admin-pct" or admin.get("operations",{}).get("pbs-installed")!="observed"):
                     raise ValueError("Invalid local PBS receipt target")

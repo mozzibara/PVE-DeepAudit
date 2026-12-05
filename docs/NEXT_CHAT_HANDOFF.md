@@ -1,5 +1,8 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+> 2026-12-05 — PBS local target association: bounded generic source, signed registry, private HMAC links, drift/ambiguity rejection, source binding and mixed-report acceptance tests added; see [SESSION C/D contract](governance/ADMIN_READONLY_SESSION_CD.md). Exact-head CI/Kit pending. Local correlation is not remote TLS/ACL/restore or independent identity. No repeat B-FINAL, no host operations or new approval. AC-08 BLOCKED.
+
+
 > 2026-12-05 — AC-02/06 settlement correction: verified partial reports are retained but stopped/uncertain/drifted admin collection cannot settle as an integrated audit success. Exact predecessor CI and both 132-file Kits verified; new candidate requires fresh exact CI and both Kits. See [SESSION C/D contract](governance/ADMIN_READONLY_SESSION_CD.md). No new PVE commands, approval, or deployment. AC-08 BLOCKED.
 
 

@@ -392,7 +392,7 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
         from pve_deepaudit.ai_audit_tools import _bundle
         from pve_deepaudit.admin_readonly_runtime import _AdminLiveObservation, Operation, ApplianceOperation
         from pve_deepaudit.admin_readonly_projection import (project_pbs_local, project_system_python_packages,
-            project_freebsd_packages,project_process_labels,project_pf_info)
+            project_freebsd_packages,project_process_labels,project_pf_info,project_pbs_relation)
         from pve_deepaudit.guest_readonly_collector import project_systemd_services
         from pve_deepaudit.guest_readonly_collector import project_os_packages
         from test_predeploy_p0_5_6 import host_document, signed_payload, NOW, KEY_Q, NONCE_Q
@@ -434,9 +434,18 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
                     pbs=project_pbs_local("4.0.20-1","Installed: 4.0.20-1\nCandidate: 4.2.15-1",
                         "proxmox-backup-server 4.2.15-1 running version: 4.0.20",
                         [{"name":"fixture-private-store"}],[],[],[],[],[],secret=b"x"*32)
+                    from pve_deepaudit.admin_readonly_runtime import PBS_RELATION_OPERATIONS
+                    relation_kw=AdminPBSRelationAcceptanceTests().inputs()
+                    relation_kw["storage_before"]=[{**relation_kw["storage_before"][0],"datastore":"fixture-private-store"}]
+                    relation_kw["storage_after"]=relation_kw["storage_before"]
+                    relation_kw["datastores"]=[{**relation_kw["datastores"][0],"name":"fixture-private-store"}]
+                    relation_kw["datastores_after"]=relation_kw["datastores"]
+                    pbs["local_relation"]=project_pbs_relation(**relation_kw)
+                    self.assertEqual(pbs["local_relation"]["status"],"LOCAL_RELATION_CORROBORATED")
                     row.update(source="pve-admin-pct",status="partial",reason="bounded-linux-observation-only",attempted=True,
                         operations={op.value:"observed" for op in (Operation.DEB,Operation.SERVICE_FILES,Operation.SERVICE_UNITS,Operation.TIMER_FILES,Operation.TIMER_UNITS,*[a for a in ApplianceOperation if a.value.startswith("pbs-")])},
                         observations={"packages":packages,"systemd":systemd,"python_system":project_system_python_packages(packages),"pbs_local":pbs})
+                    row["operations"].update({key:"observed" for key in PBS_RELATION_OPERATIONS})
                 rows.append(row)
             obs=_AdminLiveObservation({"schema":"pve-deepaudit-admin-observation-v1","commit":"b"*40,
                 "run_id":run_id,"approval_sha256":"c"*64,"observed_at":NOW.isoformat(),"rows":rows,
@@ -457,6 +466,17 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
                 self.assertNotIn(token,json.dumps(safe))
             system=json.loads((store.path/"technical/system.json").read_bytes())
             self.assertFalse(system["admin_observation"]["native_authenticated_guest_evidence"])
+            pbs_file=store.path/"technical/guests/lxc-107.json"
+            original_pbs=pbs_file.read_bytes()
+            pbs_doc=json.loads(original_pbs)
+            relation=pbs_doc["admin_observation"]["observations"]["pbs_local"]["local_relation"]
+            self.assertEqual(relation["status"],"LOCAL_RELATION_CORROBORATED")
+            self.assertNotIn(relation["links"][0]["storage_ref"],json.dumps(safe))
+            relation["links"][0]["storage_ref"]="f"*32
+            pbs_file.write_text(json.dumps(pbs_doc))
+            self.assertFalse(verify_run(store.path,require_native=True)["ok"])
+            pbs_file.write_bytes(original_pbs)
+            self.assertTrue(verify_run(store.path,require_native=True)["ok"])
             receipt=system["admin_observation"]["rows"]["lxc:102"]
             self.assertEqual(len(receipt["evidence_ids"]),1)
             self.assertTrue(set(receipt["evidence_ids"]).isdisjoint(receipt["inventory_evidence_ids"]))
@@ -1157,3 +1177,68 @@ class AdminPBSRelationAcceptanceTests(unittest.TestCase):
         pbs["local_relation"]["links"][0]["datastore_ref"]="f"*32
         with self.assertRaises(ValueError):
             _admin_linux_detail(observations)
+
+    def test_registered_dispatch_and_ambiguity_settlement(self):
+        import copy,json,time
+        from unittest.mock import patch
+        from pve_deepaudit import admin_readonly_runtime as r
+        from pve_deepaudit.technical_reports import _admin_linux_detail,_validate_admin_detail_sources,_validate_pbs_relation_uniqueness
+        kw=self.inputs()
+        inventory=[{"type":"lxc","vmid":"123","status":"running"}]
+        now=int(time.time())
+        doc=r.build_admin_approval(inventory,commit="a"*40,control_manifest="b"*64,release_manifest="c"*64",
+            prior_plan_sha256="d"*64,approval_id="e"*32,issued=now-1,expires=now+300,
+            old_commit="1"*40,bundle_approval_sha256="2"*64)
+        for drift in (False,True):
+            calls=[]
+            storage_reads=0
+            def capture(argv,timeout,cap):
+                nonlocal storage_reads
+                cmd=tuple(argv)
+                self.assertTrue(r._registered_admin_argv(cmd))
+                calls.append(cmd)
+                if cmd==r._PBS_RELATION_HOST["pbs-storage-config-before"]:
+                    storage_reads+=1
+                    raw=json.dumps([] if drift and storage_reads==2 else kw["storage_before"])
+                elif cmd==r._PBS_RELATION_HOST["pbs-host-mountinfo"]:
+                    raw=kw["host_mountinfo"]
+                elif cmd[0]=="/usr/bin/pvesh":
+                    raw=json.dumps({**kw["config"],"digest":"a"*40} if cmd[2].endswith("/config") else
+                        {"status":"running","pid":12,"uptime":100})
+                else:
+                    self.assertEqual(cmd[:4],("/usr/sbin/pct","exec","123","--"))
+                    body=cmd[4:]
+                    if body==r._FIXED[r.Operation.KERNEL]:raw="Linux 6.1 x86_64"
+                    elif body==r._FIXED[r.Operation.OS]:raw="ID=debian\nVERSION_ID=13"
+                    elif body==r._FIXED[r.Operation.DEB]:raw="proxmox-backup-server\t4.0.20-1\tamd64\tii \tbase\n"
+                    elif body==r._FIXED[r.Operation.SERVICE_UNITS]:raw="proxmox-backup.service loaded active running\nproxmox-backup-proxy.service loaded active running\n"
+                    elif body in r._FIXED.values():raw=""
+                    elif body==r._APPLIANCE_FIXED[r.ApplianceOperation.PBS_INSTALLED][1]:raw="4.0.20-1\n"
+                    elif body==r._APPLIANCE_FIXED[r.ApplianceOperation.PBS_DATASTORES][1]:raw=json.dumps(kw["datastores"])
+                    elif body==r._APPLIANCE_FIXED[r.ApplianceOperation.PBS_ADDRESS][1]:raw=json.dumps(kw["addresses"])
+                    elif body==r._APPLIANCE_FIXED[r.ApplianceOperation.PBS_CERT_INFO][1]:raw=kw["certificate"]
+                    elif body==r._APPLIANCE_FIXED[r.ApplianceOperation.PBS_MOUNTINFO][1]:raw=kw["guest_mountinfo"]
+                    else:raw="[]"
+                return raw,"",0,False,False
+            with patch("pve_deepaudit.command.bounded_capture",side_effect=capture):
+                result=r._collect_claimed_linux(doc,inventory,secret=kw["secret"],read_inventory=lambda _: (inventory,"fixture"))
+            row=result["rows"][0]
+            self.assertTrue(result["inventory_stable"])
+            self.assertFalse(result["collection_stopped"])
+            self.assertEqual(storage_reads,2)
+            self.assertLessEqual(result["calls"],r.MAX_CALLS)
+            self.assertEqual(_admin_linux_detail(row["observations"]),row["observations"])
+            _validate_admin_detail_sources("lxc",row)
+            relation=row["observations"]["pbs_local"]["local_relation"]
+            self.assertEqual(relation["status"],"UNKNOWN" if drift else "LOCAL_RELATION_CORROBORATED")
+            if not drift:
+                seen=set()
+                _validate_pbs_relation_uniqueness(row,seen)
+                with self.assertRaises(ValueError):
+                    _validate_pbs_relation_uniqueness(row,seen)
+                duplicate=copy.deepcopy(row)
+                duplicate["vmid"]="124"
+                r._discard_ambiguous_pbs_links([row,duplicate])
+                for entry in (row,duplicate):
+                    self.assertEqual(entry["observations"]["pbs_local"]["local_relation"],
+                                     {"status":"UNKNOWN","links":[]})
