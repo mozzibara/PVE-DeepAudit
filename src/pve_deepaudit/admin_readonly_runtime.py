@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from .admin_readonly_projection import (plan_admin_routes, project_freebsd_packages,
                                         project_process_labels, project_pf_info, project_pbs_local,
-                                        project_system_python_packages)
+                                        project_system_python_packages, project_pbs_relation)
 from .guest_readonly_collector import (
     NAME, VERSION, project_os_packages, project_systemd_services,
 )
@@ -371,6 +371,10 @@ class ApplianceOperation(Enum):
     PBS_VERSIONS = "pbs-versions"
     PBS_HISTORY = "pbs-history"
     PBS_DATASTORES = "pbs-datastores"
+    PBS_DATASTORES_FINAL = "pbs-datastores-final"
+    PBS_ADDRESS = "pbs-address"
+    PBS_CERT_INFO = "pbs-cert-info"
+    PBS_MOUNTINFO = "pbs-mountinfo"
     PBS_VERIFY = "pbs-verify"
     PBS_PRUNE = "pbs-prune"
     PBS_GC = "pbs-gc"
@@ -392,6 +396,10 @@ _APPLIANCE_FIXED = MappingProxyType({
     ApplianceOperation.PBS_VERSIONS: ("pbs", ("/usr/sbin/proxmox-backup-manager","versions")),
     ApplianceOperation.PBS_HISTORY: ("pbs", ("/usr/sbin/proxmox-backup-manager","task","list","--all","true","--limit","64","--output-format","json")),
     ApplianceOperation.PBS_DATASTORES: ("pbs", ("/usr/sbin/proxmox-backup-manager","datastore","list","--output-format","json")),
+    ApplianceOperation.PBS_DATASTORES_FINAL: ("pbs", ("/usr/sbin/proxmox-backup-manager","datastore","list","--output-format","json")),
+    ApplianceOperation.PBS_ADDRESS: ("pbs", ("/usr/sbin/ip","-j","address","show")),
+    ApplianceOperation.PBS_CERT_INFO: ("pbs", ("/usr/sbin/proxmox-backup-manager","cert","info")),
+    ApplianceOperation.PBS_MOUNTINFO: ("pbs", ("/usr/bin/cat","/proc/self/mountinfo")),
     ApplianceOperation.PBS_VERIFY: ("pbs", ("/usr/sbin/proxmox-backup-manager","verify-job","list","--output-format","json")),
     ApplianceOperation.PBS_PRUNE: ("pbs", ("/usr/sbin/proxmox-backup-manager","prune-job","list","--output-format","json")),
     ApplianceOperation.PBS_GC: ("pbs", ("/usr/sbin/proxmox-backup-manager","garbage-collection","list","--output-format","json")),
@@ -456,6 +464,19 @@ def _read_review_signer(path):
     return read_regular_bounded(path,8192,min_bytes=1,require_single_link=True)
 
 
+
+
+# Fixed local host reads; no dynamic storage selector, network or mount action.
+_PBS_RELATION_HOST = MappingProxyType({
+    "pbs-storage-config-before": ("/usr/bin/pvesh","get","/storage","--output-format","json"),
+    "pbs-storage-config-after": ("/usr/bin/pvesh","get","/storage","--output-format","json"),
+    "pbs-host-mountinfo": ("/usr/bin/cat","/proc/self/mountinfo"),
+})
+PBS_RELATION_OPERATIONS = frozenset(_PBS_RELATION_HOST) | frozenset(
+    op.value for op in (ApplianceOperation.PBS_ADDRESS,ApplianceOperation.PBS_CERT_INFO,
+                        ApplianceOperation.PBS_MOUNTINFO,ApplianceOperation.PBS_DATASTORES_FINAL))
+
+
 def admin_registry():
     """Exact approved protocol surface, including every already-reviewed family.
 
@@ -479,6 +500,8 @@ def admin_registry():
         "qga_output_encoding":"pve-text",
         "live_dispatch_families":["linux-pct","linux-qga","opnsense-qga","pbs-local-pct"],
         "pbs_local_gate":"installed-debian-server-package-and-two-active-services",
+        "pbs_local_relation_host":{op:list(argv) for op,argv in _PBS_RELATION_HOST.items()},
+        "pbs_local_relation_scope":"local-config-address-cert-datastore-bind-mount-corroboration-only",
         "freebsd_platform_probe":"kernel-and-installed-opnsense-package",
         "docker":{"method":"GET","paths":dict(_DOCKER_GET_PATHS),
                   "daemon_active_required":True,"activation_exclusion_required":True},
@@ -541,7 +564,7 @@ def _registered_admin_argv(argv):
     """Explicit second check of the final argv, not the general SafeRunner allowlist."""
     if type(argv) is not tuple:
         return False
-    if argv in (_NODES,_RESOURCES):
+    if argv in (_NODES,_RESOURCES) or argv in _PBS_RELATION_HOST.values():
         return True
     if (len(argv)==5 and argv[:2]==("/usr/bin/pvesh","get") and
             argv[3:]==("--output-format","json") and
@@ -651,7 +674,7 @@ def _target_guard(budget,node,target):
         raise ValueError("Running target identity or configuration unverified")
     # In-memory only; even matching PID/digest/uptime is not independent
     # cross-run incarnation evidence.
-    return config["digest"],status["pid"],status["uptime"]
+    return config["digest"],status["pid"],status["uptime"],config
 
 
 class _AdminLiveObservation(dict):
@@ -691,7 +714,7 @@ def _pbs_local_eligible(kind,packages,services):
     return True
 
 
-def _collect_local_pbs(appliance,secret,expected_version):
+def _collect_local_pbs(appliance,secret,expected_version,*,relation_reader=None):
     def read(op):
         raw,state=appliance(op,"pbs")
         return raw if state=="observed" else None
@@ -705,16 +728,60 @@ def _collect_local_pbs(appliance,secret,expected_version):
         return None
     apt=read(ApplianceOperation.PBS_CANDIDATE)
     versions=read(ApplianceOperation.PBS_VERSIONS)
-    projected=project_pbs_local(installed,apt,versions,data(ApplianceOperation.PBS_DATASTORES),
+    datastores=data(ApplianceOperation.PBS_DATASTORES)
+    projected=project_pbs_local(installed,apt,versions,datastores,
         data(ApplianceOperation.PBS_VERIFY),data(ApplianceOperation.PBS_PRUNE),
         data(ApplianceOperation.PBS_GC),data(ApplianceOperation.PBS_SYNC),
         data(ApplianceOperation.PBS_HISTORY),secret=secret)
+    if (relation_reader is not None and projected["datastores"]["status"]=="partial" and
+            datastores and any(type(x.get("path")) is str for x in datastores)):
+        projected["local_relation"]=relation_reader(datastores)
     # Recheck the installed package after the bounded reads. The distinct
     # signed registry operation binds both observed reads to the receipt.
     final=read(ApplianceOperation.PBS_INSTALLED_FINAL)
     if type(final) is not str or final.strip()!=expected_version:
         return None
     return projected
+
+
+
+def _collect_pbs_relation(datastores,config,node,secret,appliance,host):
+    """The outer claimed dispatcher owns all budget and target rechecks."""
+    def raw(op):
+        value,state=appliance(op,"pbs")
+        return value if state=="observed" else None
+    def json_value(value):
+        try:
+            return _strict_json(value)
+        except (ValueError,TypeError):
+            return None
+    def host_raw(op):
+        value,state=host(op)
+        return value if state=="observed" else None
+    before=json_value(host_raw("pbs-storage-config-before"))
+    addresses=json_value(raw(ApplianceOperation.PBS_ADDRESS))
+    certificate=raw(ApplianceOperation.PBS_CERT_INFO)
+    guest_mountinfo=raw(ApplianceOperation.PBS_MOUNTINFO)
+    host_mountinfo=host_raw("pbs-host-mountinfo")
+    ds_after=json_value(raw(ApplianceOperation.PBS_DATASTORES_FINAL))
+    after=json_value(host_raw("pbs-storage-config-after"))
+    return project_pbs_relation(storage_before=before,storage_after=after,
+        datastores=datastores,datastores_after=ds_after,config=config,
+        addresses=addresses,certificate=certificate,host_mountinfo=host_mountinfo,
+        guest_mountinfo=guest_mountinfo,node=node,secret=secret)
+
+
+def _discard_ambiguous_pbs_links(rows):
+    # A duplicated storage reference across two observed guests is not a
+    # unique association, even if both guests have copied IPs/certificates.
+    from collections import Counter
+    relations=[r["observations"]["pbs_local"]["local_relation"] for r in rows
+               if "pbs_local" in r["observations"]]
+    counts=Counter(link["storage_ref"] for relation in relations for link in relation["links"])
+    for relation in relations:
+        relation["links"]=[link for link in relation["links"] if counts[link["storage_ref"]]==1]
+        if not relation["links"]:
+            relation["status"]="UNKNOWN"
 
 
 def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_inventory):
@@ -761,13 +828,13 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                 row["reason"]="qga-capability-unverified"
                 continue
         row["source"]="pve-admin-pct" if target["route"]=="pct" else "pve-admin-qga"
-        def capture_operation(op,argv):
+        def capture_operation(op,argv,*,guest=True):
             if b.stopped:return None,"unavailable"
             old=b.calls
-            raw,state=b.capture(argv,guest=True,qga=target["route"]=="qga-probe")
+            raw,state=b.capture(argv,guest=guest,qga=guest and target["route"]=="qga-probe")
             if b.calls>old:
                 row["attempted"]=True
-                row["operations"][op.value]=state
+                row["operations"][op.value if isinstance(op,Enum) else op]=state
             return raw,state
         def read(op):
             argv=(fixed_lxc_argv(target,op) if target["route"]=="pct" else fixed_qga_argv(target,op,caps))
@@ -841,7 +908,10 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                     observations["systemd"]=project_systemd_services(outputs)
             if _pbs_local_eligible(target["type"],observations.get("packages"),observations.get("systemd")) and not b.stopped:
                 version=next(p["version"] for p in observations["packages"]["packages"] if p["name"]=="proxmox-backup-server")
-                pbs=_collect_local_pbs(appliance,secret,version)
+                def host_relation(op):
+                    return capture_operation(op,_PBS_RELATION_HOST[op],guest=False)
+                pbs=_collect_local_pbs(appliance,secret,version,relation_reader=lambda ds:
+                    _collect_pbs_relation(ds,before[3],node,secret,appliance,host_relation))
                 if pbs is not None:
                     observations["pbs_local"]=pbs
             row["observations"]=observations
@@ -876,6 +946,7 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
             row["observations"]={}
             row["status"]="unknown"
             row["reason"]="inventory-drift-or-unverified"
+    _discard_ambiguous_pbs_links(rows)
     return _AdminLiveObservation({
         "schema":"pve-deepaudit-admin-observation-v1","commit":doc["commit"],
         "observed_at":datetime.now(timezone.utc).isoformat(),

@@ -619,7 +619,7 @@ def _validate_admin_detail_sources(kind,detail):
     In particular a failed PBS list is not evidence of an observed empty list,
     and blocked HA/Docker candidates are never actual administrative operations.
     """
-    from .admin_readonly_runtime import Operation, ApplianceOperation
+    from .admin_readonly_runtime import Operation, ApplianceOperation, PBS_RELATION_OPERATIONS
     ops=detail.get("operations")
     obs=detail.get("observations")
     source=detail.get("source")
@@ -629,7 +629,7 @@ def _validate_admin_detail_sources(kind,detail):
                                   ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}
     if kind not in ("lxc","qemu") or type(ops) is not dict or type(obs) is not dict:
         raise ValueError("Malformed administrative source bindings")
-    permitted=linux|pbs if kind=="lxc" else linux|appliance|{"qga-osinfo"}
+    permitted=linux|pbs|PBS_RELATION_OPERATIONS if kind=="lxc" else linux|appliance|{"qga-osinfo"}
     expected="pve-admin-pct" if kind=="lxc" else "pve-admin-qga"
     if (set(ops)-permitted or any(v not in ("observed","unknown","unavailable","timeout","truncated") for v in ops.values())
             or source not in ("none",expected) or type(detail.get("attempted")) is not bool
@@ -681,6 +681,9 @@ def _validate_admin_detail_sources(kind,detail):
         for name,job in p["jobs"].items():
             if job["status"]!="unknown":observed("pbs-"+name)
         if p["history"]["status"]!="unknown":observed("pbs-history")
+        if p["local_relation"]["status"]=="LOCAL_RELATION_CORROBORATED":
+            observed("pbs-datastores")
+            for op in PBS_RELATION_OPERATIONS:observed(op)
 
 
 def _admin_subscope_status(detail,guest):
@@ -751,7 +754,7 @@ def _admin_evidence_payload(run_id,key,row):
 
 def attach_admin_observation(bundle,observation,*,run_id,store):
     """Keep local privileged observations distinct from authenticated envelopes."""
-    from .admin_readonly_runtime import _AdminLiveObservation, Operation, ApplianceOperation
+    from .admin_readonly_runtime import _AdminLiveObservation, Operation, ApplianceOperation, PBS_RELATION_OPERATIONS
     from .policy_generation import digest
     if (type(bundle) is not _PrivateBundle or type(observation) is not _AdminLiveObservation or
             "admin_observation" in bundle or "admin_rehearsal" in bundle or
@@ -770,7 +773,7 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
         if key not in bundle["guests"] or key in summary or row.get("state")!=bundle["guests"][key]["state"] or row.get("native_authenticated_guest_evidence") is not False or row.get("independent_incarnation_verified") is not False:
             raise ValueError("Administrative target identity differs")
         ops=row.get("operations")
-        if (type(ops) is not dict or set(ops)-({op.value for op in Operation}|{op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}|{op.value for op in ApplianceOperation if op.value.startswith("pbs-")}|{"qga-osinfo"}) or
+        if (type(ops) is not dict or set(ops)-({op.value for op in Operation}|{op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}|{op.value for op in ApplianceOperation if op.value.startswith("pbs-")}|PBS_RELATION_OPERATIONS|{"qga-osinfo"}) or
                 any(state not in ("observed","unknown","unavailable","timeout","truncated") for state in ops.values()) or
                 type(row.get("attempted")) is not bool or row["attempted"]!=bool(ops) or
                 (row["attempted"] and row["state"]!="running")):

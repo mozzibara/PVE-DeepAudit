@@ -369,6 +369,184 @@ def plan_finding_crosschecks(items: list[dict[str, Any]]) -> dict[str, Any]:
             "automatic_retry": False}
 
 
+
+def _pbs_relation_unknown():
+    return {"status":"UNKNOWN","links":[]}
+
+
+def _relation_path(value):
+    # Only exact, unescaped absolute bind mount paths. Do not normalize
+    # aliases, walk the filesystem, resolve symlinks or inspect datastore data.
+    return (value if type(value) is str and len(value)<=4096 and
+            re.fullmatch(r"/[A-Za-z0-9_.+/-]+",value) and
+            all(x not in ("",".","..") for x in value[1:].split("/")) else None)
+
+
+def _relation_rows(data,key):
+    if type(data) is not list or len(data)>256:
+        return None
+    rows={}
+    for row in data:
+        name=_match(row.get(key),_PACKAGE) if type(row) is dict else None
+        if name is None or name in rows:
+            return None
+        rows[name]=row
+    return rows
+
+
+def _relation_fingerprint(value):
+    if type(value) is str and re.fullmatch(r"(?:[0-9a-fA-F]{64}|(?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2})",value):
+        return value.replace(":","").lower()
+    return None
+
+
+def _relation_certificate(raw):
+    if not _bounded_text(raw):
+        return None
+    hits=[]
+    for line in raw.splitlines():
+        m=re.fullmatch(r"\s*Fingerprint(?:\s*\(SHA-?256\))?\s*:\s*(\S+)\s*",line,re.I)
+        if m:
+            hits.append(_relation_fingerprint(m[1]))
+    return hits[0] if len(hits)==1 else None
+
+
+def _relation_ip(value):
+    import ipaddress
+    if type(value) is not str or len(value)>64 or "%" in value:
+        return None
+    try:
+        addr=ipaddress.ip_address(value)
+    except ValueError:
+        return None
+    return addr if not (addr.is_loopback or addr.is_unspecified or addr.is_multicast or
+                        addr.is_link_local or getattr(addr,"ipv4_mapped",None)) else None
+
+
+def _relation_addresses(data):
+    if type(data) is not list or len(data)>256:
+        return None
+    addresses=[]
+    for row in data:
+        items=row.get("addr_info") if type(row) is dict else None
+        if type(items) is not list or len(items)>256:
+            return None
+        for item in items:
+            if type(item) is not dict or type(item.get("local")) is not str:
+                return None
+            addr=_relation_ip(item["local"])
+            if addr is not None:
+                addresses.append(addr)
+            if len(addresses)>1024:
+                return None
+    return addresses
+
+
+def _relation_mount(raw,path):
+    if not _bounded_text(raw) or not path:
+        return None
+    hits=[]
+    for line in raw.splitlines():
+        left,sep,right=line.partition(" - ")
+        a,z=left.split(),right.split()
+        if not sep or len(a)<6 or len(z)<3 or not re.fullmatch(r"\d+:\d+",a[2]):
+            return None
+        if a[4]==path:
+            if not a[3].startswith("/") or a[3].find("\\")>=0 or z[1].find("\\")>=0:
+                return None
+            hits.append((a[2],a[3],z[0],z[1]))
+    return hits[0] if len(hits)==1 else None
+
+
+def _relation_bind(config,path):
+    if type(config) is not dict or len(config)>512:
+        return None
+    hits=[]
+    for key,value in config.items():
+        if type(key) is not str or not re.fullmatch(r"mp[0-9]+",key) or type(value) is not str:
+            continue
+        parts=value.split(",")
+        targets=[p[3:] for p in parts[1:] if p.startswith("mp=")]
+        if path in targets:
+            hits.append(_relation_path(parts[0]) if targets==[path] else None)
+    return hits[0] if len(hits)==1 else None
+
+
+def project_pbs_relation(*,storage_before,storage_after,datastores,datastores_after,
+                         config,addresses,certificate,host_mountinfo,guest_mountinfo,
+                         node,secret):
+    """Same-run local correlation, NOT remote identity, TLS/ACL or restore.
+
+    Inputs come only from bounded registered reads. No DNS, I/O, selector
+    expansion or raw persistence. Duplicate or changed sources fail closed.
+    Exact mount root is intentionally conservative (subdirectory binds remain
+    unknown); comparison refers to the observed mount namespaces only.
+    """
+    if type(secret) is not bytes or len(secret)<32:
+        raise ValueError("Independent run key required")
+    result=_pbs_relation_unknown()
+    stores=_relation_rows(storage_before,"storage")
+    after=_relation_rows(storage_after,"storage")
+    ds=_relation_rows(datastores,"name")
+    ds_after=_relation_rows(datastores_after,"name")
+    addrs=_relation_addresses(addresses)
+    fingerprint=_relation_certificate(certificate)
+    from .policy_generation import canonical
+    if (stores is None or after is None or ds is None or ds_after is None or
+            canonical(stores)!=canonical(after) or canonical(ds)!=canonical(ds_after) or
+            addrs is None or not fingerprint or type(node) is not str or
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",node)):
+        return result
+    for name,row in stores.items():
+        disabled=row.get("disable")
+        nodes=row.get("nodes")
+        port=row.get("port")
+        addr=_relation_ip(row.get("server"))
+        dsname=_match(row.get("datastore"),_PACKAGE)
+        if (row.get("type")!="pbs" or (disabled is not None and
+                not (type(disabled) in (int,bool) and disabled==0)) or
+                (nodes is not None and (type(nodes) is not str or
+                    node not in nodes.split(","))) or
+                (port is not None and (type(port) is not int or port!=8007)) or
+                not _match(row.get("digest"),re.compile(r"[0-9a-f]{40}")) or
+                addr is None or addrs.count(addr)!=1 or
+                _relation_fingerprint(row.get("fingerprint"))!=fingerprint or dsname not in ds):
+            continue
+        path=_relation_path(ds[dsname].get("path"))
+        if path is None:
+            continue
+        bind=_relation_bind(config,path)
+        host=_relation_mount(host_mountinfo,bind)
+        guest=_relation_mount(guest_mountinfo,path)
+        if host is None or guest is None or host!=guest:
+            continue
+        result["links"].append({"storage_ref":token(secret,"pve-storage-id",name),
+                                "datastore_ref":token(secret,"admin-pbs-datastore",dsname)})
+    result["links"].sort(key=lambda x:x["storage_ref"])
+    if result["links"]:
+        result["status"]="LOCAL_RELATION_CORROBORATED"
+    return result
+
+
+def validate_pbs_relation(doc,datastores):
+    """No raw identifiers or stronger proof fields accepted in private reports."""
+    if (type(doc) is not dict or set(doc)!={"status","links"} or
+            doc["status"] not in ("UNKNOWN","LOCAL_RELATION_CORROBORATED") or
+            type(doc["links"]) is not list or len(doc["links"])>256 or
+            (doc["status"]=="LOCAL_RELATION_CORROBORATED")!=bool(doc["links"])):
+        raise ValueError("Malformed PBS local relation")
+    refs=[]
+    for row in doc["links"]:
+        if (type(row) is not dict or set(row)!={"storage_ref","datastore_ref"} or
+                any(type(v) is not str or not re.fullmatch(r"[0-9a-f]{32}",v) for v in row.values()) or
+                row["datastore_ref"] not in datastores["refs"]):
+            raise ValueError("Unbound PBS relation reference")
+        refs.append(row["storage_ref"])
+    if refs!=sorted(set(refs)):
+        raise ValueError("Duplicate or unordered PBS storage relation")
+    return doc
+
+
 def project_pbs_local(dpkg,apt,cli,datastores,verify,prune,gc,sync,history,*,secret):
     """Local PBS guest metadata; never remote TLS/ACL or PVE storage identity.
 
@@ -424,6 +602,7 @@ def project_pbs_local(dpkg,apt,cli,datastores,verify,prune,gc,sync,history,*,sec
             label=("ok" if s=="OK" else "failure" if type(s) is str and s.startswith(("ERROR","FAIL")) else "unknown")
             task[label]+=1
     return {"status":"partial","versions":versions,"datastores":ds,"jobs":jobs,"history":task,
+            "local_relation":_pbs_relation_unknown(),
             "configured_pve_storage_link_verified":False,"snapshot_scope":"not-collected",
             "remote_tls_acl_verified":False,"restore_verified":False}
 
@@ -504,7 +683,7 @@ def project_system_python_packages(packages):
 def validate_pbs_local_projection(doc):
     """Strict idempotent validation of the only persistable PBS local fields."""
     if (type(doc) is not dict or set(doc)!={"status","versions","datastores","jobs","history",
-            "configured_pve_storage_link_verified","snapshot_scope","remote_tls_acl_verified","restore_verified"} or
+            "configured_pve_storage_link_verified","snapshot_scope","remote_tls_acl_verified","restore_verified","local_relation"} or
             doc["status"]!="partial" or doc["snapshot_scope"]!="not-collected" or
             any(doc[k] is not False for k in ("configured_pve_storage_link_verified","remote_tls_acl_verified","restore_verified"))):
         raise ValueError("Malformed local PBS projection")
@@ -530,6 +709,7 @@ def validate_pbs_local_projection(doc):
             (ds["status"]=="partial" and (not count(ds["visible_count"]) or ds["visible_count"]!=len(ds["refs"]))) or
             (ds["status"]=="unknown" and (ds["visible_count"] is not None or ds["refs"]))):
         raise ValueError("Invalid PBS datastore projection")
+    validate_pbs_relation(doc["local_relation"],ds)
     jobs=doc["jobs"]
     if type(jobs) is not dict or set(jobs)!={"verify","prune","gc","sync"}:
         raise ValueError("PBS job inventory incomplete")

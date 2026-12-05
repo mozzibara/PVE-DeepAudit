@@ -221,7 +221,7 @@ class AdminFinalAuthorityTests(unittest.TestCase):
         self.assertEqual(set(registry["docker"]["paths"]),{"containers","images","networks","volumes"})
         kw=dict(commit="a"*40,control_manifest="b"*64,release_manifest="c"*64,
                 prior_plan_sha256="d"*64,now=1100)
-        for field in ("linux","appliance","docker","qga_prefix"):
+        for field in ("linux","appliance","docker","qga_prefix","pbs_local_relation_host","pbs_local_relation_scope"):
             altered={**registry,field:None}
             with patch.object(r,"admin_registry",return_value=altered):
                 with self.assertRaises(ValueError):
