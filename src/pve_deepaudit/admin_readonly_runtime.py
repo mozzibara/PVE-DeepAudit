@@ -17,7 +17,8 @@ from .admin_readonly_projection import (plan_admin_routes, project_freebsd_packa
                                         project_process_labels, project_pf_info, project_pbs_local,
                                         project_system_python_packages, project_pbs_relation,
                                         QGA_METADATA_COMMANDS, project_admin_qga_metadata,
-                                        LINUX_METADATA_PACKAGES, project_admin_linux_metadata)
+                                        LINUX_METADATA_PACKAGES, project_admin_linux_metadata,
+                                        project_haos_runtime, project_freebsd_listeners, HAOS_RUNTIME_UNITS)
 from .guest_readonly_collector import (
     NAME, VERSION, project_os_packages, project_systemd_services,
 )
@@ -372,6 +373,7 @@ class ApplianceOperation(Enum):
     FREEBSD_PACKAGES = "freebsd-packages"
     FREEBSD_PROCESSES = "freebsd-processes"
     FREEBSD_PF = "freebsd-pf"
+    FREEBSD_LISTENERS = "freebsd-listeners"
     HA_OS = "ha-os"
     HA_CORE = "ha-core"
     HA_SUPERVISOR = "ha-supervisor"
@@ -397,6 +399,7 @@ _APPLIANCE_FIXED = MappingProxyType({
     ApplianceOperation.FREEBSD_PACKAGES: ("opnsense", ("/usr/local/sbin/pkg-static","query","-a","%n\t%v")),
     ApplianceOperation.FREEBSD_PROCESSES: ("opnsense", ("/bin/ps","-ax","-o","comm=")),
     ApplianceOperation.FREEBSD_PF: ("opnsense", ("/sbin/pfctl","-s","info")),
+    ApplianceOperation.FREEBSD_LISTENERS: ("opnsense", ("/usr/bin/sockstat","-46ln","-P","tcp,udp")),
     ApplianceOperation.HA_OS: ("haos", ("/usr/bin/ha","os","info","--raw-json")),
     ApplianceOperation.HA_CORE: ("haos", ("/usr/bin/ha","core","info","--raw-json")),
     ApplianceOperation.HA_SUPERVISOR: ("haos", ("/usr/bin/ha","supervisor","info","--raw-json")),
@@ -511,7 +514,9 @@ def admin_registry():
         "qga_osinfo":["/usr/sbin/qm","guest","cmd","VMID","get-osinfo"],
         "qga_metadata":[["/usr/sbin/qm","guest","cmd","VMID",cmd] for cmd in QGA_METADATA_COMMANDS],
         "qga_output_encoding":"pve-text",
-        "live_dispatch_families":["linux-pct","linux-qga","opnsense-qga","pbs-local-pct"],
+        "live_dispatch_families":["linux-pct","linux-qga","opnsense-qga","pbs-local-pct","haos-systemd-qga"],
+        "haos_runtime_gate":"guest-get-osinfo-haos-and-exec-status; existing list-units only; no ha CLI",
+        "haos_runtime_units":list(HAOS_RUNTIME_UNITS),
         "pbs_local_gate":"installed-debian-server-package-and-two-active-services",
         "pbs_local_relation_host":{op:list(argv) for op,argv in _PBS_RELATION_HOST.items()},
         "pbs_local_relation_scope":"local-config-address-cert-datastore-bind-mount-corroboration-only",
@@ -595,7 +600,7 @@ def _registered_admin_argv(argv):
             re.fullmatch(r"[1-9][0-9]{2,8}",argv[3]) and
             argv[4:9]==("--synchronous","1","--timeout",str(COMMAND_SECONDS),"--")):
         freebsd={_APPLIANCE_FIXED[op][1] for op in (ApplianceOperation.FREEBSD_PACKAGES,
-                    ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}
+                    ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF,ApplianceOperation.FREEBSD_LISTENERS)}
         return argv[9:] in linux|freebsd
     # Other appliance/Docker/PBS candidates remain unavailable until their
     # exact platform and transport contracts pass.
@@ -999,6 +1004,13 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
             row["observations"]={"platform":haos}
             row["status"]="partial"
             row["reason"]="haos-cli-activation-unverified"
+            if exec_allowed:
+                raw,state=read(Operation.SERVICE_UNITS)
+                if Operation.SERVICE_UNITS.value in row["operations"]:
+                    item=project_haos_runtime(raw if state=="observed" else None)
+                    row["observations"]["haos_runtime"]=item
+                    if state=="observed" and item["status"]=="unknown":
+                        row["operations"][Operation.SERVICE_UNITS.value]="unknown"
         elif not exec_allowed:
             row["reason"]="qga-capability-unverified"
         elif freebsd and target["route"]=="qga-probe" and not b.stopped:
@@ -1011,6 +1023,13 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                 row["observations"]={"opnsense":{"kernel_release":freebsd[1],"architecture":freebsd[2],
                     "packages":packages,"processes":project_process_labels(processes,secret=secret),
                     "pf":project_pf_info(pf)}}
+                if not b.stopped:
+                    raw,state=appliance(ApplianceOperation.FREEBSD_LISTENERS,"opnsense")
+                    if ApplianceOperation.FREEBSD_LISTENERS.value in row["operations"]:
+                        item=project_freebsd_listeners(raw if state=="observed" else None)
+                        row["observations"]["opnsense"]["listeners"]=item
+                        if state=="observed" and item["status"]=="unknown":
+                            row["operations"][ApplianceOperation.FREEBSD_LISTENERS.value]="unknown"
                 row["status"]="partial"
                 row["reason"]="bounded-opnsense-observation-only"
             else:

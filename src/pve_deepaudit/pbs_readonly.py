@@ -86,9 +86,17 @@ def _get_json(origin: str, path: str, authorization: str,
         raw = response.read(MAX_RESPONSE + 1)
     if len(raw) > MAX_RESPONSE:
         raise ValueError("PBS response exceeds bounded limit")
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("Duplicate PBS response JSON key")
+            result[key] = value
+        return result
     try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
+        payload = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs,
+                             parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonfinite PBS JSON")))
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise ValueError("PBS response was not UTF-8 JSON") from exc
     if not isinstance(payload, dict) or "data" not in payload:
         raise ValueError("PBS response missing data envelope")
@@ -134,11 +142,13 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                          job_config: bool = False,
                          namespace_children: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Three baseline PBS GETs, plus explicit version-gated 4.2 metadata GETs."""
-    if len(snapshot_targets) > 8 or any(
+    if type(snapshot_targets) not in (list, tuple) or len(snapshot_targets) > 8 or any(
             not isinstance(t, str) or not TARGET.fullmatch(t)
             or any(p in (".", "..") for p in t.split("/"))
             for t in snapshot_targets):
         raise ValueError("PBS snapshots require up to 8 explicit datastore/namespace selectors")
+    if len(set(snapshot_targets)) != len(snapshot_targets):
+        raise ValueError("Duplicate PBS snapshot selector")
     if namespace_children and (not datastore_inventory or not any("/" in t for t in snapshot_targets)):
         raise ValueError("Parent namespace metadata requires inventory and explicit namespace targets")
     origin = _origin(url)
@@ -159,15 +169,17 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
         "datastores": {}, "groups": {}, "files": {}, "namespaces": {},
         "snapshots": {}, "job_configs": {}, "namespace_children": {}, "server_version": "not-queried",
         "endpoint_hash": endpoint_sha256[:16], "jobs": {},
-        "evidence_ids": [], "requested_gets": len(PATHS),
+        "evidence_ids": [], "requested_gets": 0,
         "restore_proven": False, "snapshot_verification": "unknown",
         "all_datastores_visible_proven": False,
-        "scope": "PBS GET /admin/{verify,gc,prune}; no snapshots, credentials, logs or restore operations",
+        "scope": ("PBS permission-scoped GET metadata; explicitly selected snapshots; no raw credentials, logs or restore operations"
+                  if snapshot_targets else "PBS GET /admin/{verify,gc,prune}; no snapshots, credentials, logs or restore operations"),
     }
     findings: list[dict[str, Any]] = []
     for name in PATHS:
         label = name.rsplit("/", 1)[-1]
         try:
+            result["requested_gets"] += 1
             data, digest = _get_json(origin, name, authorization, context, timeout)
             projected = _projection(data)
             rec = record_direct(store, 
@@ -214,6 +226,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
     if snapshot_targets:
         private_key = os.urandom(32)
         try:
+            result["requested_gets"] += 1
             version, version_digest = _get_json(origin, "version", authorization, context, timeout)
             ver = version.get("version") if isinstance(version, dict) else None
             match = re.fullmatch(r"([0-9]{1,2})\.([0-9]{1,2})(?:\.[0-9]{1,3})?.*", ver) if isinstance(ver, str) and len(ver) <= 64 else None
@@ -237,6 +250,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
             digest = hmac.new(private_key, target.encode(), hashlib.sha256).hexdigest()[:24]
             label = "pbs-snapshots-" + digest
             try:
+                result["requested_gets"] += 1
                 snapshots, response_digest = _get_json(origin, path, authorization, context, timeout)
                 projected = project_snapshot_metadata(snapshots, private_key, scope=target)
                 if projected is None:
@@ -265,6 +279,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
         private_key = os.urandom(32)
         version_ok = False
         try:
+            result["requested_gets"] += 1
             version, _ = _get_json(origin, "version", authorization, context, timeout)
             raw_version = version.get("version") if isinstance(version, dict) else None
             match = re.fullmatch(r"4\.([0-9]{1,2})(?:\.[0-9]{1,3})?.*", raw_version) if isinstance(raw_version, str) and len(raw_version) < 64 else None
@@ -290,6 +305,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
             # API /admin/datastore is ACL-filtered; never interpret returned
             # list as proof all datastores or namespaces are visible.
             try:
+                result["requested_gets"] += 1
                 stores, digest = _get_json(
                     origin, "admin/datastore", authorization, context, timeout)
                 selected = safe_datastores(stores)
@@ -320,6 +336,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                                   hashlib.sha256).hexdigest()[:24]
                 label = "pbs-datastore-status-" + digest
                 try:
+                    result["requested_gets"] += 1
                     response, source_digest = _get_json(
                         origin, f"admin/datastore/{name}/status",
                         authorization, context, timeout)
@@ -343,6 +360,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                 # Bounded one-level namespace inventory, no recursive crawling.
                 ns_label = "pbs-namespace-" + digest
                 try:
+                    result["requested_gets"] += 1
                     response, source_digest = _get_json(
                         origin, f"admin/datastore/{name}/namespace?max-depth=1",
                         authorization, context, timeout)
@@ -388,8 +406,8 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                             + quote(namespace, safe="/") + "&max-depth=1")
                     if not is_safe_inventory_path(path):
                         raise ValueError("Parent namespace GET not allowlisted")
-                    result["requested_gets"] += 1
                     try:
+                        result["requested_gets"] += 1
                         response, source_digest = _get_json(
                             origin, path, authorization, context, timeout)
                         projected = project_namespaces(response)
@@ -443,6 +461,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                     continue
                 label = "pbs-groups-" + target_digest
                 try:
+                    result["requested_gets"] += 1
                     rows, source_digest = _get_json(
                         origin, group_path, authorization, context, timeout)
                     projected = project_groups(rows)
@@ -481,6 +500,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                 if namespace:
                     snaps_path += "?ns=" + quote(namespace, safe="/")
                 try:
+                    result["requested_gets"] += 1
                     snapshots, _ = _get_json(
                         origin, snaps_path, authorization, context, timeout)
                     if not isinstance(snapshots, list) or len(snapshots) > 1000:
@@ -500,6 +520,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                         hashlib.sha256).hexdigest()[:24]
                     label = "pbs-files-" + file_digest
                     try:
+                        result["requested_gets"] += 1
                         rows, source_digest = _get_json(
                             origin, path, authorization, context, timeout)
                         projected = project_files(rows)
@@ -530,6 +551,7 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
     if job_config:
         from .pbs_job_assurance import project_job_config
         try:
+            result["requested_gets"] += 1
             version, _ = _get_json(origin, "version", authorization, context, timeout)
             raw_version = version.get("version") if isinstance(version, dict) else None
             match = (re.fullmatch(r"4\.([0-9]{1,2})(?:\.[0-9]{1,3})?.*", raw_version)
@@ -554,9 +576,9 @@ def collect_pbs_readonly(url: str, token_file: Path, store: Any, *,
                 "source": "native:pbs-job-config",
             })
         else:
-            result["requested_gets"] += 2
             for kind in ("verify", "prune"):
                 try:
+                    result["requested_gets"] += 1
                     data, _ = _get_json(
                         origin, f"config/{kind}", authorization, context, timeout)
                     projected = project_job_config(data, kind)

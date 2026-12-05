@@ -298,6 +298,84 @@ def validate_admin_linux_metadata(data):
     return data
 
 
+HAOS_RUNTIME_UNITS = ("haos-supervisor.service", "hassos-supervisor.service",
+                      "docker.service", "containerd.service")
+_HA_LOAD = frozenset({"loaded", "not-found", "masked", "error"})
+_HA_ACTIVE = frozenset({"active", "inactive", "failed", "activating", "deactivating", "reloading"})
+_HA_SUB = frozenset({"running", "exited", "dead", "failed", "start-pre", "start", "start-post",
+                     "stop", "stop-sigterm", "stop-sigkill", "stop-post", "auto-restart",
+                     "auto-restart-queued", "reload", "condition", "cleaning", "final-sigterm",
+                     "final-sigkill", "stop-watchdog", "final-watchdog", "dead-before-auto-restart",
+                     "dead-resources-pinned"})
+
+
+def project_haos_runtime(raw):
+    """Only existing systemd list-unit observations; never infer Docker readiness."""
+    units = dict.fromkeys(HAOS_RUNTIME_UNITS)
+    unknown = {"status": "unknown", "units": units}
+    if not _bounded_text(raw) or len(raw.splitlines()) > 5000:
+        return unknown
+    for line in raw.splitlines():
+        parts = line.lstrip("● ").split(maxsplit=4)
+        if not parts or parts[0] not in units:
+            continue
+        name = parts[0]
+        if (units[name] is not None or len(parts) < 4 or parts[1] not in _HA_LOAD or
+                parts[2] not in _HA_ACTIVE or parts[3] not in _HA_SUB):
+            return {"status": "unknown", "units": dict.fromkeys(HAOS_RUNTIME_UNITS)}
+        units[name] = {"load": parts[1], "active": parts[2], "sub": parts[3]}
+    # This is not a component version, container identity or activation proof.
+    return {"status": "partial" if any(v is not None for v in units.values()) else "unknown", "units": units}
+
+
+def validate_haos_runtime(doc):
+    if (type(doc) is not dict or set(doc) != {"status", "units"} or
+            type(doc["units"]) is not dict or set(doc["units"]) != set(HAOS_RUNTIME_UNITS)):
+        raise ValueError("Invalid HAOS runtime projection")
+    for item in doc["units"].values():
+        if item is not None and (type(item) is not dict or set(item) != {"load", "active", "sub"} or
+                type(item["load"]) is not str or item["load"] not in _HA_LOAD or
+                type(item["active"]) is not str or item["active"] not in _HA_ACTIVE or
+                type(item["sub"]) is not str or item["sub"] not in _HA_SUB):
+            raise ValueError("Invalid HAOS service state")
+    if doc["status"] != ("partial" if any(v is not None for v in doc["units"].values()) else "unknown"):
+        raise ValueError("HAOS runtime status differs from evidence")
+    return doc
+
+
+def project_freebsd_listeners(raw):
+    """sockstat -46ln -P tcp,udp: count visible descriptor rows, not unique sockets."""
+    unknown = {"status": "unknown", "items_observed": None, "tcp_rows": None, "udp_rows": None}
+    if not _bounded_text(raw):
+        return unknown
+    lines = raw.splitlines()
+    if (not lines or len(lines) > 1025 or lines[0].split() !=
+            "USER COMMAND PID FD PROTO LOCAL ADDRESS FOREIGN ADDRESS".split()):
+        return unknown
+    counts = {"tcp": 0, "udp": 0}
+    for line in lines[1:]:
+        fields = line.split()
+        if (len(fields) != 7 or not all(re.fullmatch(r"[0-9]{1,12}", fields[i]) for i in (0, 2, 3)) or
+                not re.fullmatch(r"(?:tcp|udp)(?:4|6|46)", fields[4])):
+            return unknown
+        counts[fields[4][:3]] += 1
+    return {"status": "observed", "items_observed": sum(counts.values()),
+            "tcp_rows": counts["tcp"], "udp_rows": counts["udp"]}
+
+
+def validate_freebsd_listeners(doc):
+    fields = {"items_observed", "tcp_rows", "udp_rows"}
+    if type(doc) is not dict or set(doc) != fields | {"status"}:
+        raise ValueError("Invalid FreeBSD listener projection")
+    if doc["status"] == "unknown":
+        if any(doc[k] is not None for k in fields):
+            raise ValueError("Unknown listener count cannot be numeric")
+    elif (doc["status"] != "observed" or any(type(doc[k]) is not int or not 0 <= doc[k] <= 1024 for k in fields) or
+          doc["items_observed"] != doc["tcp_rows"] + doc["udp_rows"]):
+        raise ValueError("Invalid FreeBSD listener counts")
+    return doc
+
+
 def project_ha_component(component: str, data: Any) -> dict[str, Any]:
     """Fixed HA info fields only; device-reported candidate is not official."""
     if component not in ("core", "os", "supervisor"):

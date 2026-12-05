@@ -19,6 +19,7 @@ import re
 import socket
 import stat
 import sys
+import time
 from typing import Any
 
 from .safeio import read_regular_bounded
@@ -344,13 +345,17 @@ def _conda_packages(env: Path, label: str) -> dict[str, Any] | None:
 
 
 def python_environments(roots: list[Path]) -> dict[str, Any]:
+    # Enforce the same scope as the signed collection profile even on the local CLI.
+    if (type(roots) is not list or len(roots) > 8 or
+            any(not isinstance(root, Path) or not _approved_root(root) for root in roots) or
+            any(a == b or a.is_relative_to(b) or b.is_relative_to(a)
+                for i, a in enumerate(roots) for b in roots[:i])):
+        raise ValueError("Unapproved or overlapping Python environment search root")
     results = [_package_dists(None, "interpreter-current")]
     result = {"status": "partial:unbounded-interpreter-discovery",
               "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
               "environments": results, "roots_attempted": len(roots),
               "venv_search_limited": True}
-    if len(roots) > 8 or any(not _approved_root(root) for root in roots):
-        raise ValueError("Unapproved Python environment search root")
     found = 0
     pipx_count = 0
     conda_count = 0
@@ -521,13 +526,21 @@ def _docker_get(path: str) -> tuple[Any | None, str]:
                 stat.S_IMODE(parent.st_mode) & 0o022 or
                 IMAGE_SOCKET.is_symlink()):
             return None, "unavailable"
+        deadline = time.monotonic() + 5.0
+        def remaining():
+            seconds = deadline - time.monotonic()
+            if seconds <= 0:
+                raise TimeoutError("Docker proxy total deadline exceeded")
+            return seconds
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(5.0)
+            conn.settimeout(remaining())
             conn.connect(str(IMAGE_SOCKET))
+            conn.settimeout(remaining())
             conn.sendall(("GET " + path +
                           " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").encode("ascii"))
             received = bytearray()
             while True:
+                conn.settimeout(remaining())
                 chunk = conn.recv(8192)
                 if not chunk:
                     break
@@ -560,7 +573,10 @@ def _docker_get(path: str) -> tuple[Any | None, str]:
                 result[field] = value
             return result
 
-        return json.loads(body.decode("utf-8"), object_pairs_hook=pairs), "observed"
+        value = json.loads(body.decode("utf-8"), object_pairs_hook=pairs,
+                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonfinite Docker JSON")))
+        remaining()
+        return value, "observed"
     except (OSError, ValueError, UnicodeError, TimeoutError, RecursionError):
         return None, "unavailable"
 
