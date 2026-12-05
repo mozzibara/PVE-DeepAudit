@@ -1186,7 +1186,7 @@ class AdminPBSRelationAcceptanceTests(unittest.TestCase):
         kw=self.inputs()
         inventory=[{"type":"lxc","vmid":"123","status":"running"}]
         now=int(time.time())
-        doc=r.build_admin_approval(inventory,commit="a"*40,control_manifest="b"*64,release_manifest="c"*64",
+        doc=r.build_admin_approval(inventory,commit="a"*40,control_manifest="b"*64,release_manifest="c"*64,
             prior_plan_sha256="d"*64,approval_id="e"*32,issued=now-1,expires=now+300,
             old_commit="1"*40,bundle_approval_sha256="2"*64)
         for drift in (False,True):
