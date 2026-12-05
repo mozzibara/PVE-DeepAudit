@@ -15,7 +15,9 @@ from typing import Any, Callable
 
 from .admin_readonly_projection import (plan_admin_routes, project_freebsd_packages,
                                         project_process_labels, project_pf_info, project_pbs_local,
-                                        project_system_python_packages, project_pbs_relation)
+                                        project_system_python_packages, project_pbs_relation,
+                                        QGA_METADATA_COMMANDS, project_admin_qga_metadata,
+                                        LINUX_METADATA_PACKAGES, project_admin_linux_metadata)
 from .guest_readonly_collector import (
     NAME, VERSION, project_os_packages, project_systemd_services,
 )
@@ -37,10 +39,18 @@ class Operation(Enum):
     SERVICE_UNITS = "linux-service-units"
     TIMER_FILES = "linux-timer-files"
     TIMER_UNITS = "linux-timer-units"
+    PROCESS_NAMES = "linux-process-names"
+    INTERFACES = "linux-interfaces"
+    LISTENERS = "linux-listeners"
+    MOUNTINFO = "linux-mountinfo"
 
 
 _FIXED = MappingProxyType({
     Operation.OS: ("/bin/cat", "/etc/os-release"),
+    Operation.PROCESS_NAMES: ("/usr/bin/ps", "-e", "-o", "comm="),
+    Operation.INTERFACES: ("/usr/sbin/ip", "-j", "link", "show"),
+    Operation.LISTENERS: ("/usr/bin/ss", "-H", "-lntu"),
+    Operation.MOUNTINFO: ("/bin/cat", "/proc/self/mountinfo"),
     Operation.KERNEL: ("/usr/bin/uname", "-srm"),
     Operation.DEB: ("/usr/bin/dpkg-query", "-W",
         "-f=${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${Depends}\n"),
@@ -351,7 +361,8 @@ def project_qga_capabilities(data: Any) -> frozenset[str]:
         if name in seen or type(flag) not in (bool,int) or flag not in (0,1):
             return frozenset()
         seen.add(name)
-        if flag and name in {"guest-get-osinfo","guest-exec","guest-exec-status"}:
+        if flag and name in ({"guest-get-osinfo","guest-exec","guest-exec-status"} |
+                             {"guest-"+cmd for cmd in QGA_METADATA_COMMANDS}):
             enabled.add(name)
     return frozenset(enabled)
 
@@ -486,6 +497,7 @@ def admin_registry():
     return {
         "schema":"pve-deepaudit-admin-registry-v1",
         "linux":{op.value:list(argv) for op,argv in _FIXED.items()},
+        "linux_metadata_packages":dict(LINUX_METADATA_PACKAGES),
         "appliance":{op.value:{"platform":platform,"argv":list(argv)}
                      for op,(platform,argv) in _APPLIANCE_FIXED.items()},
         "pct_prefix":["/usr/sbin/pct","exec","VMID","--"],
@@ -497,6 +509,7 @@ def admin_registry():
         "target_recheck":["/nodes/NODE/TYPE/VMID/config","/nodes/NODE/TYPE/VMID/status/current"],
         "qga_info":["/usr/sbin/qm","guest","cmd","VMID","info"],
         "qga_osinfo":["/usr/sbin/qm","guest","cmd","VMID","get-osinfo"],
+        "qga_metadata":[["/usr/sbin/qm","guest","cmd","VMID",cmd] for cmd in QGA_METADATA_COMMANDS],
         "qga_output_encoding":"pve-text",
         "live_dispatch_families":["linux-pct","linux-qga","opnsense-qga","pbs-local-pct"],
         "pbs_local_gate":"installed-debian-server-package-and-two-active-services",
@@ -571,7 +584,7 @@ def _registered_admin_argv(argv):
             argv[3:]==("--output-format","json") and
             re.fullmatch(r"/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/(?:lxc|qemu)/[1-9][0-9]{2,8}/(?:config|status/current)",argv[2])):
         return True
-    if len(argv)==5 and argv[:3]==("/usr/sbin/qm","guest","cmd") and argv[4] in ("info","get-osinfo"):
+    if len(argv)==5 and argv[:3]==("/usr/sbin/qm","guest","cmd") and argv[4] in (("info","get-osinfo") + QGA_METADATA_COMMANDS):
         return re.fullmatch(r"[1-9][0-9]{2,8}",argv[3]) is not None
     linux=set(_FIXED.values())
     if (len(argv)>4 and argv[:2]==("/usr/sbin/pct","exec") and argv[3]=="--" and
@@ -846,7 +859,7 @@ def _collect_local_pbs(appliance,secret,expected_version,*,relation_reader=None)
     projected=project_pbs_local(installed,apt,versions,datastores,
         data(ApplianceOperation.PBS_VERIFY),data(ApplianceOperation.PBS_PRUNE),
         data(ApplianceOperation.PBS_GC),data(ApplianceOperation.PBS_SYNC),
-        data(ApplianceOperation.PBS_HISTORY),secret=secret)
+        data(ApplianceOperation.PBS_HISTORY),secret=secret,detailed_jobs=True)
     if (relation_reader is not None and projected["datastores"]["status"]=="partial" and
             datastores and any(type(x.get("path")) is str for x in datastores)):
         projected["local_relation"]=relation_reader(datastores)
@@ -944,7 +957,8 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                 continue
             except (OSError,ValueError,TypeError):
                 caps=frozenset()
-            if not {"guest-exec","guest-exec-status"}<=caps and "guest-get-osinfo" not in caps:
+            if (not {"guest-exec","guest-exec-status"}<=caps and "guest-get-osinfo" not in caps
+                    and not any("guest-"+cmd in caps for cmd in QGA_METADATA_COMMANDS)):
                 row["reason"]="qga-capability-unverified"
                 continue
         row["source"]="pve-admin-pct" if target["route"]=="pct" else "pve-admin-qga"
@@ -1034,11 +1048,47 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                     _collect_pbs_relation(ds,before[3],node,secret,appliance,host_relation))
                 if pbs is not None:
                     observations["pbs_local"]=pbs
+            # Restrict new fixed tools to a proven supported Debian package inventory.
+            # Absence of an installed package is not evidence of zero runtime objects.
+            packages=observations.get("packages", {})
+            if manager=="deb" and packages.get("status")=="observed" and not b.stopped:
+                installed={p["name"].split(":",1)[0] for p in packages["packages"]}
+                metadata={}
+                for name,package in LINUX_METADATA_PACKAGES.items():
+                    if package not in installed or b.stopped:
+                        continue
+                    raw,state=read(Operation(name))
+                    if name in row["operations"]:
+                        item=project_admin_linux_metadata(name,raw if state=="observed" else None)
+                        metadata[name]=item
+                        if state=="observed" and item["status"]=="unknown":
+                            row["operations"][name]="unknown"
+                if metadata:
+                    observations["linux_metadata"]=metadata
             row["observations"]=observations
             row["status"]="partial" if platform["status"]=="observed" else "unknown"
             row["reason"]="bounded-linux-observation-only" if manager else "unsupported-linux-distribution"
             if distribution=="haos":
                 row["reason"]="haos-cli-activation-unverified"
+        if target["route"]=="qga-probe" and not b.stopped:
+            metadata={}
+            for cmd in QGA_METADATA_COMMANDS:
+                if "guest-"+cmd not in caps or b.stopped:
+                    continue
+                raw,state=capture_operation("qga-"+cmd,("/usr/sbin/qm","guest","cmd",target["vmid"],cmd),guest=False)
+                data=None
+                if state=="observed":
+                    try:data=_strict_json(raw)
+                    except (ValueError,TypeError):pass
+                result=project_admin_qga_metadata(cmd,data)
+                if "qga-"+cmd in row["operations"]:
+                    metadata[cmd]=result
+                    if state=="observed" and result["status"]=="unknown":
+                        row["operations"]["qga-"+cmd]="unknown"
+            if metadata:
+                row["observations"]["qga_metadata"]=metadata
+                if row["status"]=="unknown" and any(x["status"]=="observed" for x in metadata.values()):
+                    row["status"]="partial"
         if b.stopped:
             row["observations"]={}
             row["status"]="unknown"

@@ -541,13 +541,16 @@ def _admin_opnsense_detail(p):
 
 def _admin_linux_detail(observations):
     """Reproject existing Linux/OPNsense parser fields, never raw command output."""
-    if type(observations) is not dict or set(observations)-{"platform","packages","systemd","opnsense","python_system","pbs_local"}:
+    if type(observations) is not dict or set(observations)-{"platform","packages","systemd","opnsense","python_system","pbs_local","qga_metadata","linux_metadata"}:
         raise ValueError("Unknown administrative observation fields")
     out={}
+    if "qga_metadata" in observations:
+        from .admin_readonly_projection import validate_admin_qga_metadata
+        out["qga_metadata"]=validate_admin_qga_metadata(observations["qga_metadata"])
     if "opnsense" in observations:
-        if set(observations)!={"opnsense"}:
+        if set(observations)-{"opnsense","qga_metadata"}:
             raise ValueError("Mixed administrative platform observations")
-        return {"opnsense":_admin_opnsense_detail(observations["opnsense"])}
+        return {**out,"opnsense":_admin_opnsense_detail(observations["opnsense"])}
     if "platform" in observations:
         p=observations["platform"]
         fields=("distribution_id","distribution_version","kernel_release","architecture")
@@ -599,6 +602,9 @@ def _admin_linux_detail(observations):
         if canonical(expected)!=canonical(observations["python_system"]):
             raise ValueError("System interpreter metadata differs from installed packages")
         out["python_system"]=expected
+    if "linux_metadata" in observations:
+        from .admin_readonly_projection import validate_admin_linux_metadata
+        out["linux_metadata"]=validate_admin_linux_metadata(observations["linux_metadata"])
     if "pbs_local" in observations:
         from .admin_readonly_projection import validate_pbs_local_projection
         from .admin_readonly_runtime import _pbs_local_eligible
@@ -629,7 +635,8 @@ def _validate_admin_detail_sources(kind,detail):
                                   ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}
     if kind not in ("lxc","qemu") or type(ops) is not dict or type(obs) is not dict:
         raise ValueError("Malformed administrative source bindings")
-    permitted=linux|pbs|PBS_RELATION_OPERATIONS if kind=="lxc" else linux|appliance|{"qga-osinfo"}
+    from .admin_readonly_projection import QGA_METADATA_COMMANDS, LINUX_METADATA_PACKAGES
+    permitted=linux|pbs|PBS_RELATION_OPERATIONS if kind=="lxc" else linux|appliance|{"qga-osinfo"}|{"qga-"+cmd for cmd in QGA_METADATA_COMMANDS}
     expected="pve-admin-pct" if kind=="lxc" else "pve-admin-qga"
     if (set(ops)-permitted or any(v not in ("observed","unknown","unavailable","timeout","truncated") for v in ops.values())
             or source not in ("none",expected) or type(detail.get("attempted")) is not bool
@@ -639,6 +646,26 @@ def _validate_admin_detail_sources(kind,detail):
     def observed(op):
         if ops.get(op)!="observed":
             raise ValueError("Administrative field lacks observed source operation")
+    if detail.get("status")=="partial":
+        for field,names,prefix in (("linux_metadata",LINUX_METADATA_PACKAGES,""),
+                                   ("qga_metadata",QGA_METADATA_COMMANDS,"qga-")):
+            if {name for name in names if prefix+name in ops}!=set(obs.get(field,{})):
+                raise ValueError("Administrative metadata receipt omits an attempted source")
+    if "linux_metadata" in obs:
+        packages=obs.get("packages", {})
+        if packages.get("manager")!="deb" or packages.get("status")!="observed":
+            raise ValueError("Linux metadata lacks installed package evidence")
+        installed={p["name"].split(":",1)[0] for p in packages["packages"]}
+        for name,item in obs["linux_metadata"].items():
+            state=ops.get(name)
+            if LINUX_METADATA_PACKAGES[name] not in installed or state is None or (state=="observed")!=(item["status"]=="observed"):
+                raise ValueError("Linux metadata lacks matching source operation")
+    if "qga_metadata" in obs:
+        if kind!="qemu":raise ValueError("QGA metadata source differs")
+        for cmd,item in obs["qga_metadata"].items():
+            state=ops.get("qga-"+cmd)
+            if state is None or (state=="observed")!=(item["status"]=="observed"):
+                raise ValueError("QGA metadata lacks matching source operation")
     if "platform" in obs:
         p=obs["platform"]
         if p.get("distribution_id")=="haos" and ops.get("qga-osinfo")=="observed":
@@ -778,6 +805,7 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
     """Keep local privileged observations distinct from authenticated envelopes."""
     from .admin_readonly_runtime import (_AdminLiveObservation, Operation, ApplianceOperation,
         PBS_RELATION_OPERATIONS, TARGET_FAILURE_REASONS, admin_target_outcome, admin_collection_completion)
+    from .admin_readonly_projection import QGA_METADATA_COMMANDS
     from .policy_generation import digest
     v2=type(observation) is _AdminLiveObservation and observation.get("schema")=="pve-deepaudit-admin-observation-v2"
     if (type(bundle) is not _PrivateBundle or type(observation) is not _AdminLiveObservation or
@@ -798,7 +826,7 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
         if key not in bundle["guests"] or key in summary or row.get("state")!=bundle["guests"][key]["state"] or row.get("native_authenticated_guest_evidence") is not False or row.get("independent_incarnation_verified") is not False:
             raise ValueError("Administrative target identity differs")
         ops=row.get("operations")
-        if (type(ops) is not dict or set(ops)-({op.value for op in Operation}|{op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}|{op.value for op in ApplianceOperation if op.value.startswith("pbs-")}|PBS_RELATION_OPERATIONS|{"qga-osinfo"}) or
+        if (type(ops) is not dict or set(ops)-({op.value for op in Operation}|{op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}|{op.value for op in ApplianceOperation if op.value.startswith("pbs-")}|PBS_RELATION_OPERATIONS|{"qga-osinfo"}|{"qga-"+cmd for cmd in QGA_METADATA_COMMANDS}) or
                 any(state not in ("observed","unknown","unavailable","timeout","truncated") for state in ops.values()) or
                 type(row.get("attempted")) is not bool or row["attempted"]!=bool(ops) or
                 (row["attempted"] and row["state"]!="running")):
