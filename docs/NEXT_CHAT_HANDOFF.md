@@ -1,5 +1,8 @@
 # 새 채팅 인계 — PVE DeepAudit 사전 P0 개발 이어서 진행
 
+> 2026-12-05 — v0.5.48 candidate: operator approved conditional merge and source/nonproduction freeze. Predecessor 79bc7868 CI 8/8, jobs 12/12, full 2093 and Native 2007 tests on both Python versions, independent 132-file Kits. New exact PR and main gates must pass; no operational approval or installed version change. See [SESSION C/D contract](governance/ADMIN_READONLY_SESSION_CD.md) and #84. B-FINAL closed, live acceptance remains pending.
+
+
 > 2026-12-05 — PBS local target association: bounded generic source, signed registry, private HMAC links, drift/ambiguity rejection, source binding and mixed-report acceptance tests added; see [SESSION C/D contract](governance/ADMIN_READONLY_SESSION_CD.md). Exact-head CI/Kit pending. Local correlation is not remote TLS/ACL/restore or independent identity. No repeat B-FINAL, no host operations or new approval. AC-08 BLOCKED.
 
 

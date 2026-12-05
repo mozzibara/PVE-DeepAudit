@@ -363,3 +363,30 @@ Docker activation exclusion, actual installed caller and original instance
 comparison remain unverified. No gate weakening or automatic operations.
 AC-08 remains BLOCKED until exact source acceptance, newer version, merge,
 exact main CI and independently verified Kits; no executable packet now.
+
+
+## 2026-12-05 — v0.5.48 source freeze candidate (not an installed release)
+
+Operator approved preparation of v0.5.48 and conditional PR #153 merge/freeze.
+The prior exact candidate 79bc78682fc4fc23115d02ea76862762a6120bb9
+completed 8/8 PR workflows and 12/12 jobs, Python 3.11/3.13 2093 tests each,
+Native Worker-free 2007 tests each, and two independently verified 132-file
+Native Kits; see issue #84 comment 7430852267. AC-01–07 source/fixture
+disposition is recorded there. The supported PBS local relation contract is
+implemented and tested; local corroboration is not authenticated remote
+identity. Existing safe authenticated paths are preserved. Actual installed
+caller, runtime compatibility, authorized Python/Docker/HAOS routes, scoped
+PBS TLS/ACL and snapshot evidence, and actual instance comparison remain
+conditional on live evidence. This is a bounded source candidate, not
+a declaration that AC-01–08 live acceptance or P0 is complete.
+
+Only the canonical version literal and these status records change.
+Retain the fixed AC table, no safety or CI relaxation. Require exact new PR
+8 workflows/12 jobs and independent Windows/Ubuntu review Kits, expected-head
+merge, exact main 10 workflows/14 jobs and both independent Kits before
+recording a source/nonproduction freeze in #84. No source freeze until those
+checks are actually complete; no deployment, new signatures, new credentials,
+PVE commands or approval consumption. Historical installed v0.5.47 remains
+unchanged. SESSION B-FINAL remains closed; SESSION C/D requires separate
+exact approved packet; no replay of consumed approvals. All actual acceptance
+and release authority remain separate, and #84 remains open.
