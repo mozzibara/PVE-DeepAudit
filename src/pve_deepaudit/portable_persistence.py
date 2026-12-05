@@ -448,7 +448,9 @@ def project_report(report: dict[str, Any], secret: bytes | None = None,
                                 envelope_field or guest_ref_field)
                 coverage_label = (source == "coverage" and field == "coverage" and
                                   depth == 1 and key in COVERAGE_AREAS)
-                stored_key = key if (coverage_label or key in REPORT_FIELDS or source_root or
+                admin_count = (source == "coverage" and field == "admin-observation" and
+                               depth == 2 and key == "unverified_count")
+                stored_key = key if (coverage_label or admin_count or key in REPORT_FIELDS or source_root or
                     graph_root or envelope_root or source_field or (
                     field == "ata_attributes" and key.isascii() and
                     key.isdecimal() and 1 <= int(key) <= 255) or (

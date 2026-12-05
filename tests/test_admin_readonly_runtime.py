@@ -1075,7 +1075,9 @@ class AdminFinalBoundaryTests(unittest.TestCase):
                         target.write_text(json.dumps({"admin_observation":{
                             "run_id":run_id,"commit":commit,"approval_sha256":approval,
                             "inventory_stable":stable,"execution_uncertain":uncertain,
-                            "collection_stopped":stopped}}),encoding="utf-8")
+                            "collection_stopped":stopped,
+                            "schema":"pve-deepaudit-admin-observation-receipt-v2",
+                            "completion":"COMPLETED_BOUNDED_ROUTES" if accepted else "STOPPED"}}),encoding="utf-8")
                         target.chmod(0o600)
                         return 0
                     def check(*args,**kwargs):

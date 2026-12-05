@@ -915,10 +915,13 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
                     raise ValueError("Required administrative receipt missing or differs")
                 if (receipt.get("inventory_stable") is not True or
                         receipt.get("execution_uncertain") is not False or
-                        receipt.get("collection_stopped") is not False):
-                    # The verified partial report stays on disk; an uncertain or
-                    # stopped collection cannot settle as a successful update audit.
-                    raise ValueError("Administrative collection stopped or uncertain")
+                        receipt.get("collection_stopped") is not False or
+                        receipt.get("schema")!="pve-deepaudit-admin-observation-receipt-v2" or
+                        receipt.get("completion")!="COMPLETED_BOUNDED_ROUTES"):
+                    # A verified partial/stopped report remains reviewable, but
+                    # cannot settle the consumed update audit as a success.
+                    # Historical v1 receipts remain verifiable, not reusable.
+                    raise ValueError("Administrative collection incomplete or uncertain")
         except (OSError, ValueError, TypeError):
             raise ReleaseDenied("Native scan result verification failed") from None
         return {"status": "SCAN_EXITED_ZERO", "commit": expected_commit,
