@@ -306,4 +306,83 @@ class CapacityTests(unittest.TestCase):
             with self.assertRaises(ValueError):tr.technical_digest(store.path)
 
 
+    def test_v3_os_identity_conflict_and_projection(self):
+        for identity,expected in [('debian','COMPLETED_BOUNDED_ROUTES'),('alpine','PARTIAL'),('private-fixture','PARTIAL')]:
+            with self.subTest(identity=identity):
+                def fault(argv,timeout,cap):
+                    if argv[:3]==('/usr/sbin/qm','guest','cmd'):
+                        if argv[-1]=='info':
+                            return json.dumps({'supported_commands':[{'name':x,'enabled':True} for x in ('guest-exec','guest-exec-status','guest-get-osinfo','guest-get-vcpus')]}),'',0,False,False
+                        if argv[-1]=='get-osinfo':return json.dumps({'id':identity,'pretty-name':'PRIVATE'}),'',0,False,False
+                doc,result,_=collect(inventory(2),fault)
+                q=result['rows'][1];self.assertEqual(result['completion'],expected)
+                self.assertEqual(q['execution']['qga_os_identity'],identity if identity!='private-fixture' else 'other')
+                self.assertNotIn('PRIVATE',json.dumps(result))
+                self.assertNotIn('private-fixture',json.dumps(q['execution']))
+                if identity=='debian':
+                    q['execution']['qga_os_identity']=None
+                    with self.assertRaises(ValueError):r.admin_accounted_outcome(q,doc['capacity']['targets']['qemu:101'])
+
+    def test_v3_complete_projection_cannot_contradict_source_status(self):
+        doc,result,_=collect(inventory(2));alloc=doc['capacity']['targets']['lxc:100']
+        for field,key,value in [('platform','kernel_release',None),('packages','malformed',1),('systemd','runtime_status','unavailable'),('systemd','malformed',1)]:
+            with self.subTest(field=field,key=key):
+                row=copy.deepcopy(result['rows'][0]);row['observations'][field][key]=value
+                self.assertEqual(r.admin_accounted_outcome(row,alloc),'incomplete')
+
+    def test_v3_invalid_header_and_inventory_refs_rejected_before_persistence(self):
+        doc,result,_=collect(inventory(2));run='native-'+'a'*32;result.update(run_id=run,approval_sha256=pg.digest(doc))
+        with tempfile.TemporaryDirectory() as tmp:
+            store=EvidenceStore(Path(tmp),native_run_id=run)
+            bundle=tr._PrivateBundle({'schema':tr.SCHEMA,'guests':{},'services':{}})
+            for row in result['rows']:
+                key=row['type']+':'+row['vmid'];eid=store.record('guests','fixture',[],'ok','','',0,0,4096)['id']
+                bundle['guests'][key]={'guest':key,'type':row['type'],'state':row['state'],'evidence_ids':[eid]}
+            before=len(store.records)
+            for field,value in [('commit','bad'),('approval_sha256','bad'),('observed_at','bad'),('restore_verified',True)]:
+                with self.subTest(field=field):
+                    bad=copy.deepcopy(result);bad[field]=value
+                    with self.assertRaises(ValueError):tr.attach_admin_observation(copy.deepcopy(bundle),bad,run_id=run,store=store)
+                    self.assertEqual(len(store.records),before)
+            bad=copy.deepcopy(bundle);bad['guests']['lxc:100']['evidence_ids']=['9999']
+            with self.assertRaises(ValueError):tr.attach_admin_observation(bad,result,run_id=run,store=store)
+            self.assertEqual(len(store.records),before)
+            self.assertNotIn('admin_observation',bad['guests']['lxc:100'])
+            receipt=tr.attach_admin_observation(bundle,result,run_id=run,store=store)
+            self.assertEqual(receipt['completion'],'COMPLETED_BOUNDED_ROUTES')
+
+
+    def test_v3_capability_shrink_cannot_rewrite_protected_receipt(self):
+        doc,result,_=collect(inventory(2));run='native-'+'a'*32;result.update(run_id=run,approval_sha256=pg.digest(doc))
+        with tempfile.TemporaryDirectory() as tmp:
+            store=EvidenceStore(Path(tmp),native_run_id=run)
+            bundle=tr._PrivateBundle({'schema':tr.SCHEMA,'guests':{},'services':{}})
+            for row in result['rows']:
+                key=row['type']+':'+row['vmid'];eid=store.record('guests','fixture',[],'ok','','',0,0,4096)['id']
+                bundle['guests'][key]={'guest':key,'type':row['type'],'state':row['state'],'evidence_ids':[eid]}
+            tr.attach_admin_observation(bundle,result,run_id=run,store=store)
+            folder=store.path/'technical'
+            for path in (folder,folder/'guests',folder/'services',store.path/'metadata'):
+                path.mkdir(mode=0o700)
+            def write(path,value):
+                path.write_text(json.dumps(value),encoding='utf-8');path.chmod(0o600)
+            for path in (folder/'system.md',folder/'host.md',folder/'host.json',store.path/'metadata/guest-import.json'):
+                write(path,{})
+            for key,detail in bundle['guests'].items():
+                write(folder/'guests'/(key.replace(':','-')+'.json'),detail)
+                write(folder/'guests'/(key.replace(':','-')+'.md'),{})
+            write(folder/'system.json',bundle)
+            self.assertEqual(len(tr.technical_digest(store.path)),64)
+            key='qemu:101';guest=bundle['guests'][key];detail=guest['admin_observation']
+            detail['operations'].pop('qga-get-vcpus');detail['observations'].pop('qga_metadata')
+            caps=[x for x in detail['execution']['capabilities'] if x!='guest-get-vcpus']
+            detail['execution']=r.admin_execution_detail(detail,caps,detail['execution']['calls']-1,True)
+            receipt=bundle['admin_observation'];row=receipt['rows'][key]
+            row['target_calls']-=1;receipt['calls']-=1;row['detail_sha256']=pg.digest(detail)
+            self.assertEqual(r.admin_accounted_outcome({**detail,'type':'qemu','state':'running'},receipt['capacity']['targets'][key]),'bounded-complete')
+            write(folder/'system.json',bundle);write(folder/'guests/qemu-101.json',guest)
+            with self.assertRaisesRegex(ValueError,'Administrative receipt evidence differs'):
+                tr.technical_digest(store.path)
+
+
 if __name__=='__main__':unittest.main()

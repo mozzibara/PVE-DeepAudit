@@ -957,5 +957,37 @@
     ],
     "status": "CANDIDATE_NEW_CI_REQUIRED",
     "live_operations": 0
+  },
+  "final_independent_review": {
+    "predecessor": "83fbae67e2d83584688e1b8af8b127c0c9e00f14",
+    "predecessor_tree": "8460bc74979baed07622606c64593ec570b33c80",
+    "predecessor_manifest_sha256": "8f2180ddd62f494cdc9ebe0abc03e5da6bdae8d662540a038fb4e325abeaa8c7",
+    "predecessor_ci": {
+      "workflows": 8,
+      "jobs": 12,
+      "full_each": 2145,
+      "native_each": 2059
+    },
+    "repair_runtime_blob": "cb876544247a6026c6bc7d61a75c0cdc9458ccea",
+    "repair_report_blob": "963cd8bb7403cab54b85847d740872847fcff61f",
+    "test_blob": "476c13b0770da515a927283d634e6ad078656df1",
+    "red": {
+      "methods": 3,
+      "assertion_failures": 11,
+      "errors": 1
+    },
+    "green": {
+      "methods": 4,
+      "python": "3.13.5",
+      "synthetic_only": true
+    },
+    "fixes": [
+      "guarded_qga_os_identity",
+      "v3_complete_projection_status_consistency",
+      "receipt_validation_before_persistence"
+    ],
+    "protected_evidence_mutation_check": "PASS",
+    "status": "EXACT_CI_AND_KIT_REQUIRED",
+    "live_operations": 0
   }
 }

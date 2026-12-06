@@ -40,6 +40,8 @@ LINUX_DISTRIBUTION_MANAGERS = MappingProxyType({
     **{name:"rpm" for name in ("fedora","rhel","centos","rocky","almalinux","opensuse-leap","sles")},
 })
 
+QGA_OS_IDENTITIES = frozenset(LINUX_DISTRIBUTION_MANAGERS) | {"haos", "freebsd", "opnsense", "other"}
+
 
 def admin_operation_rules():
     """Signed conditional operation catalogue, with no blocked HA/Docker CLI."""
@@ -593,6 +595,7 @@ def admin_registry():
         "target_recheck":["/nodes/NODE/TYPE/VMID/config","/nodes/NODE/TYPE/VMID/status/current"],
         "qga_info":["/usr/sbin/qm","guest","cmd","VMID","info"],
         "qga_osinfo":["/usr/sbin/qm","guest","cmd","VMID","get-osinfo"],
+        "qga_os_identity_projection":sorted(QGA_OS_IDENTITIES),
         "qga_metadata":[["/usr/sbin/qm","guest","cmd","VMID",cmd] for cmd in QGA_METADATA_COMMANDS],
         "qga_output_encoding":"pve-text",
         "live_dispatch_families":["linux-pct","linux-qga","opnsense-qga","pbs-local-pct","haos-systemd-qga"],
@@ -795,13 +798,16 @@ def admin_required_operations(row, capabilities):
 
 def admin_execution_detail(row, capabilities, calls, guarded, exhausted=False):
     required=admin_required_operations(row,capabilities)
+    identity=(row.get("execution",{}).get("qga_os_identity") if guarded and
+              row.get("reason")!="inventory-drift-or-unverified" and
+              row["operations"].get("qga-osinfo")=="observed" else None)
     return {"capabilities":sorted(capabilities),"calls":calls,"guard_verified":guarded,"budget_exhausted":exhausted,
-            "required":required,"missing":[op for op in required if row["operations"].get(op)!="observed"]}
+            "qga_os_identity":identity,"required":required,"missing":[op for op in required if row["operations"].get(op)!="observed"]}
 
 
 def validate_admin_execution(row, allocation):
     detail=row.get("execution")
-    if type(detail) is not dict or set(detail)!={"capabilities","calls","guard_verified","budget_exhausted","required","missing"}:
+    if type(detail) is not dict or set(detail)!={"capabilities","calls","guard_verified","budget_exhausted","qga_os_identity","required","missing"}:
         raise ValueError("Missing administrative execution accounting")
     caps=detail["capabilities"]
     permitted={"guest-exec","guest-exec-status","guest-get-osinfo"}|{"guest-"+cmd for cmd in QGA_METADATA_COMMANDS}
@@ -819,6 +825,12 @@ def validate_admin_execution(row, allocation):
         raise ValueError("QGA metadata lacks advertised capability")
     if row.get("type")=="qemu" and any(op.startswith(("linux-","freebsd-")) for op in row["operations"]) and not {"guest-exec","guest-exec-status"}<=set(caps):
         raise ValueError("QGA execution lacks advertised capability")
+    identity=detail["qga_os_identity"]
+    identity_required=(detail["guard_verified"] and row.get("reason")!="inventory-drift-or-unverified" and
+                       row["operations"].get("qga-osinfo")=="observed")
+    if ((identity_required and (type(identity) is not str or identity not in QGA_OS_IDENTITIES)) or
+            (not identity_required and identity is not None)):
+        raise ValueError("Administrative QGA OS identity differs from guarded source")
     from .policy_generation import canonical
     if canonical(detail)!=canonical(admin_execution_detail(row,caps,detail["calls"],detail["guard_verified"],detail["budget_exhausted"])):
         raise ValueError("Administrative required operation list differs")
@@ -835,8 +847,24 @@ def admin_accounted_outcome(row, allocation):
         return "incomplete"
     if outcome=="bounded-complete" and row.get("reason")=="bounded-linux-observation-only":
         obs=row["observations"]
-        if obs["packages"]["manager"]!=LINUX_DISTRIBUTION_MANAGERS.get(obs["platform"].get("distribution_id")):
+        platform,packages=obs["platform"],obs["packages"]
+        manager=LINUX_DISTRIBUTION_MANAGERS.get(platform.get("distribution_id"))
+        if (packages["manager"]!=manager or
+                any(type(platform.get(key)) is not str or not grammar.fullmatch(platform[key])
+                    for key,grammar in (("distribution_id",NAME),("distribution_version",NAME),
+                                        ("kernel_release",VERSION),("architecture",NAME))) or
+                type(packages.get("malformed")) is not int or packages["malformed"]!=0 or
+                (detail["qga_os_identity"] is not None and detail["qga_os_identity"]!=platform["distribution_id"])):
             return "incomplete"
+        if manager in ("deb","rpm"):
+            systemd=obs["systemd"]
+            if (type(systemd.get("malformed")) is not int or systemd["malformed"]!=0 or
+                    any(systemd.get(key)!="observed" for key in ("unit_files_status","runtime_status",
+                                                                "timer_files_status","timer_runtime_status"))):
+                return "incomplete"
+    if (outcome=="bounded-complete" and row.get("reason")=="bounded-opnsense-observation-only" and
+            detail["qga_os_identity"] not in (None,"freebsd","opnsense")):
+        return "incomplete"
     if outcome=="bounded-complete" and "pbs_local" in row["observations"]:
         pbs=row["observations"]["pbs_local"]
         if pbs["versions"]["status"]!="observed":return "incomplete"
@@ -1234,6 +1262,8 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
                 if type(data) is not dict or type(data.get("id")) is not str or not NAME.fullmatch(data["id"]):
                     row["operations"]["qga-osinfo"]="unknown"
                 else:
+                    identity=data["id"]
+                    row["execution"]["qga_os_identity"]=identity if identity in QGA_OS_IDENTITIES else "other"
                     haos=_haos_agent_platform(data)
         # Kernel first for other guests; no fallback after uncertain execution.
         exec_allowed=target["route"]=="pct" or {"guest-exec","guest-exec-status"}<=caps

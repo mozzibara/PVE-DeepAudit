@@ -750,7 +750,7 @@ def _admin_subscope_status(detail,guest):
             "pbs_local_status":"partial" if "pbs_local" in detail.get("observations",{}) else "not-collected"}
 
 
-def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
+def _validate_admin_observation_receipt(receipt,run_id,guest_keys,*,before_persistence=False):
     from .admin_readonly_runtime import MAX_CALLS, DYNAMIC_MAX_CALLS, admin_collection_completion
     v3=type(receipt) is dict and receipt.get("schema")=="pve-deepaudit-admin-observation-receipt-v3"
     v2=v3 or (type(receipt) is dict and receipt.get("schema")=="pve-deepaudit-admin-observation-receipt-v2")
@@ -778,7 +778,7 @@ def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
                 type(row["attempted"]) is not bool or
                 (row["status"]=="partial" and (not row["attempted"] or not receipt["inventory_stable"])) or
                 (row["attempted"] and row["source"]=="none") or
-                type(row["evidence_ids"]) is not list or len(row["evidence_ids"])!=1 or
+                type(row["evidence_ids"]) is not list or len(row["evidence_ids"])!=(0 if before_persistence else 1) or
                 type(row["inventory_evidence_ids"]) is not list or len(row["inventory_evidence_ids"])>4 or
                 any(type(i) is not str or not re.fullmatch(r"[0-9]{4,8}",i) for i in row["inventory_evidence_ids"]) or
                 len(set(row["inventory_evidence_ids"]))!=len(row["inventory_evidence_ids"]) or
@@ -786,7 +786,7 @@ def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
                 bool(set(row["evidence_ids"])&set(row["inventory_evidence_ids"])) or
                 any(type(i) is not str or not re.fullmatch(r"[0-9]{4,8}",i) for i in row["evidence_ids"]) or
                 len(set(row["evidence_ids"]))!=len(row["evidence_ids"]) or
-                (row["attempted"] and not row["evidence_ids"]) or
+                (not before_persistence and row["attempted"] and not row["evidence_ids"]) or
                 type(row["detail_sha256"]) is not str or not re.fullmatch(r"[0-9a-f]{64}",row["detail_sha256"])):
             raise ValueError("Malformed administrative target receipt")
         if v2 and (row["outcome"] not in ("bounded-complete","incomplete","not-applicable") or
@@ -908,16 +908,20 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
         pending[key]=detail
     if set(pending)!=set(bundle["guests"]):
         raise ValueError("Administrative target receipts must enumerate every guest")
-    # Validate the complete projection before writing any receipt evidence.
-    if v3:_validate_admin_capacity_receipt(observation,summary)
+    # Validate the complete projection and receipt before writing any receipt evidence.
+    receipt={k:observation.get(k) for k in ("commit","run_id","approval_sha256","observed_at",
+        "calls","inventory_stable","execution_uncertain","collection_stopped","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified")}
+    receipt.update(schema=("pve-deepaudit-admin-observation-receipt-v3" if v3 else
+        "pve-deepaudit-admin-observation-receipt-v2" if v2 else "pve-deepaudit-admin-observation-receipt-v1"),rows=summary)
+    if v3:
+        receipt.update(capacity=capacity,inventory_calls=observation["inventory_calls"])
     if v2:
-        flags={k:observation.get(k) for k in ("inventory_stable","execution_uncertain","collection_stopped")}
-        if (any(type(v) is not bool for v in flags.values()) or
-                observation.get("completion")!=admin_collection_completion((r["outcome"] for r in summary.values()),**flags)):
-            raise ValueError("Administrative completion differs before persistence")
-    for key,row in summary.items():
-        if row["attempted"] and not row["inventory_evidence_ids"]:
-            raise ValueError("Administrative target lacks authoritative inventory evidence")
+        receipt["completion"]=observation["completion"]
+    _validate_admin_observation_receipt(receipt,run_id,bundle["guests"],before_persistence=True)
+    if v3:
+        existing_ids={item["id"] for item in store.records}
+        if any(not set(row["inventory_evidence_ids"])<=existing_ids for row in summary.values()):
+            raise ValueError("Administrative inventory evidence missing before persistence")
     from .direct_evidence import record_direct
     for key,row in summary.items():
         payload=_admin_evidence_payload(run_id,key,row)
@@ -928,14 +932,6 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
             "",0,0.0,4096)
         row["evidence_ids"]=[recorded["id"]]
         bundle["guests"][key]["admin_observation"]=pending[key]
-    receipt={k:observation.get(k) for k in ("commit","run_id","approval_sha256","observed_at",
-        "calls","inventory_stable","execution_uncertain","collection_stopped","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified")}
-    receipt.update(schema=("pve-deepaudit-admin-observation-receipt-v3" if v3 else
-        "pve-deepaudit-admin-observation-receipt-v2" if v2 else "pve-deepaudit-admin-observation-receipt-v1"),rows=summary)
-    if v3:
-        receipt.update(capacity=capacity,inventory_calls=observation["inventory_calls"])
-    if v2:
-        receipt["completion"]=observation["completion"]
     _validate_admin_observation_receipt(receipt,run_id,bundle["guests"])
     bundle["admin_observation"]=receipt
     return receipt
