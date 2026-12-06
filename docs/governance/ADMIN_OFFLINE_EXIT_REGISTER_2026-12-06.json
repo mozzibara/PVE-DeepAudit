@@ -914,5 +914,28 @@
     "targeted_green": "9/9 synthetic tests",
     "live_evidence": "NONE_NEW",
     "exact_candidate_ci": "REQUIRED"
+  },
+  "independent_boundary_followup": {
+    "reviewed_predecessor": "c7408133da924bb0f278aab5a104adedeed6019d",
+    "predecessor_ci": {
+      "workflows_passed": 8,
+      "jobs_passed": 12,
+      "full_tests_each": 2139,
+      "native_worker_free_each": 2053
+    },
+    "predecessor_kit_manifest_sha256": "da0f1810ba358e4ccf6d93b8b2c611ae3e1525f9e23478a2399393b591bfea95",
+    "predecessor_kit_files_each": 132,
+    "repair_runtime_blob": "ff5a09927d2ecaa5b03a3e90a3c375ba81d1f51d",
+    "repair_test_blob": "18171e44c96af74ade69bdb747a97afeed6bd064",
+    "targeted_red": "3 methods; 7 assertion failures",
+    "targeted_green": "3/3 methods; Python 3.13.5; synthetic only",
+    "repaired": [
+      "qga-osinfo-invalid-identity",
+      "approval-window-wrapper-timeout",
+      "platform-package-manager-required-operation-mismatch"
+    ],
+    "exact_new_head_ci": "REQUIRED",
+    "offline_exit": "NOT_COMPLETE",
+    "live_evidence": "NONE_NEW"
   }
 }

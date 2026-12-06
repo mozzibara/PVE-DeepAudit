@@ -34,6 +34,10 @@ DYNAMIC_MAX_CALLS = 512
 DYNAMIC_MAX_SECONDS = 360
 TARGET_CALLS = MappingProxyType({"pct": 32, "qga-probe": 20, "none": 0})
 CAPACITY_SCHEMA = "pve-deepaudit-admin-capacity-v1"
+LINUX_DISTRIBUTION_MANAGERS = MappingProxyType({
+    "debian":"deb", "ubuntu":"deb", "alpine":"apk",
+    **{name:"rpm" for name in ("fedora","rhel","centos","rocky","almalinux","opensuse-leap","sles")},
+})
 
 
 def admin_operation_rules():
@@ -770,7 +774,7 @@ def admin_required_operations(row, capabilities):
     if row.get("reason")=="bounded-linux-observation-only":
         ops.update(rules["linux_core"])
         packages=obs.get("packages",{})
-        manager=packages.get("manager")
+        manager=LINUX_DISTRIBUTION_MANAGERS.get(obs.get("platform",{}).get("distribution_id"))
         if manager in rules["linux_packages"]:ops.add(rules["linux_packages"][manager])
         if manager in ("deb","rpm"):
             ops.update(rules["linux_systemd"])
@@ -828,6 +832,10 @@ def admin_accounted_outcome(row, allocation):
             detail["calls"]!=len(row["operations"])+4+(row.get("type")=="qemu") or
             (row.get("reason")=="bounded-linux-observation-only" and "python_system" not in row["observations"])):
         return "incomplete"
+    if outcome=="bounded-complete" and row.get("reason")=="bounded-linux-observation-only":
+        obs=row["observations"]
+        if obs["packages"]["manager"]!=LINUX_DISTRIBUTION_MANAGERS.get(obs["platform"].get("distribution_id")):
+            return "incomplete"
     if outcome=="bounded-complete" and "pbs_local" in row["observations"]:
         pbs=row["observations"]["pbs_local"]
         if pbs["versions"]["status"]!="observed":return "incomplete"
@@ -886,6 +894,8 @@ class _AdminBudget:
         if self.finalizing and (guest or qga or argv not in (_NODES,_RESOURCES)):
             raise ValueError("Only final authoritative host inventory reads allowed")
         remaining=int(self.deadline-time.monotonic())-(0 if self.finalizing else 2*COMMAND_SECONDS)
+        if self.expires is not None:
+            remaining=min(remaining,int(self.expires-time.time()))
         ceiling=self.max_calls if self.finalizing else self.max_calls-2
         if ((self.stopped and not self.finalizing) or self.settlement_failed or
                 self.calls>=ceiling or remaining<=0 or
@@ -1215,8 +1225,13 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
         if target["route"]=="qga-probe" and "guest-get-osinfo" in caps:
             raw,state=capture_operation("qga-osinfo",("/usr/sbin/qm","guest","cmd",target["vmid"],"get-osinfo"),guest=False)
             if state=="observed":
-                try:haos=_haos_agent_platform(_strict_json(raw))
-                except (ValueError,TypeError):haos=None
+                try:data=_strict_json(raw)
+                except (ValueError,TypeError):data=None
+                # An advertised but empty/malformed OS identity is not an observation.
+                if type(data) is not dict or type(data.get("id")) is not str or not NAME.fullmatch(data["id"]):
+                    row["operations"]["qga-osinfo"]="unknown"
+                else:
+                    haos=_haos_agent_platform(data)
         # Kernel first for other guests; no fallback after uncertain execution.
         exec_allowed=target["route"]=="pct" or {"guest-exec","guest-exec-status"}<=caps
         kernel=None
@@ -1266,15 +1281,9 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
             platform=_platform(os_text,kernel)
             observations={"platform":platform}
             distribution=platform["distribution_id"]
-            manager=None
-            if distribution in ("debian","ubuntu"):
-                manager,op="deb",Operation.DEB
-            elif distribution in ("fedora","rhel","centos","rocky","almalinux","opensuse-leap","sles"):
-                manager,op="rpm",Operation.RPM
-            elif distribution=="alpine":
-                manager,op="apk",Operation.APK
+            manager=LINUX_DISTRIBUTION_MANAGERS.get(distribution)
             if manager is not None and not b.stopped:
-                raw,state=read(op)
+                raw,state=read(Operation("linux-"+manager))
                 if not b.stopped:
                     observations["packages"]=project_os_packages(manager,raw,state)
                     observations["python_system"]=project_system_python_packages(observations["packages"])

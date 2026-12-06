@@ -219,4 +219,42 @@ class CapacityTests(unittest.TestCase):
             with self.assertRaises(ValueError):tr.technical_digest(store.path)
 
 
+    def test_advertised_osinfo_malformed_is_not_observed(self):
+        for raw in ('not json','[]','{}','{"id":true}','{"id":"debian","id":"haos"}','{"id":"debian"}'):
+            with self.subTest(raw=raw):
+                def fault(argv,timeout,cap):
+                    if argv[:3]==('/usr/sbin/qm','guest','cmd'):
+                        if argv[-1]=='info':
+                            return json.dumps({'supported_commands':[{'name':x,'enabled':True} for x in ('guest-exec','guest-exec-status','guest-get-osinfo','guest-get-vcpus')]}),'',0,False,False
+                        if argv[-1]=='get-osinfo':return raw,'',0,False,False
+                _,result,_=collect(inventory(2),fault)
+                valid=raw=='{"id":"debian"}'
+                self.assertEqual(result['rows'][1]['operations']['qga-osinfo'],'observed' if valid else 'unknown')
+                self.assertEqual(result['completion'],'COMPLETED_BOUNDED_ROUTES' if valid else 'PARTIAL')
+                self.assertFalse(result['execution_uncertain'])
+
+    def test_approval_expiry_bounds_command_start_timeout(self):
+        p=approval(inventory(2))['capacity']
+        with patch.object(r.time,'monotonic',Clock()),patch.object(r.time,'time',return_value=100.25),patch('pve_deepaudit.command.bounded_capture',return_value=('[]','',0,False,False)) as c:
+            b=r._AdminBudget(expires=103,capacity=p)
+            self.assertEqual(b.capture(r._NODES),('[]','observed'))
+            self.assertEqual(c.call_args.args[1],2)
+            c.reset_mock()
+            b=r._AdminBudget(expires=101,capacity=p)
+            self.assertEqual(b.capture(r._NODES),(None,'unavailable'))
+            c.assert_not_called()
+
+    def test_package_manager_cannot_shrink_platform_required_operations(self):
+        doc,result,_=collect(inventory(2))
+        row=copy.deepcopy(result['rows'][0]);allocation=doc['capacity']['targets']['lxc:100']
+        row['observations']['packages']=r.project_os_packages('apk','busybox-1.36-r0','observed')
+        row['observations']['python_system']=r.project_system_python_packages(row['observations']['packages'])
+        row['observations'].pop('systemd');row['observations'].pop('linux_metadata')
+        row['operations']={op:'observed' for op in ('linux-kernel','linux-os','linux-apk')}
+        row['execution']=r.admin_execution_detail(row,[],7,True)
+        self.assertIn('linux-deb',row['execution']['missing'])
+        self.assertIn('linux-service-units',row['execution']['missing'])
+        self.assertEqual(r.admin_accounted_outcome(row,allocation),'incomplete')
+
+
 if __name__=='__main__':unittest.main()
