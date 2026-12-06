@@ -937,5 +937,25 @@
     "exact_new_head_ci": "REQUIRED",
     "offline_exit": "NOT_COMPLETE",
     "live_evidence": "NONE_NEW"
+  },
+  "independent_followup_20261206": {
+    "predecessor": "ef339c2d213c2236f8862b597c86b2fe4787d272",
+    "workflows_success": 8,
+    "full_tests_each": 2142,
+    "native_worker_free_each": 2056,
+    "manifest_sha256": "442015c91413b03a313bef036fd896b058c26529a1bf9610893dbfbd0b405f10",
+    "red": {
+      "failures": 2,
+      "errors": 1
+    },
+    "green_new": 3,
+    "green_combined": 6,
+    "fixes": [
+      "wrapper_timeout_uncertainty",
+      "absolute_outer_deadline",
+      "v3_private_component_identity"
+    ],
+    "status": "CANDIDATE_NEW_CI_REQUIRED",
+    "live_operations": 0
   }
 }

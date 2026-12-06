@@ -7,6 +7,7 @@ No arbitrary argv, remote transport, raw output persistence or retries.
 from __future__ import annotations
 
 from enum import Enum
+from subprocess import TimeoutExpired
 from types import MappingProxyType
 import re
 import hashlib
@@ -851,10 +852,12 @@ def admin_collection_completion(outcomes, *, inventory_stable, execution_uncerta
 
 
 class _AdminBudget:
-    def __init__(self, expires=None, capacity=None):
+    def __init__(self, expires=None, capacity=None, *, outer_deadline=None):
         self.capacity=capacity
         self.max_calls=capacity["max_calls"] if capacity else MAX_CALLS
         self.deadline=time.monotonic()+(capacity["max_seconds"] if capacity else MAX_SECONDS)
+        if outer_deadline is not None:
+            self.deadline=min(self.deadline,outer_deadline)
         self.target=None
         self.target_counts={}
         self.exhausted_targets=set()
@@ -931,7 +934,7 @@ class _AdminBudget:
         self.calls+=1
         try:
             result=bounded_capture(list(argv),min(COMMAND_SECONDS,remaining),cap)
-        except (OSError,ValueError,TimeoutError) as exc:
+        except (OSError,ValueError,TimeoutError,TimeoutExpired) as exc:
             if target_metadata and isinstance(exc,(FileNotFoundError,PermissionError)):
                 self.target_failure=("target-executable-unavailable" if isinstance(exc,FileNotFoundError)
                                      else "target-permission-denied")
@@ -939,7 +942,7 @@ class _AdminBudget:
             self.stopped=True
             self.settlement_failed|=self.finalizing
             self.uncertain|=guest
-            return None,"unavailable"
+            return None,"timeout" if isinstance(exc,TimeoutExpired) else "unavailable"
         if type(result) is not tuple or len(result)!=5:
             self.stopped=True
             self.settlement_failed|=self.finalizing
@@ -1162,7 +1165,7 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
         raise ValueError("Signed administrative capacity differs")
     if outer_deadline is not None and time.monotonic()+capacity["max_seconds"]>outer_deadline:
         raise ValueError("Insufficient remaining Native scan time for signed administrative capacity")
-    b=_AdminBudget(doc["expires"],capacity)
+    b=_AdminBudget(doc["expires"],capacity,outer_deadline=outer_deadline)
     fresh,node=read_inventory(b)
     if _snapshot(fresh)!=doc["routes"]:
         raise ValueError("Administrative inventory drift before dispatch")

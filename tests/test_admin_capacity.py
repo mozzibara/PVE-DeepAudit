@@ -257,4 +257,53 @@ class CapacityTests(unittest.TestCase):
         self.assertEqual(r.admin_accounted_outcome(row,allocation),'incomplete')
 
 
+    def test_wrapper_reap_timeout_stops_and_retains_observation(self):
+        from subprocess import TimeoutExpired
+        def fault(argv,timeout,cap):
+            if argv[:3]==('/usr/sbin/pct','exec','100'):
+                raise TimeoutExpired(argv,timeout)
+        _,result,_=collect(inventory(2),fault)
+        self.assertEqual(result['completion'],'STOPPED')
+        self.assertTrue(result['execution_uncertain'])
+        self.assertFalse(result['rows'][1]['attempted'])
+        self.assertEqual(result['inventory_calls'],4)
+
+    def test_absolute_outer_deadline_is_not_shifted_by_budget_construction(self):
+        rows=inventory(2);doc=approval(rows);outer=100+doc['max_seconds']
+        def read(b):
+            self.assertLessEqual(b.deadline,outer)
+            raise ValueError('synthetic inventory stop')
+        with patch.object(r.time,'monotonic',side_effect=[100,101]):
+            with self.assertRaisesRegex(ValueError,'synthetic inventory stop'):
+                r._collect_claimed_linux(doc,rows,secret=b'x'*32,read_inventory=read,outer_deadline=outer)
+
+    def test_v3_private_component_cannot_be_duplicated_under_other_target(self):
+        from pathlib import Path
+        import tempfile
+        from pve_deepaudit import technical_reports as tr, policy_generation as pg
+        from pve_deepaudit.evidence import EvidenceStore
+        doc,result,_=collect(inventory(2));run='native-'+'a'*32;result.update(run_id=run,approval_sha256=pg.digest(doc))
+        with tempfile.TemporaryDirectory() as tmp:
+            store=EvidenceStore(Path(tmp),native_run_id=run)
+            bundle=tr._PrivateBundle({'schema':tr.SCHEMA,'guests':{},'services':{}})
+            for row in result['rows']:
+                key=row['type']+':'+row['vmid'];eid=store.record('guests','fixture',[],'ok','','',0,0,4096)['id']
+                bundle['guests'][key]={'guest':key,'type':row['type'],'state':row['state'],'evidence_ids':[eid]}
+            tr.attach_admin_observation(bundle,result,run_id=run,store=store)
+            folder=store.path/'technical'
+            for path in (folder,folder/'guests',folder/'services',store.path/'metadata'):
+                path.mkdir(mode=0o700)
+            def write(path,value):
+                path.write_text(json.dumps(value),encoding='utf-8');path.chmod(0o600)
+            for path in (folder/'system.md',folder/'host.md',folder/'host.json',store.path/'metadata/guest-import.json'):
+                write(path,{})
+            for key,detail in bundle['guests'].items():
+                write(folder/'guests'/(key.replace(':','-')+'.json'),detail)
+                write(folder/'guests'/(key.replace(':','-')+'.md'),{})
+            write(folder/'system.json',bundle)
+            self.assertEqual(len(tr.technical_digest(store.path)),64)
+            write(folder/'guests/qemu-101.json',bundle['guests']['lxc:100'])
+            with self.assertRaises(ValueError):tr.technical_digest(store.path)
+
+
 if __name__=='__main__':unittest.main()

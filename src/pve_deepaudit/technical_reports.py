@@ -1269,6 +1269,10 @@ def technical_digest(run: Path) -> str:
                 _validate_admin_detail_sources(detail.get("type"),admin)
                 if live_receipt["schema"]=="pve-deepaudit-admin-observation-receipt-v3":
                     from .admin_readonly_runtime import admin_accounted_outcome
+                    if (relative!="technical/guests/"+key.replace(":","-")+".json" or
+                            detail.get("type")!=key.split(":")[0] or
+                            detail.get("state")!=system["guests"][key].get("state")):
+                        raise ValueError("Administrative component target identity differs")
                     if (row["outcome"]!=admin_accounted_outcome({**admin,"type":detail.get("type"),"state":detail.get("state")},live_receipt["capacity"]["targets"][key]) or
                             row["target_calls"]!=admin["execution"]["calls"]):
                         raise ValueError("Administrative execution receipt differs from verified detail")
