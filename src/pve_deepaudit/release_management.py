@@ -884,7 +884,7 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
         if admin_approval_sha256 is not None:
             from .admin_readonly_runtime import read_admin_inventory
             inventory,_=read_admin_inventory()
-            _claim_admin_update_approval(expected_commit,verified,inventory,
+            claimed_admin = _claim_admin_update_approval(expected_commit,verified,inventory,
                 admin_approval_sha256,now=int(time.time()),run_id=run_id)
             argv.extend(["--native-admin-approval",admin_approval_sha256])
         try:
@@ -915,10 +915,15 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
                     raise ValueError("Required administrative receipt missing or differs")
                 if (receipt.get("inventory_stable") is not True or
                         receipt.get("execution_uncertain") is not False or
-                        receipt.get("collection_stopped") is not False):
-                    # The verified partial report stays on disk; an uncertain or
-                    # stopped collection cannot settle as a successful update audit.
-                    raise ValueError("Administrative collection stopped or uncertain")
+                        receipt.get("collection_stopped") is not False or
+                        receipt.get("schema")!="pve-deepaudit-admin-observation-receipt-v3" or
+                        type(claimed_admin) is not dict or receipt.get("capacity")!=claimed_admin.get("capacity") or
+                        receipt.get("inventory_calls")!=4 or
+                        receipt.get("completion")!="COMPLETED_BOUNDED_ROUTES"):
+                    # A verified partial/stopped report remains reviewable, but
+                    # cannot settle the consumed update audit as a success.
+                    # Historical v1 receipts remain verifiable, not reusable.
+                    raise ValueError("Administrative collection incomplete or uncertain")
         except (OSError, ValueError, TypeError):
             raise ReleaseDenied("Native scan result verification failed") from None
         return {"status": "SCAN_EXITED_ZERO", "commit": expected_commit,

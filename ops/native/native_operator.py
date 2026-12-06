@@ -231,6 +231,25 @@ def apply(a, resume=False):
     return accept(rm,a.commit,approval["guest_tls"])
 
 
+def _lxc_runtime_lock_write_path():
+    """Allow only an existing protected liblxc lock directory, never all /run.
+
+    lxc-info can open runtime synchronization locks even for status reads.
+    No path creation, mode change, caller path or fallback is permitted.
+    A missing or unsafe directory retains the original read-only boundary.
+    """
+    path=Path("/run/lxc/lock/var/lib/lxc")
+    for parent in reversed((path,*path.parents)):
+        try:
+            info=parent.lstat()
+        except OSError:
+            return ""
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid!=0 or info.st_gid!=0
+                or info.st_mode&0o022):
+            return ""
+    return " "+str(path)
+
+
 def accept(rm,commit,guest_tls,*,admin_approval_sha256=None):
     """Fixed transient systemd service; no timer, enablement or arbitrary argv."""
     from pve_deepaudit.verify import verify_run
@@ -245,7 +264,8 @@ def accept(rm,commit,guest_tls,*,admin_approval_sha256=None):
                 "MemoryMax=2G","TasksMax=128","CPUQuota=200%",
                 "ReadWritePaths="+str(rm.NATIVE_AUDIT_ROOT)+" "+str(rm.BASE/".release-switch.lock")+
                 (" "+str(rm.NATIVE_AUDIT_ROOT.parent/"challenges") if guest_tls else "")+
-                (" "+str(rm.NATIVE_SESSION_LEDGER) if admin_approval_sha256 is not None else ""))
+                (" "+str(rm.NATIVE_SESSION_LEDGER)+_lxc_runtime_lock_write_path()
+                 if admin_approval_sha256 is not None else ""))
     args=["/usr/bin/systemd-run","--unit=pve-deepaudit-native","--wait","--pipe","--collect","--quiet"]
     args+=["--property="+p for p in properties]
     args+=["/usr/bin/python3","-I","-B",str(rm.CONTROL/"entrypoint.py"),"native-exec","--expected-commit",commit]

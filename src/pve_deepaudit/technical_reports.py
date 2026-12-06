@@ -490,7 +490,7 @@ def admin_rehearsal_coverage(receipt):
 
 def _admin_opnsense_detail(p):
     from .admin_readonly_projection import _PACKAGE, _FREEBSD_VERSION
-    if type(p) is not dict or set(p)!={"kernel_release","architecture","packages","processes","pf"}:
+    if type(p) is not dict or set(p)-{"listeners"}!={"kernel_release","architecture","packages","processes","pf"}:
         raise ValueError("Malformed OPNsense observation")
     kernel=_label(p["kernel_release"])
     arch=_label(p["architecture"])
@@ -536,18 +536,25 @@ def _admin_opnsense_detail(p):
               "partial" if pf["enabled"] is not None or pf["state_entries"] is not None else "unknown")
     if pf["status"]!=expected:
         raise ValueError("PF coverage differs from fields")
-    return {"kernel_release":kernel,"architecture":arch,"packages":pkg,"processes":proc,"pf":pf}
+    result={"kernel_release":kernel,"architecture":arch,"packages":pkg,"processes":proc,"pf":pf}
+    if "listeners" in p:
+        from .admin_readonly_projection import validate_freebsd_listeners
+        result["listeners"]=validate_freebsd_listeners(p["listeners"])
+    return result
 
 
 def _admin_linux_detail(observations):
     """Reproject existing Linux/OPNsense parser fields, never raw command output."""
-    if type(observations) is not dict or set(observations)-{"platform","packages","systemd","opnsense","python_system","pbs_local"}:
+    if type(observations) is not dict or set(observations)-{"platform","packages","systemd","opnsense","python_system","pbs_local","qga_metadata","linux_metadata","haos_runtime"}:
         raise ValueError("Unknown administrative observation fields")
     out={}
+    if "qga_metadata" in observations:
+        from .admin_readonly_projection import validate_admin_qga_metadata
+        out["qga_metadata"]=validate_admin_qga_metadata(observations["qga_metadata"])
     if "opnsense" in observations:
-        if set(observations)!={"opnsense"}:
+        if set(observations)-{"opnsense","qga_metadata"}:
             raise ValueError("Mixed administrative platform observations")
-        return {"opnsense":_admin_opnsense_detail(observations["opnsense"])}
+        return {**out,"opnsense":_admin_opnsense_detail(observations["opnsense"])}
     if "platform" in observations:
         p=observations["platform"]
         fields=("distribution_id","distribution_version","kernel_release","architecture")
@@ -599,6 +606,12 @@ def _admin_linux_detail(observations):
         if canonical(expected)!=canonical(observations["python_system"]):
             raise ValueError("System interpreter metadata differs from installed packages")
         out["python_system"]=expected
+    if "haos_runtime" in observations:
+        from .admin_readonly_projection import validate_haos_runtime
+        out["haos_runtime"]=validate_haos_runtime(observations["haos_runtime"])
+    if "linux_metadata" in observations:
+        from .admin_readonly_projection import validate_admin_linux_metadata
+        out["linux_metadata"]=validate_admin_linux_metadata(observations["linux_metadata"])
     if "pbs_local" in observations:
         from .admin_readonly_projection import validate_pbs_local_projection
         from .admin_readonly_runtime import _pbs_local_eligible
@@ -626,10 +639,11 @@ def _validate_admin_detail_sources(kind,detail):
     linux={op.value for op in Operation}
     pbs={op.value for op in ApplianceOperation if op.value.startswith("pbs-")}
     appliance={op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,
-                                  ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}
+                                  ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF,ApplianceOperation.FREEBSD_LISTENERS)}
     if kind not in ("lxc","qemu") or type(ops) is not dict or type(obs) is not dict:
         raise ValueError("Malformed administrative source bindings")
-    permitted=linux|pbs|PBS_RELATION_OPERATIONS if kind=="lxc" else linux|appliance|{"qga-osinfo"}
+    from .admin_readonly_projection import QGA_METADATA_COMMANDS, LINUX_METADATA_PACKAGES
+    permitted=linux|pbs|PBS_RELATION_OPERATIONS if kind=="lxc" else linux|appliance|{"qga-osinfo"}|{"qga-"+cmd for cmd in QGA_METADATA_COMMANDS}
     expected="pve-admin-pct" if kind=="lxc" else "pve-admin-qga"
     if (set(ops)-permitted or any(v not in ("observed","unknown","unavailable","timeout","truncated") for v in ops.values())
             or source not in ("none",expected) or type(detail.get("attempted")) is not bool
@@ -639,6 +653,34 @@ def _validate_admin_detail_sources(kind,detail):
     def observed(op):
         if ops.get(op)!="observed":
             raise ValueError("Administrative field lacks observed source operation")
+    if detail.get("status")=="partial":
+        for field,names,prefix in (("linux_metadata",LINUX_METADATA_PACKAGES,""),
+                                   ("qga_metadata",QGA_METADATA_COMMANDS,"qga-")):
+            if {name for name in names if prefix+name in ops}!=set(obs.get(field,{})):
+                raise ValueError("Administrative metadata receipt omits an attempted source")
+    if "linux_metadata" in obs:
+        packages=obs.get("packages", {})
+        if packages.get("manager")!="deb" or packages.get("status")!="observed":
+            raise ValueError("Linux metadata lacks installed package evidence")
+        installed={p["name"].split(":",1)[0] for p in packages["packages"]}
+        for name,item in obs["linux_metadata"].items():
+            state=ops.get(name)
+            if LINUX_METADATA_PACKAGES[name] not in installed or state is None or (state=="observed")!=(item["status"]=="observed"):
+                raise ValueError("Linux metadata lacks matching source operation")
+    if "qga_metadata" in obs:
+        if kind!="qemu":raise ValueError("QGA metadata source differs")
+        for cmd,item in obs["qga_metadata"].items():
+            state=ops.get("qga-"+cmd)
+            if state is None or (state=="observed")!=(item["status"]=="observed"):
+                raise ValueError("QGA metadata lacks matching source operation")
+    if "haos_runtime" in obs:
+        if (kind!="qemu" or obs.get("platform",{}).get("distribution_id")!="haos" or
+                ops.get("qga-osinfo")!="observed" or "linux-service-units" not in ops or
+                (ops["linux-service-units"]=="observed")!=(obs["haos_runtime"]["status"]=="partial")):
+            raise ValueError("HAOS runtime lacks matching source operation")
+    if (detail.get("status")=="partial" and obs.get("platform",{}).get("distribution_id")=="haos" and
+            ops.get("qga-osinfo")=="observed" and "linux-service-units" in ops and "haos_runtime" not in obs):
+        raise ValueError("HAOS runtime receipt omits attempted source")
     if "platform" in obs:
         p=obs["platform"]
         if p.get("distribution_id")=="haos" and ops.get("qga-osinfo")=="observed":
@@ -667,6 +709,12 @@ def _validate_admin_detail_sources(kind,detail):
         observed("freebsd-packages")
         if p["processes"]["status"]!="unknown":observed("freebsd-processes")
         if p["pf"]["status"]!="unknown":observed("freebsd-pf")
+        if "listeners" in p and ("freebsd-listeners" not in ops or
+                (ops["freebsd-listeners"]=="observed")!=(p["listeners"]["status"]=="observed")):
+            raise ValueError("FreeBSD listener source differs")
+    if (detail.get("status")=="partial" and "freebsd-listeners" in ops and
+            "listeners" not in obs.get("opnsense",{})):
+        raise ValueError("FreeBSD listener receipt omits attempted source")
     if "pbs_local" in obs:
         if kind!="lxc":raise ValueError("Local PBS source differs")
         p=obs["pbs_local"]
@@ -702,15 +750,18 @@ def _admin_subscope_status(detail,guest):
             "pbs_local_status":"partial" if "pbs_local" in detail.get("observations",{}) else "not-collected"}
 
 
-def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
-    from .admin_readonly_runtime import MAX_CALLS
+def _validate_admin_observation_receipt(receipt,run_id,guest_keys,*,before_persistence=False):
+    from .admin_readonly_runtime import MAX_CALLS, DYNAMIC_MAX_CALLS, admin_collection_completion
+    v3=type(receipt) is dict and receipt.get("schema")=="pve-deepaudit-admin-observation-receipt-v3"
+    v2=v3 or (type(receipt) is dict and receipt.get("schema")=="pve-deepaudit-admin-observation-receipt-v2")
+    extra=({"completion"} if v2 else set()) | ({"capacity","inventory_calls"} if v3 else set())
     if (type(receipt) is not dict or set(receipt)!={"schema","commit","run_id","approval_sha256","observed_at","rows",
-            "calls","inventory_stable","execution_uncertain","collection_stopped","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified"} or
-            receipt["schema"]!="pve-deepaudit-admin-observation-receipt-v1" or receipt["run_id"]!=run_id or
+            "calls","inventory_stable","execution_uncertain","collection_stopped","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified"}|extra or
+            receipt["schema"] not in ("pve-deepaudit-admin-observation-receipt-v1","pve-deepaudit-admin-observation-receipt-v2","pve-deepaudit-admin-observation-receipt-v3") or receipt["run_id"]!=run_id or
             type(run_id) is not str or not re.fullmatch(r"native-[0-9a-f]{32}",run_id) or
             type(receipt["commit"]) is not str or not re.fullmatch(r"[0-9a-f]{40}",receipt["commit"]) or
             type(receipt["approval_sha256"]) is not str or not re.fullmatch(r"[0-9a-f]{64}",receipt["approval_sha256"]) or
-            type(receipt["calls"]) is not int or not 0<=receipt["calls"]<=MAX_CALLS or
+            type(receipt["calls"]) is not int or not 0<=receipt["calls"]<=(DYNAMIC_MAX_CALLS if v3 else MAX_CALLS) or
             type(receipt["inventory_stable"]) is not bool or type(receipt["execution_uncertain"]) is not bool or
             type(receipt["collection_stopped"]) is not bool or
             (not receipt["collection_stopped"] and
@@ -722,12 +773,12 @@ def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
     if type(observed_at) is not str or len(observed_at)>64 or datetime.fromisoformat(observed_at).tzinfo is None:
         raise ValueError("Administrative observation time missing")
     for row in receipt["rows"].values():
-        if (type(row) is not dict or set(row)!={"source","status","attempted","evidence_ids","inventory_evidence_ids","detail_sha256"} or
+        if (type(row) is not dict or set(row)!={"source","status","attempted","evidence_ids","inventory_evidence_ids","detail_sha256"}|({"outcome"} if v2 else set())|({"target_calls"} if v3 else set()) or
                 row["source"] not in ("none","pve-admin-pct","pve-admin-qga") or row["status"] not in ("unknown","partial") or
                 type(row["attempted"]) is not bool or
                 (row["status"]=="partial" and (not row["attempted"] or not receipt["inventory_stable"])) or
                 (row["attempted"] and row["source"]=="none") or
-                type(row["evidence_ids"]) is not list or len(row["evidence_ids"])!=1 or
+                type(row["evidence_ids"]) is not list or len(row["evidence_ids"])!=(0 if before_persistence else 1) or
                 type(row["inventory_evidence_ids"]) is not list or len(row["inventory_evidence_ids"])>4 or
                 any(type(i) is not str or not re.fullmatch(r"[0-9]{4,8}",i) for i in row["inventory_evidence_ids"]) or
                 len(set(row["inventory_evidence_ids"]))!=len(row["inventory_evidence_ids"]) or
@@ -735,13 +786,34 @@ def _validate_admin_observation_receipt(receipt,run_id,guest_keys):
                 bool(set(row["evidence_ids"])&set(row["inventory_evidence_ids"])) or
                 any(type(i) is not str or not re.fullmatch(r"[0-9]{4,8}",i) for i in row["evidence_ids"]) or
                 len(set(row["evidence_ids"]))!=len(row["evidence_ids"]) or
-                (row["attempted"] and not row["evidence_ids"]) or
+                (not before_persistence and row["attempted"] and not row["evidence_ids"]) or
                 type(row["detail_sha256"]) is not str or not re.fullmatch(r"[0-9a-f]{64}",row["detail_sha256"])):
             raise ValueError("Malformed administrative target receipt")
+        if v2 and (row["outcome"] not in ("bounded-complete","incomplete","not-applicable") or
+                (row["outcome"]=="bounded-complete" and row["status"]!="partial") or
+                (row["outcome"]=="not-applicable" and (row["attempted"] or row["source"]!="none"))):
+            raise ValueError("Malformed administrative target outcome")
+    if v2 and receipt["completion"]!=admin_collection_completion((row["outcome"] for row in receipt["rows"].values()),
+            inventory_stable=receipt["inventory_stable"],execution_uncertain=receipt["execution_uncertain"],
+            collection_stopped=receipt["collection_stopped"]):
+        raise ValueError("Administrative collection completion differs")
+    if v3:_validate_admin_capacity_receipt(receipt,receipt["rows"])
     all_ids=[eid for row in receipt["rows"].values() for eid in row["evidence_ids"]]
     if len(set(all_ids))!=len(all_ids):
         raise ValueError("Administrative receipt evidence ID reused")
     return receipt
+
+
+def _validate_admin_capacity_receipt(receipt,rows):
+    from .admin_readonly_runtime import validate_admin_capacity
+    capacity=validate_admin_capacity(receipt.get("capacity"),rows)
+    inv=receipt.get("inventory_calls")
+    if (type(inv) is not int or not 0<=inv<=4 or (receipt.get("inventory_stable") is True and inv!=4) or
+            type(receipt.get("calls")) is not int or receipt["calls"]>capacity["max_calls"] or
+            any(type(row.get("target_calls")) is not int or not 0<=row["target_calls"]<=capacity["targets"][key]["calls"]
+                for key,row in rows.items()) or receipt["calls"]!=inv+sum(row["target_calls"] for row in rows.values())):
+        raise ValueError("Administrative capacity receipt totals differ")
+    return capacity
 
 
 def _admin_evidence_payload(run_id,key,row):
@@ -766,15 +838,21 @@ def _validate_pbs_relation_uniqueness(detail,seen):
 
 def attach_admin_observation(bundle,observation,*,run_id,store):
     """Keep local privileged observations distinct from authenticated envelopes."""
-    from .admin_readonly_runtime import _AdminLiveObservation, Operation, ApplianceOperation, PBS_RELATION_OPERATIONS
+    from .admin_readonly_runtime import (_AdminLiveObservation, Operation, ApplianceOperation,
+        PBS_RELATION_OPERATIONS, TARGET_FAILURE_REASONS, admin_target_outcome, admin_collection_completion,
+        validate_admin_capacity, admin_accounted_outcome)
+    from .admin_readonly_projection import QGA_METADATA_COMMANDS
     from .policy_generation import digest
+    v3=type(observation) is _AdminLiveObservation and observation.get("schema")=="pve-deepaudit-admin-observation-v3"
+    v2=v3 or (type(observation) is _AdminLiveObservation and observation.get("schema")=="pve-deepaudit-admin-observation-v2")
     if (type(bundle) is not _PrivateBundle or type(observation) is not _AdminLiveObservation or
             "admin_observation" in bundle or "admin_rehearsal" in bundle or
-            observation.get("schema")!="pve-deepaudit-admin-observation-v1" or observation.get("run_id")!=run_id or
+            observation.get("schema") not in ("pve-deepaudit-admin-observation-v1","pve-deepaudit-admin-observation-v2","pve-deepaudit-admin-observation-v3") or observation.get("run_id")!=run_id or
             type(observation.get("rows")) is not list or len(observation["rows"])>256):
         raise ValueError("Invalid in-process administrative observation")
     if store.path.name!=run_id:
         raise ValueError("Administrative evidence store differs from run")
+    capacity=validate_admin_capacity(observation.get("capacity"),bundle["guests"]) if v3 else None
     summary={}
     pending={}
     pbs_relation_refs=set()
@@ -786,7 +864,7 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
         if key not in bundle["guests"] or key in summary or row.get("state")!=bundle["guests"][key]["state"] or row.get("native_authenticated_guest_evidence") is not False or row.get("independent_incarnation_verified") is not False:
             raise ValueError("Administrative target identity differs")
         ops=row.get("operations")
-        if (type(ops) is not dict or set(ops)-({op.value for op in Operation}|{op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)}|{op.value for op in ApplianceOperation if op.value.startswith("pbs-")}|PBS_RELATION_OPERATIONS|{"qga-osinfo"}) or
+        if (type(ops) is not dict or set(ops)-({op.value for op in Operation}|{op.value for op in (ApplianceOperation.FREEBSD_PACKAGES,ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF,ApplianceOperation.FREEBSD_LISTENERS)}|{op.value for op in ApplianceOperation if op.value.startswith("pbs-")}|PBS_RELATION_OPERATIONS|{"qga-osinfo"}|{"qga-"+cmd for cmd in QGA_METADATA_COMMANDS}) or
                 any(state not in ("observed","unknown","unavailable","timeout","truncated") for state in ops.values()) or
                 type(row.get("attempted")) is not bool or row["attempted"]!=bool(ops) or
                 (row["attempted"] and row["state"]!="running")):
@@ -799,6 +877,8 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
             "bounded-opnsense-observation-only","freebsd-appliance-unverified","haos-cli-activation-unverified",
             "unsupported-linux-distribution","execution-uncertain","budget-or-wrapper-stop",
             "target-drift-or-unverified","inventory-drift-or-unverified"}
+        if v2:
+            reasons |= TARGET_FAILURE_REASONS
         if row.get("reason") not in reasons:
             raise ValueError("Unregistered administrative reason")
         detail={"source":row["source"],"status":row["status"],"reason":row["reason"],
@@ -814,16 +894,34 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
             raise ValueError("OPNsense route proof missing")
         if detail["observations"] and not row["attempted"]:
             raise ValueError("Unattempted administrative observations")
+        if v3:
+            detail["execution"]=row.get("execution")
+            outcome=admin_accounted_outcome({**detail,"type":kind,"state":row["state"]},capacity["targets"][key])
         refs=list(bundle["guests"][key]["evidence_ids"])
         summary[key]={"source":row["source"],"status":row["status"],"attempted":row["attempted"],
                       "inventory_evidence_ids":refs,"evidence_ids":[],"detail_sha256":digest(detail)}
+        if v3:
+            summary[key]["outcome"]=outcome
+            summary[key]["target_calls"]=detail["execution"]["calls"]
+        elif v2:
+            summary[key]["outcome"]=admin_target_outcome({**detail,"type":kind,"state":row["state"]})
         pending[key]=detail
     if set(pending)!=set(bundle["guests"]):
         raise ValueError("Administrative target receipts must enumerate every guest")
-    # Validate the complete projection before writing any receipt evidence.
-    for key,row in summary.items():
-        if row["attempted"] and not row["inventory_evidence_ids"]:
-            raise ValueError("Administrative target lacks authoritative inventory evidence")
+    # Validate the complete projection and receipt before writing any receipt evidence.
+    receipt={k:observation.get(k) for k in ("commit","run_id","approval_sha256","observed_at",
+        "calls","inventory_stable","execution_uncertain","collection_stopped","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified")}
+    receipt.update(schema=("pve-deepaudit-admin-observation-receipt-v3" if v3 else
+        "pve-deepaudit-admin-observation-receipt-v2" if v2 else "pve-deepaudit-admin-observation-receipt-v1"),rows=summary)
+    if v3:
+        receipt.update(capacity=capacity,inventory_calls=observation["inventory_calls"])
+    if v2:
+        receipt["completion"]=observation["completion"]
+    _validate_admin_observation_receipt(receipt,run_id,bundle["guests"],before_persistence=True)
+    if v3:
+        existing_ids={item["id"] for item in store.records}
+        if any(not set(row["inventory_evidence_ids"])<=existing_ids for row in summary.values()):
+            raise ValueError("Administrative inventory evidence missing before persistence")
     from .direct_evidence import record_direct
     for key,row in summary.items():
         payload=_admin_evidence_payload(run_id,key,row)
@@ -834,9 +932,6 @@ def attach_admin_observation(bundle,observation,*,run_id,store):
             "",0,0.0,4096)
         row["evidence_ids"]=[recorded["id"]]
         bundle["guests"][key]["admin_observation"]=pending[key]
-    receipt={k:observation.get(k) for k in ("commit","run_id","approval_sha256","observed_at",
-        "calls","inventory_stable","execution_uncertain","collection_stopped","native_authenticated_guest_evidence","remote_pbs_tls_acl_verified","restore_verified")}
-    receipt.update(schema="pve-deepaudit-admin-observation-receipt-v1",rows=summary)
     _validate_admin_observation_receipt(receipt,run_id,bundle["guests"])
     bundle["admin_observation"]=receipt
     return receipt
@@ -848,8 +943,13 @@ def admin_observation_coverage(receipt):
     attempted=sum(r["attempted"] for r in rows)
     successful=sum(r["status"]=="partial" for r in rows)
     refs=sorted({i for r in rows for i in r["evidence_ids"]})
-    return {"status":"partial" if successful else "unavailable" if attempted else "not-collected",
-            "attempted":attempted,"successful":successful,"evidence_ids":refs}
+    coverage={"status":"partial" if successful else "unavailable" if attempted else "not-collected",
+              "attempted":attempted,"successful":successful,"evidence_ids":refs}
+    if receipt.get("schema") in ("pve-deepaudit-admin-observation-receipt-v2","pve-deepaudit-admin-observation-receipt-v3"):
+        coverage["unverified_count"]=sum(r["outcome"]=="incomplete" for r in rows)
+        if not successful and (coverage["unverified_count"] or receipt["completion"]=="STOPPED"):
+            coverage["status"]="unavailable"
+    return coverage
 
 
 def _json_section(lines: list[str], title: str, data: Any) -> None:
@@ -1163,6 +1263,19 @@ def technical_digest(run: Path) -> str:
                         any(admin.get(k)!=v for k,v in _admin_subscope_status(admin,detail).items())):
                     raise ValueError("Administrative detail or separate route status differs")
                 _validate_admin_detail_sources(detail.get("type"),admin)
+                if live_receipt["schema"]=="pve-deepaudit-admin-observation-receipt-v3":
+                    from .admin_readonly_runtime import admin_accounted_outcome
+                    if (relative!="technical/guests/"+key.replace(":","-")+".json" or
+                            detail.get("type")!=key.split(":")[0] or
+                            detail.get("state")!=system["guests"][key].get("state")):
+                        raise ValueError("Administrative component target identity differs")
+                    if (row["outcome"]!=admin_accounted_outcome({**admin,"type":detail.get("type"),"state":detail.get("state")},live_receipt["capacity"]["targets"][key]) or
+                            row["target_calls"]!=admin["execution"]["calls"]):
+                        raise ValueError("Administrative execution receipt differs from verified detail")
+                elif live_receipt["schema"]=="pve-deepaudit-admin-observation-receipt-v2":
+                    from .admin_readonly_runtime import admin_target_outcome
+                    if row["outcome"]!=admin_target_outcome({**admin,"type":detail.get("type"),"state":detail.get("state")}):
+                        raise ValueError("Administrative target outcome differs from verified detail")
                 _validate_pbs_relation_uniqueness(admin,pbs_relation_refs)
                 if "pbs_local" in admin["observations"] and (detail.get("type")!="lxc" or
                         admin.get("source")!="pve-admin-pct" or admin.get("operations",{}).get("pbs-installed")!="observed"):

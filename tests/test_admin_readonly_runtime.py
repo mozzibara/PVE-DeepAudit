@@ -656,18 +656,20 @@ class AdminOPNsenseAcceptanceTests(unittest.TestCase):
                         ("/usr/local/sbin/pkg-static","query","-a","%n\t%v"):
                         ("opnsense\t25.7.7_4\n" if is_opnsense else "pkg\t2.0\n")+"example\t1.0_2,1\n",
                         ("/bin/ps","-ax","-o","comm="):"process-private\ninvalid label with space\n",
-                        ("/sbin/pfctl","-s","info"):"Status: Enabled\n  current entries 12\n"}
+                        ("/sbin/pfctl","-s","info"):"Status: Enabled\n  current entries 12\n",
+                        ("/usr/bin/sockstat","-46ln","-P","tcp,udp"):"USER COMMAND PID FD PROTO LOCAL ADDRESS FOREIGN ADDRESS\n0 sshd 12 3 tcp4 *:22 *:*\n"}
                     raw=json.dumps({"exited":1,"exitcode":0,"out-truncated":0,"out-data":outputs[command]})
                 return raw,"",0,False,False
             with patch("pve_deepaudit.command.bounded_capture",side_effect=capture):
                 result=r._collect_claimed_linux(doc,inventory,secret=b"x"*32,read_inventory=lambda _: (inventory,"fixture"))
             row=result["rows"][0]
-            self.assertEqual(len(commands),4 if is_opnsense else 2)
+            self.assertEqual(len(commands),5 if is_opnsense else 2)
             if is_opnsense:
                 obs=row["observations"]
                 self.assertEqual(_admin_linux_detail(obs),obs)
                 self.assertEqual(obs["opnsense"]["packages"]["epoch_grammar_recovered"],1)
                 self.assertEqual(obs["opnsense"]["pf"]["state_entries"],12)
+                self.assertEqual(obs["opnsense"]["listeners"]["items_observed"],1)
                 self.assertNotIn("process-private",json.dumps(obs))
                 self.assertEqual(row["status"],"partial")
                 obs["opnsense"]["processes"]["labels"][0]="raw-secret"
@@ -874,7 +876,7 @@ class AdminSinglePacketOfflineTests(unittest.TestCase):
                     en.prepare_admin_crosscheck(rm,args,plan)
 
 
-    def test_haos_agent_osinfo_only_no_guest_exec(self):
+    def test_haos_agent_osinfo_only_fixed_systemd_exec(self):
         import json,time
         from unittest.mock import patch
         from pve_deepaudit import admin_readonly_runtime as r
@@ -895,12 +897,16 @@ class AdminSinglePacketOfflineTests(unittest.TestCase):
                     ("guest-exec","guest-exec-status","guest-get-osinfo")]} if argv[4]=="info" else
                     {"id":"haos","version-id":"18.2","kernel-release":"6.12.1-haos","machine":"x86_64","pretty-name":"PRIVATE"})
             else:
-                self.fail("HAOS agent OS metadata must not execute a guest command")
+                calls.append(tuple(argv[9:]))
+                self.assertEqual(calls[-1], r._FIXED[r.Operation.SERVICE_UNITS])
+                raw=json.dumps({"exited":1,"exitcode":0,"out-truncated":0,
+                    "out-data":"haos-supervisor.service loaded active running\n"})
             return raw,"",0,False,False
         with patch("pve_deepaudit.command.bounded_capture",side_effect=capture):
             result=r._collect_claimed_linux(doc,inventory,secret=b"x"*32,read_inventory=lambda _: (inventory,"fixture"))
-        self.assertEqual(calls,["info","get-osinfo"])
-        self.assertEqual(result["rows"][0]["operations"],{"qga-osinfo":"observed"})
+        self.assertEqual(calls,["info","get-osinfo",r._FIXED[r.Operation.SERVICE_UNITS]])
+        self.assertEqual(result["rows"][0]["operations"],{"qga-osinfo":"observed","linux-service-units":"observed"})
+        self.assertEqual(result["rows"][0]["observations"]["haos_runtime"]["status"],"partial")
         self.assertEqual(result["rows"][0]["reason"],"haos-cli-activation-unverified")
         self.assertNotIn("PRIVATE",json.dumps(result))
 
@@ -1058,9 +1064,11 @@ class AdminFinalBoundaryTests(unittest.TestCase):
                         finally:
                             locked=False
                             order.append("unlock")
+                    capacity=ar.admin_capacity_plan([])
                     def claim(*args,**kwargs):
                         self.assertTrue(locked)
                         order.append("claim")
+                        return {"capacity":capacity}
                     def child(argv,*args):
                         self.assertTrue(locked)
                         order.append("child")
@@ -1075,7 +1083,10 @@ class AdminFinalBoundaryTests(unittest.TestCase):
                         target.write_text(json.dumps({"admin_observation":{
                             "run_id":run_id,"commit":commit,"approval_sha256":approval,
                             "inventory_stable":stable,"execution_uncertain":uncertain,
-                            "collection_stopped":stopped}}),encoding="utf-8")
+                            "collection_stopped":stopped,
+                            "schema":"pve-deepaudit-admin-observation-receipt-v3",
+                            "capacity":capacity,"inventory_calls":4,
+                            "completion":"COMPLETED_BOUNDED_ROUTES" if accepted else "STOPPED"}}),encoding="utf-8")
                         target.chmod(0o600)
                         return 0
                     def check(*args,**kwargs):

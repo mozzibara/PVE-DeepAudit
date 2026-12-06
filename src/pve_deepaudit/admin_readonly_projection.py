@@ -10,6 +10,7 @@ import base64
 import binascii
 import json
 import re
+from types import MappingProxyType
 from typing import Any
 from .privacy_projection import token
 from .guest_evidence_import import _identity
@@ -175,6 +176,204 @@ def decode_qga_completion(raw: str, *, encoding: str = "pve-text") -> dict[str, 
         if not _bounded_text(output):
             return failure
     return {"status": "observed", "execution_uncertain": False, "output": output}
+
+
+QGA_METADATA_COMMANDS = ("network-get-interfaces", "get-fsinfo", "get-vcpus")
+
+
+def project_admin_qga_metadata(command, data):
+    """Bounded visible counts only; never retain guest identifiers or paths."""
+    if command not in QGA_METADATA_COMMANDS:
+        raise ValueError("Unregistered QGA metadata command")
+    unknown = {"status": "unknown", "items_observed": None}
+    if command == "get-vcpus":
+        unknown["online_observed"] = None
+    if type(data) is dict and set(data) in ({"data"}, {"result"}):
+        data = next(iter(data.values()))
+    if type(data) is not list or len(data) > 1024:
+        return unknown
+    seen = set()
+    online = 0
+    for row in data:
+        if type(row) is not dict:
+            return unknown
+        if command == "get-vcpus":
+            key = row.get("logical-id")
+            if type(key) is not int or not 0 <= key < 2**31 or type(row.get("online")) is not bool:
+                return unknown
+            online += int(row["online"])
+        else:
+            def valid_text(value):
+                return type(value) is str and 0 < len(value) <= 4096 and "\x00" not in value
+            fields = ("name", "mountpoint", "type") if command == "get-fsinfo" else ("name",)
+            if not all(valid_text(row.get(k)) for k in fields):
+                return unknown
+            if command == "get-fsinfo" and type(row.get("disk")) is not list:
+                return unknown
+            key = tuple(row[k] for k in fields)
+        if key in seen:
+            return unknown
+        seen.add(key)
+    result = {"status": "observed", "items_observed": len(data)}
+    if command == "get-vcpus":
+        result["online_observed"] = online
+    return result
+
+
+def validate_admin_qga_metadata(data):
+    """Exact receipt allowlist; unknown must never be converted to zero."""
+    if type(data) is not dict or not data or set(data) - set(QGA_METADATA_COMMANDS):
+        raise ValueError("Invalid QGA metadata projection")
+    for command, row in data.items():
+        fields = {"status", "items_observed"} | ({"online_observed"} if command == "get-vcpus" else set())
+        if type(row) is not dict or set(row) != fields or row["status"] not in ("observed", "unknown"):
+            raise ValueError("Malformed QGA metadata projection")
+        count = row["items_observed"]
+        if row["status"] == "unknown":
+            if any(row[k] is not None for k in fields - {"status"}):
+                raise ValueError("Unknown QGA metadata contains counts")
+        elif type(count) is not int or not 0 <= count <= 1024 or (command == "get-vcpus" and
+                (type(row["online_observed"]) is not int or not 0 <= row["online_observed"] <= count)):
+            raise ValueError("Invalid QGA metadata counts")
+    return data
+
+
+LINUX_METADATA_PACKAGES = MappingProxyType({
+    "linux-process-names": "procps", "linux-interfaces": "iproute2",
+    "linux-listeners": "iproute2", "linux-mountinfo": "coreutils",
+})
+
+
+def project_admin_linux_metadata(operation, raw):
+    """Visible process/network/mount counts, not global namespace coverage."""
+    if operation not in LINUX_METADATA_PACKAGES:
+        raise ValueError("Unregistered Linux metadata operation")
+    unknown = {"status": "unknown", "items_observed": None}
+    if not _bounded_text(raw):
+        return unknown
+    if operation == "linux-interfaces":
+        try:
+            data = json.loads(raw, object_pairs_hook=_unique_pairs,
+                              parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+        except (ValueError, TypeError, RecursionError):
+            return unknown
+        if type(data) is not list or len(data) > 1024:
+            return unknown
+        ids = set()
+        for row in data:
+            if type(row) is not dict or type(row.get("ifindex")) is not int or not 0 < row["ifindex"] < 2**31 or row["ifindex"] in ids:
+                return unknown
+            ids.add(row["ifindex"])
+        count = len(ids)
+    else:
+        rows = raw.splitlines()
+        if len(rows) > 1024 or (not rows and operation != "linux-listeners"):
+            return unknown
+        seen = set()
+        for line in rows:
+            if operation == "linux-process-names":
+                if not _PROCESS.fullmatch(line.strip()):
+                    return unknown
+            elif operation == "linux-listeners":
+                if not re.fullmatch(r"(?:tcp\s+LISTEN|udp\s+UNCONN)\s+\d+\s+\d+\s+\S+\s+\S+\s*", line):
+                    return unknown
+            else:
+                left, sep, right = line.partition(" - ")
+                fields = left.split()
+                if (not sep or len(fields) < 6 or len(right.split()) < 3 or
+                        not re.fullmatch(r"[1-9][0-9]{0,18}", fields[0]) or
+                        not re.fullmatch(r"[1-9][0-9]{0,18}", fields[1]) or
+                        not re.fullmatch(r"[0-9]+:[0-9]+", fields[2]) or fields[0] in seen):
+                    return unknown
+                seen.add(fields[0])
+        count = len(rows)
+    return {"status": "observed", "items_observed": count}
+
+
+def validate_admin_linux_metadata(data):
+    if type(data) is not dict or not data or set(data) - set(LINUX_METADATA_PACKAGES):
+        raise ValueError("Invalid Linux metadata projection")
+    for row in data.values():
+        validate_admin_qga_metadata({"network-get-interfaces": row})
+    return data
+
+
+HAOS_RUNTIME_UNITS = ("haos-supervisor.service", "hassos-supervisor.service",
+                      "docker.service", "containerd.service")
+_HA_LOAD = frozenset({"loaded", "not-found", "masked", "error"})
+_HA_ACTIVE = frozenset({"active", "inactive", "failed", "activating", "deactivating", "reloading"})
+_HA_SUB = frozenset({"running", "exited", "dead", "failed", "start-pre", "start", "start-post",
+                     "stop", "stop-sigterm", "stop-sigkill", "stop-post", "auto-restart",
+                     "auto-restart-queued", "reload", "condition", "cleaning", "final-sigterm",
+                     "final-sigkill", "stop-watchdog", "final-watchdog", "dead-before-auto-restart",
+                     "dead-resources-pinned"})
+
+
+def project_haos_runtime(raw):
+    """Only existing systemd list-unit observations; never infer Docker readiness."""
+    units = dict.fromkeys(HAOS_RUNTIME_UNITS)
+    unknown = {"status": "unknown", "units": units}
+    if not _bounded_text(raw) or len(raw.splitlines()) > 5000:
+        return unknown
+    for line in raw.splitlines():
+        parts = line.lstrip("● ").split(maxsplit=4)
+        if not parts or parts[0] not in units:
+            continue
+        name = parts[0]
+        if (units[name] is not None or len(parts) < 4 or parts[1] not in _HA_LOAD or
+                parts[2] not in _HA_ACTIVE or parts[3] not in _HA_SUB):
+            return {"status": "unknown", "units": dict.fromkeys(HAOS_RUNTIME_UNITS)}
+        units[name] = {"load": parts[1], "active": parts[2], "sub": parts[3]}
+    # This is not a component version, container identity or activation proof.
+    return {"status": "partial" if any(v is not None for v in units.values()) else "unknown", "units": units}
+
+
+def validate_haos_runtime(doc):
+    if (type(doc) is not dict or set(doc) != {"status", "units"} or
+            type(doc["units"]) is not dict or set(doc["units"]) != set(HAOS_RUNTIME_UNITS)):
+        raise ValueError("Invalid HAOS runtime projection")
+    for item in doc["units"].values():
+        if item is not None and (type(item) is not dict or set(item) != {"load", "active", "sub"} or
+                type(item["load"]) is not str or item["load"] not in _HA_LOAD or
+                type(item["active"]) is not str or item["active"] not in _HA_ACTIVE or
+                type(item["sub"]) is not str or item["sub"] not in _HA_SUB):
+            raise ValueError("Invalid HAOS service state")
+    if doc["status"] != ("partial" if any(v is not None for v in doc["units"].values()) else "unknown"):
+        raise ValueError("HAOS runtime status differs from evidence")
+    return doc
+
+
+def project_freebsd_listeners(raw):
+    """sockstat -46ln -P tcp,udp: count visible descriptor rows, not unique sockets."""
+    unknown = {"status": "unknown", "items_observed": None, "tcp_rows": None, "udp_rows": None}
+    if not _bounded_text(raw):
+        return unknown
+    lines = raw.splitlines()
+    if (not lines or len(lines) > 1025 or lines[0].split() !=
+            "USER COMMAND PID FD PROTO LOCAL ADDRESS FOREIGN ADDRESS".split()):
+        return unknown
+    counts = {"tcp": 0, "udp": 0}
+    for line in lines[1:]:
+        fields = line.split()
+        if (len(fields) != 7 or not all(re.fullmatch(r"[0-9]{1,12}", fields[i]) for i in (0, 2, 3)) or
+                not re.fullmatch(r"(?:tcp|udp)(?:4|6|46)", fields[4])):
+            return unknown
+        counts[fields[4][:3]] += 1
+    return {"status": "observed", "items_observed": sum(counts.values()),
+            "tcp_rows": counts["tcp"], "udp_rows": counts["udp"]}
+
+
+def validate_freebsd_listeners(doc):
+    fields = {"items_observed", "tcp_rows", "udp_rows"}
+    if type(doc) is not dict or set(doc) != fields | {"status"}:
+        raise ValueError("Invalid FreeBSD listener projection")
+    if doc["status"] == "unknown":
+        if any(doc[k] is not None for k in fields):
+            raise ValueError("Unknown listener count cannot be numeric")
+    elif (doc["status"] != "observed" or any(type(doc[k]) is not int or not 0 <= doc[k] <= 1024 for k in fields) or
+          doc["items_observed"] != doc["tcp_rows"] + doc["udp_rows"]):
+        raise ValueError("Invalid FreeBSD listener counts")
+    return doc
 
 
 def project_ha_component(component: str, data: Any) -> dict[str, Any]:
@@ -547,7 +746,7 @@ def validate_pbs_relation(doc,datastores):
     return doc
 
 
-def project_pbs_local(dpkg,apt,cli,datastores,verify,prune,gc,sync,history,*,secret):
+def project_pbs_local(dpkg,apt,cli,datastores,verify,prune,gc,sync,history,*,secret,detailed_jobs=False):
     """Local PBS guest metadata; never remote TLS/ACL or PVE storage identity.
 
     Only bounded aggregates and same-run datastore HMACs survive. A visible
@@ -579,6 +778,7 @@ def project_pbs_local(dpkg,apt,cli,datastores,verify,prune,gc,sync,history,*,sec
         "all_datastores_visible_proven":False}
     from .pbs_job_assurance import project_job_config
     jobs={}
+    details={"verify":None,"prune":None}
     for kind,data in (("verify",verify),("prune",prune),("gc",gc),("sync",sync)):
         row={"status":"unknown","visible_count":None,"linked_visible_count":None,
              "scheduled_count":None,"retention_limit_count":None}
@@ -589,6 +789,7 @@ def project_pbs_local(dpkg,apt,cli,datastores,verify,prune,gc,sync,history,*,sec
                 row.update(status="partial",visible_count=len(data),
                     linked_visible_count=sum(s in names for s in stores) if names is not None and all(s is not None for s in stores) else None)
                 if cfg is not None:
+                    details[kind]=cfg
                     row["scheduled_count"]=cfg["scheduled_jobs"]
                     if kind=="prune":
                         row["retention_limit_count"]=len(data)-cfg["no_retention_limit_configured_jobs"]
@@ -602,6 +803,7 @@ def project_pbs_local(dpkg,apt,cli,datastores,verify,prune,gc,sync,history,*,sec
             label=("ok" if s=="OK" else "failure" if type(s) is str and s.startswith(("ERROR","FAIL")) else "unknown")
             task[label]+=1
     return {"status":"partial","versions":versions,"datastores":ds,"jobs":jobs,"history":task,
+            **({"job_config_detail":details} if detailed_jobs else {}),
             "local_relation":_pbs_relation_unknown(),
             "configured_pve_storage_link_verified":False,"snapshot_scope":"not-collected",
             "remote_tls_acl_verified":False,"restore_verified":False}
@@ -682,7 +884,7 @@ def project_system_python_packages(packages):
 
 def validate_pbs_local_projection(doc):
     """Strict idempotent validation of the only persistable PBS local fields."""
-    if (type(doc) is not dict or set(doc)!={"status","versions","datastores","jobs","history",
+    if (type(doc) is not dict or set(doc)-{"job_config_detail"}!={"status","versions","datastores","jobs","history",
             "configured_pve_storage_link_verified","snapshot_scope","remote_tls_acl_verified","restore_verified","local_relation"} or
             doc["status"]!="partial" or doc["snapshot_scope"]!="not-collected" or
             any(doc[k] is not False for k in ("configured_pve_storage_link_verified","remote_tls_acl_verified","restore_verified"))):
@@ -732,6 +934,35 @@ def validate_pbs_local_projection(doc):
                 raise ValueError("Unsupported PBS config schedule proof")
             if (kind=="prune")!=(row["retention_limit_count"] is not None):
                 raise ValueError("PBS retention count scope differs")
+    if "job_config_detail" in doc:
+        detail=doc["job_config_detail"]
+        if type(detail) is not dict or set(detail)!={"verify","prune"}:
+            raise ValueError("Malformed PBS job detail")
+        common={"visible_jobs","scheduled_jobs","namespace_scoped_jobs","root_namespace_jobs","zero_depth_jobs"}
+        flags={"status":"partial","scope":"caller-visible-job-config-only",
+               "all_jobs_visible_proven":False,"snapshot_integrity_proven":False,"restore_proven":False}
+        for kind,cfg in detail.items():
+            job=jobs[kind]
+            if job["status"]=="unknown":
+                if cfg is not None:raise ValueError("Unknown PBS config has detail")
+                continue
+            specific=({"ignore_verified_effective_jobs","outdated_after_configured_jobs"} if kind=="verify"
+                      else {"disabled_jobs","no_retention_limit_configured_jobs","retention_setting_counts"})
+            if type(cfg) is not dict or set(cfg)!=common|specific|set(flags) or any(type(cfg[k]) is not type(v) or cfg[k]!=v for k,v in flags.items()):
+                raise ValueError("Invalid PBS config detail shape")
+            n=job["visible_count"]
+            if (any(not count(cfg[k],n) for k in (common|specific)-{"retention_setting_counts"}) or
+                    cfg["visible_jobs"]!=n or cfg["scheduled_jobs"]!=job["scheduled_count"] or
+                    cfg["namespace_scoped_jobs"]+cfg["root_namespace_jobs"]!=n):
+                raise ValueError("PBS config detail count differs")
+            if kind=="prune":
+                from .pbs_job_assurance import _RETENTION
+                settings=cfg["retention_setting_counts"]
+                limited=n-cfg["no_retention_limit_configured_jobs"]
+                if (type(settings) is not dict or set(settings)!=set(_RETENTION) or
+                        any(not count(v,limited) for v in settings.values()) or
+                        sum(settings.values())<limited or limited!=job["retention_limit_count"]):
+                    raise ValueError("PBS retention detail differs")
     h=doc["history"]
     fields=("visible_count","ok","failure","unknown")
     if (type(h) is not dict or set(h)!=set(fields)|{"status","complete_history_proven"} or
