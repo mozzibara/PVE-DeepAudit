@@ -873,32 +873,35 @@
     {
       "id": "OFF-01",
       "title": "Docker cumulative deadline regression",
-      "state": "VERIFIED_PREDECESSOR_CI_PASS"
+      "state": "VERIFIED_SOURCE_AND_NONPRODUCTION",
+      "evidence_commit": "4fef0b626d328ab4cfdd6229de1a4a816e3a64e9"
     },
     {
       "id": "OFF-02",
       "title": "Signed capacity/budget and per-target fair allocation",
-      "state": "IMPLEMENTED_CANDIDATE_TARGETED_GREEN_CI_PENDING"
+      "state": "VERIFIED_SOURCE_AND_NONPRODUCTION",
+      "evidence_commit": "4fef0b626d328ab4cfdd6229de1a4a816e3a64e9"
     },
     {
       "id": "OFF-03",
       "title": "Mixed-route settlement and coverage/source verification for final budget and enabled routes",
-      "state": "IMPLEMENTED_CANDIDATE_TARGETED_GREEN_CI_PENDING"
+      "state": "VERIFIED_SOURCE_AND_NONPRODUCTION",
+      "evidence_commit": "4fef0b626d328ab4cfdd6229de1a4a816e3a64e9"
     },
     {
       "id": "OFF-04",
       "title": "Exact release/version and operator packet readiness",
-      "state": "OPEN"
+      "state": "VERSION_AND_PACKET_CONTRACT_READY_FINAL_DELIVERY_PENDING"
     },
     {
       "id": "OFF-05",
       "title": "Exact PR/head CI and independent kits",
-      "state": "OPEN"
+      "state": "EXACT_VERSIONED_CANDIDATE_GATE_PENDING"
     },
     {
       "id": "OFF-06",
       "title": "Expected-head merge and exact main CI, kits and freeze",
-      "state": "OPEN"
+      "state": "EXACT_VERSIONED_CANDIDATE_GATE_PENDING"
     }
   ],
   "source_freeze_complete": false,
@@ -987,7 +990,34 @@
       "receipt_validation_before_persistence"
     ],
     "protected_evidence_mutation_check": "PASS",
-    "status": "EXACT_CI_AND_KIT_REQUIRED",
-    "live_operations": 0
+    "status": "VERIFIED_SOURCE_AND_NONPRODUCTION",
+    "live_operations": 0,
+    "verified_commit": "4fef0b626d328ab4cfdd6229de1a4a816e3a64e9",
+    "verified_tree": "5a17e296e3b1c15571dc5611e41df72a6cd257f1",
+    "ci": {
+      "workflows": 8,
+      "jobs": 12,
+      "full_each": 2149,
+      "native_each": 2063
+    },
+    "kits": {
+      "files_each": 132,
+      "manifest_sha256": "34eb3df446ffb0b799f63e790c9fddd7207a351a7b8aa06d0604e74830b1057a",
+      "git_index_sha256": "b54a1e326c7137cb38ddb70aca0ff93253d9b7003be31ad6345f41d30b270d05",
+      "windows_artifact": 15969417999,
+      "ubuntu_artifact": 15969547991
+    },
+    "capacity_matrix": {
+      "total": 225,
+      "accepted": 105,
+      "rejected": 120,
+      "boolean_tamper_rejected": 4
+    }
+  },
+  "freeze_record": {
+    "candidate_version": "0.5.49",
+    "state": "PRE_FREEZE_SNAPSHOT",
+    "authoritative_exact_final_evidence": "https://github.com/mozzibara/PVE-DeepAudit/issues/84",
+    "note": "Final exact CI, Kits, packet and freeze are recorded externally to avoid moving the attested commit. No live or installation authority."
   }
 }
