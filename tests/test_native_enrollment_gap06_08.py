@@ -206,7 +206,7 @@ class NativeUpdatePlanTests(unittest.TestCase):
                 accept.assert_not_called()
                 observe.return_value=after
                 self.assertEqual(en.main(execute),2)
-                accept.assert_called_once_with(rm,"b"*40,True)
+                accept.assert_called_once_with(rm,"b"*40,True,execution_mode="DIRECT_ADMIN")
                 self.assertTrue((root/("integration-update-"+"b"*40+".audit-consumed")).is_file())
                 self.assertEqual(en.main(execute),2)
                 accept.assert_called_once()
