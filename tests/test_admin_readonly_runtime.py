@@ -414,8 +414,10 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
                      "native_authenticated_guest_evidence":False,"independent_incarnation_verified":False}
                 if guest["vmid"]=="102":
                     row.update(source="pve-admin-pct",status="partial",reason="bounded-linux-observation-only",
-                        attempted=True,operations={Operation.DEB.value:"observed"},
-                        observations={"packages":project_os_packages("deb","fixture-private-package\t1.2-1\tamd64\tii \tbase\n","observed")})
+                        attempted=True,operations={op.value:"observed" for op in (Operation.DEB,Operation.SERVICE_FILES,Operation.SERVICE_UNITS,Operation.TIMER_FILES,Operation.TIMER_UNITS)},
+                        observations={"packages":project_os_packages("deb","fixture-private-package\t1.2-1\tamd64\tii \tbase\nlibsecret-1-0:amd64\t1.2-1\tamd64\tii \tlibsecret-1-0:any\n","observed"),
+                            "systemd":project_systemd_services({"service":(("systemd-ask-password-console.service static\nsystemd-ask-password-wall.service static\n","observed"),("systemd-ask-password-console.service loaded inactive dead\nsystemd-ask-password-wall.service loaded failed failed\n","observed")),
+                                "timer":(("","observed"),("","observed"))})})
                 elif guest["vmid"]=="105":
                     row.update(source="pve-admin-qga",status="partial",reason="bounded-opnsense-observation-only",
                         attempted=True,operations={op.value:"observed" for op in (Operation.KERNEL,ApplianceOperation.FREEBSD_PACKAGES,ApplianceOperation.FREEBSD_PROCESSES,ApplianceOperation.FREEBSD_PF)},
@@ -462,7 +464,7 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
             safe=_bundle(report,(store.path/"report.json").read_bytes(),verdict)
             row=next(x for x in safe["coverage"] if x["area"]=="admin-observation")
             self.assertEqual((row["status"],row["successful"]),("partial",4))
-            for token in ("fixture-private-package","fixture-private-process","fixture-private-store"):
+            for token in ("fixture-private-package","fixture-private-process","fixture-private-store","libsecret-1-0:amd64","systemd-ask-password-console.service","systemd-ask-password-wall.service"):
                 self.assertNotIn(token,json.dumps(safe))
             system=json.loads((store.path/"technical/system.json").read_bytes())
             self.assertFalse(system["admin_observation"]["native_authenticated_guest_evidence"])
@@ -484,7 +486,8 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
             original=evidence.read_bytes()
             evidence_doc=json.loads(original)
             self.assertEqual(evidence_doc["category"],"admin-observation")
-            self.assertNotIn("fixture-private-package",json.dumps(evidence_doc))
+            for token in ("fixture-private-package","libsecret-1-0:amd64","systemd-ask-password-console.service","systemd-ask-password-wall.service"):
+                self.assertNotIn(token,json.dumps(evidence_doc))
             evidence_doc["stdout"]="{}"
             evidence.write_text(json.dumps(evidence_doc))
             self.assertFalse(verify_run(store.path,require_native=True)["ok"])
@@ -493,6 +496,8 @@ class AdminLiveReportAcceptanceTests(unittest.TestCase):
             private=store.path/"technical/guests/lxc-102.json"
             data=json.loads(private.read_bytes())
             self.assertEqual(data["admin_observation"]["observations"]["packages"]["packages"][0]["name"],"fixture-private-package")
+            self.assertEqual(data["admin_observation"]["observations"]["packages"]["packages"][1]["name"],"libsecret-1-0:amd64")
+            self.assertEqual(data["admin_observation"]["observations"]["systemd"]["failed"],["systemd-ask-password-wall.service"])
             data["admin_observation"]["status"]="unknown"
             private.write_text(json.dumps(data))
             self.assertFalse(verify_run(store.path,require_native=True)["ok"])

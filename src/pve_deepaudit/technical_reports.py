@@ -47,6 +47,23 @@ def _label(value: Any) -> str:
     return value
 
 
+# Only reviewed static upstream unit identities, never a prefix/instance exception.
+_SYSTEMD_SENSITIVE_NAME_EXCEPTIONS = frozenset({
+    "systemd-ask-password-console.service", "systemd-ask-password-wall.service",
+})
+_DEB_ARCH_QUALIFIERS = frozenset({
+    "all", "any", "native", "amd64", "i386", "arm64", "armhf", "armel",
+    "ppc64el", "s390x", "riscv64", "mips64el", "mipsel", "loong64",
+    "hurd-i386", "hurd-amd64", "kfreebsd-i386", "kfreebsd-amd64",
+})
+
+
+def _unit_name(value: Any) -> str:
+    if type(value) is str and value in _SYSTEMD_SENSITIVE_NAME_EXCEPTIONS:
+        return value
+    return _label(value)
+
+
 def _package_name(value: Any) -> str:
     # Private, structured package identifiers already passed P0-1/P0-3
     # validation. A normal package may contain "secret" or "token".
@@ -54,6 +71,14 @@ def _package_name(value: Any) -> str:
     # with credential delimiters. External summaries remain count/HMAC only.
     if type(value) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+~-]{0,199}", value):
         return value
+    # A single reviewed Debian architecture qualifier is structural, not a
+    # credential delimiter. Unknown qualifiers and other delimiters keep the
+    # old fail-closed generic label policy.
+    if type(value) is str and len(value) <= 200:
+        base, sep, arch = value.rpartition(":")
+        if (sep and arch in _DEB_ARCH_QUALIFIERS and
+                re.fullmatch(r"[a-z0-9][a-z0-9+.-]{0,199}", base)):
+            return value
     return _label(value)
 
 
@@ -72,7 +97,12 @@ def _entries(values: Any, keys: tuple[str, ...], *,
                 value = record[name]
                 if type(value) is not str:
                     raise ValueError("Unreviewed technical value")
-                row[name] = _package_name(value) if package_names and name == "name" else _label(value)
+                if package_names and name == "name":
+                    row[name] = _package_name(value)
+                elif name == "unit":
+                    row[name] = _unit_name(value)
+                else:
+                    row[name] = _label(value)
         rows.append(row)
     return rows
 
@@ -81,7 +111,7 @@ def _services(guest_id: str, payload: dict[str, Any]) -> dict[str, dict[str, Any
     units = payload["systemd"]
     found: dict[str, dict[str, Any]] = {}
     for item in units.get("installed", []):
-        name = _label(item["unit"])
+        name = _unit_name(item["unit"])
         if name in found:
             raise ValueError("Duplicate installed service identity")
         found[name] = {"schema": DOCUMENT, "kind": "service",
@@ -91,7 +121,7 @@ def _services(guest_id: str, payload: dict[str, Any]) -> dict[str, dict[str, Any
                        "listener_reachability": "UNKNOWN",
                        "evidence_ids": [], "confidence": "guest-local-unverified"}
     for item in units.get("runtime", []):
-        name = _label(item["unit"])
+        name = _unit_name(item["unit"])
         state = _label(item.get("active", "unknown"))
         row = found.setdefault(name, {
             "schema": DOCUMENT, "kind": "service", "guest": guest_id,
@@ -597,7 +627,7 @@ def _admin_linux_detail(observations):
             service[key]=_entries(values,keys)
         if type(p.get("failed")) is not list or len(p["failed"])>10000:
             raise ValueError("Malformed administrative failed units")
-        service["failed"]=[_label(v) for v in p["failed"]]
+        service["failed"]=[_unit_name(v) for v in p["failed"]]
         out["systemd"]=service
     if "python_system" in observations:
         from .admin_readonly_projection import project_system_python_packages
