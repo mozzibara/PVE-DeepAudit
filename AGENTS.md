@@ -1,5 +1,10 @@
 # PVE DeepAudit — autonomous AI contributor and read-only host audit policy
 
+## 2026-12-07 — narrow operator-local audit exception
+
+Read the [Charter DIRECT_ADMIN amendment](docs/PROJECT_CHARTER.md) and amended Scope Lock. Only operator-local DIRECT_ADMIN default / optional SANDBOXED and verified-safe individual failure continuation may be changed for v0.5.50. This supersedes conflicting mandatory local audit OS-isolation wording only; existing connected Native, guest, Worker, command, signing, privacy, no-mutation, exact CI/Kit and independent operational-approval boundaries remain. Preserve all historical v0.5.49 evidence and consumed ledgers. Stop speculative work after the two changes.
+
+
 ## 2026-12-04 — RO-2026-12-04 operator-approved source scope amendment
 
 Read [bounded administrative read-only contract](docs/governance/ADMIN_READONLY_COLLECTION_2026-12-04.md). The explicit operator authorization supersedes historical blanket blocks on reviewed fixed privileged guest reads only. Source review, independent signed runtime policy, exact CI/Kit gates, non-mutating/secret boundaries and separate actual deployment approval remain mandatory. Arbitrary exec and AI root shell are prohibited. No existing authenticated route or security test may be weakened. Historical statements below are interpreted within this narrow amendment.

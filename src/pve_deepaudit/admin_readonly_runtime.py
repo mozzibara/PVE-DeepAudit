@@ -903,13 +903,14 @@ class _AdminBudget:
     def begin_target(self,target):
         self.target=target["type"]+":"+target["vmid"] if self.capacity else None
         self.target_exhausted=False
+        self.target_no_start=None
         self.post_guard=False
         if self.target is not None:
             self.target_counts[self.target]=0
             self.target_deadline=time.monotonic()+self.capacity["targets"][self.target]["seconds"]
 
     def capture(self,argv,*,guest=False,qga=False):
-        from .command import bounded_capture
+        from .command import bounded_capture, CaptureNotStarted
         from .admin_readonly_projection import decode_qga_completion
         if not _registered_admin_argv(argv):
             raise ValueError("Administrative command not registered for live use")
@@ -963,6 +964,16 @@ class _AdminBudget:
         try:
             result=bounded_capture(list(argv),min(COMMAND_SECONDS,remaining),cap)
         except (OSError,ValueError,TimeoutError,TimeoutExpired) as exc:
+            if isinstance(exc,CaptureNotStarted):
+                if target_metadata:
+                    self.target_failure=exc.reason
+                    return None,"unavailable"
+                if guest and self.target is not None and not self.finalizing:
+                    # The fixed host wrapper never executed. Preserve the
+                    # failed operation, do not retry this target, and allow
+                    # the next independently guarded target within budget.
+                    self.target_no_start=exc.reason
+                    return None,"unavailable"
             if target_metadata and isinstance(exc,(FileNotFoundError,PermissionError)):
                 self.target_failure=("target-executable-unavailable" if isinstance(exc,FileNotFoundError)
                                      else "target-permission-denied")
@@ -1234,7 +1245,7 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
         row["execution"]["capabilities"]=sorted(caps)
         row["source"]="pve-admin-pct" if target["route"]=="pct" else "pve-admin-qga"
         def capture_operation(op,argv,*,guest=True):
-            if b.stopped or b.target_exhausted:return None,"unavailable"
+            if b.stopped or b.target_exhausted or b.target_no_start:return None,"unavailable"
             name=op.value if isinstance(op,Enum) else op
             if name not in capacity["targets"][b.target]["operations"] or name in row["operations"]:
                 raise ValueError("Administrative operation outside signed capacity or repeated")
@@ -1379,6 +1390,10 @@ def _collect_claimed_linux(doc, inventory, *, secret, read_inventory=read_admin_
             row["status"]="unknown"
             row["reason"]="execution-uncertain" if b.uncertain else "budget-or-wrapper-stop"
             continue
+        if b.target_no_start:
+            row["observations"]={}
+            row["status"]="unknown"
+            row["reason"]=b.target_no_start
         b.post_guard=True
         if b.target_exhausted and not row["observations"]:
             row["reason"]="target-budget-exhausted"

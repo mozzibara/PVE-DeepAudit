@@ -124,7 +124,7 @@ class PrivacyProjectorMatrix(unittest.TestCase):
 
 class CompleteFunctionShapeInventory(unittest.TestCase):
     def test_all_named_functions_in_high_risk_modules_are_enumerated(self):
-        expected = {"command.py": 23, "privacy_projection.py": 25}
+        expected = {"command.py": 24, "privacy_projection.py": 25}
         for module, count in expected.items():
             with self.subTest(module=module):
                 tree = ast.parse((SOURCE / module).read_text(encoding="utf-8"))
@@ -136,6 +136,12 @@ class CompleteFunctionShapeInventory(unittest.TestCase):
                     # and exact null classification. Preserve the count gate.
                     self.assertTrue({"_capture_ceiling", "_source_null"}.issubset(
                         {x.name for x in fns}))
+                    # v0.5.50 adds exactly the pre-exec failure classifier.
+                    spawn = [node for node in tree.body if isinstance(node, ast.ClassDef)
+                             and node.name == "CaptureNotStarted"]
+                    self.assertEqual(len(spawn), 1)
+                    self.assertEqual([node.name for node in spawn[0].body
+                                      if isinstance(node, ast.FunctionDef)], ["__init__"])
                 self.assertEqual(len(set((x.name, x.lineno) for x in fns)), count)
                 self.assertTrue(all(x.end_lineno and x.end_lineno >= x.lineno
                                     for x in fns))

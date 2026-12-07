@@ -1,5 +1,10 @@
 # Native Install Kit v1 — exact-source review only
 
+## 2026-12-07 — v0.5.50 operator-local execution mode
+
+For the next independently reviewed and signed version, native_operator.py install/resume and native_enrollment.py audit-update default to DIRECT_ADMIN (still a supervised transient service, without OS filesystem/cgroup/syscall sandbox). Add --execution-mode SANDBOXED to retain the former restrictions. No automatic fallback. These are operator-local CLI choices, not a new remote gateway capability. Review-only static service examples remain sandboxed alternatives. The result identifies the chosen execution_mode; this is not independent runtime attestation. Existing exact signature, preflight, claim, receipt and verification steps are unchanged. The consumed v0.5.49 audit cannot be replayed; a new version requires a new exact signed plan and separate live authorization.
+
+
 This kit is a keyless operator review package, not an installer that grants root authority. It contains the exact Git package source and Native instructions, no Legacy Worker payload, private keys, credentials, generated audit reports or model dependencies. It has no INSTALL/APPLY command. N-10 (actual read-only PVE preflight) and separately authorized N-11 (first installation) remain distinct.
 
 ## 1. External review workstation

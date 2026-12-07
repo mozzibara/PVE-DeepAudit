@@ -1,5 +1,10 @@
 # PVE DeepAudit — 감사 중심 최종 목표 및 범위 동결 (Scope Lock)
 
+## 2026-12-07 — two-change v0.5.50 exception
+
+The [explicit DIRECT_ADMIN policy amendment](../PROJECT_CHARTER.md#2026-12-07--direct_admin-local-audit-default-explicit-operator-decision) permits only the operator-local optional sandbox and proven-safe target continuation changes, triggered by actual v0.5.49 partial audit evidence. No expansion of fixed argv or root authorization, no ledger recovery or replay, no acceptance weakening. Historical frozen baselines remain intact; exact PR/main CI and both Native Kits are still mandatory. No live update approval. All other dispositions and stop rules remain in force.
+
+
 ## 2026-12-04 — narrow RO amendment (operator decision)
 
 [RO-2026-12-04](ADMIN_READONLY_COLLECTION_2026-12-04.md) controls the newly authorized fixed administrative read-only collection and RO-01–12 bounded source work. It supersedes only conflicting blanket privileged-read restrictions and the prior stop on source work for the newly observed report gaps. Arbitrary exec and AI root shell remain prohibited. SL-01–04 historical bounded acceptance and frozen evidence are retained; SL-05–07 remain open. No automatic deployment or live update approval; separate signed runtime enforcement and evidence-source separation required. Existing authentication paths and CI/Kit gates remain. Historical baseline and dispositions below are not overwritten.

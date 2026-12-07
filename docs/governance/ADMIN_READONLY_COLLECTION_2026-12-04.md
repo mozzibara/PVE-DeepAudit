@@ -1,5 +1,10 @@
 # RO-2026-12-04 — bounded administrative read-only audit contract
 
+## 2026-12-07 — execution boundary amendment
+
+See [Charter DIRECT_ADMIN amendment](../PROJECT_CHARTER.md). DIRECT_ADMIN is the default only for reviewed operator-local Native acceptance. Optional SANDBOXED retains the previous constraints. A verified pre-exec launch failure marks the affected target UNKNOWN and permits its independent successor after existing guard/budget checks; explicitly completed QGA nonzero remains locally unavailable. Uncertain guest exit or timeout/truncation continues to stop; no automatic fallback. No policy/signature/receipt schema change, no success from a partial report, no new live authorization.
+
+
 Operator authority: [Issue #84 decision](https://github.com/mozzibara/PVE-DeepAudit/issues/84#issuecomment-7403375914). This is a source-policy amendment and design contract, not proof of implementation or a signed production policy. It applies to environment-independent single-node PVE 8/9 audits. Preserve the frozen v0.5.47 baseline and all historical records. Existing installed binaries and signed policies remain unchanged. No new release deployment or new full live audit is authorized.
 
 ## Authority and precedence

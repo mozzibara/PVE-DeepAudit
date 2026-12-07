@@ -681,6 +681,8 @@ def main(argv=None):
                 p.add_argument("--baseline-report-sha256")
                 p.add_argument("--baseline-register",type=Path)
                 p.add_argument("--baseline-register-sha256")
+                if action=="audit-update":
+                    p.add_argument("--execution-mode",choices=op.EXECUTION_MODES,default="DIRECT_ADMIN")
     a=parser.parse_args(argv)
     try:
         os.umask(0o077)
@@ -762,9 +764,10 @@ def main(argv=None):
                         admin_digest=stage_admin_approval(rm,a,plan,approval,folder,stage=False)
                         consume_audit(folder,plan,a.bundle_approval_sha256)
                         if admin_digest is None:
-                            result=op.accept(rm,a.commit,plan["guest_tls"])
+                            result=op.accept(rm,a.commit,plan["guest_tls"],execution_mode=a.execution_mode)
                         else:
-                            result=op.accept(rm,a.commit,plan["guest_tls"],admin_approval_sha256=admin_digest)
+                            result=op.accept(rm,a.commit,plan["guest_tls"],admin_approval_sha256=admin_digest,
+                                             execution_mode=a.execution_mode)
                             result["crosscheck"]=finalize_admin_crosscheck(rm,a,comparison,result,folder)
                         result["status"]="LOCAL_INTEGRATED_AUDIT_VERIFIED"
         print(json.dumps(result,sort_keys=True,allow_nan=False))
