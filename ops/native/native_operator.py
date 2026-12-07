@@ -22,6 +22,7 @@ import native_kit as kit
 import native_preflight as preflight
 
 SCHEMA="pve-deepaudit-native-operator-approval-v1"
+EXECUTION_MODES=("DIRECT_ADMIN","SANDBOXED")
 
 
 def require(condition):
@@ -168,6 +169,8 @@ def bundle_matches_kit(bundle,folder):
 
 
 def apply(a, resume=False):
+    mode=getattr(a,"execution_mode","DIRECT_ADMIN")
+    require(mode in EXECUTION_MODES)
     require(getattr(os,"geteuid",lambda:-1)()==0 and os.getegid()==0 and
             "SSH_ORIGINAL_COMMAND" not in os.environ)
     action="RESUME" if resume else "INSTALL"
@@ -228,7 +231,7 @@ def apply(a, resume=False):
     # One first-acceptance attempt; no silent retry/refund after failure.
     private_new(marker,(a.approval_sha256+"\n").encode("ascii"))
     rm._sync_directory(marker.parent)
-    return accept(rm,a.commit,approval["guest_tls"])
+    return accept(rm,a.commit,approval["guest_tls"],execution_mode=mode)
 
 
 def _lxc_runtime_lock_write_path():
@@ -250,18 +253,26 @@ def _lxc_runtime_lock_write_path():
     return " "+str(path)
 
 
-def accept(rm,commit,guest_tls,*,admin_approval_sha256=None):
-    """Fixed transient systemd service; no timer, enablement or arbitrary argv."""
+def accept(rm,commit,guest_tls,*,admin_approval_sha256=None,execution_mode="DIRECT_ADMIN"):
+    """Operator-only fixed command with resource supervision, optional OS isolation.
+
+    DIRECT_ADMIN is not an OS-enforced read-only environment. No automatic
+    fallback, retry or change to the signed Control/Release/approval contract.
+    """
+    require(execution_mode in EXECUTION_MODES)
     from pve_deepaudit.verify import verify_run
     from pve_deepaudit.ai_audit_tools import _bundle
     from pve_deepaudit.native_protocol import validate_safe_result
     from pve_deepaudit.safeio import read_regular_bounded
+    # Retain finite service/child resource supervision in both modes. The
+    # cgroup is not proof of termination of a process moved by LXC attach.
     properties=("Type=oneshot","User=root","Group=root","UMask=0077",
                 "TimeoutStartSec=620","TimeoutStopSec=15","KillMode=control-group",
-                "NoNewPrivileges=yes","ProtectSystem=strict","ReadOnlyPaths=/run",
+                "MemoryMax=2G","TasksMax=128","CPUQuota=200%")
+    if execution_mode=="SANDBOXED":
+        properties+=("NoNewPrivileges=yes","ProtectSystem=strict","ReadOnlyPaths=/run",
                 "SystemCallFilter=~@mount","ProtectHome=yes","PrivateTmp=yes",
                 "ProtectKernelTunables=yes","ProtectKernelModules=yes","ProtectControlGroups=yes",
-                "MemoryMax=2G","TasksMax=128","CPUQuota=200%",
                 "ReadWritePaths="+str(rm.NATIVE_AUDIT_ROOT)+" "+str(rm.BASE/".release-switch.lock")+
                 (" "+str(rm.NATIVE_AUDIT_ROOT.parent/"challenges") if guest_tls else "")+
                 (" "+str(rm.NATIVE_SESSION_LEDGER)+_lxc_runtime_lock_write_path()
@@ -289,6 +300,7 @@ def accept(rm,commit,guest_tls,*,admin_approval_sha256=None):
     safe=_bundle(load(payload),payload,verdict)
     validate_safe_result(safe,result["report_sha256"])
     accepted={"status":"LOCAL_FIRST_AUDIT_VERIFIED","commit":commit,"safe_result":safe,
+            "execution_mode":execution_mode,
             "complete_host_audit_proven":False,"automatic_deployment_enabled":False}
     if admin_approval_sha256 is not None:
         # Local enrollment consumes these fields before printing any result.
@@ -312,6 +324,7 @@ def main(argv=None):
         else:
             p.add_argument("--bundles",type=Path,required=True)
             p.add_argument("--approval-sha256",required=True)
+            p.add_argument("--execution-mode",choices=EXECUTION_MODES,default="DIRECT_ADMIN")
     a=parser.parse_args(argv)
     try:
         os.umask(0o077)

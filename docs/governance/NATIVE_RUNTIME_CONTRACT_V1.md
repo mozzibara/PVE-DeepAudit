@@ -1,5 +1,10 @@
 # Native runtime contract v1 — source and synthetic acceptance candidate
 
+## 2026-12-07 — local-only optional Sandbox amendment
+
+For operator-local Native acceptance only, DIRECT_ADMIN retains fixed signed child, resource/deadline supervision and one-use ledgers but does not enforce the earlier OS filesystem/cgroup/syscall Sandbox. SANDBOXED remains explicit opt-in with the previous properties. Connected Native session and nonroot guest isolation are unchanged. Neither cgroup termination nor a host wrapper nonzero proves termination of a moved LXC guest process. Continue only proven safe failures; preserve STOPPED/PARTIAL versus completed semantics. See Charter for scope and authorization; no actual deployment in this change.
+
+
 ## 2026-12-04 — administrative collection design amendment (not activated)
 
 ### Offline Kit policy copy

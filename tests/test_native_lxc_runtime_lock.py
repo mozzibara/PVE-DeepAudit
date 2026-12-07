@@ -45,7 +45,7 @@ class NativeLxcRuntimeLockTests(unittest.TestCase):
                              NATIVE_SESSION_LEDGER=PurePosixPath("/var/lib/pve-deepaudit/native-sessions"))
         with patch.object(Path, "lstat", lstat), patch.object(operator.subprocess, "run", launch):
             with self.assertRaises(StopBeforeLaunch):
-                operator.accept(rm, "b" * 40, guest_tls, admin_approval_sha256=approval)
+                operator.accept(rm, "b" * 40, guest_tls, admin_approval_sha256=approval, execution_mode="SANDBOXED")
         self.assertIn("--property=ProtectSystem=strict", seen)
         self.assertIn("--property=ReadOnlyPaths=/run", seen)
         self.assertIn("--property=SystemCallFilter=~@mount", seen)

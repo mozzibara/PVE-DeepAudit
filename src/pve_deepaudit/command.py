@@ -400,6 +400,18 @@ def _source_null(raw: str, *, qga: bool) -> bool:
         return False
 
 
+class CaptureNotStarted(OSError):
+    """Only Popen's ENOENT/EACCES before successful exec; never a guest exit proof."""
+    def __init__(self, exc):
+        if isinstance(exc, FileNotFoundError):
+            self.reason = "target-executable-unavailable"
+        elif isinstance(exc, PermissionError):
+            self.reason = "target-permission-denied"
+        else:
+            raise ValueError("Unclassified spawn failure")
+        super().__init__(exc.errno, "Fixed command failed before exec")
+
+
 def bounded_capture(argv: list[str], timeout: int, cap: int = OUTPUT_LIMIT, *, guest_local: bool = False) -> tuple[str, str, int | None, bool, bool]:
     """Read both pipes incrementally. Kill the entire command process group on limit/timeout.
 
@@ -417,12 +429,17 @@ def bounded_capture(argv: list[str], timeout: int, cap: int = OUTPUT_LIMIT, *, g
     chunks: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
     overflow = False
     expired = False
-    child = subprocess.Popen(
-        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, shell=False, start_new_session=True,
-        env={"PATH": SAFE_PATH, "LC_ALL": "C", "LANG": "C",
-             "SYSTEMD_PAGER": "cat", "PAGER": "cat"},
-    )
+    try:
+        child = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, shell=False, start_new_session=True,
+            env={"PATH": SAFE_PATH, "LC_ALL": "C", "LANG": "C",
+                 "SYSTEMD_PAGER": "cat", "PAGER": "cat"},
+        )
+    except (FileNotFoundError, PermissionError) as exc:
+        # Popen did not successfully execute the fixed wrapper. Do not infer
+        # this from stderr, a nonzero wrapper exit, or a later I/O exception.
+        raise CaptureNotStarted(exc) from None
     def terminate() -> None:
         if child.poll() is None:
             try:
