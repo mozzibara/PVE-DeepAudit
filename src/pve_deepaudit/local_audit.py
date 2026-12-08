@@ -2185,7 +2185,8 @@ def _validate_guest_safe(doc):
     for row in doc["guests"]:
         if (type(row) is not dict or set(row) != {"guest_ref", "type", "state", "platform_observed", "packages_observed", "services_observed", "probe_states", "bounded_stage_complete"} or
                 type(row["guest_ref"]) is not str or not re.fullmatch(r"[0-9a-f]{32}", row["guest_ref"]) or row["guest_ref"] in seen or
-                row["type"] not in ("lxc", "qemu") or type(row["state"]) is not str or row["state"] not in GUEST_OBSERVATION_STATES or
+                row["type"] not in ("lxc", "qemu") or type(row["state"]) is not str or row["state"] not in {"PARTIAL", "UNKNOWN", "GUEST_STOPPED", "ACCESS_UNAVAILABLE",
+                                     "DEFERRED_TARGET_LIMIT", "TARGET_CHANGED", "PARSE_FAILED"} or
                 type(row["platform_observed"]) is not bool or type(row["bounded_stage_complete"]) is not bool or
                 type(row["probe_states"]) is not dict or set(row["probe_states"]) not in (set(), set(GUEST_PROBES)) or
                 any(type(state) is not str or state not in GUEST_OBSERVATION_STATES for state in row["probe_states"].values()) or
@@ -2197,7 +2198,8 @@ def _validate_guest_safe(doc):
                 (row["state"] != "PARTIAL" and (row["platform_observed"] or row["packages_observed"] is not None or row["services_observed"] is not None))):
             raise LocalAuditError("Unsafe guest bundle row")
         probes = row["probe_states"]
-        if (row["platform_observed"] and any(probes.get(p) != "OBSERVED" for p in ("kernel", "os")) or
+        if ((not doc["fresh_inventory_matched"] or row["state"] in ("ACCESS_UNAVAILABLE", "DEFERRED_TARGET_LIMIT")) and probes or
+                row["platform_observed"] and any(probes.get(p) != "OBSERVED" for p in ("kernel", "os")) or
                 row["packages_observed"] is not None and probes.get("packages") != "OBSERVED" or
                 row["services_observed"] is not None and any(probes.get(p) != "OBSERVED" for p in GUEST_PROBES[3:]) or
                 row["state"] == "GUEST_STOPPED" and (probes or not row["bounded_stage_complete"]) or
@@ -2470,6 +2472,15 @@ def _combined_safe_validate(index, host, guest):
         raise LocalAuditError("Invalid combined Safe Bundle index")
     if host["guest_inventory"]["state"] != "OBSERVED" or {(x["guest_ref"], x["type"]) for x in host["guest_inventory"]["rows"]} != {(x["guest_ref"], x["type"]) for x in guest["guests"]}:
         raise LocalAuditError("Combined Safe Bundle guest identities disagree")
+    if guest["fresh_inventory_matched"]:
+        # Fresh inventory is required before the guest projection can classify
+        # a target. Matching pseudonyms alone do not establish state agreement.
+        host_states = {row["guest_ref"]: row["state"] for row in host["guest_inventory"]["rows"]}
+        for row in guest["guests"]:
+            state = host_states[row["guest_ref"]]
+            if ((state == "stopped") != (row["state"] == "GUEST_STOPPED") or
+                    state in ("paused", "suspended", "unknown") and row["state"] != "ACCESS_UNAVAILABLE"):
+                raise LocalAuditError("Combined Safe Bundle guest states disagree")
 
 
 def write_local_combined_safe(host_run, guest_run, output):
