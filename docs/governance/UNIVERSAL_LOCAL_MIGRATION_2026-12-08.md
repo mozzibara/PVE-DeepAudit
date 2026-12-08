@@ -12,12 +12,12 @@ CONTENT_SAMPLE means the actual GitHub source/document was read in whole or in a
 | other | 6 | 0 | 6 | 0 | 0 |
 | docs | 119 | 90 | 7 | 19 | 3 |
 | ops | 66 | 0 | 3 | 63 | 0 |
-| src | 98 | 49 | 30 | 19 | 0 |
+| src | 98 | 48 | 31 | 19 | 0 |
 | tests | 174 | 87 | 47 | 40 | 0 |
 | tools | 11 | 1 | 9 | 1 | 0 |
-| Total | 484 | 228 | 111 | 142 | 3 |
+| Total | 484 | 227 | 112 | 142 | 3 |
 
-Content sample 47; tree/path triage 437.
+Content sample 55; tree/path triage 429.
 
 ## Reason codes
 
@@ -49,6 +49,8 @@ The CSV is the exact file-level register. RETIRE means active policy mandate ret
 - pbs_readonly.py: token-based remote path deferred; PVE visible metadata remains core. docker_proxy_guard.py optional legacy restricted proxy; existing local active daemon read-only inventory reusable; no socket activation.
 - tests/test_admin_failure_isolation.py / test_admin_readonly_runtime.py: retain uncertainty stop of affected route and identity guard, add independent-target continuation, preserve partial data. test_persistence_boundary_red_v0531.py and test_command_privacy_red_v0528.py: legacy and safe export negative assertions must continue; new local raw expectations separate. test_technical_identifier_regression.py: retain both positive exact identifiers and safe-export rejects. test_official_readonly_api_inventory_v0519.py: preserve historical 356-reference map and unsafe GET exclusion; update against current supported versions in STEP 04, no false parity.
 - CI workflows remain unchanged for this policy-only PR. Full old test suite remains mandatory during migration; add new local gates before replacing any legacy requirement. No CI result or Native Kit from old commit transfers to this commit.
+
+- Additional content inspection: auth_assurance.py and root_token_assurance.py are generic PVE account/TFA/token-metadata analyzers, not credential collection; preserve unknown semantics and adapt projected inputs. tls_probe.py is bounded loopback TLS, not remote authenticated service; retain with local policy. p1_api_assurance.py combines generic PVE GET and privacy projection; modify. analysis_projected.py and guest_evidence_import.py belong to optional worker and authenticated imports, respectively. portable_persistence.py is the portable safe-export boundary and should remain fail-closed. autonomous_probes.py contains a reusable static registry but model-selected execution is optional; split responsibilities.
 
 ## Exit and next action
 
