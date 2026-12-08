@@ -718,5 +718,262 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(doc["guest_inventory"],{"state":"UNKNOWN","rows":[]})
 
 
+    # UC guest route fixtures: the production argv is derived and checked but
+    # only a fixed synthetic Python child is ever launched on the test runner.
+    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False):
+        if resources is None:
+            resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
+                         {"vmid": 102, "type": "qemu", "node": "fixture", "status": "stopped"}]
+        host = self.run_fixture(("pve-guests",), {"pve-guests": "print(" + repr(json.dumps(resources)) + ")"})
+        plan = a._guest_source_plan(host, "fixture", fixture=True)
+        launched = {}
+        payloads = {}
+        def resolver(op, fd):
+            argv = a._guest_expected_argv(fd, plan, op, 4096)
+            if argv is None:
+                raise PermissionError("fixture guard denied")
+            from pve_deepaudit.admin_readonly_runtime import _registered_admin_argv
+            self.assertTrue(_registered_admin_argv(argv))
+            launched[op] = argv
+            if op == "guest-nodes":
+                payload = [{"node": "fixture", "status": "online"}]
+            elif op == "guest-resources":
+                payload = resources
+            elif op.endswith("-config"):
+                payload = {"digest": "a" * 40}
+            elif op.endswith("-status"):
+                payload = {"status": "running", "pid": 900, "uptime": 300}
+            elif op.endswith("-capabilities"):
+                payload = {"supported_commands": [{"name": name, "enabled": True} for name in
+                           ("guest-exec", "guest-exec-status")]}
+            else:
+                probe = next(p for p in a.GUEST_PROBES if op.endswith("-" + p + "-read"))
+                payload = {"kernel": "Linux 6.8.0 amd64\n", "os": 'ID=debian\nVERSION_ID="12"\n',
+                           "packages": "bash\t5.2\tamd64\tii \tlibc6\n",
+                           "service-files": "ssh.service enabled\n", "service-units": "ssh.service loaded active running\n",
+                           "timer-files": "apt-daily.timer enabled\n", "timer-units": "apt-daily.timer loaded active waiting\n"}[probe]
+                if argv[0] == "/usr/sbin/qm":
+                    payload = {"exited": 1, "exitcode": 0, "out-data": payload,
+                               "out-truncated": 0, "err-truncated": 0}
+            if alter:
+                payload = alter(op, payload)
+            if isinstance(payload, Exception):
+                raise payload
+            raw = payload if isinstance(payload, bytes) else (payload if isinstance(payload, str) else json.dumps(payload)).encode()
+            payloads[op] = raw
+            if local_mode:
+                return (*a.RESOURCE_WRAPPER, *argv)
+            return (sys.executable, "-I", "-B", "-c", "import os; os.write(1," + repr(raw) + ")")
+        def synthetic_capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes):
+            # Reuse actual segmented sink for fast orchestration/fault fixtures.
+            # No PVE/QGA/pct subprocess is started; positive real fixtures use
+            # the genuine capture engine with a fixed Python child.
+            payload = payloads[prefix]
+            retained = payload[:cap]
+            streams = {}
+            for name, data in (("stdout", retained), ("stderr", b"")):
+                sink = a._SegmentSink(folder, prefix + "." + name, segment_bytes)
+                try:
+                    sink.append(data)
+                    sink.finish()
+                    streams[name] = {"bytes": len(data), "discarded_bytes": len(payload)-len(retained) if name=="stdout" else 0,
+                                     "sha256": a.hashlib.sha256(data).hexdigest(), "parts": sink.parts}
+                finally:
+                    sink.close()
+            return {"state": "SUCCESS" if len(retained)==len(payload) else "OUTPUT_TRUNCATED",
+                    "returncode":0,"execution_uncertain":False,"streams":streams}
+        def run():
+            return a._run(self.base, a._guest_operations(plan), resolver, timeout=10, whole_timeout=600,
+                          per_command_bytes=per, total_bytes=total, reserve=0, segment_bytes=4096, guest_plan=plan,
+                          execution_mode="LOCAL_HOST" if local_mode else "SYNTHETIC_FIXTURE")
+        if real:
+            self.assertFalse(local_mode)
+            path = run()
+        else:
+            with patch.object(a, "_capture", side_effect=synthetic_capture), patch.object(a.subprocess,"Popen",side_effect=AssertionError("live command prohibited")):
+                path = run()
+        return host, path, launched
+
+    def test_guest_v3_lxc_raw_guarded_technical_and_safe(self):
+        def alter(op, payload):
+            if op.endswith("packages-read"):
+                return "".join(f"pkg{i}\t1.0\tamd64\tii \tlibc6\n" for i in range(1000))
+            return payload
+        host, path, calls = self.guest_fixture(alter=alter, real=True)
+        v = a.verify_local(path)
+        self.assertEqual(v["schema"], a.SCHEMA_GUEST)
+        self.assertTrue(v["integrity_verified"])
+        self.assertEqual(v["guest_plan"]["origin_run"], host.name)
+        self.assertGreater(len(v["sealed_evidence"]["g000-packages-read"]["stdout"]["parts"]), 1)
+        self.assertTrue(all(argv[0] != "/usr/sbin/qm" for argv in calls.values()))
+        self.assertEqual(calls["g000-kernel-read"], ("/usr/sbin/pct", "exec", "101", "--", "/usr/bin/uname", "-srm"))
+        report = a.analyze_local(path)
+        self.assertTrue(report["fresh_inventory_matched"])
+        self.assertFalse(report["full_inventory_verified"])
+        row, stopped = report["guests"]
+        self.assertEqual(row["state"], "PARTIAL")
+        self.assertEqual(row["observations"]["platform"]["distribution_id"], "debian")
+        self.assertEqual(len(row["observations"]["packages"]["packages"]), 1000)
+        self.assertEqual(row["observations"]["systemd"]["installed"][0]["unit"], "ssh.service")
+        self.assertEqual(stopped["state"], "GUEST_STOPPED")
+        self.assertFalse(row["independent_incarnation_verified"])
+        output = self.base/"reports"; output.mkdir(mode=0o700)
+        private = a.write_local_report(path, output)
+        self.assertTrue((private/"report.json").is_file())
+        detail = json.loads((private/"guest-000.json").read_text())
+        self.assertEqual(detail["state"], "PARTIAL")
+        pages = detail["observation_pages"]["packages"]["packages"]
+        self.assertEqual(pages["count"], 1000)
+        self.assertGreater(len(pages["pages"]), 1)
+        self.assertTrue(a.verify_local_guest_report(private,path)["integrity_verified"])
+        self.assertTrue(a.verify_guest_origin(path,host))
+        self.assertTrue(report["bounded_stage_complete"])
+        self.assertEqual(row["budget"]["planned_operations"],35)
+        self.assertGreater(row["budget"]["sealed_raw_bytes"],4096)
+        with patch.object(a,"run_segmented_local",return_value=host) as h, patch.object(a,"run_guest_local",return_value=path) as g:
+            outcome = a.run_local_with_guests(self.base,total_bytes=16*1024*1024,per_command_bytes=1024*1024,reserve=0,segment_bytes=4096)
+            self.assertEqual(outcome["state"],"BOUNDED_STAGE_COMPLETE")
+            self.assertEqual(h.call_args.kwargs["total_bytes"],8*1024*1024)
+            self.assertEqual(g.call_args.kwargs["total_bytes"],16*1024*1024-a.verify_local(host)["raw_bytes_sealed"])
+        page = private/pages["pages"][0]["file"]
+        page.write_bytes(b"{}")
+        with self.assertRaises(a.LocalAuditError):a.verify_local_guest_report(private,path)
+        safe = a.write_local_safe_bundle(path, output)
+        doc = a.verify_local_safe_bundle(safe)
+        self.assertEqual(doc["guests"][0]["packages_observed"], 1000)
+        self.assertEqual(doc["guests"][0]["services_observed"], 1)
+        self.assertIsNone(doc["guests"][1]["packages_observed"])
+        self.assertNotIn("pkg999", json.dumps(doc))
+        self.assertTrue(doc["bounded_stage_complete"])
+        self.assertEqual(doc["guests"][0]["probe_states"]["kernel"],"OBSERVED")
+        self.assertNotIn("ssh.service", json.dumps(doc))
+        self.assertNotIn("origin_run", doc)
+        self.assertNotIn("vmid", json.dumps(doc))
+        self.assertNotIn(v["guest_plan"]["origin_inventory_sha256"], json.dumps(doc))
+
+    def test_guest_v3_fresh_inventory_drift_blocks_every_target(self):
+        def alter(op, payload):
+            if op == "guest-resources":
+                return [{**row, "status": "stopped"} for row in payload]
+            return payload
+        _, path, calls = self.guest_fixture(alter=alter)
+        self.assertEqual(set(calls), set(a.GUEST_DISCOVERY))
+        self.assertFalse(a.analyze_local(path)["fresh_inventory_matched"])
+        self.assertTrue(a.verify_local(path)["integrity_verified"])
+
+    def test_guest_v3_post_guard_drift_preserves_raw_and_blocks_later(self):
+        def alter(op, payload):
+            if op == "g000-kernel-post-status":
+                return {**payload, "pid": 901}
+            return payload
+        _, path, calls = self.guest_fixture(alter=alter)
+        self.assertIn("g000-kernel-read", calls)
+        self.assertNotIn("g000-os-read", calls)
+        self.assertIn("g000-kernel-read", a.verify_local(path)["sealed_evidence"])
+        row = a.analyze_local(path)["guests"][0]
+        self.assertEqual(row["state"], "TARGET_CHANGED")
+        self.assertEqual(row["observations"], {})
+
+    def test_guest_v3_interprobe_drift_denies_and_invalidates_combination(self):
+        def alter(op, payload):
+            if op == "g000-os-pre-status":
+                return {**payload, "pid": 901}
+            return payload
+        _, path, calls = self.guest_fixture(alter=alter)
+        self.assertNotIn("g000-os-read", calls)
+        self.assertEqual(a.analyze_local(path)["guests"][0]["state"], "TARGET_CHANGED")
+
+    def test_guest_v3_missing_guard_blocks_exec(self):
+        _, path, calls = self.guest_fixture(alter=lambda op,payload: {} if op.endswith("kernel-pre-config") else payload)
+        self.assertNotIn("g000-kernel-read", calls)
+        self.assertEqual(a.analyze_local(path)["guests"][0]["state"], "UNKNOWN")
+
+    def test_guest_v3_qga_capability_and_decode(self):
+        resources = [{"vmid": 101, "type": "qemu", "node": "fixture", "status": "running"}]
+        _, path, calls = self.guest_fixture(resources, real=True)
+        self.assertEqual(calls["g000-capabilities"], ("/usr/sbin/qm", "guest", "cmd", "101", "info"))
+        self.assertIn("--synchronous", calls["g000-kernel-read"])
+        report = a.analyze_local(path)
+        self.assertEqual(report["guests"][0]["observations"]["platform"]["distribution_id"], "debian")
+        self.assertEqual(report["guests"][0]["operations"]["packages"], "OBSERVED")
+        _, path, calls = self.guest_fixture(resources, lambda op,payload: {} if op.endswith("capabilities") else payload)
+        self.assertNotIn("g000-kernel-read", calls)
+        self.assertEqual(a.analyze_local(path)["guests"][0]["state"], "UNKNOWN")
+
+    def test_guest_v3_qga_unknown_isolated_from_independent_lxc(self):
+        resources = [{"vmid": 101, "type": "qemu", "node": "fixture", "status": "running"},
+                     {"vmid": 102, "type": "lxc", "node": "fixture", "status": "running"}]
+        def alter(op, payload):
+            if op == "g000-kernel-read":
+                return {k:v for k,v in payload.items() if k != "err-truncated"}
+            return payload
+        _, path, calls = self.guest_fixture(resources, alter)
+        self.assertNotIn("g000-os-read", calls)
+        self.assertIn("g001-os-read", calls)
+        rows = a.analyze_local(path)["guests"]
+        self.assertEqual(rows[0]["operations"]["kernel"], "UNKNOWN")
+        self.assertEqual(rows[1]["state"], "PARTIAL")
+
+    def test_guest_v3_qga_guest_truncation_preserves_envelope(self):
+        resources = [{"vmid": 101, "type": "qemu", "node": "fixture", "status": "running"}]
+        _, path, calls = self.guest_fixture(resources, lambda op,payload: {**payload,"out-truncated":1} if op == "g000-packages-read" else payload)
+        row = a.analyze_local(path)["guests"][0]
+        self.assertEqual(row["operations"]["packages"], "GUEST_OUTPUT_TRUNCATED")
+        self.assertEqual(row["observations"]["packages"]["status"], "truncated")
+        self.assertIn("g000-service-files-read", calls)
+        self.assertTrue(a.verify_local(path)["integrity_verified"])
+
+    def test_guest_v3_tampered_guard_or_raw_rejected(self):
+        _, path, _ = self.guest_fixture()
+        file = path/"g000-kernel-pre-config.stdout.part-0000.bin"
+        file.write_bytes(b'{}')
+        with self.assertRaises(a.LocalAuditError):
+            a.verify_local(path)
+
+    def test_guest_v3_plan_cap_stopped_and_invalid_selectors(self):
+        plan = {"node":"fixture", "origin_run":"run-"+"a"*32, "origin_inventory_sha256":"b"*64,
+                "inventory":[{"vmid":str(i),"type":"lxc","status":"running","lock":None} for i in range(100,110)]}
+        self.assertEqual(len(a._guest_selected(plan)), a.GUEST_LIMIT)
+        self.assertEqual(len(a._guest_operations(plan)), 2+a.GUEST_LIMIT*len(a.GUEST_PHASES)*len(a.GUEST_PROBES))
+        with self.assertRaises(a.LocalAuditError):
+            a._validate_plan([*a._guest_operations(plan),"shell"],v2=True,guest_plan=plan)
+        with self.assertRaises(a.LocalAuditError):
+            a._guest_operations({**plan,"inventory":[{**plan["inventory"][0],"vmid":"101;id"}]})
+
+    def test_guest_v3_live_root_gate_and_fixture_origin_rejected(self):
+        from pve_deepaudit.cli import main
+        host = self.run_fixture(("pve-guests",), {"pve-guests":"print('[]')"})
+        with self.assertRaises(a.LocalAuditError):
+            a._guest_source_plan(host,"fixture")
+        with patch.object(a.os,"geteuid",return_value=12345), patch.object(a.subprocess,"Popen",side_effect=AssertionError("live call")):
+            self.assertEqual(main(["local-guest-audit",str(host),"--output",str(self.base)]),2)
+
+
+    def test_guest_v3_exact_local_command_digest_and_weighted_budget(self):
+        _, path, calls = self.guest_fixture(local_mode=True)
+        v = a.verify_local(path)
+        self.assertEqual(v["execution_mode"],"LOCAL_HOST")  # injected synthetic capture only
+        first = v["allocations"]["guest-nodes"]
+        self.assertEqual(first["allocated_bytes"], min(1024*1024, min(16*1024*1024,first["available_bytes_observed"])//(2+7*8)))
+        self.assertEqual(a._weighted_share(("g000-kernel-read","g000-kernel-post-config"),0,100,True),80)
+        self.assertEqual(a._guest_min_timeout((*a.RESOURCE_WRAPPER,"/usr/sbin/qm","guest","exec")),9)
+        self.assertEqual(a._guest_min_timeout((*a.RESOURCE_WRAPPER,*calls["g000-kernel-read"])),0)
+        result = path/"g000-kernel-read.result.json"
+        doc = json.loads(result.read_text())
+        self.assertEqual(doc["argv_sha256"],a._argv_digest((*a.RESOURCE_WRAPPER,*calls["g000-kernel-read"])))
+        doc["argv_sha256"]="f"*64
+        result.write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError):a.verify_local(path)
+
+    def test_guest_v3_host_output_truncation_is_not_guest_truncation(self):
+        resources=[{"vmid":101,"type":"qemu","node":"fixture","status":"running"}]
+        _,path,calls=self.guest_fixture(resources,lambda op,payload: {**payload,"out-data":"x"*10000} if op=="g000-packages-read" else payload,per=4096,total=1024*1024)
+        row=a.analyze_local(path)["guests"][0]
+        self.assertEqual(row["operations"]["packages"],"OUTPUT_TRUNCATED")
+        self.assertEqual(row["capture_states"]["packages"],"OUTPUT_TRUNCATED")
+        self.assertNotIn("g000-service-files-read",calls)
+        self.assertFalse(row["bounded_stage_complete"])
+
+
 if __name__ == "__main__":
     unittest.main()

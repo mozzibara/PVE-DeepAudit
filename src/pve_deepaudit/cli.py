@@ -799,9 +799,12 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.set_defaults(func=scan)
     p_local_verify = commands.add_parser("local-verify", help="Offline private local raw verification")
     p_local_verify.add_argument("run_dir", type=Path)
+    p_local_verify.add_argument("--host-run", type=Path, help="Verify separate sealed host origin for guest run")
     def do_local_verify(a: argparse.Namespace) -> int:
-        from .local_audit import verify_local
+        from .local_audit import verify_local, verify_guest_origin
         verdict = verify_local(a.run_dir)
+        if a.host_run is not None:
+            verdict["origin_cross_run_verified"] = verify_guest_origin(a.run_dir, a.host_run)
         print(json.dumps(verdict, sort_keys=True))
         return 0 if verdict["integrity_verified"] else 1
     p_local_verify.set_defaults(func=do_local_verify)
@@ -813,18 +816,47 @@ def main(argv: list[str] | None = None) -> int:
         print(write_local_report(a.run_dir, a.output))
         return 0
     p_local_report.set_defaults(func=do_local_report)
+    p_local_guest_report_verify = commands.add_parser("local-guest-report-verify", help="Recompute private guest technical report from sealed raw")
+    p_local_guest_report_verify.add_argument("report_dir", type=Path)
+    p_local_guest_report_verify.add_argument("run_dir", type=Path)
+    def do_local_guest_report_verify(a: argparse.Namespace) -> int:
+        from .local_audit import verify_local_guest_report
+        print(json.dumps(verify_local_guest_report(a.report_dir, a.run_dir), sort_keys=True))
+        return 0
+    p_local_guest_report_verify.set_defaults(func=do_local_guest_report_verify)
     p_local_run = commands.add_parser("local-audit", help="Candidate fixed host and bounded backup history audit; not full coverage")
     p_local_run.add_argument("--output", type=Path, required=True)
     p_local_run.add_argument("--total-mib", type=int, default=1024)
     p_local_run.add_argument("--per-command-mib", type=int, default=256)
     p_local_run.add_argument("--reserve-mib", type=int, default=64)
+    p_local_run.add_argument("--include-guests", action="store_true", help="Bounded guarded guest stage with shared raw/time budget")
     def do_local_run(a: argparse.Namespace) -> int:
-        from .local_audit import run_segmented_local, verify_local
+        from .local_audit import run_segmented_local, run_local_with_guests, verify_local
+        if a.include_guests:
+            result = run_local_with_guests(a.output, total_bytes=a.total_mib * 1024**2,
+                       per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2)
+            print(json.dumps(result, sort_keys=True))
+            return 0 if result["state"] == "BOUNDED_STAGE_COMPLETE" else 1
         path = run_segmented_local(a.output, total_bytes=a.total_mib * 1024**2,
                                    per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2)
         print(path)
         return 0 if verify_local(path)["complete"] else 1
     p_local_run.set_defaults(func=do_local_run)
+    p_local_guest = commands.add_parser("local-guest-audit", help="Candidate guarded guest stage from sealed local host run")
+    p_local_guest.add_argument("host_run", type=Path)
+    p_local_guest.add_argument("--output", type=Path, required=True)
+    p_local_guest.add_argument("--total-mib", type=int, default=1024)
+    p_local_guest.add_argument("--per-command-mib", type=int, default=256)
+    p_local_guest.add_argument("--reserve-mib", type=int, default=64)
+    def do_local_guest(a: argparse.Namespace) -> int:
+        from .local_audit import run_guest_local, analyze_guest_local
+        path = run_guest_local(a.host_run, a.output, total_bytes=a.total_mib * 1024**2,
+                               per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2)
+        print(path)
+        report = analyze_guest_local(path)
+        # This stage never attests full guest coverage, even on successful reads.
+        return 0 if report["bounded_stage_complete"] else 1
+    p_local_guest.set_defaults(func=do_local_guest)
     p_local_safe = commands.add_parser("local-safe-bundle", help="Offline minimized coverage/guest inventory export, no raw data")
     p_local_safe.add_argument("run_dir", type=Path)
     p_local_safe.add_argument("--output", type=Path, required=True)
