@@ -66,14 +66,24 @@ class F04VolumeInventoryTests(unittest.TestCase):
         proj = project_volume_inventory(json.dumps([
             {"volid": "local:100/rootfs", "content": "rootdir"}]), "local", KEY, "rootdir")
         self.assertIsNotNone(proj)
-        records = {"node-storage": rec("1", [
-            {"storage": "local", "content": "rootdir"}]),
-            "volume-content-rootdir-local": rec("2", {}, status="error")}
-        state, _ = assess_volume_references(records, [
-            {"type": "lxc", "vmid": "100", "config": None}], secret=KEY)
-        self.assertEqual(state["status"], "partial")
-        self.assertEqual(state["reference_coverage"], "partial")
-        self.assertFalse(state["cross_node_visibility_proven"])
+        valid = {"node-storage": rec("1", [
+            {"storage": "local", "content": "rootdir", "active": 1}]),
+            "volume-content-rootdir-local": rec("2", json.loads(proj))}
+        denied = {**valid, "volume-content-rootdir-local": rec("2", {}, status="error")}
+        guest = {"type": "lxc", "vmid": "100", "config_status": "ok",
+                 "config": {"rootfs": "local:100/rootfs"}}
+        positive, _ = assess_volume_references(valid, [guest], secret=KEY)
+        self.assertEqual(positive["status"], "observed-local-only")
+        self.assertEqual(positive["guest_disk_references"], 1)
+        missing = {**guest, "config": None}
+        for label, records, target in (("missing-config", valid, missing),
+                                       ("denied-storage", denied, guest),
+                                       ("both", denied, missing)):
+            with self.subTest(label=label):
+                state, _ = assess_volume_references(records, [target], secret=KEY)
+                self.assertEqual(state["status"], "partial")
+                self.assertEqual(state["reference_coverage"], "partial")
+                self.assertFalse(state["cross_node_visibility_proven"])
 
     def test_invalid_volid_type_and_wrong_storage_rejected(self):
         for payload in (
@@ -298,9 +308,13 @@ class F14SmartAssuranceTests(unittest.TestCase):
         self.assertEqual(report["disk_metric_increases"], [])
         self.assertEqual(len(report["disk_ata_trend_uncertainties"]), 1)
         after["metrics"]["disks"][0]["firmware"] = "FW1"
-        self.assertEqual(report["disk_metric_increases"], [])
         report = diff_reports(before, after)
         self.assertEqual(report["disk_metric_increases"][0]["increase"], 8)
+        self.assertEqual(report["disk_ata_trend_uncertainties"], [])
+        after["metrics"]["disks"][0]["firmware"] = "FW2"
+        report = diff_reports(before, after)
+        self.assertEqual(report["disk_metric_increases"], [])
+        self.assertEqual(len(report["disk_ata_trend_uncertainties"]), 1)
 
 
 class P0AdditionalSafetyTests(unittest.TestCase):
@@ -357,9 +371,15 @@ class P0AdditionalSafetyTests(unittest.TestCase):
                                   "--content", "backup", "--output-format", "json")))
         with tempfile.TemporaryDirectory() as temp:
             store = EvidenceStore(Path(temp))
-            with self.assertRaises(ValueError):
-                SafeRunner(store).run("host", "not-projected",
-                    base + ("--content", "backup", "--output-format", "json"))
+            with patch("pve_deepaudit.command.shutil.which",
+                       side_effect=AssertionError("lookup must not run")) as lookup, \
+                 patch("pve_deepaudit.command.bounded_capture",
+                       side_effect=AssertionError("capture must not run")) as capture:
+                with self.assertRaises(ValueError):
+                    SafeRunner(store).run("host", "not-projected",
+                        base + ("--content", "backup", "--output-format", "json"))
+                lookup.assert_not_called()
+                capture.assert_not_called()
             self.assertEqual(store.manifest(), [])
 
     def test_unprojected_volume_api_get_is_denied_before_execution(self):
@@ -371,8 +391,14 @@ class P0AdditionalSafetyTests(unittest.TestCase):
                                   "--output-format", "json")))
         with tempfile.TemporaryDirectory() as temp:
             store = EvidenceStore(Path(temp))
-            with self.assertRaises(ValueError):
-                SafeRunner(store).run("host", "unprojected-content", args)
+            with patch("pve_deepaudit.command.shutil.which",
+                       side_effect=AssertionError("lookup must not run")) as lookup, \
+                 patch("pve_deepaudit.command.bounded_capture",
+                       side_effect=AssertionError("capture must not run")) as capture:
+                with self.assertRaises(ValueError):
+                    SafeRunner(store).run("host", "unprojected-content", args)
+                lookup.assert_not_called()
+                capture.assert_not_called()
             self.assertEqual(store.manifest(), [])
 
     def test_volume_hashes_use_private_per_run_key(self):

@@ -197,16 +197,16 @@ class ClosedRegistryMatrix(unittest.TestCase):
                     "/nodes/pve/storage/local/content/backup/vzdump-qemu-101.vma.zst",
                     "--output-format", "json")
             self.assertFalse(allowed(argv))
-            if allowed(argv, volume_detail_enabled=True):
-                self.assertEqual(projection_route(argv, volume_evidence_name(
-                    runner._volume_join_key, vol)), "volume-detail")
+            self.assertTrue(allowed(argv, volume_detail_enabled=True))
+            self.assertEqual(projection_route(argv, volume_evidence_name(
+                runner._volume_join_key, vol)), "volume-detail")
             preview = "local:qemu:101"
             pargv = ("pvesh", "get", "/nodes/pve/storage/local/prunebackups",
                      "--type", "qemu", "--vmid", "101", "--output-format", "json")
             self.assertFalse(allowed(pargv))
-            if allowed(pargv, prune_preview_enabled=True):
-                self.assertEqual(projection_route(pargv, preview_evidence_name(
-                    runner._volume_join_key, preview)), "prune-preview")
+            self.assertTrue(allowed(pargv, prune_preview_enabled=True))
+            self.assertEqual(projection_route(pargv, preview_evidence_name(
+                runner._volume_join_key, preview)), "prune-preview")
 
     def test_all_static_routes_persist_only_bounded_evidence(self):
         from pathlib import Path

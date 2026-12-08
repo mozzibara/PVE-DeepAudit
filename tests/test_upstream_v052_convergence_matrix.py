@@ -23,7 +23,7 @@ class ConvergenceMatrixTests(unittest.TestCase):
             self.assertEqual(len(row["root_tree_sha"]), 40)
             self.assertTrue(row["source_url"].startswith("https://github.com/"))
             self.assertTrue(row["remaining_gap"])
-            self.assertIn(row["current_classification"], "PDUE")
+            self.assertIn(row["current_classification"], {"P", "D", "U", "E"})
             if row["reflected_v052"]:
                 self.assertTrue(row["regression_tests"])
                 for path in row["regression_tests"]:

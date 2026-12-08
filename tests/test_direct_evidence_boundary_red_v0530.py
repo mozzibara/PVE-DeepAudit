@@ -93,6 +93,13 @@ class DirectEvidenceRedTests(unittest.TestCase):
         from pve_deepaudit.direct_evidence import record_direct
         with tempfile.TemporaryDirectory() as tmp:
             store = EvidenceStore(Path(tmp))
+            # Independently pin the explicit input bound in addition to malformed
+            # and unsupported structure checks below.
+            with self.assertRaises(ValueError):
+                record_direct(store, "external-security", "scanner-import-rejected",
+                              ["import-security-report", "private-target"],
+                              "ok", "x" * 150001, "", 0, 0.0, 2000)
+            self.assertEqual(store.manifest(), [])
             cases = (
                 '{"nested":' + '["sensitive-unknown"]' * 40 + "}",
                 '{"weird":"opaque-private-long-847", "weird2":[1,2,3]',
