@@ -1,0 +1,44 @@
+name: Universal local offline acceptance
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main", "feat/**"]
+permissions:
+  contents: read
+jobs:
+  local-offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.11"
+      - name: Exact immutable source and non-PVE environment
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test ! -d /etc/pve
+          test "$(id -u)" -ne 0
+      - name: Exact baseline function, callsite and assertion inventory
+        run: python -I -B tools/audit_universal_transition.py --output "$RUNNER_TEMP/universal-transition"
+      - name: Local streaming and failure fixtures (no PVE commands)
+        run: |
+          PYTHONPATH=src python -B -m unittest discover -s tests -p 'test_local_audit.py' -v
+          python -B -m unittest discover -s tests -p 'test_universal_transition_ast.py' -v
+      - name: No weakened legacy sink or Native source boundary
+        run: |
+          python -B tools/audit_persistence_sinks.py --format summary
+          python -B tools/audit_native_boundary.py --format summary
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Universal-transition-exact-baseline-AST
+          path: ${{ runner.temp }}/universal-transition/
+          if-no-files-found: error
+          retention-days: 30

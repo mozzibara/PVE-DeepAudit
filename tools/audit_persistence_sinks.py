@@ -17,11 +17,35 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 133
+EXPECTED_CALLSITES = 148
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
 REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
+    # UC STEP 02: 15 explicitly reviewed local-only sites (11 keys).
+    # Raw persistence is NOT a portable/AI output and never changes legacy gates.
+    ("local_audit", "_private_dir", "os.open"):
+        ("read-only-dirfd", "absolute directory walk; no-follow", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_new_dir", "os.mkdir"):
+        ("local-private-raw-layout", "exclusive audit run directory; 0700", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_new_dir", "os.open"):
+        ("read-only-dirfd", "exclusive run directory; no-follow", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_new_dir", "os.fsync"):
+        ("local-raw-durability", "parent directory checkpoint", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_new_file", "os.open"):
+        ("local-private-raw-sink", "fixed operation filenames; O_EXCL/O_NOFOLLOW/0600", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_write_all", "os.write"):
+        ("local-private-raw-sink", "raw stdout/stderr or bounded metadata; private dirfd", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_publish", "os.fsync"):
+        ("local-raw-durability", "pending metadata and directory checkpoint", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_publish", "os.rename"):
+        ("local-private-atomic-metadata", "same private dirfd; new fixed filename", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_capture", "os.fsync"):
+        ("local-raw-durability", "directory, raw chunks and completion checkpoints", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_capture", "subprocess.Popen"):
+        ("local-fixed-read-only-process", "registry argv only via public root entrypoint; private fixture injection in tests; no shell", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_read_blob", "os.open"):
+        ("read-only-raw-verifier", "private regular no-follow/nonblock evidence read", "0700/0600/private-local", "local-run"),
     ("admin_readonly_runtime", "read_admin_inventory", "b.json"):
         ("bounded-read-parser", "in-memory authoritative node/resource JSON", "no-write", "process"),
     ("admin_readonly_runtime", "_target_guard", "budget.json"):

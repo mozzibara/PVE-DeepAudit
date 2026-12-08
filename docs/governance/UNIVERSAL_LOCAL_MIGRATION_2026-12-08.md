@@ -1,3 +1,5 @@
+> 2026-12-08 — STEP 01-C baseline AST indexing and STEP 02-A candidate implemented; exact CI and semantic decisions pending. See [STEP 02 design](UNIVERSAL_LOCAL_STEP02_DESIGN.md).
+
 # Universal local migration — baseline disposition register
 
 Baseline commit: `9124549934fcf6d002d6eba017b63d2fd8e71f8b`; tree: `93f28cd1f6b704ffd2fd7690c518838f4a1b7570`. Git recursive tree untruncated. 484 tracked blobs, unique paths and one disposition each. Directories are not files. This register covers the baseline main tree, not other branches, tags, untracked files, installed binaries or historical Actions artifacts. New docs in this change are not part of the baseline count.
