@@ -17,12 +17,12 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 148
+EXPECTED_CALLSITES = 149
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
 REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
-    # UC STEP 02: 15 explicitly reviewed local-only sites (11 keys).
+    # UC STEP 02: 16 explicitly reviewed local-only sites (12 keys).
     # Raw persistence is NOT a portable/AI output and never changes legacy gates.
     ("local_audit", "_private_dir", "os.open"):
         ("read-only-dirfd", "absolute directory walk; no-follow", "0700/0600/private-local", "local-run"),
@@ -44,6 +44,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("local-raw-durability", "directory, raw chunks and completion checkpoints", "0700/0600/private-local", "local-run"),
     ("local_audit", "_capture", "subprocess.Popen"):
         ("local-fixed-read-only-process", "registry argv only via public root entrypoint; private fixture injection in tests; no shell", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_run", "fcntl.flock"):
+        ("nonblocking-local-run-lock", "same private output directory; no file creation", "no-data-write", "local-run"),
     ("local_audit", "_read_blob", "os.open"):
         ("read-only-raw-verifier", "private regular no-follow/nonblock evidence read", "0700/0600/private-local", "local-run"),
     ("admin_readonly_runtime", "read_admin_inventory", "b.json"):

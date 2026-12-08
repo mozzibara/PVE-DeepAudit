@@ -247,5 +247,152 @@ class LocalAuditTests(unittest.TestCase):
         self.assertNotIn("fixture-private-value", json.dumps(a.verify_local(path)))
 
 
+    def test_group_remaining_after_leader_exit_stops_route(self):
+        with patch.object(a, "_group_empty", create=True, return_value=False):
+            path = self.run_fixture(("kernel", "cpu"), {"kernel": "print('done')", "cpu": "print('no')"})
+        v = a.verify_local(path)
+        self.assertEqual(v["outcomes"], [["kernel", "PROCESS_GROUP_UNCERTAIN"], ["cpu", "NOT_ATTEMPTED"]])
+        self.assertEqual(v["stop_reason"], "UNCERTAIN_EXECUTION")
+        self.assertTrue(v["integrity_verified"])
+        self.assertFalse(v["complete"])
+
+    def test_group_probe_never_sends_terminating_signal(self):
+        with patch.object(a.os, "killpg", side_effect=ProcessLookupError) as probe:
+            self.assertTrue(a._group_empty(123))
+            probe.assert_called_once_with(123, 0)
+        with patch.object(a.os, "killpg", side_effect=PermissionError):
+            self.assertFalse(a._group_empty(123))
+        with patch.object(a.os, "killpg", return_value=None):
+            self.assertFalse(a._group_empty(123))
+
+    def test_concurrent_same_output_base_denied_before_creation(self):
+        import fcntl
+        fd = a._private_dir(self.base)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(a.LocalAuditError):
+                self.run_fixture()
+            self.assertEqual(list(self.base.iterdir()), [])
+        finally:
+            os.close(fd)
+        self.assertTrue(a.verify_local(self.run_fixture())["complete"])
+
+    def test_interrupted_manifest_creation_is_unsealed_not_complete(self):
+        original = a._publish
+        def interrupted(fd, name, obj):
+            if name == "manifest.json":
+                pending = a._new_file(fd, "manifest.json.pending")
+                try:
+                    os.write(pending, b"{partial")
+                finally:
+                    os.close(pending)
+                raise OSError("fixture manifest interruption")
+            return original(fd, name, obj)
+        with patch.object(a, "_publish", side_effect=interrupted):
+            with self.assertRaises(OSError):
+                self.run_fixture()
+        path, = self.base.iterdir()
+        v = a.verify_local(path)
+        self.assertEqual(v["stop_reason"], "MANIFEST_UNCOMMITTED")
+        self.assertFalse(v["integrity_verified"])
+        self.assertFalse(v["complete"])
+        self.assertEqual(v["outcomes"], [])
+        self.assertEqual((path/"manifest.json.pending").read_bytes(), b"{partial")
+        (path/"unexpected.bin").touch(mode=0o600)
+        with self.assertRaises(a.LocalAuditError):
+            a.verify_local(path)
+
+    def test_interrupted_summary_retains_sealed_evidence_for_analysis(self):
+        original = a._publish
+        def interrupted(fd, name, obj):
+            if name == "summary.json":
+                raise OSError("fixture summary interruption")
+            return original(fd, name, obj)
+        with patch.object(a, "_publish", side_effect=interrupted):
+            with self.assertRaises(OSError):
+                self.run_fixture(("cpu",), {"cpu": "print('{\"lscpu\":[{\"field\":\"Architecture:\",\"data\":\"fixture\"}]}')"})
+        path, = self.base.iterdir()
+        report = a.analyze_local(path)
+        self.assertFalse(report["integrity_verified"])
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["operations"][0]["normalization_state"], "OBSERVED")
+        self.assertEqual(report["operations"][0]["top_level_records_observed"], 1)
+        self.assertEqual(report["operations"][0]["evidence"]["stdout"]["sha256"], a.verify_local(path)["sealed_evidence"]["cpu"]["stdout"]["sha256"])
+
+    def test_offline_report_preserves_unknown_and_parsing_failure(self):
+        path = self.run_fixture(("cpu", "interfaces", "pve-guests", "kernel"), {
+            "cpu": "print('{\"lscpu\":[]}')",
+            "interfaces": "print('[{\"ifname\":\"fixture-private\"}]')",
+            "pve-guests": "print('[{\"vmid\":1,\"vmid\":2}]')",
+            "kernel": FileNotFoundError()})
+        with patch.object(a.subprocess, "Popen", side_effect=AssertionError("offline must not launch")):
+            report = a.analyze_local(path)
+            self.assertEqual(report, a.analyze_local(path))
+        rows = {row["operation"]: row for row in report["operations"]}
+        self.assertEqual(rows["cpu"]["top_level_records_observed"], 0)
+        self.assertEqual(rows["interfaces"]["top_level_records_observed"], 1)
+        self.assertEqual(rows["pve-guests"]["normalization_state"], "PARSE_FAILED")
+        self.assertIsNone(rows["pve-guests"]["top_level_records_observed"])
+        self.assertEqual(rows["kernel"]["normalization_state"], "UNKNOWN")
+        self.assertIsNone(rows["kernel"]["top_level_records_observed"])
+        self.assertNotIn("fixture-private", json.dumps(report))
+
+    def test_offline_report_path_separation_and_raw_immutability(self):
+        path = self.run_fixture(("cpu",), {"cpu": "print('{\"lscpu\":[]}')"})
+        before = {p.name: p.read_bytes() for p in path.iterdir()}
+        with self.assertRaises(a.LocalAuditError):
+            a.write_local_report(path, path)
+        output = self.base/"reports"
+        output.mkdir(mode=0o700)
+        result = a.write_local_report(path, output)
+        self.assertEqual(result.parent, output)
+        self.assertEqual(json.loads((result/"report.json").read_text()), a.analyze_local(path))
+        self.assertEqual(stat.S_IMODE(result.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((result/"report.json").stat().st_mode), 0o600)
+        self.assertEqual({p.name: p.read_bytes() for p in path.iterdir()}, before)
+
+    def test_short_write_loop_and_fsync_failure_do_not_false_seal(self):
+        original_write = os.write
+        def short_write(fd, data):
+            return original_write(fd, data[:2])
+        with patch.object(a.os, "write", side_effect=short_write):
+            self.assertTrue(a.verify_local(self.run_fixture())["complete"])
+        path_before = set(self.base.iterdir())
+        original_sync = os.fsync
+        def fail_raw_sync(fd):
+            if os.readlink(f"/proc/self/fd/{fd}").endswith("kernel.stdout.bin"):
+                raise OSError("fixture fsync failure")
+            return original_sync(fd)
+        with patch.object(a.os, "fsync", side_effect=fail_raw_sync):
+            with self.assertRaises(OSError):
+                self.run_fixture()
+        path, = set(self.base.iterdir()) - path_before
+        self.assertEqual((path/"kernel.stdout.bin").read_bytes(), b"fixture")
+        self.assertFalse(a.verify_local(path)["integrity_verified"])
+
+    def test_duplicate_run_id_does_not_overwrite(self):
+        import uuid
+        fixed = uuid.UUID(int=123)
+        with patch.object(a.uuid, "uuid4", return_value=fixed):
+            path = self.run_fixture()
+            before = {p.name: p.read_bytes() for p in path.iterdir()}
+            with self.assertRaises(FileExistsError):
+                self.run_fixture()
+        self.assertEqual({p.name: p.read_bytes() for p in path.iterdir()}, before)
+
+    def test_offline_cli_never_launches_collection(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from pve_deepaudit.cli import main
+        path = self.run_fixture()
+        output = self.base/"reports"
+        output.mkdir(mode=0o700)
+        with patch.object(a.subprocess, "Popen", side_effect=AssertionError("offline must not launch")), redirect_stdout(StringIO()) as stream:
+            self.assertEqual(main(["local-verify", str(path)]), 0)
+            self.assertTrue(json.loads(stream.getvalue())["integrity_verified"])
+            self.assertEqual(main(["local-report", str(path), "--output", str(output)]), 0)
+        self.assertEqual(len(list(output.iterdir())), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

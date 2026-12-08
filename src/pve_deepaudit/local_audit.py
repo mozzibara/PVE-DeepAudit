@@ -35,8 +35,8 @@ MAX_RAW = 1024 * 1024 * 1024
 META_CAP = 65536
 STATES = frozenset({"SUCCESS", "COMMAND_FAILED", "TOOL_MISSING", "ACCESS_UNAVAILABLE",
                     "TIMEOUT", "OUTPUT_TRUNCATED", "STORAGE_LIMIT", "LAUNCH_UNCERTAIN", "SIGNALLED",
-                    "DEADLINE_NOT_STARTED"})
-UNCERTAIN = frozenset({"TIMEOUT", "LAUNCH_UNCERTAIN", "SIGNALLED"})
+                    "DEADLINE_NOT_STARTED", "PROCESS_GROUP_UNCERTAIN"})
+UNCERTAIN = frozenset({"TIMEOUT", "LAUNCH_UNCERTAIN", "SIGNALLED", "PROCESS_GROUP_UNCERTAIN"})
 STOP_REASONS = frozenset({"PLAN_EXHAUSTED", "TOTAL_RAW_LIMIT", "RUN_TIMEOUT",
                           "STORAGE_RESERVE", "UNCERTAIN_EXECUTION"})
 
@@ -160,6 +160,18 @@ def _stop(proc):
         return None
 
 
+def _group_empty(pgid):
+    # Signal 0 probes only. Never signal a potentially reused group ID after
+    # the leader was reaped. An absent group does not rule out setsid escape.
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _capture(folder, prefix, argv, *, timeout, cap, reserve):
     streams = {name: {"bytes": 0, "discarded_bytes": 0, "sha256": hashlib.sha256()}
                for name in ("stdout", "stderr")}
@@ -225,6 +237,8 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve):
                         completed = True
                         if rc < 0:
                             status, uncertain = "SIGNALLED", True
+                        elif not _group_empty(proc.pid):
+                            status, uncertain = "PROCESS_GROUP_UNCERTAIN", True
                         else:
                             status, uncertain = (limit_state or ("SUCCESS" if rc == 0 else "COMMAND_FAILED")), False
                     except subprocess.TimeoutExpired:
@@ -294,6 +308,13 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
     folder = None
     name = "run-" + uuid.uuid4().hex
     try:
+        # Same private output base, cooperating local runs only. The dirfd
+        # lock creates no lock file and is released automatically on close.
+        import fcntl
+        try:
+            fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LocalAuditError("Output base already in use") from exc
         metadata_reserve = reserve + META_CAP * (2 * len(operations) + 2)
         if _free(parent) < metadata_reserve:
             raise LocalAuditError("Insufficient output reserve")
@@ -385,6 +406,9 @@ def _read_blob(folder, name, cap, *, metadata=False):
             if metadata:
                 parts.append(data)
         after = os.fstat(fd)
+        named = os.stat(name, dir_fd=folder, follow_symlinks=False)
+        if (named.st_dev, named.st_ino) != (after.st_dev, after.st_ino):
+            raise LocalAuditError("Evidence path changed during read")
         if size != before.st_size or (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
                 after.st_size, after.st_mtime_ns, after.st_ctime_ns):
             raise LocalAuditError("Evidence changed during read")
@@ -416,6 +440,25 @@ def verify_local(path):
     fd = _private_dir(path)
     try:
         files = set(os.listdir(fd))
+        if "manifest.json" not in files:
+            # Crash before manifest publication: no operation may have started.
+            # A pending record is never promoted or trusted as a plan.
+            name = Path(path).name
+            if (len(name) != 36 or not name.startswith("run-") or
+                    any(c not in "0123456789abcdef" for c in name[4:]) or
+                    files - {"manifest.json.pending"}):
+                raise LocalAuditError("Missing manifest with unexpected layout")
+            if files:
+                _read_blob(fd, "manifest.json.pending", META_CAP)
+            _check_dir(fd, private=True)
+            if set(os.listdir(fd)) != files:
+                raise LocalAuditError("Run layout changed during verification")
+            return {"schema": SCHEMA, "integrity_verified": False, "complete": False,
+                    "raw_bytes_sealed": 0, "raw_bytes_unsealed": 0,
+                    "discarded_bytes_observed": 0, "stop_reason": "MANIFEST_UNCOMMITTED",
+                    "execution_mode": None, "source_observed_sha256": None,
+                    "source_matches_current": False, "outcomes": [], "sealed_evidence": {},
+                    "unsealed": True, "scope": "local-raw-foundation-only"}
         plan = _meta(fd, "manifest.json")
         if (type(plan) is not dict or set(plan) != {"schema", "operations", "per_command_bytes",
                 "total_bytes", "started_unix_ns", "timeout", "whole_timeout", "reserve",
@@ -429,6 +472,7 @@ def verify_local(path):
         _limits(plan["timeout"], plan["whole_timeout"], per, total, plan["reserve"])
         expected = {"manifest.json"}
         rows, sealed, raw_bytes, discarded, unsealed_bytes = [], [], 0, 0, 0
+        sealed_evidence = {}
         unsealed = False
         gap = False
         for op in ops:
@@ -474,7 +518,8 @@ def verify_local(path):
                     (state == "SUCCESS" and (type(rc) is not int or rc != 0)) or
                     (state == "COMMAND_FAILED" and (type(rc) is not int or rc <= 0)) or
                     (state in {"OUTPUT_TRUNCATED", "STORAGE_LIMIT"} and (type(rc) is not int or rc < 0)) or
-                    (state == "SIGNALLED" and (type(rc) is not int or rc >= 0))):
+                    (state == "SIGNALLED" and (type(rc) is not int or rc >= 0)) or
+                    (state == "PROCESS_GROUP_UNCERTAIN" and (type(rc) is not int or rc < 0))):
                 raise LocalAuditError("Invalid result metadata")
             expected.add(result)
             subtotal = subdiscarded = 0
@@ -500,6 +545,7 @@ def verify_local(path):
             if raw_bytes > total:
                 raise LocalAuditError("Run cap exceeded")
             sealed.append([op, state])
+            sealed_evidence[op] = saved
             rows.append([op, state])
             gap = uncertain
         complete = False
@@ -532,12 +578,100 @@ def verify_local(path):
             for filename in extras:
                 _read_blob(fd, filename, META_CAP)
             unsealed = True
+        _check_dir(fd, private=True)
+        if set(os.listdir(fd)) != files:
+            raise LocalAuditError("Run layout changed during verification")
         return {"schema": SCHEMA, "integrity_verified": not unsealed,
                 "complete": complete and not unsealed, "raw_bytes_sealed": raw_bytes,
                 "raw_bytes_unsealed": unsealed_bytes, "discarded_bytes_observed": discarded,
                 "stop_reason": stop_reason, "execution_mode": plan["execution_mode"],
                 "source_observed_sha256": plan["source_observed_sha256"],
                 "source_matches_current": plan["source_observed_sha256"] == _source_digest(),
-                "outcomes": rows, "unsealed": unsealed, "scope": "local-raw-foundation-only"}
+                "outcomes": rows, "sealed_evidence": sealed_evidence,
+                "unsealed": unsealed, "scope": "local-raw-foundation-only"}
     finally:
         os.close(fd)
+
+
+# Initial independent normalization: bounded JSON shape observations, not a
+# claim of inventory completeness, uniqueness, health or service absence.
+REPORT_SCHEMA = "pve-deepaudit-local-coverage-v1"
+PARSE_CAP = 4 * 1024 * 1024
+JSON_ROWS = MappingProxyType({"cpu": "lscpu", "block-devices": "blockdevices",
+                              "interfaces": None, "pve-guests": None})
+
+
+def _observed_rows(raw, key):
+    value = json.loads(raw.decode("utf-8", errors="strict"),
+                       object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+    if key is not None:
+        if type(value) is not dict or key not in value:
+            raise LocalAuditError("Unexpected JSON envelope")
+        value = value[key]
+    if type(value) is not list or any(type(row) is not dict for row in value):
+        raise LocalAuditError("Unexpected JSON rows")
+    return len(value)
+
+
+def analyze_local(path):
+    """Offline initial coverage report; never executes commands or mutates raw.
+
+    Individually sealed observations can be analyzed even after a missing
+    summary; the run-level integrity/completeness verdict remains unchanged.
+    Raw bytes are not included in this report. Evidence hashes are private.
+    """
+    verdict = verify_local(path)
+    fd = _private_dir(path)
+    try:
+        rows = []
+        for op, state in verdict["outcomes"]:
+            evidence = verdict["sealed_evidence"].get(op, {})
+            row = {"operation": op, "collection_state": state,
+                   "normalization_state": "UNKNOWN", "top_level_records_observed": None,
+                   "evidence": evidence}
+            if state == "SUCCESS":
+                if op not in JSON_ROWS:
+                    row["normalization_state"] = "DEFERRED"
+                elif evidence["stdout"]["bytes"] > PARSE_CAP:
+                    row["normalization_state"] = "DEFERRED_SIZE_LIMIT"
+                else:
+                    raw = _read_blob(fd, op + ".stdout.bin", PARSE_CAP, metadata=True)
+                    if (len(raw) != evidence["stdout"]["bytes"] or
+                            hashlib.sha256(raw).hexdigest() != evidence["stdout"]["sha256"]):
+                        raise LocalAuditError("Evidence changed before normalization")
+                    try:
+                        row["top_level_records_observed"] = _observed_rows(raw, JSON_ROWS[op])
+                    except (ValueError, UnicodeError, RecursionError):
+                        row["normalization_state"] = "PARSE_FAILED"
+                    else:
+                        row["normalization_state"] = "OBSERVED"
+            rows.append(row)
+    finally:
+        os.close(fd)
+    if verify_local(path) != verdict:
+        raise LocalAuditError("Run changed during normalization")
+    return {"schema": REPORT_SCHEMA, "private_only": True,
+            "integrity_verified": verdict["integrity_verified"], "complete": verdict["complete"],
+            "stop_reason": verdict["stop_reason"], "execution_mode": verdict["execution_mode"],
+            "source_observed_sha256": verdict["source_observed_sha256"],
+            "analysis_source_sha256": _source_digest(), "parse_cap_bytes": PARSE_CAP,
+            "operations": rows, "scope": "initial-coverage-not-health-or-full-inventory"}
+
+
+def write_local_report(path, output):
+    """Write a private derived report into a new disjoint owner-only directory."""
+    raw, base = Path(path), Path(output)
+    if raw.is_relative_to(base) or base.is_relative_to(raw):
+        raise LocalAuditError("Report output must be separate from raw run")
+    report = analyze_local(raw)
+    parent = _private_dir(base)
+    folder = None
+    name = "report-" + uuid.uuid4().hex
+    try:
+        folder = _new_dir(parent, name)
+        _publish(folder, "report.json", report)
+        return base / name
+    finally:
+        if folder is not None:
+            os.close(folder)
+        os.close(parent)

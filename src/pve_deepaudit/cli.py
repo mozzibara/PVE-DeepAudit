@@ -797,6 +797,22 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--wake-disks", action="store_true",
                         help="Opt-in: SMART collection may wake sleeping HDDs")
     p_scan.set_defaults(func=scan)
+    p_local_verify = commands.add_parser("local-verify", help="Offline private local raw verification")
+    p_local_verify.add_argument("run_dir", type=Path)
+    def do_local_verify(a: argparse.Namespace) -> int:
+        from .local_audit import verify_local
+        verdict = verify_local(a.run_dir)
+        print(json.dumps(verdict, sort_keys=True))
+        return 0 if verdict["integrity_verified"] else 1
+    p_local_verify.set_defaults(func=do_local_verify)
+    p_local_report = commands.add_parser("local-report", help="Offline private initial coverage report; not Safe Bundle")
+    p_local_report.add_argument("run_dir", type=Path)
+    p_local_report.add_argument("--output", type=Path, required=True)
+    def do_local_report(a: argparse.Namespace) -> int:
+        from .local_audit import write_local_report
+        print(write_local_report(a.run_dir, a.output))
+        return 0
+    p_local_report.set_defaults(func=do_local_report)
     p_verify = commands.add_parser("verify", help="Verify evidence hashes and finding references")
     p_verify.add_argument("run_dir", type=Path)
     def do_verify(a: argparse.Namespace) -> int:
