@@ -39,6 +39,14 @@ jobs:
         run: |
           PYTHONPATH=src python -B -m unittest discover -s tests -p 'test_local_audit.py' -v
           python -B -m unittest discover -s tests -p 'test_universal_transition_ast.py' -v
+      - name: Actual delegated cgroup isolation (disposable hosted fixture only)
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -d /etc/pve
+          sudo /usr/bin/systemd-run --unit=pve-deepaudit-local-ci --wait --pipe --collect \
+            --property=Delegate=yes --property=MemoryMax=1536M --property=TasksMax=100 --property=CPUQuota=100% \
+            --setenv=GITHUB_ACTIONS=true --setenv=RUNNER_ENVIRONMENT=github-hosted \
+            /usr/bin/python3 -I -B "$GITHUB_WORKSPACE/tools/ci_local_cgroup.py"
       - name: No weakened legacy sink or Native source boundary
         run: |
           python -B tools/audit_persistence_sinks.py --format summary

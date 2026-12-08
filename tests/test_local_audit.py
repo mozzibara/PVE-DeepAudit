@@ -720,12 +720,13 @@ class LocalAuditTests(unittest.TestCase):
 
     # UC guest route fixtures: the production argv is derived and checked but
     # only a fixed synthetic Python child is ever launched on the test runner.
-    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False):
+    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None):
         if resources is None:
             resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
                          {"vmid": 102, "type": "qemu", "node": "fixture", "status": "stopped"}]
-        host = self.run_fixture(("pve-guests",), {"pve-guests": "print(" + repr(json.dumps(resources)) + ")"})
-        plan = a._guest_source_plan(host, "fixture", fixture=True)
+        programs = {**(host_programs or {}), "pve-guests": "print(" + repr(json.dumps(resources)) + ")"}
+        host = self.run_fixture(tuple(programs), programs)
+        plan = a._guest_source_plan(host, "fixture", fixture=True, partition=partition)
         launched = {}
         payloads = {}
         def resolver(op, fd):
@@ -733,7 +734,7 @@ class LocalAuditTests(unittest.TestCase):
             if argv is None:
                 raise PermissionError("fixture guard denied")
             from pve_deepaudit.admin_readonly_runtime import _registered_admin_argv
-            self.assertTrue(_registered_admin_argv(argv))
+            self.assertTrue(a._registered_local_guest_argv(argv) if partition else _registered_admin_argv(argv))
             launched[op] = argv
             if op == "guest-nodes":
                 payload = [{"node": "fixture", "status": "online"}]
@@ -747,11 +748,12 @@ class LocalAuditTests(unittest.TestCase):
                 payload = {"supported_commands": [{"name": name, "enabled": True} for name in
                            ("guest-exec", "guest-exec-status")]}
             else:
-                probe = next(p for p in a.GUEST_PROBES if op.endswith("-" + p + "-read"))
+                probe = next(p for p in (*a.GUEST_PROBES, *a.DEB_PAGES) if op.endswith("-" + p + "-read"))
                 payload = {"kernel": "Linux 6.8.0 amd64\n", "os": 'ID=debian\nVERSION_ID="12"\n',
                            "packages": "bash\t5.2\tamd64\tii \tlibc6\n",
                            "service-files": "ssh.service enabled\n", "service-units": "ssh.service loaded active running\n",
-                           "timer-files": "apt-daily.timer enabled\n", "timer-units": "apt-daily.timer loaded active waiting\n"}[probe]
+                           "timer-files": "apt-daily.timer enabled\n", "timer-units": "apt-daily.timer loaded active waiting\n",
+                           **{page: a.DEB_GROUPS[i][0] + "fixture\t1\tamd64\tii \t\n" for i, page in enumerate(a.DEB_PAGES)}}[probe]
                 if argv[0] == "/usr/sbin/qm":
                     payload = {"exited": 1, "exitcode": 0, "out-data": payload,
                                "out-truncated": 0, "err-truncated": 0}
@@ -831,7 +833,9 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(row["budget"]["planned_operations"],35)
         self.assertGreater(row["budget"]["sealed_raw_bytes"],4096)
         with patch.object(a,"run_segmented_local",return_value=host) as h, patch.object(a,"run_guest_local",return_value=path) as g:
-            outcome = a.run_local_with_guests(self.base,total_bytes=16*1024*1024,per_command_bytes=1024*1024,reserve=0,segment_bytes=4096)
+            # Synthetic scheduling test bypasses only the live root/cgroup entrypoint;
+            # the new boundary has separate fail-closed and nesting tests below.
+            outcome = a.run_local_with_guests.__wrapped__(self.base,total_bytes=16*1024*1024,per_command_bytes=1024*1024,reserve=0,segment_bytes=4096)
             self.assertEqual(outcome["state"],"BOUNDED_STAGE_COMPLETE")
             self.assertEqual(h.call_args.kwargs["total_bytes"],8*1024*1024)
             self.assertEqual(g.call_args.kwargs["total_bytes"],16*1024*1024-a.verify_local(host)["raw_bytes_sealed"])
@@ -974,6 +978,262 @@ class LocalAuditTests(unittest.TestCase):
         self.assertNotIn("g000-service-files-read",calls)
         self.assertFalse(row["bounded_stage_complete"])
 
+
+
+    def test_host_global_lock_same_inode_across_different_bases(self):
+        lock = self.base / "global-lock"
+        with patch.object(a, "GLOBAL_LOCK", lock):
+            with a._global_lock():
+                inode = lock.stat().st_ino
+                with self.assertRaises(a.LocalAuditError):
+                    with a._global_lock():
+                        self.fail("overlapping audit")
+            with a._global_lock():
+                self.assertEqual(lock.stat().st_ino, inode)
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o700)
+        self.assertEqual(list(lock.iterdir()), [])
+
+    def test_production_boundary_nested_once_and_fails_closed(self):
+        from contextlib import contextmanager
+        calls = []
+        sentinel = object()
+        @contextmanager
+        def lock():
+            calls.append("lock-enter")
+            try: yield
+            finally: calls.append("lock-exit")
+        @contextmanager
+        def session():
+            calls.append("cgroup-enter")
+            try: yield sentinel
+            finally: calls.append("cgroup-exit")
+        @a._guarded_local
+        def inner():
+            self.assertIs(a._BOUNDARY.get(), sentinel)
+            calls.append("inner")
+        @a._guarded_local
+        def outer():
+            inner(); inner()
+        with patch.object(a.os,"geteuid",return_value=0),patch.object(a.Path,"is_dir",return_value=True),patch.object(a.threading,"active_count",return_value=1),patch.object(a,"_global_lock",lock),patch.object(a,"_cgroup_session",session):
+            outer()
+            self.assertEqual(calls,["lock-enter","cgroup-enter","inner","inner","cgroup-exit","lock-exit"])
+            self.assertIsNone(a._BOUNDARY.get())
+            with patch.object(a,"_cgroup_session",side_effect=FileNotFoundError("delegation absent")):
+                with self.assertRaises(FileNotFoundError): outer()
+            self.assertIsNone(a._BOUNDARY.get())
+            with patch.object(a.threading,"active_count",return_value=2):
+                with self.assertRaises(a.LocalAuditError): outer()
+
+    def test_cgroup_synthetic_attach_before_exec_and_budget(self):
+        # Regular fixture files emulate control readback only. No real cgroup
+        # is created/modified; the child really observes attach-before-exec.
+        controls=self.base/"controls";controls.mkdir(mode=0o700)
+        for name,value in {"cgroup.procs":"", "cgroup.events":"populated 0\nfrozen 0\n", "cpu.stat":"usage_usec 100\n", "cgroup.kill":"0", **dict(a.CGROUP_LIMITS)}.items():
+            (controls/name).write_text(value)
+        fd=a._private_dir(controls)
+        try:
+            b=a._CgroupBoundary(fd)
+            self.assertFalse(b.exhausted())
+            for name,value in a.CGROUP_LIMITS.items():
+                a._control_write(fd,name,value)
+                self.assertEqual(a._control_read(fd,name),value)
+            with self.assertRaises(a.LocalAuditError):a._control_write(fd,"memory.max","max")
+            with self.assertRaises(a.LocalAuditError):a._control_write(fd,"cgroup.subtree_control","+cpu")
+            token=a._BOUNDARY.set(b)
+            try:
+                out=a._capture(fd,"attach",(sys.executable,"-I","-B","-c", "from pathlib import Path; assert Path("+repr(str(controls/"cgroup.procs"))+").read_text() == '0'; print('joined-before-exec')"),timeout=5,cap=8192,reserve=0,segment_bytes=4096)
+                self.assertEqual(out["state"],"SUCCESS")
+                self.assertEqual((controls/"attach.stdout.part-0000.bin").read_bytes(),b"joined-before-exec\n")
+                (controls/"cpu.stat").write_text("usage_usec "+str(100+a.CPU_BUDGET_USEC)+"\n")
+                self.assertTrue(b.exhausted())
+                with self.assertRaises(a.LocalAuditError):b.spawn_kwargs()
+            finally:a._BOUNDARY.reset(token)
+            (controls/"cgroup.events").write_text("populated 1\n")
+            def kill_leaf(target,name,value):
+                self.assertEqual((target,name,value),(fd,"cgroup.kill","1"))
+                (controls/"cgroup.events").write_text("populated 0\n")
+            with patch.object(a,"_control_write",side_effect=kill_leaf) as kill:
+                self.assertTrue(b.kill());kill.assert_called_once()
+            (controls/"cpu.stat").write_text("usage_usec 99\n")
+            with self.assertRaises(a.LocalAuditError):b.exhausted()
+        finally:os.close(fd)
+
+    def test_cgroup_cpu_budget_stops_before_launch(self):
+        from types import SimpleNamespace
+        token=a._BOUNDARY.set(SimpleNamespace(exhausted=lambda: True, usage=lambda: a.CPU_BUDGET_USEC))
+        try:
+            with patch.object(a.subprocess,"Popen",side_effect=AssertionError("budget exhausted")):
+                path=a._run(self.base,("kernel",),lambda op: (sys.executable,"-c","pass"),timeout=3,whole_timeout=10,per_command_bytes=8192,total_bytes=8192,reserve=0,segment_bytes=4096,execution_mode="LOCAL_HOST")
+            v=a.verify_local(path)
+            self.assertEqual(v["stop_reason"],"CPU_BUDGET")
+            self.assertEqual(v["outcomes"],[["kernel","NOT_ATTEMPTED"]])
+            self.assertFalse(v["complete"])
+            self.assertEqual(v["containment"],a.CONTAINMENT)
+            self.assertEqual(v["cpu_end_usec"],a.CPU_BUDGET_USEC)
+            summary=path/"summary.json";doc=json.loads(summary.read_text());doc["cpu_end_usec"]=0;summary.write_text(json.dumps(doc))
+            with self.assertRaises(a.LocalAuditError):a.verify_local(path)
+        finally:a._BOUNDARY.reset(token)
+
+    def test_v2_publish_fault_matrix(self):
+        import errno
+        original=a._publish
+        for filename in ("manifest.json","kernel.start.json","kernel.result.json","summary.json"):
+            for phase in ("write","file-fsync","rename","directory-fsync"):
+                with self.subTest(filename=filename,phase=phase):
+                    before=set(self.base.iterdir())
+                    def failing(folder,name,doc):
+                        if name!=filename:return original(folder,name,doc)
+                        real_write, real_fsync, real_rename=os.write,os.fsync,os.rename
+                        def write(fd,data):
+                            if phase=="write":raise OSError(errno.ENOSPC,"injected metadata write")
+                            return real_write(fd,data)
+                        def fsync(fd):
+                            is_dir=stat.S_ISDIR(os.fstat(fd).st_mode)
+                            if (phase=="file-fsync" and not is_dir) or (phase=="directory-fsync" and is_dir):raise OSError(errno.EIO,"injected checkpoint")
+                            return real_fsync(fd)
+                        def rename(*args,**kwargs):
+                            if phase=="rename":raise OSError(errno.EIO,"injected rename")
+                            return real_rename(*args,**kwargs)
+                        with patch.object(a.os,"write",side_effect=write),patch.object(a.os,"fsync",side_effect=fsync),patch.object(a.os,"rename",side_effect=rename):
+                            return original(folder,name,doc)
+                    with patch.object(a,"_publish",side_effect=failing):
+                        with self.assertRaises(OSError):self.segmented()
+                    path,=set(self.base.iterdir())-before
+                    verdict=a.verify_local(path)
+                    self.assertFalse(verdict["integrity_verified"])
+                    self.assertFalse(verdict["complete"])
+                    self.assertTrue(verdict["unsealed"])
+                    self.assertTrue((path/(filename+".pending")).exists())
+
+    def test_v2_actual_sigkill_after_start_checkpoint(self):
+        import select,subprocess
+        program = """
+import sys, signal
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+from pve_deepaudit import local_audit as a
+original = a._publish
+def checkpoint(fd,name,doc):
+    original(fd,name,doc)
+    if name == 'kernel.start.json':
+        print('READY', flush=True)
+        while True: signal.pause()
+with patch.object(a,'_publish',side_effect=checkpoint):
+    a._run(Path(sys.argv[2]),('kernel',),lambda op:(sys.executable,'-c','pass'),timeout=3,whole_timeout=10,per_command_bytes=8192,total_bytes=8192,reserve=0,segment_bytes=4096)
+"""
+        proc=subprocess.Popen((sys.executable,"-I","-B","-c",program,str(Path(a.__file__).parent.parent),str(self.base)),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        try:
+            self.assertTrue(select.select([proc.stdout],[],[],10)[0])
+            self.assertEqual(proc.stdout.readline(),b"READY\n")
+        finally:
+            proc.kill()
+            proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode,-9)
+        path,=self.base.iterdir()
+        v=a.verify_local(path)
+        self.assertFalse(v["integrity_verified"])
+        self.assertEqual(v["outcomes"],[["kernel","INTERRUPTED_UNSEALED"]])
+        self.assertFalse(v["complete"])
+
+    def test_qga_deb_partition_guarded_source_execution_and_empty(self):
+        resources=[{"vmid":101,"type":"qemu","node":"fixture","status":"running"}]
+        def alter(op,payload):
+            if op=="g000-package-page-0-read":
+                return {"exited":1,"exitcode":1,"out-data":"","err-data":"dpkg-query: no packages found matching "+a._deb_pattern(a.DEB_PAGES[0])+"\n","out-truncated":0,"err-truncated":0}
+            return payload
+        host,path,calls=self.guest_fixture(resources,alter,partition=True,local_mode=True)
+        self.assertNotIn("g000-packages-read",calls)
+        for page in a.DEB_PAGES:
+            argv=calls["g000-"+page+"-read"]
+            self.assertEqual(argv[9:13],a.DEB_ENV)
+            self.assertEqual(argv[-1],a._deb_pattern(page))
+            self.assertTrue(a._registered_local_guest_argv(argv))
+            self.assertFalse(a._registered_local_guest_argv((*argv[:-1],"*")))
+            self.assertFalse(a._registered_local_guest_argv((*argv,"--admindir=/tmp")))
+        report=a.analyze_guest_local(path)
+        row=report["guests"][0]
+        self.assertTrue(row["package_partitions"]["all_selectors_observed"])
+        self.assertFalse(row["package_partitions"]["snapshot_complete"])
+        self.assertEqual(len(row["observations"]["packages"]["packages"]),5)
+        self.assertEqual(row["operations"]["packages"],"OBSERVED")
+        # This local-mode fixture deliberately uses synthetic Host Run; origin
+        # binding is tested with same-mode fixtures in the next test.
+        self.assertTrue(a.verify_local(path)["integrity_verified"])
+
+    def test_qga_partition_rejects_wrong_rows_duplicates_and_unknown_empty(self):
+        values={page:("", "observed") for page in a.DEB_PAGES}
+        values[a.DEB_PAGES[1]]=("zfixture\t1\tamd64\tii \t\n", "observed")
+        merged,coverage=a._merge_deb_partitions(values)
+        self.assertEqual(merged["status"],"partial")
+        self.assertFalse(coverage["all_selectors_observed"])
+        values[a.DEB_PAGES[1]]=("alpha\t1\tamd64\tii \t\n"*2,"observed")
+        merged,coverage=a._merge_deb_partitions(values)
+        self.assertEqual(merged["status"],"partial")
+        self.assertEqual(len(merged["packages"]),1)
+        page=a.DEB_PAGES[0]
+        no_match={"exited":1,"exitcode":1,"out-data":"","err-data":"dpkg-query: no packages found matching "+a._deb_pattern(page)+"\n","out-truncated":0,"err-truncated":0}
+        self.assertTrue(a._empty_deb_partition(json.dumps(no_match).encode(),page))
+        for change in ({"err-data":"database failed"},{"out-data":"partial"},{"exitcode":2},{"err-truncated":1}):
+            self.assertFalse(a._empty_deb_partition(json.dumps({**no_match,**change}).encode(),page))
+
+    def test_partition_origin_report_safe_and_incomplete_page(self):
+        resources=[{"vmid":101,"type":"qemu","node":"fixture","status":"running"}]
+        def alter(op,payload):
+            if op=="g000-package-page-1-read":return {**payload,"out-truncated":1}
+            return payload
+        host,path,_=self.guest_fixture(resources,alter,partition=True)
+        self.assertTrue(a.verify_guest_origin(path,host))
+        report=a.analyze_guest_local(path)
+        self.assertFalse(report["bounded_stage_complete"])
+        self.assertEqual(report["guests"][0]["operations"]["packages"],"PARTIAL")
+        output=self.base/"out";output.mkdir(mode=0o700)
+        safe=a.verify_local_safe_bundle(a.write_local_safe_bundle(path,output))
+        self.assertIsNone(safe["guests"][0]["packages_observed"])
+
+    def test_combined_private_technical_and_safe_origin(self):
+        disks={"blockdevices":[{"name":"sda","type":"disk","size":100,"model":"fixture","serial":"private-device"},{"name":"sdb","type":"disk","size":200,"model":"fixture","serial":"private-device"}]}
+        host,guest,_=self.guest_fixture(host_programs={"block-devices":"print("+repr(json.dumps(disks))+")","interfaces":"print('[{\"ifname\":\"private-interface\"}]')"})
+        output=self.base/"out";output.mkdir(mode=0o700)
+        with patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline analysis")):
+            combined=a.analyze_local_combined(host,guest)
+            self.assertTrue(combined["origin_cross_run_verified"])
+            self.assertFalse(combined["full_inventory_verified"])
+            self.assertEqual(combined["host_technical"]["storage_topology"]["status"],"partial")
+            self.assertEqual(combined["host_technical"]["disk_metrics"][0]["smart_status"],"unknown")
+            self.assertIn("DISK_IDENTITY_COLLISION",[f["rule_id"] for f in combined["host_technical"]["findings"]])
+            report=a.write_local_combined_report(host,guest,output)
+            self.assertTrue(a.verify_local_combined_report(report,host,guest)["integrity_verified"])
+            bundle=a.write_local_combined_safe(host,guest,output)
+            self.assertTrue(a.verify_local_combined_safe(bundle)["structure_verified"])
+            joined="".join(f.read_text() for f in bundle.iterdir())
+            for secret in ("private-device","private-interface",host.name,guest.name,"private_only","sha256"):
+                self.assertNotIn(secret,joined)
+            hs=json.loads((bundle/"host-safe.json").read_text());gs=json.loads((bundle/"guest-safe.json").read_text())
+            self.assertEqual({r["guest_ref"] for r in hs["guest_inventory"]["rows"]},{r["guest_ref"] for r in gs["guests"]})
+            gs["guests"][0]["guest_ref"]="a"*32;(bundle/"guest-safe.json").write_text(json.dumps(gs))
+            with self.assertRaises(a.LocalAuditError):a.verify_local_combined_safe(bundle)
+            (report/"host-disks-index.json").write_text("{}")
+            with self.assertRaises(a.LocalAuditError):a.verify_local_combined_report(report,host,guest)
+            with self.assertRaises(a.LocalAuditError):a.write_local_combined_report(host,guest,host)
+
+    def test_local_run_comparison_observed_counts_not_identity_or_remediation(self):
+        old=self.segmented(("interfaces",),{"interfaces":"print('[{},{}]')"})
+        new=self.segmented(("interfaces",),{"interfaces":"print('[{}]')"})
+        unknown=self.segmented(("interfaces",),{"interfaces":FileNotFoundError()})
+        report=a.compare_local_runs(old,new)
+        self.assertFalse(report["identity_verified"])
+        self.assertEqual(report["counts"][0]["observed_count_delta"],-1)
+        degraded=a.compare_local_runs(old,unknown)
+        self.assertIsNone(degraded["counts"][0]["observed_count_delta"])
+        self.assertEqual(degraded["coverage_regressions"],[{"area":"interfaces","from":"partial","to":"unknown"}])
+        output=self.base/"out";output.mkdir(mode=0o700)
+        from pve_deepaudit.cli import main
+        from contextlib import redirect_stdout
+        from io import StringIO
+        with patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline")),redirect_stdout(StringIO()):
+            self.assertEqual(main(["local-compare",str(old),str(new),"--output",str(output)]),0)
+        self.assertEqual(len(list(output.iterdir())),1)
 
 if __name__ == "__main__":
     unittest.main()

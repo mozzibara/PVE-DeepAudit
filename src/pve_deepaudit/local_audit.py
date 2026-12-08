@@ -6,6 +6,10 @@ non-PVE tests. Raw files are local only, never sent to report/AI export paths.
 from __future__ import annotations
 
 import codecs
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import wraps
+import threading
 import hashlib
 from itertools import chain
 import json
@@ -40,6 +44,11 @@ GUEST_LIMIT = 8
 GUEST_PROBES = ("kernel", "os", "packages", "service-files", "service-units", "timer-files", "timer-units")
 GUEST_PHASES = ("pre-config", "pre-status", "read", "post-config", "post-status")
 GUEST_DISCOVERY = ("guest-nodes", "guest-resources")
+# Optional fixed disjoint source selectors; no shell expansion or guest files.
+PARTITION_PROFILE = "qga-deb-first-character-v1"
+DEB_GROUPS = ("0123456789", "abcdef", "ghijkl", "mnopqr", "stuvwx", "yz")
+DEB_PAGES = tuple(f"package-page-{i}" for i in range(len(DEB_GROUPS)))
+DEB_ENV = ("/usr/bin/env", "-i", "LC_ALL=C", "PATH=/usr/bin:/bin")
 RESOURCE_WRAPPER = ("/usr/bin/prlimit", "--as=1073741824:1073741824",
                     "--nofile=256:256", "--core=0:0", "--cpu=300:300", "--")
 SEGMENT_BYTES = 4 * 1024 * 1024
@@ -51,10 +60,10 @@ MAX_RUN_V2 = 8 * MAX_RAW
 META_CAP = 65536
 STATES = frozenset({"SUCCESS", "COMMAND_FAILED", "TOOL_MISSING", "ACCESS_UNAVAILABLE",
                     "TIMEOUT", "OUTPUT_TRUNCATED", "STORAGE_LIMIT", "LAUNCH_UNCERTAIN", "SIGNALLED",
-                    "DEADLINE_NOT_STARTED", "PROCESS_GROUP_UNCERTAIN"})
-UNCERTAIN = frozenset({"TIMEOUT", "LAUNCH_UNCERTAIN", "SIGNALLED", "PROCESS_GROUP_UNCERTAIN"})
+                    "DEADLINE_NOT_STARTED", "PROCESS_GROUP_UNCERTAIN", "RESOURCE_LIMIT"})
+UNCERTAIN = frozenset({"TIMEOUT", "LAUNCH_UNCERTAIN", "SIGNALLED", "PROCESS_GROUP_UNCERTAIN", "RESOURCE_LIMIT"})
 STOP_REASONS = frozenset({"PLAN_EXHAUSTED", "TOTAL_RAW_LIMIT", "RUN_TIMEOUT",
-                          "STORAGE_RESERVE", "UNCERTAIN_EXECUTION"})
+                          "STORAGE_RESERVE", "UNCERTAIN_EXECUTION", "CPU_BUDGET"})
 
 
 class LocalAuditError(ValueError):
@@ -145,7 +154,14 @@ def _publish(folder, name, obj):
         os.close(fd)
     # Exclusive new run directory; single writer. Pending metadata survives failure.
     os.rename(pending, name, src_dir_fd=folder, dst_dir_fd=folder)
-    os.fsync(folder)
+    try:
+        os.fsync(folder)
+    except OSError:
+        # A failed directory checkpoint is not a successful publication.
+        # Best effort withdrawal; if the device rejects even rename, the
+        # exception still escapes and durability cannot be proven.
+        os.rename(name, pending, src_dir_fd=folder, dst_dir_fd=folder)
+        raise
 
 
 def _free(fd):
@@ -204,6 +220,212 @@ def _group_empty(pgid):
     return False
 
 
+# Only a predelegated, exclusive cgroup v2 parent is permitted. Never enable
+# controllers, move an existing service, or kill a process outside our leaf.
+CGROUP_PARENT = Path("/sys/fs/cgroup/pve-deepaudit-local")
+GLOBAL_LOCK = Path("/run/pve-deepaudit-local")
+CGROUP_LIMITS = MappingProxyType({"cpu.max": "100000 100000", "memory.max": "1073741824",
+                                  "memory.swap.max": "0", "memory.oom.group": "1", "pids.max": "64"})
+CPU_BUDGET_USEC = 300_000_000
+CONTAINMENT = {"schema": "local-host-cgroup-v2-v1", "scope": "host-launch-descendants-only",
+               "limits": dict(CGROUP_LIMITS), "cpu_budget_usec": CPU_BUDGET_USEC,
+               "guest_execution_contained": False, "global_lock_scope": "cooperating-host-mount-namespace"}
+_BOUNDARY = ContextVar("local_audit_boundary", default=None)
+
+
+def _control_read(fd, name):
+    handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+    try:
+        value = os.read(handle, 65537)
+        if len(value) > 65536:
+            raise LocalAuditError("Cgroup control read limit")
+        return value.decode("ascii").strip()
+    finally:
+        os.close(handle)
+
+
+def _control_write(fd, name, value):
+    # Kernel control files only, never an arbitrary output path.
+    if (name not in CGROUP_LIMITS and name != "cgroup.kill") or value != ("1" if name == "cgroup.kill" else CGROUP_LIMITS[name]):
+        raise LocalAuditError("Unregistered cgroup control")
+    handle = os.open(name, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+    try:
+        data = value.encode("ascii")
+        if os.write(handle, data) != len(data):
+            raise LocalAuditError("Incomplete cgroup control write")
+    finally:
+        os.close(handle)
+
+
+def _control_fields(fd, name):
+    rows = [line.split() for line in _control_read(fd, name).splitlines()]
+    if any(len(row) != 2 or not row[1].isdigit() for row in rows) or len({r[0] for r in rows}) != len(rows):
+        raise LocalAuditError("Malformed cgroup counters")
+    return {key: int(value) for key, value in rows}
+
+
+class _CgroupBoundary:
+    def __init__(self, fd):
+        self.fd = fd
+        self.initial_cpu = self.cpu_used()
+
+    def populated(self):
+        value = _control_fields(self.fd, "cgroup.events").get("populated")
+        if value not in (0, 1):
+            raise LocalAuditError("Cgroup population unknown")
+        return bool(value)
+
+    def cpu_used(self):
+        value = _control_fields(self.fd, "cpu.stat").get("usage_usec")
+        if value is None:
+            raise LocalAuditError("Cgroup CPU usage unavailable")
+        return value
+
+    def usage(self):
+        used = self.cpu_used() - self.initial_cpu
+        if used < 0:
+            raise LocalAuditError("Cgroup CPU counter regressed")
+        return used
+
+    def exhausted(self):
+        return self.usage() >= CPU_BUDGET_USEC
+
+    def spawn_kwargs(self):
+        if self.populated() or self.exhausted():
+            raise LocalAuditError("Cgroup not empty or resource budget exhausted")
+        return os.open("cgroup.procs", os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=self.fd)
+
+    def kill(self):
+        if self.populated():
+            _control_write(self.fd, "cgroup.kill", "1")
+        end = time.monotonic() + 2
+        while self.populated() and time.monotonic() < end:
+            time.sleep(.02)
+        return not self.populated()
+
+
+def _join_before_exec(fd):
+    # The production entrypoint rejects multithreaded callers. Join BEFORE
+    # exec, not by writing a returned PID after an uncontained child ran.
+    try:
+        if os.write(fd, b"0") != 1:
+            raise OSError("Cgroup attach failed")
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _global_lock():
+    import fcntl
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    parent = os.open(GLOBAL_LOCK.parent, flags)
+    fd = None
+    try:
+        _check_dir(parent, private=False)
+        if os.fstat(parent).st_uid != os.geteuid():
+            raise LocalAuditError("Untrusted global lock parent")
+        try:
+            fd = _new_dir(parent, GLOBAL_LOCK.name)
+        except FileExistsError:
+            fd = os.open(GLOBAL_LOCK.name, flags, dir_fd=parent)
+        _check_dir(fd, private=True)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LocalAuditError("Another host local audit holds the lock") from exc
+        # Never remove the lock inode. The descriptor stays open through both
+        # stages; replacing it would invalidate the cooperating lock contract.
+        if os.stat(GLOBAL_LOCK.name, dir_fd=parent, follow_symlinks=False).st_ino != os.fstat(fd).st_ino:
+            raise LocalAuditError("Global lock inode changed")
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(parent)
+
+
+@contextmanager
+def _cgroup_session():
+    # Exact local cgroup2 mount only. Existing dedicated parent is required;
+    # provisioning/delegation and stale leaf reconciliation are operator work.
+    if not any(line.split(" - ", 1)[0].split()[4:5] == ["/sys/fs/cgroup"] and
+               line.split(" - ", 1)[-1].split()[:1] == ["cgroup2"]
+               for line in Path("/proc/self/mountinfo").read_text().splitlines()):
+        raise LocalAuditError("Unified cgroup v2 mount required")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    root = os.open(CGROUP_PARENT.parent, flags)
+    parent = leaf = None
+    name = "audit-" + uuid.uuid4().hex
+    created = False
+    boundary = None
+    try:
+        parent = os.open(CGROUP_PARENT.name, flags, dir_fd=root)
+        _check_dir(parent, private=False)
+        if os.fstat(parent).st_uid != os.geteuid() or _control_read(parent, "cgroup.procs") or _control_read(parent, "cgroup.type") != "domain":
+            raise LocalAuditError("Dedicated empty cgroup parent required")
+        if not {"cpu", "memory", "pids"} <= set(_control_read(parent, "cgroup.subtree_control").split()):
+            raise LocalAuditError("Cgroup controllers not delegated")
+        # No automatic cleanup or kill of an unknown prior run or other group.
+        if any(stat.S_ISDIR(os.stat(item, dir_fd=parent, follow_symlinks=False).st_mode)
+               for item in os.listdir(parent)):
+            raise LocalAuditError("Existing cgroup child requires operator reconciliation")
+        os.mkdir(name, 0o700, dir_fd=parent)
+        created = True
+        leaf = os.open(name, flags, dir_fd=parent)
+        _check_dir(leaf, private=False)
+        for control, value in CGROUP_LIMITS.items():
+            _control_write(leaf, control, value)
+            if _control_read(leaf, control) != value:
+                raise LocalAuditError("Cgroup limit readback mismatch")
+        # Require kill support before launching anything.
+        handle = os.open("cgroup.kill", os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=leaf)
+        os.close(handle)
+        boundary = _CgroupBoundary(leaf)
+        if boundary.populated():
+            raise LocalAuditError("New cgroup unexpectedly populated")
+        yield boundary
+    finally:
+        try:
+            if created and leaf is not None:
+                if boundary is not None and not boundary.kill():
+                    raise LocalAuditError("Cgroup remains populated; retained for reconciliation")
+                if _control_fields(leaf, "cgroup.events").get("populated") != 0:
+                    raise LocalAuditError("Cannot prove cgroup empty; retained")
+                os.rmdir(name, dir_fd=parent)
+        finally:
+            for handle in (leaf, parent, root):
+                if handle is not None:
+                    os.close(handle)
+
+
+def _guarded_local(func):
+    @wraps(func)
+    def guarded(*args, **kwargs):
+        if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
+            raise LocalAuditError("PVE root environment required")
+        if _BOUNDARY.get() is not None:
+            return func(*args, **kwargs)
+        if threading.active_count() != 1:
+            raise LocalAuditError("Standalone single-threaded local runner required")
+        with _global_lock(), _cgroup_session() as boundary:
+            token = _BOUNDARY.set(boundary)
+            try:
+                return func(*args, **kwargs)
+            finally:
+                _BOUNDARY.reset(token)
+    return guarded
+
+
+def _stop_contained(proc, boundary):
+    if boundary is None:
+        return _stop(proc)
+    boundary.kill()
+    try:
+        return proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        return None
+
+
 def _part_name(prefix, index):
     return f"{prefix}.part-{index:04d}.bin"
 
@@ -249,6 +471,7 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
     fds = {}
     sinks = {}
     proc = None
+    boundary = _BOUNDARY.get()
     completed = False
     status, rc, uncertain = "LAUNCH_UNCERTAIN", None, True
     deadline = time.monotonic() + timeout
@@ -260,10 +483,17 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
                 sinks[name] = _SegmentSink(folder, prefix + "." + name, segment_bytes)
         os.fsync(folder)
         try:
-            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, shell=False, cwd="/", close_fds=True,
-                                    start_new_session=True, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
-                                    "LC_ALL": "C", "SYSTEMD_PAGER": "cat", "SYSTEMD_COLORS": "0"})
+            attach = boundary.spawn_kwargs() if boundary is not None else None
+            try:
+                proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, shell=False, cwd="/", close_fds=True,
+                                        start_new_session=True, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                                        "LC_ALL": "C", "SYSTEMD_PAGER": "cat", "SYSTEMD_COLORS": "0"},
+                                        **({"pass_fds": (attach,), "preexec_fn": lambda: _join_before_exec(attach)}
+                                           if attach is not None else {}))
+            finally:
+                if attach is not None:
+                    os.close(attach)
         except FileNotFoundError:
             status, uncertain = "TOOL_MISSING", False
         except PermissionError:
@@ -282,7 +512,10 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
                     if left <= 0:
                         stop = "TIMEOUT"
                         break
-                    for key, _ in selector.select(left):
+                    if boundary is not None and boundary.exhausted():
+                        stop = "RESOURCE_LIMIT"
+                        break
+                    for key, _ in selector.select(min(left, .2) if boundary is not None else left):
                         if time.monotonic() >= deadline:
                             stop = "TIMEOUT"
                             break
@@ -311,11 +544,25 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
                                 limit_state = "OUTPUT_TRUNCATED" if total == cap else "STORAGE_LIMIT"
                 if stop is None:
                     try:
-                        rc = proc.wait(timeout=max(0, deadline - time.monotonic()))
-                        completed = True
-                        if rc < 0:
+                        if boundary is not None:
+                            while proc.poll() is None:
+                                if boundary.exhausted():
+                                    stop = "RESOURCE_LIMIT"
+                                    break
+                                if time.monotonic() >= deadline:
+                                    stop = "TIMEOUT"
+                                    break
+                                time.sleep(.02)
+                        if stop is None:
+                            rc = proc.wait(timeout=max(0, deadline - time.monotonic()))
+                            completed = True
+                        if stop is not None:
+                            pass
+                        elif boundary is not None and boundary.exhausted():
+                            status, uncertain = "RESOURCE_LIMIT", True
+                        elif rc < 0:
                             status, uncertain = "SIGNALLED", True
-                        elif not _group_empty(proc.pid):
+                        elif (boundary.populated() if boundary is not None else not _group_empty(proc.pid)):
                             status, uncertain = "PROCESS_GROUP_UNCERTAIN", True
                         else:
                             status, uncertain = (limit_state or ("SUCCESS" if rc == 0 else "COMMAND_FAILED")), False
@@ -323,8 +570,8 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
                         stop = "TIMEOUT"
                 if stop is not None:
                     status, uncertain = stop, True
-                    rc = _stop(proc)
-                    completed = True  # stop attempted; not proof all descendants terminated
+                    rc = _stop_contained(proc, boundary)
+                    completed = True  # stop attempted; guest execution remains independent
         for fd in fds.values():
             os.fsync(fd)
         for sink in sinks.values():
@@ -338,14 +585,19 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
         try:
             if proc is not None:
                 if not completed:
-                    _stop(proc)
+                    _stop_contained(proc, boundary)
                 proc.stdout.close()
                 proc.stderr.close()
         finally:
-            for fd in fds.values():
-                os.close(fd)
-            for sink in sinks.values():
-                sink.close()
+            try:
+                if boundary is not None and boundary.populated():
+                    if not boundary.kill():
+                        raise LocalAuditError("Contained descendants remain; no further capture")
+            finally:
+                for fd in fds.values():
+                    os.close(fd)
+                for sink in sinks.values():
+                    sink.close()
 
 
 def _validate_plan(operations, *, v2=False, guest_plan=None):
@@ -377,7 +629,7 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False):
+def _registry_digest(v2=False, guest=False, partition=False):
     contract = dict(REGISTRY)
     if v2:
         contract["page-contract"] = [*PAGE_IDS, PAGE_SIZE, "vzdump-all-90d-pinned-end-v1"]
@@ -387,6 +639,8 @@ def _registry_digest(v2=False, guest=False):
         contract["guest-contract"] = ["guard-v1-weighted-read4-qga-grace1", GUEST_LIMIT, GUEST_PROBES, GUEST_PHASES,
                                      _NODES, _RESOURCES, COMMAND_SECONDS, dict(LINUX_DISTRIBUTION_MANAGERS),
                                      {op.value: argv for op, argv in _FIXED.items()}]
+    if partition:
+        contract["guest-partition-contract"] = [PARTITION_PROFILE, DEB_GROUPS, DEB_ENV, DEB_PAGES]
     return hashlib.sha256(json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -490,6 +744,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
         raise LocalAuditError("Page window requires segmented schema")
     if execution_mode not in {"SYNTHETIC_FIXTURE", "LOCAL_HOST"}:
         raise LocalAuditError("Invalid execution mode")
+    boundary = _BOUNDARY.get()
     parent = _private_dir(base)
     folder = None
     name = "run-" + uuid.uuid4().hex
@@ -508,15 +763,19 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
         _publish(folder, "manifest.json", {"schema": SCHEMA_GUEST if guest else SCHEMA_V2 if v2 else SCHEMA, "operations": list(operations),
                  "per_command_bytes": per_command_bytes, "total_bytes": total_bytes,
                  "timeout": timeout, "whole_timeout": whole_timeout, "reserve": reserve,
-                 "execution_mode": execution_mode, "registry_sha256": _registry_digest(v2, guest),
+                 "execution_mode": execution_mode, "registry_sha256": _registry_digest(v2, guest, bool(guest_plan and guest_plan.get("partition_profile"))),
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
-                 **({"guest_plan": guest_plan} if guest else {})})
+                 **({"guest_plan": guest_plan} if guest else {}),
+                 **({"containment": CONTAINMENT, "cpu_start_usec": boundary.usage()} if boundary is not None else {})})
         end = time.monotonic() + whole_timeout
         used = discarded = 0
         stop_reason = "PLAN_EXHAUSTED"
         outcomes = []
         for index, op in enumerate(operations):
+            if boundary is not None and boundary.exhausted():
+                stop_reason = "CPU_BUDGET"
+                break
             remaining = min(per_command_bytes, total_bytes - used)
             left = end - time.monotonic()
             if remaining <= 0:
@@ -574,7 +833,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                 break  # no blind retries or continued work after uncertain process termination
         _publish(folder, "summary.json", {"outcomes": outcomes, "raw_bytes": used,
                  "discarded_bytes_observed": discarded, "stop_reason": stop_reason,
-                 "complete": len(outcomes) == len(operations) and all(s == "SUCCESS" for _, s in outcomes)})
+                 "complete": len(outcomes) == len(operations) and all(s == "SUCCESS" for _, s in outcomes),
+                 **({"cpu_end_usec": boundary.usage()} if boundary is not None else {})})
         return Path(base) / name
     finally:
         if folder is not None:
@@ -582,6 +842,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
         os.close(parent)
 
 
+@_guarded_local
 def run_local(base, operations=None, *, timeout=30, whole_timeout=900,
               per_command_bytes=64 * 1024 * 1024, total_bytes=512 * 1024 * 1024,
               reserve=64 * 1024 * 1024):
@@ -594,6 +855,7 @@ def run_local(base, operations=None, *, timeout=30, whole_timeout=900,
                 total_bytes=total_bytes, reserve=reserve, execution_mode="LOCAL_HOST")
 
 
+@_guarded_local
 def run_segmented_local(base, *, timeout=30, whole_timeout=900,
                         per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                         reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES):
@@ -744,11 +1006,17 @@ def verify_local(path):
                 "total_bytes", "started_unix_ns", "timeout", "whole_timeout", "reserve",
                 "execution_mode", "registry_sha256", "source_observed_sha256"} |
                 ({"segment_bytes", "page_window"} if v2 else set()) |
-                ({"guest_plan"} if guest else set())) or plan.get("schema") not in {SCHEMA, SCHEMA_V2, SCHEMA_GUEST} or
+                ({"guest_plan"} if guest else set()) |
+                ({"containment", "cpu_start_usec"} if "containment" in plan else set())) or plan.get("schema") not in {SCHEMA, SCHEMA_V2, SCHEMA_GUEST} or
                 type(plan.get("started_unix_ns")) is not int or plan["started_unix_ns"] <= 0 or
                 plan.get("execution_mode") not in {"SYNTHETIC_FIXTURE", "LOCAL_HOST"} or
-                plan.get("registry_sha256") != _registry_digest(v2, guest) or not _is_sha(plan.get("source_observed_sha256"))):
+                plan.get("registry_sha256") != _registry_digest(v2, guest, bool(guest and
+                    type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("partition_profile"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
+        contained = "containment" in plan
+        if contained and (plan["containment"] != CONTAINMENT or plan["execution_mode"] != "LOCAL_HOST" or
+                          type(plan["cpu_start_usec"]) is not int or plan["cpu_start_usec"] < 0):
+            raise LocalAuditError("Unknown containment contract")
         if guest and type(plan.get("guest_plan")) is not dict:
             raise LocalAuditError("Missing guest plan")
         ops = _validate_plan(plan.get("operations"), v2=v2, guest_plan=plan.get("guest_plan"))
@@ -815,7 +1083,7 @@ def verify_local(path):
                     (state in {"TOOL_MISSING", "ACCESS_UNAVAILABLE", "LAUNCH_UNCERTAIN", "DEADLINE_NOT_STARTED"} and rc is not None) or
                     type(saved) is not dict or set(saved) not in (set(), set(streams)) or
                     (not saved and state not in {"TOOL_MISSING", "ACCESS_UNAVAILABLE", "DEADLINE_NOT_STARTED"}) or
-                    uncertain != (state in UNCERTAIN) or
+                    uncertain != (state in UNCERTAIN) or (state == "RESOURCE_LIMIT" and not contained) or
                     (saved and doc["argv_sha256"] is None) or (not saved and doc["argv_sha256"] is not None) or
                     (state == "SUCCESS" and (type(rc) is not int or rc != 0)) or
                     (state == "COMMAND_FAILED" and (type(rc) is not int or rc <= 0)) or
@@ -860,6 +1128,7 @@ def verify_local(path):
             rows.append([op, state])
             gap = uncertain
         complete = False
+        cpu_end = None
         stop_reason = "IN_PROGRESS_OR_INTERRUPTED"
         if "summary.json" in files:
             expected.add("summary.json")
@@ -869,6 +1138,13 @@ def verify_local(path):
                 raise LocalAuditError("Invalid summary")
             stop_reason = summary.get("stop_reason")
             last_uncertain = bool(sealed and sealed[-1][1] in UNCERTAIN)
+            if contained:
+                cpu_end = summary.get("cpu_end_usec")
+                if type(cpu_end) is not int or cpu_end < plan["cpu_start_usec"] or (
+                        (stop_reason == "CPU_BUDGET" or (sealed and sealed[-1][1] == "RESOURCE_LIMIT")) and cpu_end < CPU_BUDGET_USEC):
+                    raise LocalAuditError("Invalid aggregate CPU observation")
+            elif stop_reason == "CPU_BUDGET":
+                raise LocalAuditError("CPU budget stop without containment")
             if (type(stop_reason) is not str or stop_reason not in STOP_REASONS or
                     (stop_reason == "PLAN_EXHAUSTED") != (len(sealed) == len(ops) and not last_uncertain) or
                     (stop_reason == "UNCERTAIN_EXECUTION") != last_uncertain or
@@ -878,7 +1154,8 @@ def verify_local(path):
                     type(summary.get("complete")) is not bool or type(summary.get("raw_bytes")) is not int or
                     type(summary.get("discarded_bytes_observed")) is not int or unsealed or
                     summary != {"outcomes": sealed, "raw_bytes": raw_bytes, "complete": complete,
-                                "discarded_bytes_observed": discarded, "stop_reason": stop_reason}):
+                                "discarded_bytes_observed": discarded, "stop_reason": stop_reason,
+                                **({"cpu_end_usec": cpu_end} if contained else {})}):
                 raise LocalAuditError("Summary contradicts evidence")
         else:
             unsealed = True
@@ -903,7 +1180,9 @@ def verify_local(path):
                 "outcomes": rows, "sealed_evidence": sealed_evidence,
                 "unsealed": unsealed, "scope": "local-raw-foundation-only",
                 **({"segment_bytes": plan["segment_bytes"], "page_window": plan["page_window"], "allocations": allocations} if v2 else {}),
-                **({"guest_plan": plan["guest_plan"]} if guest else {})}
+                **({"guest_plan": plan["guest_plan"]} if guest else {}),
+                **({"containment": plan["containment"], "cpu_start_usec": plan["cpu_start_usec"],
+                    "cpu_end_usec": cpu_end} if contained else {})}
     finally:
         os.close(fd)
 
@@ -1099,7 +1378,6 @@ def write_local_report(path, output):
 
 def write_local_safe_bundle(path, output):
     """Explicit minimized coverage and typed guest inventory, no raw/free text."""
-    from .privacy_projection import token
     raw, base = Path(path), Path(output)
     if raw.is_relative_to(base) or base.is_relative_to(raw):
         raise LocalAuditError("Safe output must be separate from raw run")
@@ -1108,7 +1386,12 @@ def write_local_safe_bundle(path, output):
         raise LocalAuditError("Unsealed raw run cannot be exported")
     if verdict["schema"] == SCHEMA_GUEST:
         return _write_guest_safe(raw, base, verdict)
-    secret = os.urandom(32)
+    doc = _host_safe_document(raw, verdict, os.urandom(32))
+    return _write_local_documents(base, "safe", (("safe-coverage.json", doc),))
+
+
+def _host_safe_document(raw, verdict, secret):
+    from .privacy_projection import token
     # Construct rather than redact: only fixed operation/state enums and a
     # per-export pseudonym. Never include path, argv, raw hashes or data.
     rows = [{"operation": op, "state": state} for op, state in verdict["outcomes"]]
@@ -1119,17 +1402,7 @@ def write_local_safe_bundle(path, output):
     _validate_safe_coverage(doc)
     if verify_local(raw) != verdict:
         raise LocalAuditError("Run changed before export")
-    parent = _private_dir(base)
-    folder = None
-    name = "safe-" + uuid.uuid4().hex
-    try:
-        folder = _new_dir(parent, name)
-        _publish(folder, "safe-coverage.json", doc)
-        return base / name
-    finally:
-        if folder is not None:
-            os.close(folder)
-        os.close(parent)
+    return doc
 
 
 def _safe_guest_inventory(raw, verdict, secret):
@@ -1281,7 +1554,9 @@ GUEST_OBSERVATION_STATES = frozenset({"OBSERVED", "PARTIAL", "UNKNOWN", "NOT_ATT
 
 def _guest_routes(plan):
     from .admin_readonly_projection import plan_admin_routes
-    if (type(plan) is not dict or set(plan) != {"node", "inventory", "origin_run", "origin_inventory_sha256"} or
+    if (type(plan) is not dict or set(plan) not in ({"node", "inventory", "origin_run", "origin_inventory_sha256"},
+            {"node", "inventory", "origin_run", "origin_inventory_sha256", "partition_profile"}) or
+            ("partition_profile" in plan and plan["partition_profile"] != PARTITION_PROFILE) or
             type(plan["node"]) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", plan["node"]) or
             type(plan["origin_run"]) is not str or not re.fullmatch(r"run-[0-9a-f]{32}", plan["origin_run"]) or
             not _is_sha(plan["origin_inventory_sha256"]) or type(plan["inventory"]) is not list or
@@ -1303,11 +1578,17 @@ def _guest_selected(plan):
     return [r for r in _guest_routes(plan) if r["reason"] == "candidate-only"][:GUEST_LIMIT]
 
 
+def _guest_probes(plan, target):
+    return ((*GUEST_PROBES[:3], *DEB_PAGES, *GUEST_PROBES[3:])
+            if plan.get("partition_profile") == PARTITION_PROFILE and target["type"] == "qemu"
+            else GUEST_PROBES)
+
+
 def _guest_operations(plan):
     ops = list(GUEST_DISCOVERY)
     for index, target in enumerate(_guest_selected(plan)):
         prefix = f"g{index:03d}-"
-        for probe in GUEST_PROBES:
+        for probe in _guest_probes(plan, target):
             for phase in GUEST_PHASES:
                 if probe == "kernel" and phase == "read" and target["type"] == "qemu":
                     ops.append(prefix + "capabilities")
@@ -1323,10 +1604,10 @@ def _guest_inventory(nodes, resources, node):
                   key=lambda r: int(r["vmid"]))
 
 
-def _guest_source_plan(path, node, *, fixture=False):
+def _guest_source_plan(path, node, *, fixture=False, partition=False):
     verdict = verify_local(path)
     if (verdict["schema"] not in (SCHEMA, SCHEMA_V2) or not verdict["integrity_verified"] or
-            verdict["stop_reason"] == "UNCERTAIN_EXECUTION" or
+            verdict["stop_reason"] in {"UNCERTAIN_EXECUTION", "CPU_BUDGET"} or
             (not fixture and verdict["execution_mode"] != "LOCAL_HOST") or
             dict(verdict["outcomes"]).get("pve-guests") != "SUCCESS"):
         raise LocalAuditError("Sealed host inventory required")
@@ -1344,7 +1625,8 @@ def _guest_source_plan(path, node, *, fixture=False):
     # and both fresh observations must agree before any target route is used.
     resources = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
     plan = {"node": node, "inventory": _guest_inventory([{"node": node, "status": "online"}], resources, node),
-            "origin_run": Path(path).name, "origin_inventory_sha256": info["sha256"]}
+            "origin_run": Path(path).name, "origin_inventory_sha256": info["sha256"],
+            **({"partition_profile": PARTITION_PROFILE} if partition else {})}
     _guest_routes(plan)
     return plan
 
@@ -1416,6 +1698,9 @@ def _guest_read(fd, target, prefix, size):
                 ("COMMAND_FAILED",) else state), None
     if target["type"] == "qemu":
         state = qga_transport_state(raw)
+        page = next((p for p in DEB_PAGES if prefix.endswith("-" + p)), None)
+        if page is not None and state == "COMMAND_FAILED" and _empty_deb_partition(raw, page):
+            return "OBSERVED", ""
         if state != "SUCCESS":
             return state, None
         return "OBSERVED", decode_qga_completion(raw.decode("utf-8"))["output"]
@@ -1452,11 +1737,51 @@ def _guest_operation(fd, plan, target, prefix, probe, size):
         return Operation.OS if type(kernel) is str and kernel.startswith("Linux ") else None
     platform = _guest_platform(fd, plan, target, prefix, size)
     manager = LINUX_DISTRIBUTION_MANAGERS.get(platform["distribution_id"])
+    partition = plan.get("partition_profile") == PARTITION_PROFILE and target["type"] == "qemu" and manager == "deb"
+    if probe in DEB_PAGES:
+        return Operation.DEB if partition else None
     if probe == "packages":
-        return Operation("linux-" + manager) if manager else None
+        return Operation("linux-" + manager) if manager and not partition else None
     if manager in ("deb", "rpm"):
         return Operation("linux-" + probe)
     return None
+
+
+def _deb_pattern(page):
+    if page not in DEB_PAGES:
+        raise LocalAuditError("Unregistered package partition")
+    return "[" + DEB_GROUPS[DEB_PAGES.index(page)] + "]*"
+
+
+def _partition_argv(argv, page):
+    from .admin_readonly_runtime import _FIXED, Operation, _registered_admin_argv
+    if (not _registered_admin_argv(argv) or argv[:3] != ("/usr/sbin/qm", "guest", "exec") or
+            argv[9:] != _FIXED[Operation.DEB]):
+        raise LocalAuditError("Unregistered partition base command")
+    return (*argv[:9], *DEB_ENV, *argv[9:], _deb_pattern(page))
+
+
+def _registered_local_guest_argv(argv):
+    from .admin_readonly_runtime import _registered_admin_argv
+    if _registered_admin_argv(argv):
+        return True
+    if type(argv) is not tuple or argv[9:13] != DEB_ENV or not argv:
+        return False
+    base = (*argv[:9], *argv[13:-1])
+    try:
+        return any(argv == _partition_argv(base, page) for page in DEB_PAGES)
+    except LocalAuditError:
+        return False
+
+
+def _empty_deb_partition(raw, page):
+    # Exit 1 can also mean an incomplete query. Only an explicit empty result
+    # and exact C-locale no-match diagnostic for this single selector qualify.
+    if qga_transport_state(raw) != "COMMAND_FAILED":
+        return False
+    doc = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+    return (doc["exitcode"] == 1 and doc.get("out-data") == "" and
+            doc.get("err-data") == "dpkg-query: no packages found matching " + _deb_pattern(page) + "\n")
 
 
 def _guest_expected_argv(fd, plan, op, size):
@@ -1475,7 +1800,8 @@ def _guest_expected_argv(fd, plan, op, size):
         if target["type"] != "qemu" or _guest_guard(fd, plan, target, prefix + "kernel", "pre", size) is None:
             return None
         return ("/usr/sbin/qm", "guest", "cmd", target["vmid"], "info")
-    probe, phase = next(((probe, phase) for probe in GUEST_PROBES for phase in GUEST_PHASES
+    probes = _guest_probes(plan, target)
+    probe, phase = next(((probe, phase) for probe in probes for phase in GUEST_PHASES
                         if match[2] == probe + "-" + phase), (None, None))
     if probe is None:
         raise LocalAuditError("Unregistered guest probe")
@@ -1493,7 +1819,7 @@ def _guest_expected_argv(fd, plan, op, size):
     # Compare each prior attempted read's pre/post identity and uptime, then
     # compare the new pre guard to the most recent successful post guard.
     previous = None
-    for prior in GUEST_PROBES[:GUEST_PROBES.index(probe)]:
+    for prior in probes[:probes.index(probe)]:
         p = prefix + prior
         try:
             read_doc = _meta(fd, p + "-read.result.json")
@@ -1525,16 +1851,19 @@ def _guest_expected_argv(fd, plan, op, size):
         else:
             caps = project_qga_capabilities(_guest_json(fd, prefix + "capabilities", size))
             argv = fixed_qga_argv(target, operation, caps)
+            if probe in DEB_PAGES:
+                argv = _partition_argv(argv, probe)
     except ValueError:
         return None
-    if not _registered_admin_argv(argv):
+    if not _registered_local_guest_argv(argv):
         raise LocalAuditError("Unregistered guest argv")
     return argv
 
 
+@_guarded_local
 def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
                     per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
-                    reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES):
+                    reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False):
     """Fixed guarded guest stage derived from a sealed host run; no user argv."""
     if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
         raise LocalAuditError("PVE root environment required")
@@ -1542,7 +1871,9 @@ def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
     node = _local_node()
     if node is None:
         raise LocalAuditError("Local PVE node identity unavailable")
-    plan = _guest_source_plan(host_run, node)
+    if type(qga_package_pages) is not bool:
+        raise LocalAuditError("Invalid partition profile flag")
+    plan = _guest_source_plan(host_run, node, partition=qga_package_pages)
     source, output = Path(host_run), Path(base)
     if output.is_relative_to(source):
         raise LocalAuditError("Guest output must not modify host run")
@@ -1552,8 +1883,7 @@ def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
         argv = _guest_expected_argv(fd, plan, op, segment_bytes)
         if argv is None:
             raise PermissionError("Guest route not applicable or guard unavailable")
-        from .admin_readonly_runtime import _registered_admin_argv
-        if not _registered_admin_argv(argv):
+        if not _registered_local_guest_argv(argv):
             raise LocalAuditError("Unregistered guest command")
         trusted = _resource_argv(_trusted_vector(argv))
         if trusted != (*RESOURCE_WRAPPER, *argv):
@@ -1562,6 +1892,33 @@ def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
     return _run(base, _guest_operations(plan), resolver, timeout=timeout, whole_timeout=whole_timeout,
                 per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, guest_plan=plan)
+
+
+def _merge_deb_partitions(values):
+    from .guest_readonly_collector import project_os_packages, MAX_PACKAGES
+    rows, seen, states = [], set(), {}
+    malformed = 0
+    dependency_partial = False
+    for index, page in enumerate(DEB_PAGES):
+        value, state = values[page]
+        parsed = project_os_packages("deb", value, state)
+        states[page] = parsed["status"]
+        dependency_partial |= parsed["dependency_constraints_partial"]
+        malformed += parsed["malformed"]
+        for row in parsed["packages"]:
+            key = (row["name"], row["architecture"])
+            if (not row["name"] or row["name"][0] not in DEB_GROUPS[index] or key in seen or
+                    len(rows) >= MAX_PACKAGES):
+                states[page] = "partial"
+                continue
+            seen.add(key)
+            rows.append(row)
+    complete = all(state == "observed" for state in states.values())
+    return ({"manager": "deb", "status": "observed" if complete else "partial",
+             "packages": rows, "malformed": min(120000, malformed),
+             "dependency_constraints_partial": dependency_partial or not complete},
+            {"profile": PARTITION_PROFILE, "page_states": states, "all_selectors_observed": complete,
+             "snapshot_complete": False})
 
 
 def analyze_guest_local(path, *, verdict=None):
@@ -1610,7 +1967,7 @@ def analyze_guest_local(path, *, verdict=None):
             values = {}
             previous = None
             changed = False
-            for probe in GUEST_PROBES:
+            for probe in _guest_probes(plan, target):
                 p = prefix + probe
                 state, value = _guest_observation(fd, plan, target, p, size)
                 row["capture_states"][probe] = capture_states.get(p + "-read", "NOT_ATTEMPTED")
@@ -1632,10 +1989,16 @@ def analyze_guest_local(path, *, verdict=None):
             obs["platform"] = _platform(values["os"][0], values["kernel"][0])
             manager = LINUX_DISTRIBUTION_MANAGERS.get(obs["platform"]["distribution_id"])
             if manager:
-                obs["packages"] = project_os_packages(manager, *values["packages"])
+                if manager == "deb" and plan.get("partition_profile") == PARTITION_PROFILE and target["type"] == "qemu":
+                    obs["packages"], row["package_partitions"] = _merge_deb_partitions(values)
+                    row["operations"]["packages"] = "OBSERVED" if obs["packages"]["status"] == "observed" else "PARTIAL"
+                else:
+                    obs["packages"] = project_os_packages(manager, *values["packages"])
                 if manager in ("deb", "rpm"):
                     obs["systemd"] = project_systemd_services({"service": (values["service-files"], values["service-units"]),
                         "timer": (values["timer-files"], values["timer-units"])})
+            for page in DEB_PAGES:
+                row["operations"].pop(page, None)
             if manager == "apk":
                 for probe in GUEST_PROBES[3:]:
                     if row["operations"][probe] == "ACCESS_UNAVAILABLE":
@@ -1782,9 +2145,13 @@ def _guest_safe_count(observations, key, field, status_key="status"):
 
 
 def _write_guest_safe(raw, base, verdict):
+    doc = _guest_safe_document(raw, verdict, os.urandom(32))
+    return _write_local_documents(base, "safe", (("safe-coverage.json", doc),))
+
+
+def _guest_safe_document(raw, verdict, secret):
     from .privacy_projection import token
     report = analyze_guest_local(raw, verdict=verdict)
-    secret = os.urandom(32)
     rows = []
     for row in report["guests"]:
         obs = row["observations"]
@@ -1799,17 +2166,7 @@ def _write_guest_safe(raw, base, verdict):
     _validate_guest_safe(doc)
     if verify_local(raw) != verdict:
         raise LocalAuditError("Guest evidence changed before export")
-    parent = _private_dir(base)
-    folder = None
-    name = "safe-" + uuid.uuid4().hex
-    try:
-        folder = _new_dir(parent, name)
-        _publish(folder, "safe-coverage.json", doc)
-        return base / name
-    finally:
-        if folder is not None:
-            os.close(folder)
-        os.close(parent)
+    return doc
 
 
 def _validate_guest_safe(doc):
@@ -1849,7 +2206,8 @@ def verify_guest_origin(guest_run, host_run):
     if host["execution_mode"] != verdict["execution_mode"]:
         raise LocalAuditError("Guest/host execution mode mismatch")
     expected = _guest_source_plan(host_run, verdict["guest_plan"]["node"],
-                                  fixture=verdict["execution_mode"] == "SYNTHETIC_FIXTURE")
+                                  fixture=verdict["execution_mode"] == "SYNTHETIC_FIXTURE",
+                                  partition=verdict["guest_plan"].get("partition_profile") == PARTITION_PROFILE)
     if expected != verdict["guest_plan"]:
         raise LocalAuditError("Guest origin binding mismatch")
     if verify_local(guest_run) != verdict:
@@ -1857,9 +2215,10 @@ def verify_guest_origin(guest_run, host_run):
     return True
 
 
+@_guarded_local
 def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                           per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
-                          reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES):
+                          reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False):
     """Single explicit launch, two sealed stages, one shared raw/time budget.
 
     The host stage receives at most half initially; unused raw/time budget is
@@ -1875,7 +2234,7 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                                reserve=reserve, segment_bytes=segment_bytes)
     result = {"host_run": str(host), "guest_run": None, "state": "HOST_INVENTORY_UNAVAILABLE"}
     verdict = verify_local(host)
-    if (not verdict["integrity_verified"] or verdict["stop_reason"] == "UNCERTAIN_EXECUTION" or
+    if (not verdict["integrity_verified"] or verdict["stop_reason"] in {"UNCERTAIN_EXECUTION", "CPU_BUDGET"} or
             dict(verdict["outcomes"]).get("pve-guests") != "SUCCESS"):
         return result
     remaining = total_bytes - verdict["raw_bytes_sealed"]
@@ -1884,9 +2243,280 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
         return {**result, "state": "BUDGET_EXHAUSTED"}
     guest = run_guest_local(host, base, timeout=timeout, whole_timeout=left,
                            per_command_bytes=per_command_bytes, total_bytes=remaining,
-                           reserve=reserve, segment_bytes=segment_bytes)
+                           reserve=reserve, segment_bytes=segment_bytes, qga_package_pages=qga_package_pages)
     report = analyze_guest_local(guest)
     if report["integrity_verified"]:
         verify_guest_origin(guest, host)
     return {**result, "guest_run": str(guest), "state": "BOUNDED_STAGE_COMPLETE" if
             verdict["complete"] and report["bounded_stage_complete"] else "PARTIAL"}
+
+
+# Offline combined documents: no legacy receipt, remote call, or live collector.
+COMBINED_REPORT_SCHEMA = "pve-deepaudit-local-combined-report-v1"
+COMBINED_SAFE_SCHEMA = "pve-deepaudit-local-combined-safe-v1"
+COMPARE_SCHEMA = "pve-deepaudit-local-comparison-v1"
+
+
+def _write_local_documents(base, kind, documents):
+    if kind not in ("report", "safe", "comparison"):
+        raise LocalAuditError("Unregistered document kind")
+    base = Path(base)
+    parent = _private_dir(base)
+    folder = None
+    name = kind + "-" + uuid.uuid4().hex
+    try:
+        folder = _new_dir(parent, name)
+        for filename, doc in documents:
+            if not re.fullmatch(r"[a-z0-9-]{1,120}\.json", filename):
+                raise LocalAuditError("Unregistered document filename")
+            _publish(folder, filename, doc)
+        return base / name
+    finally:
+        if folder is not None:
+            os.close(folder)
+        os.close(parent)
+
+
+def _disjoint_output(base, *runs):
+    for run in runs:
+        if Path(base).is_relative_to(Path(run)) or Path(run).is_relative_to(Path(base)):
+            raise LocalAuditError("Derived output must be separate from every raw run")
+
+
+def _host_json(fd, verdict, op):
+    if dict(verdict["outcomes"]).get(op) != "SUCCESS":
+        return None
+    info = verdict["sealed_evidence"][op]["stdout"]
+    if info["bytes"] > PARSE_CAP:
+        return None
+    raw = _verified_stdout(fd, op, info, verdict)
+    if len(raw) != info["bytes"] or hashlib.sha256(raw).hexdigest() != info["sha256"]:
+        raise LocalAuditError("Host evidence changed before analysis")
+    try:
+        return json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+
+
+def _validated_block_tree(data):
+    if type(data) is not dict or type(data.get("blockdevices")) is not list:
+        return False
+    todo = [(row, 0) for row in data["blockdevices"]]
+    count = 0
+    while todo:
+        row, depth = todo.pop()
+        count += 1
+        if count > 1000 or depth > 20 or type(row) is not dict or not isinstance(row.get("name"), str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", row["name"]):
+            return False
+        if type(row.get("type")) is not str or not re.fullmatch(r"[a-z0-9_-]{1,40}", row["type"]):
+            return False
+        children = row.get("children", [])
+        if type(children) is not list or len(children) > 1000:
+            return False
+        todo.extend((child, depth + 1) for child in children)
+    return True
+
+
+def _host_technical(host, verdict):
+    from .metrics import disk_metrics
+    from .topology import build_topology, topology_checks
+    from .pve_status import guest_lock_checks
+    from .privacy_projection import project_network_metadata
+    from .task_response import decode_task_page
+    fd = _private_dir(host)
+    try:
+        block = _host_json(fd, verdict, "block-devices")
+        resources = _host_json(fd, verdict, "pve-guests")
+        interfaces = _host_json(fd, verdict, "interfaces")
+        disks, graph = [], {"status": "unavailable", "nodes": [], "edges": [], "arrays": [], "missing": ["validated lsblk unavailable"], "evidence_ids": []}
+        findings = []
+        if _validated_block_tree(block):
+            records = {"lsblk": {"id": "block-devices", "status": "ok", "truncated": False, "_stdout": json.dumps(block, allow_nan=False)}}
+            try:
+                disks = disk_metrics(records)
+                graph = build_topology(records, disks)
+                findings.extend(topology_checks(graph))
+            except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+                disks = []
+                graph = {"status": "unavailable", "nodes": [], "edges": [], "arrays": [], "missing": ["block projection rejected"], "evidence_ids": ["block-devices"]}
+        if type(resources) is list and len(resources) <= 256 and all(type(row) is dict and row.get("type") in ("qemu", "lxc") and type(row.get("vmid")) in (str, int) for row in resources):
+            findings.extend(guest_lock_checks([{"type": row["type"], "vmid": row["vmid"],
+                "lock": row.get("lock"), "inventory_source": "pve-guests"} for row in resources]))
+        network = project_network_metadata(json.dumps(interfaces), "ip-address") if interfaces is not None else None
+        window = verdict.get("page_window")
+        task_counts = []
+        if window is not None:
+            for op in PAGE_IDS:
+                page = _host_json(fd, verdict, op)
+                decoded = decode_task_page(json.dumps(page, allow_nan=False), expected_node=window["node"]) if page is not None and window["node"] is not None else None
+                if decoded is not None and (any(type(row.get("starttime")) is not int or not window["since"] <= row["starttime"] <= window["until"] for row in decoded)):
+                    decoded = None
+                task_counts.append({"operation": op, "validated_records": len(decoded) if decoded is not None else None})
+        return {"disk_metrics": disks, "storage_topology": graph, "findings": findings,
+                "network_structural": json.loads(network) if network is not None else None,
+                "backup_page_validation": task_counts,
+                "health_complete": False, "guest_storage_attachment_verified": False,
+                "scope": "observed-lsblk-lock-network-task-structure-only"}
+    finally:
+        os.close(fd)
+
+
+def analyze_local_combined(host_run, guest_run):
+    """Cross-link the two sealed stages, then reuse bounded pure analyzers."""
+    host_run, guest_run = Path(host_run), Path(guest_run)
+    hv, gv = verify_local(host_run), verify_local(guest_run)
+    if not hv["integrity_verified"] or not gv["integrity_verified"] or not verify_guest_origin(guest_run, host_run):
+        raise LocalAuditError("Sealed linked host and guest runs required")
+    host, guest = analyze_local(host_run), analyze_guest_local(guest_run, verdict=gv)
+    detail = _host_technical(host_run, hv)
+    if verify_local(host_run) != hv or verify_local(guest_run) != gv:
+        raise LocalAuditError("Linked raw run changed during analysis")
+    return {"schema": COMBINED_REPORT_SCHEMA, "private_only": True, "integrity_verified": True,
+            "origin_cross_run_verified": True, "full_inventory_verified": False,
+            "host_run": host_run.name, "guest_run": guest_run.name, "host": host, "guest": guest,
+            "host_technical": detail, "analysis_source_sha256": _source_digest()}
+
+
+def _section_pages(section, rows):
+    """Deterministic bounded private pages; never silently drop a row."""
+    if type(rows) is not list or any(type(row) is not dict for row in rows):
+        raise LocalAuditError("Invalid technical section")
+    offset, pending, amount, refs = 0, [], 0, []
+    for row in chain(rows, (None,)):
+        size = 0 if row is None else len(_metadata_bytes(row))
+        if size > META_CAP - 1024:
+            raise LocalAuditError("Technical row exceeds publication limit; raw retained")
+        if pending and (row is None or amount + size > META_CAP - 1024):
+            doc = {"schema": "local-technical-page-v1", "section": section, "offset": offset, "rows": pending}
+            data = _metadata_bytes(doc)
+            if len(data) > META_CAP:
+                raise LocalAuditError("Technical page exceeds publication limit")
+            filename = f"{section}-{len(refs):04d}.json"
+            refs.append({"file": filename, "offset": offset, "rows": len(pending), "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+            yield filename, doc
+            offset += len(pending)
+            pending, amount = [], 0
+        if row is not None:
+            pending.append(row)
+            amount += size
+    yield section + "-index.json", {"section": section, "rows": offset, "pages": refs}
+
+
+def _combined_documents(report):
+    host, guest, detail = report["host"], report["guest"], report["host_technical"]
+    yield "host-report.json", host
+    for filename, doc in _guest_report_documents(guest):
+        yield "guest-report.json" if filename == "report.json" else filename, doc
+    graph = detail["storage_topology"]
+    sections = {"host-disks": detail["disk_metrics"], "host-findings": detail["findings"],
+                "host-topology-nodes": graph["nodes"], "host-topology-edges": graph["edges"], "host-topology-arrays": graph["arrays"]}
+    for name, rows in sections.items():
+        yield from _section_pages(name, rows)
+    yield "host-technical.json", {**{k: v for k, v in detail.items() if k not in ("disk_metrics", "findings", "storage_topology")},
+                                   "storage_topology": {k: v for k, v in graph.items() if k not in ("nodes", "edges", "arrays")},
+                                   "section_indexes": [name + "-index.json" for name in sections]}
+    yield "combined-report.json", {**{k: v for k, v in report.items() if k not in ("host", "guest", "host_technical")},
+                                    "documents": ["host-report.json", "guest-report.json", "host-technical.json"]}
+
+
+def write_local_combined_report(host_run, guest_run, output):
+    _disjoint_output(output, host_run, guest_run)
+    report = analyze_local_combined(host_run, guest_run)
+    return _write_local_documents(output, "report", _combined_documents(report))
+
+
+def verify_local_combined_report(path, host_run, guest_run):
+    report = analyze_local_combined(host_run, guest_run)
+    fd = _private_dir(path)
+    try:
+        expected = set()
+        files = set(os.listdir(fd))
+        for filename, doc in _combined_documents(report):
+            expected.add(filename)
+            if filename not in files or _read_blob(fd, filename, META_CAP, metadata=True) != _metadata_bytes(doc):
+                raise LocalAuditError("Combined report differs from sealed raw projection")
+        if files != expected or set(os.listdir(fd)) != files:
+            raise LocalAuditError("Combined report layout changed")
+        _check_dir(fd, private=True)
+        return {"integrity_verified": True, "origin_cross_run_verified": True, "full_inventory_verified": False}
+    finally:
+        os.close(fd)
+
+
+def _combined_safe_validate(index, host, guest):
+    _validate_safe_coverage(host)
+    _validate_guest_safe(guest)
+    if index != {"schema": COMBINED_SAFE_SCHEMA, "raw_included": False, "full_inventory_verified": False,
+                 "guest_refs_scope": "same-export-only", "documents": ["host-safe.json", "guest-safe.json"]}:
+        raise LocalAuditError("Invalid combined Safe Bundle index")
+    if host["guest_inventory"]["state"] != "OBSERVED" or {(x["guest_ref"], x["type"]) for x in host["guest_inventory"]["rows"]} != {(x["guest_ref"], x["type"]) for x in guest["guests"]}:
+        raise LocalAuditError("Combined Safe Bundle guest identities disagree")
+
+
+def write_local_combined_safe(host_run, guest_run, output):
+    _disjoint_output(output, host_run, guest_run)
+    host_run, guest_run = Path(host_run), Path(guest_run)
+    hv, gv = verify_local(host_run), verify_local(guest_run)
+    if not verify_guest_origin(guest_run, host_run):
+        raise LocalAuditError("Unverified guest origin")
+    secret = os.urandom(32)
+    host = _host_safe_document(host_run, hv, secret)
+    guest = _guest_safe_document(guest_run, gv, secret)
+    index = {"schema": COMBINED_SAFE_SCHEMA, "raw_included": False, "full_inventory_verified": False,
+             "guest_refs_scope": "same-export-only", "documents": ["host-safe.json", "guest-safe.json"]}
+    _combined_safe_validate(index, host, guest)
+    if verify_local(host_run) != hv or verify_local(guest_run) != gv:
+        raise LocalAuditError("Raw changed before combined export")
+    return _write_local_documents(output, "safe", (("host-safe.json", host), ("guest-safe.json", guest), ("safe-index.json", index)))
+
+
+def verify_local_combined_safe(path):
+    fd = _private_dir(path)
+    try:
+        files = {"host-safe.json", "guest-safe.json", "safe-index.json"}
+        if set(os.listdir(fd)) != files:
+            raise LocalAuditError("Unexpected combined Safe Bundle layout")
+        _combined_safe_validate(_meta(fd, "safe-index.json"), _meta(fd, "host-safe.json"), _meta(fd, "guest-safe.json"))
+        _check_dir(fd, private=True)
+        if set(os.listdir(fd)) != files:
+            raise LocalAuditError("Combined Safe Bundle layout changed")
+        return {"schema": COMBINED_SAFE_SCHEMA, "structure_verified": True, "source_authenticated": False, "raw_included": False}
+    finally:
+        os.close(fd)
+
+
+def compare_local_runs(previous, current):
+    """Private coverage/count comparison; do not equate selectors to identity."""
+    from .history import diff_reports
+    before, after = verify_local(previous), verify_local(current)
+    if (not before["integrity_verified"] or not after["integrity_verified"] or before["schema"] != after["schema"] or
+            before["execution_mode"] != after["execution_mode"]):
+        raise LocalAuditError("Comparable sealed raw schema and execution mode required")
+    reports = (analyze_local(previous), analyze_local(current))
+    def coverage(report):
+        if report["schema"] == GUEST_REPORT_SCHEMA:
+            # Selector identity is not incarnation identity. Compare only stage coverage.
+            return {"guest-stage": {"status": "partial" if report["fresh_inventory_matched"] and report["bounded_stage_complete"] else "unknown"}}
+        return {row["operation"]: {"status": "partial" if row["collection_state"] == "SUCCESS" and row["normalization_state"] == "OBSERVED" else "not-collected" if row["collection_state"] == "NOT_ATTEMPTED" else "unknown"} for row in report["operations"]}
+    left, right = (coverage(report) for report in reports)
+    regressions = diff_reports({"coverage": left}, {"coverage": right})["coverage_regressions"]
+    deltas = []
+    if reports[0]["schema"] != GUEST_REPORT_SCHEMA:
+        old, new = ({row["operation"]: row for row in report["operations"]} for report in reports)
+        for op in sorted(set(old) | set(new)):
+            a, b = old.get(op, {}), new.get(op, {})
+            x, y = a.get("top_level_records_observed"), b.get("top_level_records_observed")
+            comparable = a.get("normalization_state") == b.get("normalization_state") == "OBSERVED" and type(x) is type(y) is int
+            deltas.append({"operation": op, "previous_observed": x, "current_observed": y,
+                           "observed_count_delta": y - x if comparable else None})
+    if verify_local(previous) != before or verify_local(current) != after:
+        raise LocalAuditError("Raw changed during comparison")
+    return {"schema": COMPARE_SCHEMA, "private_only": True, "identity_verified": False,
+            "full_inventory_verified": False, "coverage_regressions": regressions, "counts": deltas,
+            "previous_run": Path(previous).name, "current_run": Path(current).name,
+            "warning": "Coverage changes are not proof of identity, remediation, or actual inventory change."}
+
+
+def write_local_comparison(previous, current, output):
+    _disjoint_output(output, previous, current)
+    return _write_local_documents(output, "comparison", (("comparison.json", compare_local_runs(previous, current)),))

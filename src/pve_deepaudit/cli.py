@@ -830,11 +830,15 @@ def main(argv: list[str] | None = None) -> int:
     p_local_run.add_argument("--per-command-mib", type=int, default=256)
     p_local_run.add_argument("--reserve-mib", type=int, default=64)
     p_local_run.add_argument("--include-guests", action="store_true", help="Bounded guarded guest stage with shared raw/time budget")
+    p_local_run.add_argument("--qga-package-pages", action="store_true", help="Optional fixed Debian QGA source partitions")
     def do_local_run(a: argparse.Namespace) -> int:
+        if a.qga_package_pages and not a.include_guests:
+            raise ValueError("QGA package pages require --include-guests")
         from .local_audit import run_segmented_local, run_local_with_guests, verify_local
         if a.include_guests:
             result = run_local_with_guests(a.output, total_bytes=a.total_mib * 1024**2,
-                       per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2)
+                       per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2,
+                       qga_package_pages=a.qga_package_pages)
             print(json.dumps(result, sort_keys=True))
             return 0 if result["state"] == "BOUNDED_STAGE_COMPLETE" else 1
         path = run_segmented_local(a.output, total_bytes=a.total_mib * 1024**2,
@@ -848,15 +852,47 @@ def main(argv: list[str] | None = None) -> int:
     p_local_guest.add_argument("--total-mib", type=int, default=1024)
     p_local_guest.add_argument("--per-command-mib", type=int, default=256)
     p_local_guest.add_argument("--reserve-mib", type=int, default=64)
+    p_local_guest.add_argument("--qga-package-pages", action="store_true", help="Optional fixed Debian QGA source partitions")
     def do_local_guest(a: argparse.Namespace) -> int:
         from .local_audit import run_guest_local, analyze_guest_local
         path = run_guest_local(a.host_run, a.output, total_bytes=a.total_mib * 1024**2,
-                               per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2)
+                               per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2,
+                               qga_package_pages=a.qga_package_pages)
         print(path)
         report = analyze_guest_local(path)
         # This stage never attests full guest coverage, even on successful reads.
         return 0 if report["bounded_stage_complete"] else 1
     p_local_guest.set_defaults(func=do_local_guest)
+    for command_name, writer in (("local-combined-report", "write_local_combined_report"),
+                                 ("local-combined-safe", "write_local_combined_safe"),
+                                 ("local-compare", "write_local_comparison")):
+        p_local_document = commands.add_parser(command_name, help="Offline local raw-derived document")
+        p_local_document.add_argument("first", type=Path)
+        p_local_document.add_argument("second", type=Path)
+        p_local_document.add_argument("--output", required=True, type=Path)
+        def do_local_document(a, writer=writer):
+            from .local_audit import write_local_combined_report, write_local_combined_safe, write_local_comparison
+            fn = {"write_local_combined_report": write_local_combined_report,
+                  "write_local_combined_safe": write_local_combined_safe, "write_local_comparison": write_local_comparison}[writer]
+            print(fn(a.first, a.second, a.output))
+            return 0
+        p_local_document.set_defaults(func=do_local_document)
+    p_local_combined_verify = commands.add_parser("local-combined-report-verify", help="Offline exact linked report verification")
+    p_local_combined_verify.add_argument("report_dir", type=Path)
+    p_local_combined_verify.add_argument("host_run", type=Path)
+    p_local_combined_verify.add_argument("guest_run", type=Path)
+    def do_local_combined_verify(a):
+        from .local_audit import verify_local_combined_report
+        print(json.dumps(verify_local_combined_report(a.report_dir, a.host_run, a.guest_run), sort_keys=True))
+        return 0
+    p_local_combined_verify.set_defaults(func=do_local_combined_verify)
+    p_local_combined_safe_verify = commands.add_parser("local-combined-safe-verify", help="Offline combined Safe Bundle structure verification")
+    p_local_combined_safe_verify.add_argument("bundle_dir", type=Path)
+    def do_local_combined_safe_verify(a):
+        from .local_audit import verify_local_combined_safe
+        print(json.dumps(verify_local_combined_safe(a.bundle_dir), sort_keys=True))
+        return 0
+    p_local_combined_safe_verify.set_defaults(func=do_local_combined_safe_verify)
     p_local_safe = commands.add_parser("local-safe-bundle", help="Offline minimized coverage/guest inventory export, no raw data")
     p_local_safe.add_argument("run_dir", type=Path)
     p_local_safe.add_argument("--output", type=Path, required=True)

@@ -17,13 +17,33 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 151
+EXPECTED_CALLSITES = 166
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
 REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
     # UC STEP 02: 18 explicitly reviewed local-only sites (13 keys).
     # Raw persistence is NOT a portable/AI output and never changes legacy gates.
+    ("local_audit", "_control_read", "os.open"):
+        ("local-cgroup-read", "fixed control pseudo-file, no-follow", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_control_write", "os.open"):
+        ("local-cgroup-control", "own dedicated leaf control files only", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_control_write", "os.write"):
+        ("local-cgroup-control", "fixed exact limit or own leaf kill value", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "spawn_kwargs", "os.open"):
+        ("local-cgroup-attach", "own leaf cgroup.procs descriptor", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_join_before_exec", "os.write"):
+        ("local-cgroup-attach", "0 means child itself before exec", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_global_lock", "os.open"):
+        ("local-global-lock", "root-owned fixed /run directory or existing private lock inode", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_global_lock", "fcntl.flock"):
+        ("local-global-lock", "exclusive nonblocking cooperative lock", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_cgroup_session", "os.open"):
+        ("local-cgroup-read", "fixed cgroup2 mount, dedicated parent, own leaf/control only", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_cgroup_session", "os.mkdir"):
+        ("local-cgroup-leaf", "unique own leaf, no parent controller changes", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_cgroup_session", "os.rmdir"):
+        ("local-cgroup-leaf", "only own empty leaf after population check", "root-owned-runtime-boundary", "local-run"),
     ("local_audit", "_private_dir", "os.open"):
         ("read-only-dirfd", "absolute directory walk; no-follow", "0700/0600/private-local", "local-run"),
     ("local_audit", "_new_dir", "os.mkdir"):
@@ -309,7 +329,7 @@ WRITE_CALLS = {
     "open", "builtins.open", "io.open", "os.open", "os.fdopen", "os.write",
     "os.mkdir", "os.makedirs", "os.replace", "os.system", "os.popen",
     "os.chown", "os.chmod", "os.fsync", "os.symlink", "os.unlink",
-    "os.rename", "fcntl.flock", "server.bind", "syslog.syslog",
+    "os.rename", "os.rmdir", "fcntl.flock", "server.bind", "syslog.syslog",
     "json.dump", "pickle.dump",
     "tempfile.TemporaryFile", "tempfile.NamedTemporaryFile",
     "tempfile.TemporaryDirectory", "tempfile.SpooledTemporaryFile",
