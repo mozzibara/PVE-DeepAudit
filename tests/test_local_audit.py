@@ -393,6 +393,315 @@ class LocalAuditTests(unittest.TestCase):
             self.assertEqual(main(["local-report", str(path), "--output", str(output)]), 0)
         self.assertEqual(len(list(output.iterdir())), 1)
 
+    def segmented(self, operations=("kernel",), programs=None, **limits):
+        return self.run_fixture(operations, programs, **{
+            **dict(segment_bytes=4096, per_command_bytes=1024*1024,
+                   total_bytes=2*1024*1024), **limits})
+
+    def test_v2_split_binary_both_streams_and_empty_stream(self):
+        path = self.segmented(("kernel", "cpu"), {
+            "kernel": "import os; os.write(1,b'\\xff'*10001); os.write(2,b'z'*8193)",
+            "cpu": "pass"})
+        v = a.verify_local(path)
+        self.assertEqual(v["schema"], a.SCHEMA_V2)
+        self.assertTrue(v["complete"])
+        self.assertEqual(v["raw_bytes_sealed"], 18194)
+        stdout = v["sealed_evidence"]["kernel"]["stdout"]
+        self.assertEqual([p["offset"] for p in stdout["parts"]], [0,4096,8192])
+        self.assertEqual([p["bytes"] for p in stdout["parts"]], [4096,4096,1809])
+        self.assertEqual(b"".join(p.read_bytes() for p in sorted(path.glob("kernel.stdout.part-*.bin"))), b"\xff"*10001)
+        self.assertEqual(v["sealed_evidence"]["cpu"]["stdout"]["parts"], [])
+        self.assertFalse(list(path.glob("*.stdout.bin")))
+        for file in path.iterdir():
+            self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
+
+    def test_v2_fair_budget_rollover_and_truncation(self):
+        path = self.segmented(("kernel", "cpu", "interfaces"), {
+            "kernel": "import os; os.write(1,b'x')", "cpu": "import os; os.write(1,b'y'*90)",
+            "interfaces": "import os; os.write(1,b'z'*49)"}, per_command_bytes=100, total_bytes=100)
+        v = a.verify_local(path)
+        self.assertEqual([v["allocations"][op]["allocated_bytes"] for op in ("kernel","cpu","interfaces")], [33,49,50])
+        self.assertEqual(v["outcomes"], [["kernel","SUCCESS"],["cpu","OUTPUT_TRUNCATED"],["interfaces","SUCCESS"]])
+        self.assertEqual(v["raw_bytes_sealed"], 99)
+        self.assertEqual(v["discarded_bytes_observed"], 41)
+        self.assertTrue(v["integrity_verified"])
+        self.assertFalse(v["complete"])
+        for row in v["allocations"].values():
+            self.assertGreater(row["allocated_ns"], 0)
+            self.assertLessEqual(row["allocated_ns"], 4*10**9)
+
+    def test_v2_dynamic_free_space_cap_and_small_total(self):
+        with patch.object(a, "_free", return_value=a.META_CAP*6 + 100):
+            path = self.segmented(("kernel","cpu"), {"kernel":"print('x')","cpu":"print('y')"}, total_bytes=200)
+        v = a.verify_local(path)
+        self.assertEqual(v["allocations"]["kernel"]["allocated_bytes"], 50)
+        self.assertEqual(v["allocations"]["cpu"]["allocated_bytes"], 100)
+        path = self.segmented(("kernel","cpu"), {"kernel":"print('x')","cpu":"print('y')"}, total_bytes=1)
+        v = a.verify_local(path)
+        self.assertEqual(v["stop_reason"], "TOTAL_RAW_LIMIT")
+        self.assertEqual(v["raw_bytes_sealed"], 0)
+        self.assertTrue(v["integrity_verified"])
+        self.assertFalse(v["complete"])
+
+    def test_v2_manifest_segment_policy_and_legacy_compatibility(self):
+        for size in (1, 8192*1024*1024, True):
+            with self.assertRaises(a.LocalAuditError):
+                self.segmented(segment_bytes=size)
+        with self.assertRaises(a.LocalAuditError):
+            self.segmented(per_command_bytes=2*1024*1024)
+        self.assertEqual(list(self.base.iterdir()), [])
+        self.assertEqual(a.verify_local(self.run_fixture())["schema"], a.SCHEMA)
+        a._limits(30,900,1024**3,8*1024**3,0,v2=True)
+        with self.assertRaises(a.LocalAuditError):
+            a._limits(30,900,1024**3,8*1024**3,0)
+
+    def test_v2_tamper_missing_duplicate_offset_hash_and_extra(self):
+        mutations = ("missing", "content", "index", "offset", "order", "logical", "extra", "allocation", "time")
+        for kind in mutations:
+            with self.subTest(kind=kind):
+                path = self.segmented(programs={"kernel":"import os; os.write(1,b'x'*9000)"})
+                part = path/"kernel.stdout.part-0001.bin"
+                result = path/"kernel.result.json"
+                doc = json.loads(result.read_text()); info = doc["streams"]["stdout"]
+                if kind == "missing": part.unlink()
+                elif kind == "content": part.write_bytes(b'y'*4096)
+                elif kind == "extra": (path/"kernel.stdout.part-0003.bin").touch(mode=0o600)
+                elif kind in ("allocation","time"):
+                    start = path/"kernel.start.json"; meta = json.loads(start.read_text())
+                    meta["allocated_bytes" if kind == "allocation" else "allocated_ns"] += 1
+                    start.write_text(json.dumps(meta))
+                else:
+                    if kind == "index": info["parts"][1]["index"] = 0
+                    elif kind == "offset": info["parts"][1]["offset"] += 1
+                    elif kind == "order": info["parts"].reverse()
+                    elif kind == "logical": info["sha256"] = "0"*64
+                    result.write_text(json.dumps(doc))
+                with self.assertRaises((a.LocalAuditError,OSError)):
+                    a.verify_local(path)
+
+    def test_v2_unsealed_enospc_midsecond_segment(self):
+        import errno
+        original = os.write
+        def fail_second(fd,data):
+            if os.readlink(f"/proc/self/fd/{fd}").endswith("kernel.stdout.part-0001.bin"):
+                original(fd,data[:7]); raise OSError(errno.ENOSPC,"fixture")
+            return original(fd,data)
+        with patch.object(a.os,"write",side_effect=fail_second):
+            with self.assertRaises(OSError):
+                self.segmented(programs={"kernel":"import os; os.write(1,b'x'*9000)"})
+        path, = self.base.iterdir()
+        v = a.verify_local(path)
+        self.assertFalse(v["integrity_verified"])
+        self.assertEqual(v["raw_bytes_unsealed"],4103)
+        self.assertEqual(v["outcomes"],[["kernel","INTERRUPTED_UNSEALED"]])
+        self.assertEqual((path/"kernel.stdout.part-0001.bin").read_bytes(),b'x'*7)
+        (path/"kernel.stdout.part-0000.bin").unlink()
+        with self.assertRaises(a.LocalAuditError): a.verify_local(path)
+
+    def test_v2_fsync_failure_and_short_writes(self):
+        original = os.write
+        with patch.object(a.os,"write",side_effect=lambda fd,data:original(fd,data[:17])):
+            self.assertTrue(a.verify_local(self.segmented())["complete"])
+        before = set(self.base.iterdir())
+        sync = os.fsync
+        def fail(fd):
+            if os.readlink(f"/proc/self/fd/{fd}").endswith("kernel.stdout.part-0000.bin"):
+                raise OSError("fixture fsync")
+            return sync(fd)
+        with patch.object(a.os,"fsync",side_effect=fail):
+            with self.assertRaises(OSError): self.segmented()
+        path, = set(self.base.iterdir())-before
+        self.assertFalse(a.verify_local(path)["integrity_verified"])
+        self.assertEqual(a.verify_local(path)["raw_bytes_unsealed"],7)
+
+    def test_v2_report_reads_verified_segments_not_new_commands(self):
+        path = self.segmented(("interfaces",),{"interfaces":"print('[{\\\"ifname\\\":\\\"'+'x'*10000+'\\\"}]')"})
+        with patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline")):
+            report = a.analyze_local(path)
+            self.assertEqual(report,a.analyze_local(path))
+        self.assertEqual(report["operations"][0]["top_level_records_observed"],1)
+        self.assertEqual(report["operations"][0]["normalization_state"],"OBSERVED")
+        self.assertNotIn("x"*100,json.dumps(report))
+
+    def test_v2_pinned_page_registry_and_window(self):
+        from pve_deepaudit.command import allowed
+        until=1796688000; window={"node":"fixture-node","since":until-90*86400,"until":until}
+        for index,op in enumerate(a.PAGE_IDS):
+            argv=a._page_argv(op,window)
+            self.assertTrue(allowed(("pvesh",*argv[1:])))
+            self.assertEqual(argv[argv.index("--start")+1],str(index*200))
+            self.assertEqual(argv[argv.index("--until")+1],str(until))
+        for bad in ("../remote","x/y","--remote",""):
+            with self.assertRaises(a.LocalAuditError): a._page_argv(a.PAGE_IDS[0],{**window,"node":bad})
+        with self.assertRaises(PermissionError): a._page_argv(a.PAGE_IDS[0],{**window,"node":None})
+        with self.assertRaises(a.LocalAuditError): self.segmented((a.PAGE_IDS[0],),page_window=window)
+        with self.assertRaises(a.LocalAuditError): self.segmented(a.PAGE_IDS,page_window=None)
+
+    def test_v2_page_run_preserves_all_pages_and_does_not_claim_snapshot(self):
+        until=1796688000; window={"node":"fixture-node","since":until-90*86400,"until":until}
+        task={"upid":"fixture-private-upid","node":window["node"],"type":"vzdump","starttime":until}
+        programs={op:"print("+repr(json.dumps([task] if i==0 else []))+")" for i,op in enumerate(a.PAGE_IDS)}
+        path=self.segmented(a.PAGE_IDS,programs,page_window=window)
+        v=a.verify_local(path); self.assertTrue(v["complete"])
+        self.assertEqual(v["page_window"],window)
+        report=a.analyze_local(path)
+        self.assertEqual(report["pagination"],{"status":"WINDOW_END_OBSERVED_NOT_SNAPSHOT","page_counts_observed":[1,0,0,0,0],"snapshot_complete":False})
+        self.assertNotIn("fixture-private-upid",json.dumps(report))
+        self.assertEqual(len(list(path.glob("backup-task-page-*.result.json"))),5)
+
+    def test_v2_page_duplicate_gap_wrong_node_and_full_limit(self):
+        until=1796688000; window={"node":"fixture","since":until-90*86400,"until":until}
+        def rows(offset,count):
+            return json.dumps([{"upid":str(i),"node":"fixture","type":"vzdump","starttime":until} for i in range(offset,offset+count)]).encode()
+        pages={op:rows(i*200,200) for i,op in enumerate(a.PAGE_IDS)}
+        self.assertEqual(a._assess_pages(pages,window)["status"],"PAGE_LIMIT_REACHED")
+        for bad in (rows(0,200),b"[]",b"not-json",rows(200,201),rows(200,200).replace(b'fixture',b'other')):
+            self.assertEqual(a._assess_pages({**pages,a.PAGE_IDS[1]:bad},window)["status"],"PARTIAL")
+        del pages[a.PAGE_IDS[2]]
+        self.assertIsNone(a._assess_pages(pages,window)["page_counts_observed"][2])
+        self.assertFalse(a._assess_pages(pages,window)["snapshot_complete"])
+
+    def test_v2_local_node_link_consensus_and_drift_no_execution(self):
+        with patch.object(a.socket,"gethostname",return_value="fixture.example"), patch.object(a.os,"readlink",return_value="nodes/fixture"):
+            self.assertEqual(a._local_node(),"fixture")
+        with patch.object(a.socket,"gethostname",return_value="fixture.example"), patch.object(a.os,"readlink",return_value="nodes/other"):
+            self.assertIsNone(a._local_node())
+        with patch.object(a.os,"geteuid",return_value=1000),patch.object(a,"_run") as runner:
+            with self.assertRaises(a.LocalAuditError): a.run_segmented_local(self.base)
+            runner.assert_not_called()
+
+    def test_v2_safe_export_allowlist_and_no_raw_fingerprints(self):
+        path=self.segmented(programs={"kernel":"print('fixture-secret-token=DO-NOT-SHARE')"})
+        before={p.name:p.read_bytes() for p in path.iterdir()}; output=self.base/"safe";output.mkdir(mode=0o700)
+        with patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline")):
+            bundle=a.write_local_safe_bundle(path,output)
+        doc=a.verify_local_safe_bundle(bundle); text=json.dumps(doc)
+        self.assertFalse(doc["raw_included"])
+        self.assertEqual(doc["operations"],[{"operation":"kernel","state":"SUCCESS"}])
+        for private in ("fixture-secret",path.name,str(path),a.verify_local(path)["source_observed_sha256"],a.verify_local(path)["sealed_evidence"]["kernel"]["stdout"]["sha256"]):
+            self.assertNotIn(private,text)
+        self.assertRegex(doc["run_ref"],r"^[0-9a-f]{32}$")
+        self.assertEqual({p.name:p.read_bytes() for p in path.iterdir()},before)
+        self.assertEqual(stat.S_IMODE(bundle.stat().st_mode),0o700)
+        self.assertEqual(stat.S_IMODE((bundle/"safe-coverage.json").stat().st_mode),0o600)
+        doc["operations"][0]["raw"]="secret";(bundle/"safe-coverage.json").write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError): a.verify_local_safe_bundle(bundle)
+
+    def test_v2_safe_export_denies_unsealed_tampered_and_path_conflict(self):
+        path=self.segmented(); output=self.base/"safe";output.mkdir(mode=0o700)
+        with self.assertRaises(a.LocalAuditError): a.write_local_safe_bundle(path,path)
+        (path/"summary.json").unlink()
+        with self.assertRaises(a.LocalAuditError): a.write_local_safe_bundle(path,output)
+        self.assertEqual(list(output.iterdir()),[])
+        other=self.segmented();(other/"kernel.stdout.part-0000.bin").write_bytes(b"tampered")
+        with self.assertRaises(a.LocalAuditError): a.write_local_safe_bundle(other,output)
+        self.assertEqual(list(output.iterdir()),[])
+
+    def test_v2_safe_export_failure_preserves_raw(self):
+        path=self.segmented(); before={p.name:p.read_bytes() for p in path.iterdir()}
+        output=self.base/"safe";output.mkdir(mode=0o700)
+        with patch.object(a,"_publish",side_effect=OSError("fixture disk")):
+            with self.assertRaises(OSError):a.write_local_safe_bundle(path,output)
+        self.assertEqual({p.name:p.read_bytes() for p in path.iterdir()},before)
+        failed,=output.iterdir()
+        with self.assertRaises(a.LocalAuditError):a.verify_local_safe_bundle(failed)
+
+    def test_v2_qga_host_and_guest_truncation_are_distinct(self):
+        base={"exited":True,"exitcode":0,"out-data":"fixture","err-data":"","out-truncated":False,"err-truncated":False}
+        def state(**changes):return a.qga_transport_state(json.dumps({**base,**changes}).encode())
+        self.assertEqual(state(),"SUCCESS")
+        self.assertEqual(state(**{"out-truncated":True}),"GUEST_OUTPUT_TRUNCATED")
+        self.assertEqual(state(**{"err-truncated":True}),"GUEST_OUTPUT_TRUNCATED")
+        self.assertEqual(state(exitcode=3),"COMMAND_FAILED")
+        self.assertEqual(state(exited=False),"UNKNOWN")
+        self.assertEqual(state(signal=9),"UNKNOWN")
+        self.assertEqual(state(**{"out-truncated":None}),"UNKNOWN")
+        self.assertEqual(a.qga_transport_state(b'{"exited":true,"exited":false}'),"UNKNOWN")
+        self.assertEqual(a.qga_transport_state(json.dumps(base).encode('utf-16')),"UNKNOWN")
+
+    def test_v2_guest_candidate_reuses_reviewed_registry_without_execution(self):
+        from pve_deepaudit.admin_readonly_runtime import Operation
+        nodes=[{"node":"fixture","status":"online"}]
+        resources=[{"node":"fixture","type":"lxc","vmid":101,"status":"running"},{"node":"fixture","type":"qemu","vmid":102,"status":"running"},{"node":"fixture","type":"lxc","vmid":103,"status":"stopped"}]
+        with patch.object(a.subprocess,"Popen",side_effect=AssertionError("candidate only")):
+            candidate=a.guest_route_candidate(nodes,resources,"fixture","101",Operation.KERNEL)
+            self.assertEqual(candidate["state"],"CANDIDATE_ONLY")
+            self.assertEqual(candidate["argv"],("/usr/sbin/pct","exec","101","--","/usr/bin/uname","-srm"))
+            self.assertEqual(a.guest_route_candidate(nodes,resources,"fixture","102",Operation.KERNEL)["state"],"UNSUPPORTED")
+            self.assertEqual(a.guest_route_candidate(nodes,resources,"fixture","102",Operation.KERNEL,frozenset({"guest-exec","guest-exec-status"}))["state"],"CANDIDATE_ONLY")
+            self.assertEqual(a.guest_route_candidate(nodes,resources,"fixture","103",Operation.KERNEL)["state"],"GUEST_STOPPED")
+            self.assertIsNone(a.guest_route_candidate(nodes,resources,"fixture","101","/bin/sh")["argv"])
+            with self.assertRaises(ValueError):a.guest_route_candidate(nodes,resources+resources,"fixture","101",Operation.KERNEL)
+
+    def test_v2_resource_wrapper_real_synthetic_child(self):
+        if not Path('/usr/bin/prlimit').is_file():self.skipTest('prlimit unavailable')
+        def resolver(op):
+            return a._resource_argv((sys.executable,"-I","-B","-c","import resource,json; print(json.dumps([resource.getrlimit(x) for x in (resource.RLIMIT_AS,resource.RLIMIT_NOFILE,resource.RLIMIT_CORE,resource.RLIMIT_CPU)]))"))
+        path=a._run(self.base,("kernel",),resolver,timeout=5,whole_timeout=10,per_command_bytes=8192,total_bytes=8192,reserve=0,segment_bytes=4096)
+        self.assertTrue(a.verify_local(path)["complete"])
+        self.assertEqual(json.loads((path/"kernel.stdout.part-0000.bin").read_bytes()),[[1073741824,1073741824],[256,256],[0,0],[300,300]])
+
+    def test_v2_stop_does_not_signal_reaped_leader(self):
+        from types import SimpleNamespace
+        with patch.object(a.os,"killpg") as kill,patch.object(a.os,"waitid",side_effect=ChildProcessError):
+            self.assertEqual(a._stop(SimpleNamespace(pid=123,returncode=0)),0)
+            self.assertIsNone(a._stop(SimpleNamespace(pid=123,returncode=None)))
+            kill.assert_not_called()
+
+    def test_v2_cli_safe_and_collection_root_gate(self):
+        from contextlib import redirect_stdout,redirect_stderr
+        from io import StringIO
+        from pve_deepaudit.cli import main
+        path=self.segmented();output=self.base/"safe";output.mkdir(mode=0o700)
+        with patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline")),redirect_stdout(StringIO()),redirect_stderr(StringIO()):
+            self.assertEqual(main(["local-safe-bundle",str(path),"--output",str(output)]),0)
+            bundle,=output.iterdir();self.assertEqual(main(["local-safe-verify",str(bundle)]),0)
+            with patch.object(a.os,"geteuid",return_value=1000):
+                self.assertEqual(main(["local-audit","--output",str(output)]),2)
+
+    def test_v2_incremental_json_array_utf8_and_malformed(self):
+        raw='[ {"x":"한국어"}, {"nested":[1,2]} ] '.encode()
+        self.assertEqual(a._array_count(raw[i:i+1] for i in range(len(raw))),2)
+        self.assertEqual(a._array_count([b' [',b' ] ']),0)
+        for raw in (b'[{"x":1},]',b'[{"x":1}{"y":2}]',b'[{"x":1,"x":2}]',b'[{"x":NaN}]',b'[{"x":1}] {}',b'[{"x":1}',b'[1]',b'[]\xff'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):a._array_count([raw])
+        with self.assertRaises(a._RowParseLimit):a._array_count([b'[{"x":"'+b'x'*(a.ROW_PARSE_CAP+1)+b'"}]'])
+
+    def test_v2_large_json_array_analysis_beyond_old_parse_cap(self):
+        program="import json; print(json.dumps([{'label':'x'*1024} for _ in range(4500)]))"
+        path=self.segmented(("interfaces",),{"interfaces":program},segment_bytes=1024*1024,
+                            per_command_bytes=8*1024*1024,total_bytes=8*1024*1024,timeout=30,whole_timeout=60)
+        self.assertGreater(a.verify_local(path)["raw_bytes_sealed"],a.PARSE_CAP)
+        report=a.analyze_local(path)
+        self.assertEqual(report["operations"][0]["normalization_state"],"OBSERVED")
+        self.assertEqual(report["operations"][0]["top_level_records_observed"],4500)
+        self.assertFalse(report["full_inventory_verified"])
+
+    def test_v2_safe_guest_inventory_reuses_projector_and_minimizes(self):
+        source=[{"type":"qemu","vmid":123456789,"name":"fixture-secret-name","status":"running","node":"fixture-private-node"},
+                {"type":"lxc","vmid":987654321,"status":"unrecognized","notes":"fixture-private-note"}]
+        path=self.segmented(("pve-guests",),{"pve-guests":"print("+repr(json.dumps(source))+")"})
+        out=self.base/"safe";out.mkdir(mode=0o700)
+        doc=a.verify_local_safe_bundle(a.write_local_safe_bundle(path,out))
+        self.assertEqual(doc["guest_inventory"]["state"],"OBSERVED")
+        self.assertEqual([x["state"] for x in doc["guest_inventory"]["rows"]],["running","unknown"])
+        for secret in ("123456789","987654321","fixture-secret-name","fixture-private-node","fixture-private-note"):
+            self.assertNotIn(secret,json.dumps(doc))
+        self.assertFalse(doc["full_inventory_verified"])
+        self.assertTrue(doc["planned_commands_succeeded"])
+        self.assertNotEqual(doc["run_ref"],a.verify_local_safe_bundle(a.write_local_safe_bundle(path,out))["run_ref"])
+
+    def test_v2_safe_guest_projection_failure_fails_closed(self):
+        source=[{"type":"qemu","vmid":101,"status":"running"}]*2
+        path=self.segmented(("pve-guests",),{"pve-guests":"print("+repr(json.dumps(source))+")"})
+        out=self.base/"safe";out.mkdir(mode=0o700)
+        with self.assertRaises(a.LocalAuditError):a.write_local_safe_bundle(path,out)
+        self.assertEqual(list(out.iterdir()),[])
+        self.assertTrue(a.verify_local(path)["integrity_verified"])
+        other=self.segmented(("pve-guests",),{"pve-guests":FileNotFoundError()})
+        doc=a.verify_local_safe_bundle(a.write_local_safe_bundle(other,out))
+        self.assertEqual(doc["guest_inventory"],{"state":"UNKNOWN","rows":[]})
+
 
 if __name__ == "__main__":
     unittest.main()

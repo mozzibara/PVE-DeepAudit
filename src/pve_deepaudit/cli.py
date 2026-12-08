@@ -813,6 +813,33 @@ def main(argv: list[str] | None = None) -> int:
         print(write_local_report(a.run_dir, a.output))
         return 0
     p_local_report.set_defaults(func=do_local_report)
+    p_local_run = commands.add_parser("local-audit", help="Candidate fixed host and bounded backup history audit; not full coverage")
+    p_local_run.add_argument("--output", type=Path, required=True)
+    p_local_run.add_argument("--total-mib", type=int, default=1024)
+    p_local_run.add_argument("--per-command-mib", type=int, default=256)
+    p_local_run.add_argument("--reserve-mib", type=int, default=64)
+    def do_local_run(a: argparse.Namespace) -> int:
+        from .local_audit import run_segmented_local, verify_local
+        path = run_segmented_local(a.output, total_bytes=a.total_mib * 1024**2,
+                                   per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2)
+        print(path)
+        return 0 if verify_local(path)["complete"] else 1
+    p_local_run.set_defaults(func=do_local_run)
+    p_local_safe = commands.add_parser("local-safe-bundle", help="Offline minimized coverage/guest inventory export, no raw data")
+    p_local_safe.add_argument("run_dir", type=Path)
+    p_local_safe.add_argument("--output", type=Path, required=True)
+    def do_local_safe(a: argparse.Namespace) -> int:
+        from .local_audit import write_local_safe_bundle
+        print(write_local_safe_bundle(a.run_dir, a.output))
+        return 0
+    p_local_safe.set_defaults(func=do_local_safe)
+    p_local_safe_verify = commands.add_parser("local-safe-verify", help="Validate minimized local coverage export")
+    p_local_safe_verify.add_argument("bundle_dir", type=Path)
+    def do_local_safe_verify(a: argparse.Namespace) -> int:
+        from .local_audit import verify_local_safe_bundle
+        print(json.dumps(verify_local_safe_bundle(a.bundle_dir), sort_keys=True))
+        return 0
+    p_local_safe_verify.set_defaults(func=do_local_safe_verify)
     p_verify = commands.add_parser("verify", help="Verify evidence hashes and finding references")
     p_verify.add_argument("run_dir", type=Path)
     def do_verify(a: argparse.Namespace) -> int:
