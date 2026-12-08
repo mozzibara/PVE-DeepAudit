@@ -1,3 +1,9 @@
+# 2026-12-08 — Universal Local audit direction (operator-approved)
+
+**Current governing policy:** [UC-2026-12-08](governance/UNIVERSAL_LOCAL_CHARTER_2026-12-08.md) and [migration register](governance/UNIVERSAL_LOCAL_MIGRATION_2026-12-08.md). Host-native root, fixed read-only probes, one operator launch, immediate private raw persistence, separate Safe Bundle; service-specific authentication/commands deferred. This supersedes conflicting historical active scope/approval/privacy gates ONLY for the future local mode. Existing legacy contracts, installed v0.5.51, consumed records, prior evidence, read-only/no mutation, source integrity and CI remain preserved. Source/design work permitted; actual PVE audit/deploy/sign/credential changes not authorized. Automatic deployment DISABLED, production HOLD. STEP 00 scope approved; STEP 01 file inventory/disposition complete, semantic review incomplete. No implementation or live acceptance claimed. The remainder of this file is historical and must not override UC for new local mode.
+
+---
+
 # Architecture and implementation boundaries
 
 ## 2026-12-02 — Native Root 기본 아키텍처 전환 (운영자 명시 결정, 최우선)
