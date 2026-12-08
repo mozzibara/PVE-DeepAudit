@@ -27,13 +27,13 @@ class LocalCompoundFaultTests(unittest.TestCase):
     @contextmanager
     def failed_publication(self, target):
         """Forward rename succeeds; subsequent directory sync and rollback fail."""
-        real_rename, real_sync = os.rename, os.fsync
+        real_rename, real_sync = a._rename_noreplace, os.fsync
         renamed = False
-        def rename(src, dst, *args, **kwargs):
+        def rename(parent, src, dst):
             nonlocal renamed
             if renamed and src == target:
                 raise OSError(errno.EIO, 'rollback unavailable')
-            result = real_rename(src, dst, *args, **kwargs)
+            result = real_rename(parent, src, dst)
             if dst == target:
                 renamed = True
             return result
@@ -41,7 +41,7 @@ class LocalCompoundFaultTests(unittest.TestCase):
             if renamed and stat.S_ISDIR(os.fstat(fd).st_mode):
                 raise OSError(errno.EIO, 'post-rename checkpoint unavailable')
             return real_sync(fd)
-        with patch.object(a.os, 'rename', side_effect=rename), patch.object(a.os, 'fsync', side_effect=sync):
+        with patch.object(a, '_rename_noreplace', side_effect=rename), patch.object(a.os, 'fsync', side_effect=sync):
             yield
         self.assertTrue(renamed, 'fault must reach the publication boundary')
 
@@ -160,11 +160,11 @@ class LocalCompoundFaultTests(unittest.TestCase):
         self.assertEqual(verdict['raw_bytes_sealed'], len(b'fixture\n'))
 
     def test_directory_commit_failure_keeps_guard_after_all_documents(self):
-        real_rename, real_sync = os.rename, os.fsync
+        real_rename, real_sync = a._rename_noreplace, os.fsync
         renamed = False
-        def rename(src, dst, *args, **kwargs):
+        def rename(parent, src, dst):
             nonlocal renamed
-            result = real_rename(src, dst, *args, **kwargs)
+            result = real_rename(parent, src, dst)
             if src.startswith('pending-safe-') and dst.startswith('safe-'):
                 renamed = True
             return result
@@ -172,7 +172,7 @@ class LocalCompoundFaultTests(unittest.TestCase):
             if renamed and stat.S_ISDIR(os.fstat(fd).st_mode):
                 raise OSError(errno.EIO, 'parent checkpoint unavailable')
             return real_sync(fd)
-        with patch.object(a.os, 'rename', side_effect=rename), patch.object(a.os, 'fsync', side_effect=sync):
+        with patch.object(a, '_rename_noreplace', side_effect=rename), patch.object(a.os, 'fsync', side_effect=sync):
             with self.assertRaises(OSError):
                 a._write_local_documents(self.base, 'safe', (('host-safe.json', {'fixture': 1}),
                                        ('guest-safe.json', {'fixture': 2}), ('safe-index.json', {'fixture': 3})))

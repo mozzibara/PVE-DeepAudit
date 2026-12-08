@@ -1083,7 +1083,7 @@ class LocalAuditTests(unittest.TestCase):
                     before=set(self.base.iterdir())
                     def failing(folder,name,doc):
                         if name!=filename:return original(folder,name,doc)
-                        real_write, real_fsync, real_rename=os.write,os.fsync,os.rename
+                        real_write, real_fsync, real_rename=os.write,os.fsync,a._rename_noreplace
                         def write(fd,data):
                             if phase=="write":raise OSError(errno.ENOSPC,"injected metadata write")
                             return real_write(fd,data)
@@ -1094,7 +1094,7 @@ class LocalAuditTests(unittest.TestCase):
                         def rename(*args,**kwargs):
                             if phase=="rename":raise OSError(errno.EIO,"injected rename")
                             return real_rename(*args,**kwargs)
-                        with patch.object(a.os,"write",side_effect=write),patch.object(a.os,"fsync",side_effect=fsync),patch.object(a.os,"rename",side_effect=rename):
+                        with patch.object(a.os,"write",side_effect=write),patch.object(a.os,"fsync",side_effect=fsync),patch.object(a,"_rename_noreplace",side_effect=rename):
                             return original(folder,name,doc)
                     with patch.object(a,"_publish",side_effect=failing):
                         with self.assertRaises(OSError):self.segmented()

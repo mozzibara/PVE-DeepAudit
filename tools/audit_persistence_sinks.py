@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 172
+EXPECTED_CALLSITES = 173
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -58,13 +58,15 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("local-private-raw-sink", "raw stdout/stderr or bounded metadata; private dirfd", "0700/0600/private-local", "local-run"),
     ("local_audit", "_publish", "os.fsync"):
         ("local-raw-durability", "pending metadata and directory checkpoint", "0700/0600/private-local", "local-run"),
-    ("local_audit", "_publish", "os.rename"):
+    ("local_audit", "_rename_noreplace", "bound-writer:libc.renameat2"):
+        ("local-private-no-replace-kernel-publication", "Linux renameat2 RENAME_NOREPLACE, same private dirfd, fixed relative names; no fallback", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_publish", "_rename_noreplace"):
         ("local-private-atomic-metadata", "same private dirfd; new fixed filename", "0700/0600/private-local", "local-run"),
     ("local_audit", "_publication_guard", "os.fsync"):
         ("local-private-publication-guard", "empty exclusive marker and directory before final rename", "0700/0600/private-local", "local-run"),
     ("local_audit", "_publish", "os.unlink"):
         ("local-private-publication-guard", "only own checkpoint marker after final metadata directory fsync", "0700/0600/private-local", "local-run"),
-    ("local_audit", "_write_local_documents", "os.rename"):
+    ("local_audit", "_write_local_documents", "_rename_noreplace"):
         ("local-derived-publication", "unique pending directory to final within same private parent", "0700/0600/private-local", "local-run"),
     ("local_audit", "_write_local_documents", "os.fsync"):
         ("local-derived-publication", "parent checkpoint before publication guard removal", "0700/0600/private-local", "local-run"),
@@ -340,6 +342,7 @@ WRITE_CALLS = {
     "os.mkdir", "os.makedirs", "os.replace", "os.system", "os.popen",
     "os.chown", "os.chmod", "os.fsync", "os.symlink", "os.unlink",
     "os.rename", "os.rmdir", "fcntl.flock", "server.bind", "syslog.syslog",
+    "libc.renameat2", "_rename_noreplace",
     "json.dump", "pickle.dump",
     "tempfile.TemporaryFile", "tempfile.NamedTemporaryFile",
     "tempfile.TemporaryDirectory", "tempfile.SpooledTemporaryFile",

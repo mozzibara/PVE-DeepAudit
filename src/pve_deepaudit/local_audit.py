@@ -6,6 +6,7 @@ non-PVE tests. Raw files are local only, never sent to report/AI export paths.
 from __future__ import annotations
 
 import codecs
+import errno
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -149,6 +150,24 @@ def _publication_guard(folder, name):
     os.fsync(folder)
 
 
+def _rename_noreplace(parent, source, destination):
+    """Linux atomic same-dirfd publication; never fall back to overwriting rename."""
+    import ctypes
+    if any(type(name) is not str or not name or name in (".", "..") or
+           "/" in name or "\x00" in name for name in (source, destination)):
+        raise LocalAuditError("Invalid publication name")
+    libc = ctypes.CDLL(None, use_errno=True)
+    try:
+        rename = libc.renameat2
+    except AttributeError:
+        raise OSError(errno.ENOSYS, "Atomic no-replace rename unavailable") from None
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(parent, os.fsencode(source), parent, os.fsencode(destination), 1) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
 def _publish(folder, name, obj):
     data = _metadata_bytes(obj)
     if len(data) > META_CAP:
@@ -170,13 +189,13 @@ def _publish(folder, name, obj):
     # and the rollback rename fail. Never infer publication from a final name.
     guard = name + _CHECKPOINT_SUFFIX
     _publication_guard(folder, guard)
-    os.rename(pending, name, src_dir_fd=folder, dst_dir_fd=folder)
+    _rename_noreplace(folder, pending, name)
     try:
         os.fsync(folder)
     except OSError:
         # Best effort withdrawal. The already durable guard remains even if
         # rollback fails; the verifier will not trust this final file.
-        os.rename(name, pending, src_dir_fd=folder, dst_dir_fd=folder)
+        _rename_noreplace(folder, name, pending)
         raise
     # Final file and name were checkpointed before guard removal. A crash
     # that resurrects the guard is conservatively incomplete, never complete.
@@ -398,9 +417,10 @@ def _global_lock():
         finally:
             validate()
     finally:
-        if fd is not None:
-            os.close(fd)
-        os.close(parent)
+        with ExitStack() as closing:
+            closing.callback(os.close, parent)
+            if fd is not None:
+                closing.callback(os.close, fd)
 
 
 @contextmanager
@@ -463,9 +483,10 @@ def _cgroup_session():
                 _check_binding(parent, name, leaf)
                 os.rmdir(name, dir_fd=parent)
         finally:
-            for handle in (leaf, parent, root):
-                if handle is not None:
-                    os.close(handle)
+            with ExitStack() as closing:
+                for handle in (root, parent, leaf):
+                    if handle is not None:
+                        closing.callback(os.close, handle)
 
 
 @contextmanager
@@ -1045,6 +1066,28 @@ def _finish_snapshot(path, fd, snapshot):
     _check_path_binding(path, fd)
 
 
+@contextmanager
+def _raw_inputs(*runs):
+    """Keep private input directory identities and read-set stamps until publication.
+
+    This detects cooperative/concurrent drift, not hostile privileged mutation
+    after the final check. Sealed and explicitly partial historic raw are readable.
+    """
+    with ExitStack() as stack:
+        held = []
+        for path in map(Path, runs):
+            fd = _private_dir(path)
+            stack.callback(os.close, fd)
+            if _session_owns(path, fd):
+                raise LocalAuditError("Session teardown not yet confirmed")
+            held.append((path, fd, _file_snapshot(fd)))
+        def check():
+            for path, fd, snapshot in held:
+                _finish_snapshot(path, fd, snapshot)
+        check()
+        yield check
+
+
 def _session_closure_document(fd):
     # A local consistency receipt, not a signature or proof against hostile root.
     return {"schema": "pve-deepaudit-local-session-closure-v1",
@@ -1490,10 +1533,10 @@ def _array_count(chunks):
                 try:
                     row, end = decoder.raw_decode(buffer, pos)
                 except json.JSONDecodeError:
-                    if len(buffer) - pos > ROW_PARSE_CAP:
+                    if len(buffer[pos:].encode("utf-8")) > ROW_PARSE_CAP:
                         raise _RowParseLimit("JSON row exceeds analysis budget") from None
                     break
-                if end - pos > ROW_PARSE_CAP:
+                if len(buffer[pos:end].encode("utf-8")) > ROW_PARSE_CAP:
                     raise _RowParseLimit("JSON row exceeds analysis budget")
                 if type(row) is not dict:
                     raise LocalAuditError("Unexpected array row")
@@ -1614,31 +1657,36 @@ def write_local_report(path, output):
     raw, base = Path(path), Path(output)
     if raw.is_relative_to(base) or base.is_relative_to(raw):
         raise LocalAuditError("Report output must be separate from raw run")
-    report = analyze_local(raw)
-    if report["schema"] == GUEST_REPORT_SCHEMA:
-        return _write_guest_report(raw, base, report)
-    return _write_local_documents(base, "report", (("report.json", report),))
+    with _raw_inputs(raw) as check:
+        report = analyze_local(raw)
+        if report["schema"] == GUEST_REPORT_SCHEMA:
+            return _write_guest_report(raw, base, report, check=check)
+        return _write_local_documents(base, "report", (("report.json", report),), check_inputs=check)
 
 
 def verify_local_report(path, raw):
     """Recompute a private host coverage report, including explicit partial raw."""
-    before = verify_local(raw)
-    if before["schema"] == SCHEMA_GUEST:
-        return verify_local_guest_report(path, raw)
-    report = analyze_local(raw)
-    fd = _private_dir(path)
-    try:
-        snapshot = _file_snapshot(fd)
-        if (set(snapshot) != {"report.json"} or Path(path).name.startswith("pending-") or
-                _read_blob(fd, "report.json", META_CAP, metadata=True) != _metadata_bytes(report)):
-            raise LocalAuditError("Host report differs from raw-derived projection")
-        _finish_snapshot(path, fd, snapshot)
-        if verify_local(raw) != before:
-            raise LocalAuditError("Raw changed during report verification")
-        return {"projection_verified": True, "raw_integrity_verified": before["integrity_verified"],
-                "full_inventory_verified": False}
-    finally:
-        os.close(fd)
+    with _raw_inputs(raw) as check:
+        before = verify_local(raw)
+        if before["schema"] == SCHEMA_GUEST:
+            result = verify_local_guest_report(path, raw)
+            check()
+            return result
+        report = analyze_local(raw)
+        fd = _private_dir(path)
+        try:
+            snapshot = _file_snapshot(fd)
+            if (set(snapshot) != {"report.json"} or Path(path).name.startswith("pending-") or
+                    _read_blob(fd, "report.json", META_CAP, metadata=True) != _metadata_bytes(report)):
+                raise LocalAuditError("Host report differs from raw-derived projection")
+            if verify_local(raw) != before:
+                raise LocalAuditError("Raw changed during report verification")
+            check()
+            _finish_snapshot(path, fd, snapshot)
+            return {"projection_verified": True, "raw_integrity_verified": before["integrity_verified"],
+                    "full_inventory_verified": False}
+        finally:
+            os.close(fd)
 
 
 def write_local_safe_bundle(path, output):
@@ -1646,13 +1694,14 @@ def write_local_safe_bundle(path, output):
     raw, base = Path(path), Path(output)
     if raw.is_relative_to(base) or base.is_relative_to(raw):
         raise LocalAuditError("Safe output must be separate from raw run")
-    verdict = verify_local(raw)
-    if not verdict["integrity_verified"] or verdict.get("session_cleanup") == "PENDING_ACTIVE_CONTEXT":
-        raise LocalAuditError("Unsealed raw run cannot be exported")
-    if verdict["schema"] == SCHEMA_GUEST:
-        return _write_guest_safe(raw, base, verdict)
-    doc = _host_safe_document(raw, verdict, os.urandom(32))
-    return _write_local_documents(base, "safe", (("safe-coverage.json", doc),))
+    with _raw_inputs(raw) as check:
+        verdict = verify_local(raw)
+        if not verdict["integrity_verified"] or verdict.get("session_cleanup") == "PENDING_ACTIVE_CONTEXT":
+            raise LocalAuditError("Unsealed raw run cannot be exported")
+        if verdict["schema"] == SCHEMA_GUEST:
+            return _write_guest_safe(raw, base, verdict, check=check)
+        doc = _host_safe_document(raw, verdict, os.urandom(32))
+        return _write_local_documents(base, "safe", (("safe-coverage.json", doc),), check_inputs=check)
 
 
 def _host_safe_document(raw, verdict, secret):
@@ -2391,34 +2440,36 @@ def _guest_report_documents(report):
                           "publication_complete": not any(r["state"] == "DEFERRED_SIZE_LIMIT" for r in refs)}
 
 
-def _write_guest_report(raw, base, report):
-    return _write_local_documents(base, "report", _guest_report_documents(report))
+def _write_guest_report(raw, base, report, *, check):
+    return _write_local_documents(base, "report", _guest_report_documents(report), check_inputs=check)
 
 
 def verify_local_guest_report(path, raw):
     """Offline exact deterministic recomputation against the sealed raw run."""
-    before = verify_local(raw)
-    report = analyze_guest_local(raw, verdict=before)
-    if not report["integrity_verified"] or before.get("session_cleanup") == "PENDING_ACTIVE_CONTEXT":
-        raise LocalAuditError("Unsealed guest run cannot verify technical report")
-    fd = _private_dir(path)
-    try:
-        snapshot = _file_snapshot(fd)
-        files = set(snapshot)
-        expected = set()
-        for name, doc in _guest_report_documents(report):
-            expected.add(name)
-            if name not in files or _read_blob(fd, name, META_CAP, metadata=True) != _metadata_bytes(doc):
-                raise LocalAuditError("Technical report differs from raw-derived projection")
-        if files != expected or Path(path).name.startswith("pending-"):
-            raise LocalAuditError("Unexpected technical report layout")
-        _finish_snapshot(path, fd, snapshot)
-        if verify_local(raw) != before:
-            raise LocalAuditError("Raw changed during guest report verification")
-        return {"integrity_verified": True, "guest_count": len(report["guests"]),
-                "full_inventory_verified": False}
-    finally:
-        os.close(fd)
+    with _raw_inputs(raw) as check:
+        before = verify_local(raw)
+        report = analyze_guest_local(raw, verdict=before)
+        if not report["integrity_verified"] or before.get("session_cleanup") == "PENDING_ACTIVE_CONTEXT":
+            raise LocalAuditError("Unsealed guest run cannot verify technical report")
+        fd = _private_dir(path)
+        try:
+            snapshot = _file_snapshot(fd)
+            files = set(snapshot)
+            expected = set()
+            for name, doc in _guest_report_documents(report):
+                expected.add(name)
+                if name not in files or _read_blob(fd, name, META_CAP, metadata=True) != _metadata_bytes(doc):
+                    raise LocalAuditError("Technical report differs from raw-derived projection")
+            if files != expected or Path(path).name.startswith("pending-"):
+                raise LocalAuditError("Unexpected technical report layout")
+            if verify_local(raw) != before:
+                raise LocalAuditError("Raw changed during guest report verification")
+            check()
+            _finish_snapshot(path, fd, snapshot)
+            return {"integrity_verified": True, "guest_count": len(report["guests"]),
+                    "full_inventory_verified": False}
+        finally:
+            os.close(fd)
 
 
 def _guest_safe_count(observations, key, field, status_key="status"):
@@ -2426,9 +2477,9 @@ def _guest_safe_count(observations, key, field, status_key="status"):
     return len(item[field]) if item.get("status") == "observed" and item.get(status_key) == "observed" and type(item.get(field)) is list else None
 
 
-def _write_guest_safe(raw, base, verdict):
+def _write_guest_safe(raw, base, verdict, *, check):
     doc = _guest_safe_document(raw, verdict, os.urandom(32))
-    return _write_local_documents(base, "safe", (("safe-coverage.json", doc),))
+    return _write_local_documents(base, "safe", (("safe-coverage.json", doc),), check_inputs=check)
 
 
 def _guest_safe_document(raw, verdict, secret):
@@ -2557,7 +2608,7 @@ COMBINED_SAFE_SCHEMA = "pve-deepaudit-local-combined-safe-v1"
 COMPARE_SCHEMA = "pve-deepaudit-local-comparison-v1"
 
 
-def _write_local_documents(base, kind, documents):
+def _write_local_documents(base, kind, documents, *, check_inputs=None):
     if kind not in ("report", "safe", "comparison"):
         raise LocalAuditError("Unregistered document kind")
     base = Path(base)
@@ -2569,12 +2620,23 @@ def _write_local_documents(base, kind, documents):
     try:
         folder = _new_dir(parent, staging)
         _publication_guard(folder, guard)
+        expected = _file_snapshot(folder)
+        if set(expected) != {guard} or _read_blob(folder, guard, 0)["bytes"] != 0:
+            raise LocalAuditError("Unexpected initial publication layout")
         for filename, doc in documents:
             if not re.fullmatch(r"[a-z0-9_-]{1,120}\.json", filename):
                 raise LocalAuditError("Unregistered document filename")
             _publish(folder, filename, doc)
+            stamp = _file_stamp(os.stat(filename, dir_fd=folder, follow_symlinks=False))
+            if _read_blob(folder, filename, META_CAP, metadata=True) != _metadata_bytes(doc):
+                raise LocalAuditError("Published document changed")
+            expected[filename] = stamp
+        if _file_snapshot(folder) != expected:
+            raise LocalAuditError("Derived document set changed before publication")
         _check_path_binding(base, parent)
         _check_binding(parent, staging, folder)
+        if check_inputs is not None:
+            check_inputs()
         try:
             os.stat(name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
@@ -2583,16 +2645,20 @@ def _write_local_documents(base, kind, documents):
             raise FileExistsError(name)
         # A partially published set always retains the guard, including when
         # the final directory rename succeeds but the parent fsync fails.
-        os.rename(staging, name, src_dir_fd=parent, dst_dir_fd=parent)
+        _rename_noreplace(parent, staging, name)
         os.fsync(parent)
         _check_binding(parent, name, folder)
         _check_path_binding(base, parent)
+        if check_inputs is not None:
+            check_inputs()
+        _finish_snapshot(base / name, folder, expected)
         os.unlink(guard, dir_fd=folder)
         return base / name
     finally:
-        if folder is not None:
-            os.close(folder)
-        os.close(parent)
+        with ExitStack() as closing:
+            closing.callback(os.close, parent)
+            if folder is not None:
+                closing.callback(os.close, folder)
 
 
 def _disjoint_output(base, *runs):
@@ -2741,30 +2807,33 @@ def _combined_documents(report):
 
 def write_local_combined_report(host_run, guest_run, output):
     _disjoint_output(output, host_run, guest_run)
-    report = analyze_local_combined(host_run, guest_run)
-    return _write_local_documents(output, "report", _combined_documents(report))
+    with _raw_inputs(host_run, guest_run) as check:
+        report = analyze_local_combined(host_run, guest_run)
+        return _write_local_documents(output, "report", _combined_documents(report), check_inputs=check)
 
 
 def verify_local_combined_report(path, host_run, guest_run):
-    before = (verify_local(host_run), verify_local(guest_run))
-    report = analyze_local_combined(host_run, guest_run)
-    fd = _private_dir(path)
-    try:
-        expected = set()
-        snapshot = _file_snapshot(fd)
-        files = set(snapshot)
-        for filename, doc in _combined_documents(report):
-            expected.add(filename)
-            if filename not in files or _read_blob(fd, filename, META_CAP, metadata=True) != _metadata_bytes(doc):
-                raise LocalAuditError("Combined report differs from sealed raw projection")
-        if files != expected or Path(path).name.startswith("pending-"):
-            raise LocalAuditError("Combined report layout changed")
-        _finish_snapshot(path, fd, snapshot)
-        if (verify_local(host_run), verify_local(guest_run)) != before:
-            raise LocalAuditError("Linked raw changed during combined report verification")
-        return {"integrity_verified": True, "origin_cross_run_verified": True, "full_inventory_verified": False}
-    finally:
-        os.close(fd)
+    with _raw_inputs(host_run, guest_run) as check:
+        before = (verify_local(host_run), verify_local(guest_run))
+        report = analyze_local_combined(host_run, guest_run)
+        fd = _private_dir(path)
+        try:
+            expected = set()
+            snapshot = _file_snapshot(fd)
+            files = set(snapshot)
+            for filename, doc in _combined_documents(report):
+                expected.add(filename)
+                if filename not in files or _read_blob(fd, filename, META_CAP, metadata=True) != _metadata_bytes(doc):
+                    raise LocalAuditError("Combined report differs from sealed raw projection")
+            if files != expected or Path(path).name.startswith("pending-"):
+                raise LocalAuditError("Combined report layout changed")
+            if (verify_local(host_run), verify_local(guest_run)) != before:
+                raise LocalAuditError("Linked raw changed during combined report verification")
+            check()
+            _finish_snapshot(path, fd, snapshot)
+            return {"integrity_verified": True, "origin_cross_run_verified": True, "full_inventory_verified": False}
+        finally:
+            os.close(fd)
 
 
 def _combined_safe_validate(index, host, guest):
@@ -2789,20 +2858,21 @@ def _combined_safe_validate(index, host, guest):
 def write_local_combined_safe(host_run, guest_run, output):
     _disjoint_output(output, host_run, guest_run)
     host_run, guest_run = Path(host_run), Path(guest_run)
-    hv, gv = verify_local(host_run), verify_local(guest_run)
-    if any(v.get("session_cleanup") == "PENDING_ACTIVE_CONTEXT" for v in (hv, gv)):
-        raise LocalAuditError("Session teardown not yet confirmed")
-    if not verify_guest_origin(guest_run, host_run):
-        raise LocalAuditError("Unverified guest origin")
-    secret = os.urandom(32)
-    host = _host_safe_document(host_run, hv, secret)
-    guest = _guest_safe_document(guest_run, gv, secret)
-    index = {"schema": COMBINED_SAFE_SCHEMA, "raw_included": False, "full_inventory_verified": False,
-             "guest_refs_scope": "same-export-only", "documents": ["host-safe.json", "guest-safe.json"]}
-    _combined_safe_validate(index, host, guest)
-    if verify_local(host_run) != hv or verify_local(guest_run) != gv:
-        raise LocalAuditError("Raw changed before combined export")
-    return _write_local_documents(output, "safe", (("host-safe.json", host), ("guest-safe.json", guest), ("safe-index.json", index)))
+    with _raw_inputs(host_run, guest_run) as check:
+        hv, gv = verify_local(host_run), verify_local(guest_run)
+        if any(v.get("session_cleanup") == "PENDING_ACTIVE_CONTEXT" for v in (hv, gv)):
+            raise LocalAuditError("Session teardown not yet confirmed")
+        if not verify_guest_origin(guest_run, host_run):
+            raise LocalAuditError("Unverified guest origin")
+        secret = os.urandom(32)
+        host = _host_safe_document(host_run, hv, secret)
+        guest = _guest_safe_document(guest_run, gv, secret)
+        index = {"schema": COMBINED_SAFE_SCHEMA, "raw_included": False, "full_inventory_verified": False,
+                 "guest_refs_scope": "same-export-only", "documents": ["host-safe.json", "guest-safe.json"]}
+        _combined_safe_validate(index, host, guest)
+        if verify_local(host_run) != hv or verify_local(guest_run) != gv:
+            raise LocalAuditError("Raw changed before combined export")
+        return _write_local_documents(output, "safe", (("host-safe.json", host), ("guest-safe.json", guest), ("safe-index.json", index)), check_inputs=check)
 
 
 def verify_local_combined_safe(path):
@@ -2854,22 +2924,25 @@ def compare_local_runs(previous, current):
 
 def write_local_comparison(previous, current, output):
     _disjoint_output(output, previous, current)
-    return _write_local_documents(output, "comparison", (("comparison.json", compare_local_runs(previous, current)),))
+    with _raw_inputs(previous, current) as check:
+        return _write_local_documents(output, "comparison", (("comparison.json", compare_local_runs(previous, current)),), check_inputs=check)
 
 
 def verify_local_comparison(path, previous, current):
     """Verify a private comparison without asserting common physical identity."""
-    before = (verify_local(previous), verify_local(current))
-    report = compare_local_runs(previous, current)
-    fd = _private_dir(path)
-    try:
-        snapshot = _file_snapshot(fd)
-        if (set(snapshot) != {"comparison.json"} or Path(path).name.startswith("pending-") or
-                _read_blob(fd, "comparison.json", META_CAP, metadata=True) != _metadata_bytes(report)):
-            raise LocalAuditError("Comparison differs from raw-derived projection")
-        _finish_snapshot(path, fd, snapshot)
-        if (verify_local(previous), verify_local(current)) != before:
-            raise LocalAuditError("Raw changed during comparison verification")
-        return {"projection_verified": True, "identity_verified": False, "full_inventory_verified": False}
-    finally:
-        os.close(fd)
+    with _raw_inputs(previous, current) as check:
+        before = (verify_local(previous), verify_local(current))
+        report = compare_local_runs(previous, current)
+        fd = _private_dir(path)
+        try:
+            snapshot = _file_snapshot(fd)
+            if (set(snapshot) != {"comparison.json"} or Path(path).name.startswith("pending-") or
+                    _read_blob(fd, "comparison.json", META_CAP, metadata=True) != _metadata_bytes(report)):
+                raise LocalAuditError("Comparison differs from raw-derived projection")
+            if (verify_local(previous), verify_local(current)) != before:
+                raise LocalAuditError("Raw changed during comparison verification")
+            check()
+            _finish_snapshot(path, fd, snapshot)
+            return {"projection_verified": True, "identity_verified": False, "full_inventory_verified": False}
+        finally:
+            os.close(fd)
