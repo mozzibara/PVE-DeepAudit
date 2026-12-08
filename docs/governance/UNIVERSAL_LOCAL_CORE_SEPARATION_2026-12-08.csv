@@ -1,0 +1,37 @@
+path,line,context,planned_disposition,review_status
+src/pve_deepaudit/admin_readonly_projection.py,83,project_process_labels,"retain raw locally; HMAC only for legacy/safe export",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/admin_readonly_projection.py,412,plan_admin_routes,"reuse strict guest identity independent of legacy import",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/admin_readonly_projection.py,517,project_ha_addons,"defer app-specific collection",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/admin_readonly_projection.py,722,project_pbs_relation,"preserve legacy; local PVE relation independent of mandatory HMAC",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/admin_readonly_projection.py,723,project_pbs_relation,"preserve legacy; local PVE relation independent of mandatory HMAC",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/admin_readonly_projection.py,777,project_pbs_local,"PBS app-specific optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/admin_readonly_runtime.py,301,_rehearse,"legacy projection only",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/autonomous_runtime.py,313,_Session.__init__,"broker optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/autonomous_runtime.py,461,_Session._storage,"legacy projected path",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,250,legacy CLI,"external import optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,269,legacy CLI,"external import optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,292,legacy CLI,"external import optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,343,legacy CLI,"token PBS optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,410,legacy CLI,"remote TLS optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,846,legacy CLI,"seal legacy optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,851,legacy CLI,"verify seal legacy optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,869,legacy CLI,"AI plan optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,876,legacy CLI,"safe export separate",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,888,legacy CLI,"AI tool optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,956,legacy CLI,"SSH optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,961,legacy CLI,"broker optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,972,legacy CLI,"release build separate",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,981,legacy CLI,"release verify separate; retain provenance",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,987,legacy CLI,"release stage separate",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,993,legacy CLI,"release plan separate",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,1002,legacy CLI,"release switch separate; no auto deployment",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/cli.py,1107,legacy CLI,"AI analysis optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/reports.py,280,write_reports,"retain projected report; new private report separate",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/storage_detail_preview.py,63,token callsites,"retain core; decouple HMAC in new path; no prune action",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/storage_detail_preview.py,156,token callsites,"retain core; decouple HMAC in new path; no prune action",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/technical_reports.py,211,_guest_detail,"authenticated import optional",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/technical_reports.py,355,build_technical_bundle,"separate raw and normalization",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/technical_reports.py,364,build_technical_bundle,"reuse strict identity independently",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/technical_reports.py,484,attach_admin_rehearsal,"reuse strict identity independently",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/technical_reports.py,892,attach_admin_observation,"reuse strict identity independently",MANUAL_CALL_CONTEXT_REVIEWED
+src/pve_deepaudit/verify.py,20,_safe_diagnostic_field,"safe/legacy boundary separate",MANUAL_CALL_CONTEXT_REVIEWED

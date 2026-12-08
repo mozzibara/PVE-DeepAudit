@@ -49,10 +49,12 @@ class LocalAuditTests(unittest.TestCase):
         self.assertFalse(v["complete"])
         self.assertEqual((path/"kernel.stdout.bin").read_bytes(), b"partial\n")
 
-    def test_output_cap_retains_prefix_and_blocks_uncertain_route(self):
+    def test_output_cap_retains_prefix_and_continues_completed_route(self):
         path = self.run_fixture(("kernel", "cpu"), {"kernel": "import os; os.write(1,b'z'*300000)", "cpu": "print('no')"}, per_command_bytes=10000)
         v = a.verify_local(path)
-        self.assertEqual(v["outcomes"], [["kernel", "OUTPUT_TRUNCATED"], ["cpu", "NOT_ATTEMPTED"]])
+        self.assertEqual(v["outcomes"], [["kernel", "OUTPUT_TRUNCATED"], ["cpu", "SUCCESS"]])
+        self.assertEqual(v["discarded_bytes_observed"], 290000)
+        self.assertEqual(v["stop_reason"], "PLAN_EXHAUSTED")
         self.assertEqual((path/"kernel.stdout.bin").read_bytes(), b"z"*10000)
         self.assertTrue(v["integrity_verified"])
         self.assertFalse(v["complete"])
@@ -69,6 +71,7 @@ class LocalAuditTests(unittest.TestCase):
     def test_total_cap_and_unattempted(self):
         path = self.run_fixture(("kernel", "cpu"), {"kernel": "import os; os.write(1,b'x'*64)", "cpu": "print('no')"}, total_bytes=64)
         self.assertEqual(a.verify_local(path)["outcomes"], [["kernel", "SUCCESS"], ["cpu", "NOT_ATTEMPTED"]])
+        self.assertEqual(a.verify_local(path)["stop_reason"], "TOTAL_RAW_LIMIT")
 
     def test_interrupted_result_persistence_preserves_raw(self):
         original = a._publish
@@ -85,6 +88,7 @@ class LocalAuditTests(unittest.TestCase):
         self.assertFalse(v["integrity_verified"])
         self.assertFalse(v["complete"])
         self.assertEqual(v["outcomes"], [["kernel", "INTERRUPTED_UNSEALED"]])
+        self.assertEqual(v["raw_bytes_unsealed"], len(b"fixture"))
 
     def test_tampering_detected(self):
         path = self.run_fixture()
@@ -135,10 +139,90 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(list(self.base.iterdir()), [])
 
     def test_midstream_storage_limit(self):
-        with patch.object(a, "_free", side_effect=[10**9, 10**9, 2]):
+        with patch.object(a, "_free", side_effect=[10**9, 10**9, a.META_CAP * 4 + 2]):
             path = self.run_fixture()
         self.assertEqual((path/"kernel.stdout.bin").read_bytes(), b"fi")
         self.assertEqual(a.verify_local(path)["outcomes"], [["kernel", "STORAGE_LIMIT"]])
+        self.assertEqual(a.verify_local(path)["discarded_bytes_observed"], 5)
+
+    def test_cap_then_timeout_stops_uncertain_and_keeps_observed_drop_count(self):
+        path = self.run_fixture(("kernel", "cpu"), {"kernel": "import os,time; os.write(1,b'x'*8192); time.sleep(10)", "cpu": "print('no')"}, timeout=1, per_command_bytes=1024)
+        v = a.verify_local(path)
+        self.assertEqual(v["outcomes"], [["kernel", "TIMEOUT"], ["cpu", "NOT_ATTEMPTED"]])
+        self.assertEqual(v["discarded_bytes_observed"], 7168)
+        self.assertEqual(v["stop_reason"], "UNCERTAIN_EXECUTION")
+
+    def test_signal_exit_remains_uncertain(self):
+        path = self.run_fixture(("kernel", "cpu"), {"kernel": "import os,signal; os.kill(os.getpid(),signal.SIGTERM)", "cpu": "print('no')"})
+        v = a.verify_local(path)
+        self.assertEqual(v["outcomes"], [["kernel", "SIGNALLED"], ["cpu", "NOT_ATTEMPTED"]])
+        self.assertEqual(v["stop_reason"], "UNCERTAIN_EXECUTION")
+
+    def test_source_and_registry_provenance_observed_not_authentication(self):
+        path = self.run_fixture()
+        v = a.verify_local(path)
+        self.assertEqual(v["execution_mode"], "SYNTHETIC_FIXTURE")
+        self.assertTrue(v["source_matches_current"])
+        self.assertEqual(v["source_observed_sha256"], a._source_digest())
+        manifest = json.loads((path/"manifest.json").read_text())
+        manifest["registry_sha256"] = "0"*64
+        (path/"manifest.json").write_text(json.dumps(manifest))
+        with self.assertRaises(a.LocalAuditError):
+            a.verify_local(path)
+
+    def test_discarded_count_cannot_contradict_success(self):
+        path = self.run_fixture()
+        result = path/"kernel.result.json"
+        doc = json.loads(result.read_text())
+        doc["streams"]["stdout"]["discarded_bytes"] = 1
+        result.write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError):
+            a.verify_local(path)
+
+    def test_sticky_ancestor_same_owner_allowed_but_writable_nonsticky_denied(self):
+        from types import SimpleNamespace
+        info = SimpleNamespace(st_uid=65534, st_mode=stat.S_IFDIR | 0o1777)
+        with patch.object(a.os, "geteuid", return_value=65534), patch.object(a.os, "fstat", return_value=info):
+            a._check_dir(1, private=False)
+            with self.assertRaises(a.LocalAuditError):
+                a._check_dir(1, private=True)
+            info.st_mode = stat.S_IFDIR | 0o777
+            with self.assertRaises(a.LocalAuditError):
+                a._check_dir(1, private=False)
+            info.st_mode = stat.S_IFDIR | 0o1777
+            info.st_uid = 1234
+            with self.assertRaises(a.LocalAuditError):
+                a._check_dir(1, private=False)
+
+    def test_deadline_expired_during_resolution_does_not_launch(self):
+        import time
+        def resolver(op):
+            time.sleep(1.05)
+            return (sys.executable, "-I", "-B", "-c", "print('must not execute')")
+        with patch.object(a, "_capture") as capture:
+            path = a._run(self.base, ("kernel", "cpu"), resolver, timeout=4,
+                          whole_timeout=1, per_command_bytes=1024, total_bytes=2048, reserve=0)
+            capture.assert_not_called()
+        v = a.verify_local(path)
+        self.assertEqual(v["outcomes"], [["kernel", "DEADLINE_NOT_STARTED"], ["cpu", "NOT_ATTEMPTED"]])
+        self.assertEqual(v["stop_reason"], "RUN_TIMEOUT")
+
+    def test_enospc_after_partial_raw_write_preserves_unsealed_prefix(self):
+        import errno
+        original = os.write
+        def failing_write(fd, data):
+            if os.readlink(f"/proc/self/fd/{fd}").endswith("kernel.stdout.bin"):
+                original(fd, data[:3])
+                raise OSError(errno.ENOSPC, "fixture disk full")
+            return original(fd, data)
+        with patch.object(a.os, "write", side_effect=failing_write):
+            with self.assertRaises(OSError):
+                self.run_fixture()
+        path, = self.base.iterdir()
+        self.assertEqual((path/"kernel.stdout.bin").read_bytes(), b"fix")
+        v = a.verify_local(path)
+        self.assertFalse(v["integrity_verified"])
+        self.assertEqual(v["raw_bytes_unsealed"], 3)
 
     def test_root_boundary_denies_nonroot(self):
         with patch.object(a.os, "geteuid", return_value=1000), patch.object(a, "_run") as runner:

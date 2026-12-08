@@ -34,7 +34,11 @@ CHUNK = 65536
 MAX_RAW = 1024 * 1024 * 1024
 META_CAP = 65536
 STATES = frozenset({"SUCCESS", "COMMAND_FAILED", "TOOL_MISSING", "ACCESS_UNAVAILABLE",
-                    "TIMEOUT", "OUTPUT_TRUNCATED", "STORAGE_LIMIT", "LAUNCH_UNCERTAIN"})
+                    "TIMEOUT", "OUTPUT_TRUNCATED", "STORAGE_LIMIT", "LAUNCH_UNCERTAIN", "SIGNALLED",
+                    "DEADLINE_NOT_STARTED"})
+UNCERTAIN = frozenset({"TIMEOUT", "LAUNCH_UNCERTAIN", "SIGNALLED"})
+STOP_REASONS = frozenset({"PLAN_EXHAUSTED", "TOTAL_RAW_LIMIT", "RUN_TIMEOUT",
+                          "STORAGE_RESERVE", "UNCERTAIN_EXECUTION"})
 
 
 class LocalAuditError(ValueError):
@@ -50,7 +54,9 @@ def _check_dir(fd, *, private):
     if private:
         if st.st_uid != owner or mode != 0o700:
             raise LocalAuditError("Private owner-only directory required")
-    elif mode & 0o022 and not (st.st_uid == 0 and mode & stat.S_ISVTX):
+    elif mode & 0o022 and not (mode & stat.S_ISVTX):
+        # Sticky directory owner is already limited to root/current UID above.
+        # For production root this still requires root ownership.
         raise LocalAuditError("Writable ancestor")
 
 
@@ -155,7 +161,8 @@ def _stop(proc):
 
 
 def _capture(folder, prefix, argv, *, timeout, cap, reserve):
-    streams = {name: {"bytes": 0, "sha256": hashlib.sha256()} for name in ("stdout", "stderr")}
+    streams = {name: {"bytes": 0, "discarded_bytes": 0, "sha256": hashlib.sha256()}
+               for name in ("stdout", "stderr")}
     fds = {}
     proc = None
     completed = False
@@ -182,6 +189,7 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve):
                 selector.register(proc.stderr, selectors.EVENT_READ, "stderr")
                 total = 0
                 stop = None
+                limit_state = None
                 while selector.get_map() and stop is None:
                     left = deadline - time.monotonic()
                     if left <= 0:
@@ -195,7 +203,8 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve):
                         if not data:
                             selector.unregister(key.fileobj)
                             continue
-                        allowed = min(len(data), cap - total, max(0, _free(folder) - reserve))
+                        allowed = 0 if limit_state else min(
+                            len(data), cap - total, max(0, _free(folder) - reserve))
                         if allowed:
                             piece = data[:allowed]
                             _write_all(fds[key.data], piece)
@@ -204,13 +213,20 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve):
                             streams[key.data]["bytes"] += allowed
                             total += allowed
                         if allowed != len(data):
-                            stop = "OUTPUT_TRUNCATED" if total == cap else "STORAGE_LIMIT"
-                            break
+                            # Freeze both retained streams at their prefixes. Drain within
+                            # the existing deadline to distinguish a completed limit from
+                            # uncertain termination. Never silently discard bytes.
+                            streams[key.data]["discarded_bytes"] += len(data) - allowed
+                            if limit_state is None:
+                                limit_state = "OUTPUT_TRUNCATED" if total == cap else "STORAGE_LIMIT"
                 if stop is None:
                     try:
                         rc = proc.wait(timeout=max(0, deadline - time.monotonic()))
                         completed = True
-                        status, uncertain = ("SUCCESS" if rc == 0 else "COMMAND_FAILED"), False
+                        if rc < 0:
+                            status, uncertain = "SIGNALLED", True
+                        else:
+                            status, uncertain = (limit_state or ("SUCCESS" if rc == 0 else "COMMAND_FAILED")), False
                     except subprocess.TimeoutExpired:
                         stop = "TIMEOUT"
                 if stop is not None:
@@ -220,7 +236,8 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve):
         for fd in fds.values():
             os.fsync(fd)
         return {"state": status, "returncode": rc, "execution_uncertain": uncertain,
-                "streams": {k: {"bytes": v["bytes"], "sha256": v["sha256"].hexdigest()}
+                "streams": {k: {"bytes": v["bytes"], "discarded_bytes": v["discarded_bytes"],
+                                "sha256": v["sha256"].hexdigest()}
                             for k, v in streams.items()}}
     finally:
         try:
@@ -251,41 +268,84 @@ def _limits(timeout, whole_timeout, per_command_bytes, total_bytes, reserve):
             raise LocalAuditError("Invalid resource limit")
 
 
-def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_bytes, total_bytes, reserve):
+def _argv_digest(argv):
+    return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
+
+
+def _registry_digest():
+    return hashlib.sha256(json.dumps(dict(REGISTRY), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _source_digest():
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def _is_sha(value):
+    return type(value) is str and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_bytes, total_bytes, reserve,
+         execution_mode="SYNTHETIC_FIXTURE"):
     operations = _validate_plan(operations)
     _limits(timeout, whole_timeout, per_command_bytes, total_bytes, reserve)
+    if execution_mode not in {"SYNTHETIC_FIXTURE", "LOCAL_HOST"}:
+        raise LocalAuditError("Invalid execution mode")
     parent = _private_dir(base)
     folder = None
     name = "run-" + uuid.uuid4().hex
     try:
-        if _free(parent) < reserve + META_CAP * (2 * len(operations) + 2):
+        metadata_reserve = reserve + META_CAP * (2 * len(operations) + 2)
+        if _free(parent) < metadata_reserve:
             raise LocalAuditError("Insufficient output reserve")
         folder = _new_dir(parent, name)
         _publish(folder, "manifest.json", {"schema": SCHEMA, "operations": list(operations),
                  "per_command_bytes": per_command_bytes, "total_bytes": total_bytes,
-                 "started_unix_ns": time.time_ns()})
+                 "timeout": timeout, "whole_timeout": whole_timeout, "reserve": reserve,
+                 "execution_mode": execution_mode, "registry_sha256": _registry_digest(),
+                 "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns()})
         end = time.monotonic() + whole_timeout
-        used = 0
+        used = discarded = 0
+        stop_reason = "PLAN_EXHAUSTED"
         outcomes = []
         for op in operations:
             remaining = min(per_command_bytes, total_bytes - used)
             left = end - time.monotonic()
-            if remaining <= 0 or left <= 0 or _free(folder) <= reserve:
+            if remaining <= 0:
+                stop_reason = "TOTAL_RAW_LIMIT"
                 break
+            if left <= 0:
+                stop_reason = "RUN_TIMEOUT"
+                break
+            if _free(folder) <= metadata_reserve:
+                stop_reason = "STORAGE_RESERVE"
+                break
+            started = time.monotonic_ns()
             _publish(folder, op + ".start.json", {"operation": op, "started_unix_ns": time.time_ns()})
+            argv_digest = None
             try:
                 argv = resolver(op)
             except (FileNotFoundError, PermissionError) as exc:
                 result = {"state": "TOOL_MISSING" if isinstance(exc, FileNotFoundError) else "ACCESS_UNAVAILABLE",
                           "returncode": None, "execution_uncertain": False, "streams": {}}
             else:
-                result = _capture(folder, op, argv, timeout=min(timeout, left), cap=remaining, reserve=reserve)
+                left = min(timeout, end - time.monotonic())
+                if left <= 0:
+                    result = {"state": "DEADLINE_NOT_STARTED", "returncode": None,
+                              "execution_uncertain": False, "streams": {}}
+                else:
+                    argv_digest = _argv_digest(argv)
+                    result = _capture(folder, op, argv, timeout=left, cap=remaining, reserve=metadata_reserve)
             used += sum(v["bytes"] for v in result["streams"].values())
-            _publish(folder, op + ".result.json", {"operation": op, **result})
+            discarded += sum(v["discarded_bytes"] for v in result["streams"].values())
+            _publish(folder, op + ".result.json", {"operation": op, **result,
+                     "argv_sha256": argv_digest, "elapsed_ns": time.monotonic_ns() - started,
+                     "ended_unix_ns": time.time_ns()})
             outcomes.append([op, result["state"]])
             if result["execution_uncertain"]:
+                stop_reason = "UNCERTAIN_EXECUTION"
                 break  # no blind retries or continued work after uncertain process termination
         _publish(folder, "summary.json", {"outcomes": outcomes, "raw_bytes": used,
+                 "discarded_bytes_observed": discarded, "stop_reason": stop_reason,
                  "complete": len(outcomes) == len(operations) and all(s == "SUCCESS" for _, s in outcomes)})
         return Path(base) / name
     finally:
@@ -303,7 +363,7 @@ def run_local(base, operations=None, *, timeout=30, whole_timeout=900,
     _trusted_argv("pve-version")
     return _run(base, tuple(REGISTRY) if operations is None else operations, _trusted_argv,
                 timeout=timeout, whole_timeout=whole_timeout, per_command_bytes=per_command_bytes,
-                total_bytes=total_bytes, reserve=reserve)
+                total_bytes=total_bytes, reserve=reserve, execution_mode="LOCAL_HOST")
 
 
 def _read_blob(folder, name, cap, *, metadata=False):
@@ -358,14 +418,17 @@ def verify_local(path):
         files = set(os.listdir(fd))
         plan = _meta(fd, "manifest.json")
         if (type(plan) is not dict or set(plan) != {"schema", "operations", "per_command_bytes",
-                "total_bytes", "started_unix_ns"} or plan.get("schema") != SCHEMA or
-                type(plan.get("started_unix_ns")) is not int or plan["started_unix_ns"] <= 0):
+                "total_bytes", "started_unix_ns", "timeout", "whole_timeout", "reserve",
+                "execution_mode", "registry_sha256", "source_observed_sha256"} or plan.get("schema") != SCHEMA or
+                type(plan.get("started_unix_ns")) is not int or plan["started_unix_ns"] <= 0 or
+                plan.get("execution_mode") not in {"SYNTHETIC_FIXTURE", "LOCAL_HOST"} or
+                plan.get("registry_sha256") != _registry_digest() or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
         ops = _validate_plan(plan.get("operations"))
         per, total = plan.get("per_command_bytes"), plan.get("total_bytes")
-        _limits(1, 1, per, total, 0)
+        _limits(plan["timeout"], plan["whole_timeout"], per, total, plan["reserve"])
         expected = {"manifest.json"}
-        rows, sealed, raw_bytes = [], [], 0
+        rows, sealed, raw_bytes, discarded, unsealed_bytes = [], [], 0, 0, 0
         unsealed = False
         gap = False
         for op in ops:
@@ -389,43 +452,74 @@ def verify_local(path):
                         expected.add(filename)
                 if partial_bytes > per or raw_bytes + partial_bytes > total:
                     raise LocalAuditError("Unsealed evidence exceeds cap")
+                unsealed_bytes = partial_bytes
                 rows.append([op, "INTERRUPTED_UNSEALED"])
                 continue
             doc = _meta(fd, result)
+            if type(doc) is not dict:
+                raise LocalAuditError("Invalid result metadata")
             state, uncertain, rc, saved = (doc.get(k) for k in ("state", "execution_uncertain", "returncode", "streams"))
-            if (set(doc) != {"operation", "state", "execution_uncertain", "returncode", "streams"} or
+            if (set(doc) != {"operation", "state", "execution_uncertain", "returncode", "streams",
+                             "argv_sha256", "elapsed_ns", "ended_unix_ns"} or
+                    type(doc.get("elapsed_ns")) is not int or doc["elapsed_ns"] < 0 or
+                    type(doc.get("ended_unix_ns")) is not int or doc["ended_unix_ns"] <= 0 or
+                    (doc.get("argv_sha256") is not None and not _is_sha(doc["argv_sha256"])) or
                     doc.get("operation") != op or type(state) is not str or state not in STATES or type(uncertain) is not bool or
                     (rc is not None and type(rc) is not int) or
-                    (state in {"TOOL_MISSING", "ACCESS_UNAVAILABLE", "LAUNCH_UNCERTAIN"} and rc is not None) or
+                    (state in {"TOOL_MISSING", "ACCESS_UNAVAILABLE", "LAUNCH_UNCERTAIN", "DEADLINE_NOT_STARTED"} and rc is not None) or
                     type(saved) is not dict or set(saved) not in (set(), set(streams)) or
-                    (not saved and state not in {"TOOL_MISSING", "ACCESS_UNAVAILABLE"}) or
-                    uncertain != (state in {"TIMEOUT", "OUTPUT_TRUNCATED", "STORAGE_LIMIT", "LAUNCH_UNCERTAIN"}) or
+                    (not saved and state not in {"TOOL_MISSING", "ACCESS_UNAVAILABLE", "DEADLINE_NOT_STARTED"}) or
+                    uncertain != (state in UNCERTAIN) or
+                    (saved and doc["argv_sha256"] is None) or (not saved and doc["argv_sha256"] is not None) or
                     (state == "SUCCESS" and (type(rc) is not int or rc != 0)) or
-                    (state == "COMMAND_FAILED" and (type(rc) is not int or rc == 0))):
+                    (state == "COMMAND_FAILED" and (type(rc) is not int or rc <= 0)) or
+                    (state in {"OUTPUT_TRUNCATED", "STORAGE_LIMIT"} and (type(rc) is not int or rc < 0)) or
+                    (state == "SIGNALLED" and (type(rc) is not int or rc >= 0))):
                 raise LocalAuditError("Invalid result metadata")
             expected.add(result)
-            subtotal = 0
+            subtotal = subdiscarded = 0
             for key, info in saved.items():
                 filename = streams[key]
                 actual = _read_blob(fd, filename, per)
-                if (type(info) is not dict or type(info.get("bytes")) is not int or actual != info):
+                if (type(info) is not dict or set(info) != {"bytes", "sha256", "discarded_bytes"} or
+                        type(info.get("bytes")) is not int or type(info.get("discarded_bytes")) is not int or
+                        info["discarded_bytes"] < 0 or actual != {k: info[k] for k in ("bytes", "sha256")}):
                     raise LocalAuditError("Evidence hash or size mismatch")
                 expected.add(filename)
                 subtotal += actual["bytes"]
+                subdiscarded += info["discarded_bytes"]
+            if (state in {"OUTPUT_TRUNCATED", "STORAGE_LIMIT"} and subdiscarded == 0 or
+                    state in {"SUCCESS", "COMMAND_FAILED", "TOOL_MISSING", "ACCESS_UNAVAILABLE", "LAUNCH_UNCERTAIN",
+                              "DEADLINE_NOT_STARTED"}
+                    and subdiscarded != 0):
+                raise LocalAuditError("Discard count contradicts state")
             if subtotal > per:
                 raise LocalAuditError("Operation cap exceeded")
             raw_bytes += subtotal
+            discarded += subdiscarded
             if raw_bytes > total:
                 raise LocalAuditError("Run cap exceeded")
             sealed.append([op, state])
             rows.append([op, state])
             gap = uncertain
         complete = False
+        stop_reason = "IN_PROGRESS_OR_INTERRUPTED"
         if "summary.json" in files:
             expected.add("summary.json")
             summary = _meta(fd, "summary.json")
             complete = len(sealed) == len(ops) and all(s == "SUCCESS" for _, s in sealed)
-            if unsealed or summary != {"outcomes": sealed, "raw_bytes": raw_bytes, "complete": complete}:
+            if type(summary) is not dict:
+                raise LocalAuditError("Invalid summary")
+            stop_reason = summary.get("stop_reason")
+            last_uncertain = bool(sealed and sealed[-1][1] in UNCERTAIN)
+            if (type(stop_reason) is not str or stop_reason not in STOP_REASONS or
+                    (stop_reason == "PLAN_EXHAUSTED") != (len(sealed) == len(ops) and not last_uncertain) or
+                    (stop_reason == "UNCERTAIN_EXECUTION") != last_uncertain or
+                    (stop_reason == "TOTAL_RAW_LIMIT" and raw_bytes != total) or
+                    type(summary.get("complete")) is not bool or type(summary.get("raw_bytes")) is not int or
+                    type(summary.get("discarded_bytes_observed")) is not int or unsealed or
+                    summary != {"outcomes": sealed, "raw_bytes": raw_bytes, "complete": complete,
+                                "discarded_bytes_observed": discarded, "stop_reason": stop_reason}):
                 raise LocalAuditError("Summary contradicts evidence")
         else:
             unsealed = True
@@ -440,6 +534,10 @@ def verify_local(path):
             unsealed = True
         return {"schema": SCHEMA, "integrity_verified": not unsealed,
                 "complete": complete and not unsealed, "raw_bytes_sealed": raw_bytes,
+                "raw_bytes_unsealed": unsealed_bytes, "discarded_bytes_observed": discarded,
+                "stop_reason": stop_reason, "execution_mode": plan["execution_mode"],
+                "source_observed_sha256": plan["source_observed_sha256"],
+                "source_matches_current": plan["source_observed_sha256"] == _source_digest(),
                 "outcomes": rows, "unsealed": unsealed, "scope": "local-raw-foundation-only"}
     finally:
         os.close(fd)
