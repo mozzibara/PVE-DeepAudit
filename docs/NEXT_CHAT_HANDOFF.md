@@ -292,3 +292,6 @@ PR #87은 main `20b60ab2`로 병합했고 병합 후 [CI #44027123043](https://g
 변경 전에 (1) 헌장상 감사 대상, (2) 최종 기술 보고서 기여 필드, (3) 재현 가능한 실제 누락 또는 명시 P0 계약, (4) 기존 코드 재사용 가능성, (5) 최소 권한과 PII/UNKNOWN 보전, (6) RED/전체 회귀/실장비 게이트, (7) 중단 조건을 명시한다. 목표 관련성이 없거나 단순 외부 저장소 기능 추가이면 REJECT_OUT_OF_SCOPE.
 
 실장비 실행 기록이 존재하지 않는 동안 절대 실제 게스트 수집 성공·완전한 보안 진단·자동 배포 가동을 주장하지 않는다.
+
+
+**STEP 02-B increment 2 CI correction (2026-12-08):** predecessor `2f7a2dd286b1b896844fafd2b20be4dc58e2928d` passed general Python 3.11/3.13 (2225 each), Native Worker-free (2139 each), and offline 60+3; fixed Worker suites rejected the newly introduced `prlimit unavailable` test skip (`COUNTS 2225 0 0 1`, run 47999241766). The reviewed Worker rootfs does not contain prlimit. Replace that skip with asserted actual missing-wrapper fail-closed behavior, always test injected absence, and retain real child limit readback where installed. Targeted local test passed; no product source, trusted rootfs, security policy, fixed-suite zero-skip gate or prior assertions weakened. Exact correction-head CI required. PR remains draft, production HOLD.

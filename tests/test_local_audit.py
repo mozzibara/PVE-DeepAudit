@@ -634,9 +634,24 @@ class LocalAuditTests(unittest.TestCase):
             with self.assertRaises(ValueError):a.guest_route_candidate(nodes,resources+resources,"fixture","101",Operation.KERNEL)
 
     def test_v2_resource_wrapper_real_synthetic_child(self):
-        if not Path('/usr/bin/prlimit').is_file():self.skipTest('prlimit unavailable')
         def resolver(op):
             return a._resource_argv((sys.executable,"-I","-B","-c","import resource,json; print(json.dumps([resource.getrlimit(x) for x in (resource.RLIMIT_AS,resource.RLIMIT_NOFILE,resource.RLIMIT_CORE,resource.RLIMIT_CPU)]))"))
+        limits=dict(timeout=5,whole_timeout=10,per_command_bytes=8192,total_bytes=8192,reserve=0,segment_bytes=4096)
+        def assert_unavailable():
+            with patch.object(a.subprocess,"Popen",side_effect=AssertionError("missing wrapper must never execute")):
+                path=a._run(self.base,("kernel",),resolver,**limits)
+            verdict=a.verify_local(path)
+            self.assertTrue(verdict["integrity_verified"])
+            self.assertFalse(verdict["complete"])
+            self.assertEqual(verdict["outcomes"],[["kernel","TOOL_MISSING"]])
+            self.assertEqual(verdict["raw_bytes_sealed"],0)
+        # Exercise fail-closed behavior on every runner; reviewed Worker rootfs
+        # deliberately lacks prlimit, so exercise actual absence there as well.
+        with patch.object(a,"_trusted_vector",side_effect=FileNotFoundError("fixture missing wrapper")):
+            assert_unavailable()
+        if not Path('/usr/bin/prlimit').is_file():
+            assert_unavailable()
+            return
         path=a._run(self.base,("kernel",),resolver,timeout=5,whole_timeout=10,per_command_bytes=8192,total_bytes=8192,reserve=0,segment_bytes=4096)
         self.assertTrue(a.verify_local(path)["complete"])
         self.assertEqual(json.loads((path/"kernel.stdout.part-0000.bin").read_bytes()),[[1073741824,1073741824],[256,256],[0,0],[300,300]])
