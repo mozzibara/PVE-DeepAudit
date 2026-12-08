@@ -28,6 +28,13 @@ jobs:
           test "$(id -u)" -ne 0
       - name: Exact baseline function, callsite and assertion inventory
         run: python -I -B tools/audit_universal_transition.py --output "$RUNNER_TEMP/universal-transition"
+      - name: Baseline and candidate source-only review archives
+        run: |
+          git archive --format=zip --output="$RUNNER_TEMP/universal-transition/baseline-source-REVIEW-ONLY.zip" 9124549934fcf6d002d6eba017b63d2fd8e71f8b
+          git archive --format=zip --output="$RUNNER_TEMP/universal-transition/candidate-source-REVIEW-ONLY.zip" HEAD
+          cd "$RUNNER_TEMP/universal-transition"
+          sha256sum *-source-REVIEW-ONLY.zip > source-archives.SHA256SUMS
+          cat source-archives.SHA256SUMS
       - name: Local streaming and failure fixtures (no PVE commands)
         run: |
           PYTHONPATH=src python -B -m unittest discover -s tests -p 'test_local_audit.py' -v
