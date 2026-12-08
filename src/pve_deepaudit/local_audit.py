@@ -1608,6 +1608,14 @@ def analyze_local(path):
     summary; the run-level integrity/completeness verdict remains unchanged.
     Raw bytes are not included in this report. Evidence hashes are private.
     """
+    # Internal collection may analyze its own active run; never certify teardown here.
+    with _raw_inputs(path, allow_active=True) as check:
+        report = _analyze_local(path)
+        check()
+        return report
+
+
+def _analyze_local(path):
     verdict = verify_local(path)
     if verdict["schema"] == SCHEMA_GUEST:
         return analyze_guest_local(path, verdict=verdict)
@@ -2268,7 +2276,14 @@ def _merge_deb_partitions(values):
 
 
 def analyze_guest_local(path, *, verdict=None):
-    """Reuse pure legacy parsers and private technical field projection only."""
+    """Reuse pure legacy parsers and pin the input across offline analysis."""
+    with _raw_inputs(path, allow_active=True) as check:
+        report = _analyze_guest_local(path, verdict=verdict)
+        check()
+        return report
+
+
+def _analyze_guest_local(path, *, verdict=None):
     from .guest_readonly_collector import project_os_packages, project_systemd_services
     from .admin_readonly_runtime import LINUX_DISTRIBUTION_MANAGERS
     from .technical_reports import _admin_linux_detail
@@ -2763,7 +2778,14 @@ def _host_technical(host, verdict):
 
 
 def analyze_local_combined(host_run, guest_run):
-    """Cross-link the two sealed stages, then reuse bounded pure analyzers."""
+    """Cross-link sealed stages while pinning both private input read sets."""
+    with _raw_inputs(host_run, guest_run) as check:
+        report = _analyze_local_combined(host_run, guest_run)
+        check()
+        return report
+
+
+def _analyze_local_combined(host_run, guest_run):
     host_run, guest_run = Path(host_run), Path(guest_run)
     hv, gv = verify_local(host_run), verify_local(guest_run)
     if (not hv["integrity_verified"] or not gv["integrity_verified"] or
@@ -2909,6 +2931,13 @@ def verify_local_combined_safe(path):
 
 def compare_local_runs(previous, current):
     """Private coverage/count comparison; do not equate selectors to identity."""
+    with _raw_inputs(previous, current) as check:
+        report = _compare_local_runs(previous, current)
+        check()
+        return report
+
+
+def _compare_local_runs(previous, current):
     from .history import diff_reports
     before, after = verify_local(previous), verify_local(current)
     if (not before["integrity_verified"] or not after["integrity_verified"] or before["schema"] != after["schema"] or
