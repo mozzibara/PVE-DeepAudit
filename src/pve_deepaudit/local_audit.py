@@ -335,6 +335,7 @@ class _CgroupBoundary:
         self.fd = fd
         self.validate = validate
         self.initial_cpu = self.cpu_used()
+        self.last_cpu = self.initial_cpu
 
     def populated(self):
         value = _control_fields(self.fd, "cgroup.events").get("populated")
@@ -349,10 +350,11 @@ class _CgroupBoundary:
         return value
 
     def usage(self):
-        used = self.cpu_used() - self.initial_cpu
-        if used < 0:
+        current = self.cpu_used()
+        if current < self.last_cpu:
             raise LocalAuditError("Cgroup CPU counter regressed")
-        return used
+        self.last_cpu = current
+        return current - self.initial_cpu
 
     def exhausted(self):
         return self.usage() >= CPU_BUDGET_USEC
@@ -1067,7 +1069,7 @@ def _finish_snapshot(path, fd, snapshot):
 
 
 @contextmanager
-def _raw_inputs(*runs):
+def _raw_inputs(*runs, allow_active=False):
     """Keep private input directory identities and read-set stamps until publication.
 
     This detects cooperative/concurrent drift, not hostile privileged mutation
@@ -1078,7 +1080,7 @@ def _raw_inputs(*runs):
         for path in map(Path, runs):
             fd = _private_dir(path)
             stack.callback(os.close, fd)
-            if _session_owns(path, fd):
+            if not allow_active and _session_owns(path, fd):
                 raise LocalAuditError("Session teardown not yet confirmed")
             held.append((path, fd, _file_snapshot(fd)))
         def check():
@@ -1281,7 +1283,10 @@ def verify_local(path):
         if closure_required and (plan["session_cleanup_required"] is not True or plan["execution_mode"] != "LOCAL_HOST"):
             raise LocalAuditError("Invalid session cleanup requirement")
         contained = "containment" in plan
-        if contained and (plan["containment"] != CONTAINMENT or plan["execution_mode"] != "LOCAL_HOST" or
+        if contained and (plan["containment"] != CONTAINMENT or
+                          type(plan["containment"]["cpu_budget_usec"]) is not int or
+                          plan["containment"]["guest_execution_contained"] is not False or
+                          plan["execution_mode"] != "LOCAL_HOST" or
                           type(plan["cpu_start_usec"]) is not int or plan["cpu_start_usec"] < 0):
             raise LocalAuditError("Unknown containment contract")
         if guest and type(plan.get("guest_plan")) is not dict:
@@ -1313,7 +1318,8 @@ def verify_local(path):
             start_doc = _meta(fd, start)
             if (gap or type(start_doc) is not dict or set(start_doc) != ({"operation", "started_unix_ns"} |
                     ({"allocated_bytes", "available_bytes_observed", "allocated_ns", "remaining_ns_observed"} if v2 else set())) or
-                    start_doc.get("operation") != op or type(start_doc.get("started_unix_ns")) is not int):
+                    start_doc.get("operation") != op or type(start_doc.get("started_unix_ns")) is not int or
+                    start_doc["started_unix_ns"] <= 0):
                 raise LocalAuditError("Invalid operation sequence")
             expected.add(start)
             cap = per
@@ -1365,6 +1371,11 @@ def verify_local(path):
                     (state == "SIGNALLED" and (type(rc) is not int or rc >= 0)) or
                     (state == "PROCESS_GROUP_UNCERTAIN" and (type(rc) is not int or rc < 0))):
                 raise LocalAuditError("Invalid result metadata")
+            if v2:
+                # Elapsed time is measured inside the interval between the
+                # two remaining-budget samples. Allow 1us for historical
+                # float-monotonic to integer-nanosecond rounding only.
+                prior_remaining_ns = max(0, prior_remaining_ns - max(0, doc["elapsed_ns"] - 1000))
             if host_contract and doc["argv_sha256"] is not None:
                 try:
                     vectors = _fixed_host_vectors(op, v2=v2, window=plan.get("page_window"))
@@ -1743,6 +1754,8 @@ def _safe_guest_inventory(raw, verdict, secret):
         data = json.loads(projected)
         if len(data) > 256:
             return {"state": "DEFERRED_SIZE_LIMIT", "rows": []}
+        if any(type(row["vmid"]) is not int or not 100 <= row["vmid"] <= 999999999 for row in data):
+            raise LocalAuditError("Guest identifier outside local selector domain")
         rows = [{"guest_ref": token(secret, "local-guest-id", str(row["vmid"])),
                  "type": row["type"], "state": row["status"]} for row in data]
     except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
@@ -2550,20 +2563,24 @@ def _validate_guest_safe(doc):
 
 def verify_guest_origin(guest_run, host_run):
     """Cross-check the recorded origin against the actual separately sealed run."""
-    verdict = verify_local(guest_run)
-    if verdict["schema"] != SCHEMA_GUEST or not verdict["integrity_verified"]:
-        raise LocalAuditError("Sealed guest run required")
-    host = verify_local(host_run)
-    if host["execution_mode"] != verdict["execution_mode"]:
-        raise LocalAuditError("Guest/host execution mode mismatch")
-    expected = _guest_source_plan(host_run, verdict["guest_plan"]["node"],
-                                  fixture=verdict["execution_mode"] == "SYNTHETIC_FIXTURE",
-                                  partition=verdict["guest_plan"].get("partition_profile") == PARTITION_PROFILE)
-    if expected != verdict["guest_plan"]:
-        raise LocalAuditError("Guest origin binding mismatch")
-    if verify_local(guest_run) != verdict or verify_local(host_run) != host:
-        raise LocalAuditError("Linked run changed during origin check")
-    return True
+    # Internal two-stage execution may verify its own active runs, but
+    # standalone origin checks still pin both full private read sets.
+    with _raw_inputs(guest_run, host_run, allow_active=True) as check:
+        verdict = verify_local(guest_run)
+        if verdict["schema"] != SCHEMA_GUEST or not verdict["integrity_verified"]:
+            raise LocalAuditError("Sealed guest run required")
+        host = verify_local(host_run)
+        if host["execution_mode"] != verdict["execution_mode"]:
+            raise LocalAuditError("Guest/host execution mode mismatch")
+        expected = _guest_source_plan(host_run, verdict["guest_plan"]["node"],
+                                      fixture=verdict["execution_mode"] == "SYNTHETIC_FIXTURE",
+                                      partition=verdict["guest_plan"].get("partition_profile") == PARTITION_PROFILE)
+        if expected != verdict["guest_plan"]:
+            raise LocalAuditError("Guest origin binding mismatch")
+        if verify_local(guest_run) != verdict or verify_local(host_run) != host:
+            raise LocalAuditError("Linked run changed during origin check")
+        check()
+        return True
 
 
 @_guarded_local
@@ -2839,8 +2856,9 @@ def verify_local_combined_report(path, host_run, guest_run):
 def _combined_safe_validate(index, host, guest):
     _validate_safe_coverage(host)
     _validate_guest_safe(guest)
-    if index != {"schema": COMBINED_SAFE_SCHEMA, "raw_included": False, "full_inventory_verified": False,
-                 "guest_refs_scope": "same-export-only", "documents": ["host-safe.json", "guest-safe.json"]}:
+    if (index != {"schema": COMBINED_SAFE_SCHEMA, "raw_included": False, "full_inventory_verified": False,
+                  "guest_refs_scope": "same-export-only", "documents": ["host-safe.json", "guest-safe.json"]} or
+            index["raw_included"] is not False or index["full_inventory_verified"] is not False):
         raise LocalAuditError("Invalid combined Safe Bundle index")
     if host["guest_inventory"]["state"] != "OBSERVED" or {(x["guest_ref"], x["type"]) for x in host["guest_inventory"]["rows"]} != {(x["guest_ref"], x["type"]) for x in guest["guests"]}:
         raise LocalAuditError("Combined Safe Bundle guest identities disagree")
