@@ -1235,5 +1235,86 @@ with patch.object(a,'_publish',side_effect=checkpoint):
             self.assertEqual(main(["local-compare",str(old),str(new),"--output",str(output)]),0)
         self.assertEqual(len(list(output.iterdir())),1)
 
+    def test_guest_safe_rejects_contradictory_observation_and_probe_states(self):
+        import copy
+        row = {"guest_ref": "a"*32, "type": "lxc", "state": "PARTIAL",
+               "platform_observed": True, "packages_observed": 0, "services_observed": 0,
+               "probe_states": dict.fromkeys(a.GUEST_PROBES, "OBSERVED"),
+               "bounded_stage_complete": True}
+        doc = {"schema": a.GUEST_SAFE_SCHEMA, "run_ref": "b"*32, "raw_included": False,
+               "full_inventory_verified": False, "fresh_inventory_matched": True,
+               "bounded_stage_complete": True, "guests": [row]}
+        a._validate_guest_safe(doc)
+        for probe in a.GUEST_PROBES:
+            with self.subTest(probe=probe):
+                bad = copy.deepcopy(doc)
+                bad["guests"][0]["probe_states"][probe] = "UNKNOWN"
+                with self.assertRaises(a.LocalAuditError):
+                    a._validate_guest_safe(bad)
+        for probe in ("kernel", "os", "packages", "service-files"):
+            with self.subTest(partial=probe):
+                bad = copy.deepcopy(doc)
+                bad["bounded_stage_complete"] = bad["guests"][0]["bounded_stage_complete"] = False
+                bad["guests"][0]["probe_states"][probe] = "UNKNOWN"
+                with self.assertRaises(a.LocalAuditError):
+                    a._validate_guest_safe(bad)
+        stopped = copy.deepcopy(doc)
+        stopped["guests"][0].update(state="GUEST_STOPPED", platform_observed=False,
+                                    packages_observed=None, services_observed=None)
+        with self.assertRaises(a.LocalAuditError):
+            a._validate_guest_safe(stopped)
+        stopped["guests"][0]["probe_states"] = {}
+        a._validate_guest_safe(stopped)
+        apk = copy.deepcopy(doc)
+        apk["guests"][0]["services_observed"] = None
+        for probe in a.GUEST_PROBES[3:]:
+            apk["guests"][0]["probe_states"][probe] = "NOT_APPLICABLE"
+        a._validate_guest_safe(apk)
+
+    def test_global_lock_independent_process_and_untrusted_inode(self):
+        import subprocess
+        lock = self.base / "independent-lock"
+        program = ("import sys; from pathlib import Path; "
+                   "sys.path.insert(0, " + repr(str(Path(a.__file__).resolve().parents[1])) + ");\n"
+                   "from pve_deepaudit import local_audit as a\n"
+                   "a.GLOBAL_LOCK=Path(" + repr(str(lock)) + ")\n"
+                   "try:\n with a._global_lock(): pass\n"
+                   "except a.LocalAuditError: sys.exit(73)\n")
+        argv = (sys.executable, "-I", "-B", "-c", program)
+        with patch.object(a, "GLOBAL_LOCK", lock):
+            with a._global_lock():
+                self.assertEqual(subprocess.run(argv, timeout=5, check=False).returncode, 73)
+            self.assertEqual(subprocess.run(argv, timeout=5, check=False).returncode, 0)
+            lock.chmod(0o755)
+            with self.assertRaises(a.LocalAuditError):
+                with a._global_lock(): self.fail("public lock accepted")
+            lock.chmod(0o700)
+            lock.rmdir()
+            target = self.base / "other"
+            target.mkdir(mode=0o700)
+            lock.symlink_to(target, target_is_directory=True)
+            with self.assertRaises(OSError):
+                with a._global_lock(): self.fail("symlink lock accepted")
+
+    def test_guest_v3_apk_nonapplicable_service_safe(self):
+        def alter(op, payload):
+            if op == "g000-os-read":
+                return 'ID=alpine\nVERSION_ID="3.22"\n'
+            if op == "g000-packages-read":
+                return "busybox-1.37.0-r1\n"
+            return payload
+        _, path, calls = self.guest_fixture(alter=alter)
+        row = a.analyze_guest_local(path)["guests"][0]
+        self.assertTrue(row["bounded_stage_complete"])
+        for probe in a.GUEST_PROBES[3:]:
+            self.assertNotIn("g000-" + probe + "-read", calls)
+            self.assertEqual(row["operations"][probe], "NOT_APPLICABLE")
+        output = self.base / "out"
+        output.mkdir(mode=0o700)
+        doc = a.verify_local_safe_bundle(a.write_local_safe_bundle(path, output))
+        self.assertEqual(doc["guests"][0]["packages_observed"], 1)
+        self.assertIsNone(doc["guests"][0]["services_observed"])
+        self.assertTrue(doc["bounded_stage_complete"])
+
 if __name__ == "__main__":
     unittest.main()

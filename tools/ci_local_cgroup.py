@@ -17,6 +17,49 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def pressure_fixtures(audit, dedicated, output):
+    """Two bounded, independent leaves; never exhaust the service parent."""
+    fd = audit._private_dir(Path(output))
+    try:
+        limits = {**audit.CGROUP_LIMITS, "memory.max": str(64 * 1024**2)}
+        with patch.object(audit, "CGROUP_PARENT", dedicated), patch.object(audit, "CGROUP_LIMITS", limits), audit._cgroup_session() as boundary:
+            require(audit._control_read(boundary.fd, "memory.max") == limits["memory.max"], "Short memory fixture limit mismatch")
+            before = audit._control_fields(boundary.fd, "memory.events").get("oom_kill", 0)
+            token = audit._BOUNDARY.set(boundary)
+            try:
+                program = ("pages=[]\nfor _ in range(24):\n b=bytearray(8*1024**2)\n"
+                           " for i in range(0,len(b),4096): b[i]=1\n pages.append(b)\n"
+                           "raise AssertionError('memory limit did not stop allocation')")
+                result = audit._capture(fd, "memory-pressure", (sys.executable, "-I", "-B", "-c", program),
+                                        timeout=8, cap=4096, reserve=0, segment_bytes=4096)
+                require(result["state"] == "SIGNALLED" and result["execution_uncertain"] and not boundary.populated(),
+                        "OOM termination must remain uncertain and contained")
+                require(audit._control_fields(boundary.fd, "memory.events").get("oom_kill", 0) > before,
+                        "Kernel OOM kill not observed")
+            finally:
+                audit._BOUNDARY.reset(token)
+        budget = 200000
+        with patch.object(audit, "CGROUP_PARENT", dedicated), patch.object(audit, "CPU_BUDGET_USEC", budget), audit._cgroup_session() as boundary:
+            token = audit._BOUNDARY.set(boundary)
+            try:
+                result = audit._capture(fd, "cpu-pressure", (sys.executable, "-I", "-B", "-c", "while True: pass"),
+                                        timeout=8, cap=4096, reserve=0, segment_bytes=4096)
+                require(result["state"] == "RESOURCE_LIMIT" and result["execution_uncertain"] and not boundary.populated(),
+                        "Short CPU budget not enforced")
+                require(boundary.usage() >= budget, "Kernel CPU budget not exhausted")
+                try:
+                    attach = boundary.spawn_kwargs()
+                except audit.LocalAuditError:
+                    pass
+                else:
+                    os.close(attach)
+                    raise RuntimeError("Exhausted boundary allowed another launch")
+            finally:
+                audit._BOUNDARY.reset(token)
+    finally:
+        os.close(fd)
+
+
 def main():
     require(os.geteuid() == 0 and os.environ.get("GITHUB_ACTIONS") == "true" and
             os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and not Path("/etc/pve").exists(),
@@ -94,11 +137,14 @@ finally:
                 os.close(fd)
                 audit._BOUNDARY.reset(token)
         require(not any(p.is_dir() for p in dedicated.iterdir()), "Audit leaf not cleaned")
+        pressure_fixtures(audit, dedicated, output)
+        require(not any(p.is_dir() for p in dedicated.iterdir()), "Pressure fixture leaf not cleaned")
     dedicated.rmdir()
     print(json.dumps({"status": "ACTUAL_LOCAL_CGROUP_FIXTURE_VERIFIED", "attach_before_exec": True,
                       "setsid_descendant_detected_and_killed": True, "kernel_pid_denial_observed": True,
-                      "memory_cpu_limit_readback": True, "memory_pressure_test": False,
-                      "cpu_300s_pressure_test": False, "guest_execution_contained": False,
+                      "memory_cpu_limit_readback": True, "memory_pressure_test": True,
+                      "memory_pressure_limit_bytes": 64 * 1024**2, "cpu_short_budget_pressure_test": True,
+                      "cpu_short_budget_usec": 200000, "cpu_300s_pressure_test": False, "guest_execution_contained": False,
                       "actual_pve": False, "installation_authorized": False}, sort_keys=True))
 
 

@@ -2001,7 +2001,11 @@ def analyze_guest_local(path, *, verdict=None):
                 row["operations"].pop(page, None)
             if manager == "apk":
                 for probe in GUEST_PROBES[3:]:
-                    if row["operations"][probe] == "ACCESS_UNAVAILABLE":
+                    # The reviewed APK profile has no systemd probe. Keep the
+                    # raw capture state separately even if allocation stopped
+                    # before these inapplicable slots were visited.
+                    if (row["operations"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "UNKNOWN") and
+                            row["capture_states"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "DEADLINE_NOT_STARTED")):
                         row["operations"][probe] = "NOT_APPLICABLE"
             try:
                 row["observations"] = _admin_linux_detail(obs)
@@ -2192,6 +2196,21 @@ def _validate_guest_safe(doc):
                 (doc["bounded_stage_complete"] and row["state"] not in ("PARTIAL", "GUEST_STOPPED")) or
                 (row["state"] != "PARTIAL" and (row["platform_observed"] or row["packages_observed"] is not None or row["services_observed"] is not None))):
             raise LocalAuditError("Unsafe guest bundle row")
+        probes = row["probe_states"]
+        if (row["platform_observed"] and any(probes.get(p) != "OBSERVED" for p in ("kernel", "os")) or
+                row["packages_observed"] is not None and probes.get("packages") != "OBSERVED" or
+                row["services_observed"] is not None and any(probes.get(p) != "OBSERVED" for p in GUEST_PROBES[3:]) or
+                row["state"] == "GUEST_STOPPED" and (probes or not row["bounded_stage_complete"]) or
+                row["state"] == "PARTIAL" and "OBSERVED" not in probes.values()):
+            raise LocalAuditError("Guest observation contradicts probe states")
+        if row["bounded_stage_complete"] and row["state"] == "PARTIAL":
+            # The only bounded complete platform profiles are Debian/RPM with
+            # all systemd probes observed, or APK with those probes inapplicable.
+            service_states = {probes.get(p) for p in GUEST_PROBES[3:]}
+            if (any(probes.get(p) != "OBSERVED" for p in GUEST_PROBES[:3]) or
+                    not ((service_states == {"OBSERVED"} and row["services_observed"] is not None) or
+                         (service_states == {"NOT_APPLICABLE"} and row["services_observed"] is None))):
+                raise LocalAuditError("Guest bounded completion contradicts probe states")
         seen.add(row["guest_ref"])
     if doc["bounded_stage_complete"] != (doc["fresh_inventory_matched"] and all(row["bounded_stage_complete"] for row in doc["guests"])):
         raise LocalAuditError("Unsafe guest stage completeness")

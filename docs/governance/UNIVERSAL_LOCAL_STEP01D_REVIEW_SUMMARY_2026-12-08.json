@@ -1,0 +1,39 @@
+{
+  "artifact_sha256": "6c1007774e8ae3e8edec3773f02062f7c537e48aa984bf553a92f0d4599af84f",
+  "assertion_preservation": {
+    "EXPRESSION_RETAINED": 5027,
+    "REVIEWED_INVENTORY_94_TO_95": 3
+  },
+  "ast_sha256": "69e39d4a55cd8f4f1d6895613e7aa211a8c1afeb02cc64ab076b64f36e00e562",
+  "baseline": "9124549934fcf6d002d6eba017b63d2fd8e71f8b",
+  "baseline_tree": "93f28cd1f6b704ffd2fd7690c518838f4a1b7570",
+  "candidate_parent": "e426850d3752c03fd5ce178bfa42d0941b8dc391",
+  "candidate_parent_tree": "4465db2e3e90b55683be794f4bee785f8ab50e46",
+  "file_preservation": {
+    "BYTE_IDENTICAL": 472,
+    "CHANGED_REVIEW_REQUIRED": 12
+  },
+  "full_semantic_closure": false,
+  "function_preservation": {
+    "AST_UNCHANGED": 2657,
+    "PRESENT_CHANGED": 3
+  },
+  "prior_contexts": 36,
+  "test_dependency_review": {
+    "CALL_ASSERTION_EXCERPT_REVIEWED_FULL_CONTEXT_PENDING": 72,
+    "CONTEXT_REVIEWED_LEGACY_PRESERVE": 14,
+    "PENDING_CONTEXT_ADJUDICATION": 268
+  },
+  "upstream_missing_source_paths": 0,
+  "upstream_missing_test_paths": 0,
+  "upstream_rows": 100,
+  "prior_optional_source_contexts_documented_in_design": 33,
+  "nonroot_regression": {
+    "run": 2252,
+    "pass": 2191,
+    "skip": 61,
+    "fail": 0,
+    "error": 0,
+    "exit": 0
+  }
+}
