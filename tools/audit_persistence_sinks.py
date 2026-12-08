@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 166
+EXPECTED_CALLSITES = 172
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -60,6 +60,16 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("local-raw-durability", "pending metadata and directory checkpoint", "0700/0600/private-local", "local-run"),
     ("local_audit", "_publish", "os.rename"):
         ("local-private-atomic-metadata", "same private dirfd; new fixed filename", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_publication_guard", "os.fsync"):
+        ("local-private-publication-guard", "empty exclusive marker and directory before final rename", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_publish", "os.unlink"):
+        ("local-private-publication-guard", "only own checkpoint marker after final metadata directory fsync", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_write_local_documents", "os.rename"):
+        ("local-derived-publication", "unique pending directory to final within same private parent", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_write_local_documents", "os.fsync"):
+        ("local-derived-publication", "parent checkpoint before publication guard removal", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_write_local_documents", "os.unlink"):
+        ("local-derived-publication", "only own publication marker after directory checkpoint", "0700/0600/private-local", "local-run"),
     ("local_audit", "_capture", "os.fsync"):
         ("local-raw-durability", "directory, raw chunks and completion checkpoints", "0700/0600/private-local", "local-run"),
     ("local_audit", "_capture", "subprocess.Popen"):

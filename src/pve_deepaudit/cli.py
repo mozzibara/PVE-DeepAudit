@@ -816,6 +816,14 @@ def main(argv: list[str] | None = None) -> int:
         print(write_local_report(a.run_dir, a.output))
         return 0
     p_local_report.set_defaults(func=do_local_report)
+    p_local_report_verify = commands.add_parser("local-report-verify", help="Recompute private local coverage report from raw")
+    p_local_report_verify.add_argument("report_dir", type=Path)
+    p_local_report_verify.add_argument("run_dir", type=Path)
+    def do_local_report_verify(a: argparse.Namespace) -> int:
+        from .local_audit import verify_local_report
+        print(json.dumps(verify_local_report(a.report_dir, a.run_dir), sort_keys=True))
+        return 0
+    p_local_report_verify.set_defaults(func=do_local_report_verify)
     p_local_guest_report_verify = commands.add_parser("local-guest-report-verify", help="Recompute private guest technical report from sealed raw")
     p_local_guest_report_verify.add_argument("report_dir", type=Path)
     p_local_guest_report_verify.add_argument("run_dir", type=Path)

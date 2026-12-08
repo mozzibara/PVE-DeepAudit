@@ -6,9 +6,10 @@ non-PVE tests. Raw files are local only, never sent to report/AI export paths.
 from __future__ import annotations
 
 import codecs
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import wraps
+from inspect import signature
 import threading
 import hashlib
 from itertools import chain
@@ -135,6 +136,19 @@ def _metadata_bytes(obj):
     return (json.dumps(obj, sort_keys=True, allow_nan=False, separators=(",", ":")) + "\n").encode()
 
 
+_CHECKPOINT_SUFFIX = ".checkpoint.pending"
+
+
+def _publication_guard(folder, name):
+    """Durable empty sentinel, retained until the publication checkpoint succeeds."""
+    fd = _new_file(folder, name)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.fsync(folder)
+
+
 def _publish(folder, name, obj):
     data = _metadata_bytes(obj)
     if len(data) > META_CAP:
@@ -152,16 +166,21 @@ def _publish(folder, name, obj):
         os.fsync(fd)
     finally:
         os.close(fd)
-    # Exclusive new run directory; single writer. Pending metadata survives failure.
+    # The independent guard survives even if BOTH the directory checkpoint
+    # and the rollback rename fail. Never infer publication from a final name.
+    guard = name + _CHECKPOINT_SUFFIX
+    _publication_guard(folder, guard)
     os.rename(pending, name, src_dir_fd=folder, dst_dir_fd=folder)
     try:
         os.fsync(folder)
     except OSError:
-        # A failed directory checkpoint is not a successful publication.
-        # Best effort withdrawal; if the device rejects even rename, the
-        # exception still escapes and durability cannot be proven.
+        # Best effort withdrawal. The already durable guard remains even if
+        # rollback fails; the verifier will not trust this final file.
         os.rename(name, pending, src_dir_fd=folder, dst_dir_fd=folder)
         raise
+    # Final file and name were checkpointed before guard removal. A crash
+    # that resurrects the guard is conservatively incomplete, never complete.
+    os.unlink(guard, dir_fd=folder)
 
 
 def _free(fd):
@@ -231,6 +250,34 @@ CONTAINMENT = {"schema": "local-host-cgroup-v2-v1", "scope": "host-launch-descen
                "limits": dict(CGROUP_LIMITS), "cpu_budget_usec": CPU_BUDGET_USEC,
                "guest_execution_contained": False, "global_lock_scope": "cooperating-host-mount-namespace"}
 _BOUNDARY = ContextVar("local_audit_boundary", default=None)
+_LOCK_CHECK = ContextVar("local_audit_lock_check", default=None)
+_SESSION_RUNS = ContextVar("local_audit_session_runs", default=None)
+_SESSION_CLOSURE = "session-closure.json"
+
+
+def _check_lock():
+    check = _LOCK_CHECK.get()
+    if check is not None:
+        check()
+
+
+def _same_inode(left, right):
+    return (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
+
+
+def _check_binding(parent, name, fd):
+    if not _same_inode(os.stat(name, dir_fd=parent, follow_symlinks=False), os.fstat(fd)):
+        raise LocalAuditError("Directory binding changed")
+
+
+def _directory_identity(fd):
+    st = os.fstat(fd)
+    return (st.st_dev, st.st_ino)
+
+
+def _session_owns(path, fd):
+    runs = _SESSION_RUNS.get()
+    return runs is not None and (Path(path), _directory_identity(fd)) in runs
 
 
 def _control_read(fd, name):
@@ -265,8 +312,9 @@ def _control_fields(fd, name):
 
 
 class _CgroupBoundary:
-    def __init__(self, fd):
+    def __init__(self, fd, validate=None):
         self.fd = fd
+        self.validate = validate
         self.initial_cpu = self.cpu_used()
 
     def populated(self):
@@ -291,6 +339,9 @@ class _CgroupBoundary:
         return self.usage() >= CPU_BUDGET_USEC
 
     def spawn_kwargs(self):
+        _check_lock()
+        if self.validate is not None:
+            self.validate()
         if self.populated() or self.exhausted():
             raise LocalAuditError("Cgroup not empty or resource budget exhausted")
         return os.open("cgroup.procs", os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=self.fd)
@@ -335,9 +386,17 @@ def _global_lock():
             raise LocalAuditError("Another host local audit holds the lock") from exc
         # Never remove the lock inode. The descriptor stays open through both
         # stages; replacing it would invalidate the cooperating lock contract.
-        if os.stat(GLOBAL_LOCK.name, dir_fd=parent, follow_symlinks=False).st_ino != os.fstat(fd).st_ino:
-            raise LocalAuditError("Global lock inode changed")
-        yield
+        def validate():
+            _check_dir(parent, private=False)
+            _check_dir(fd, private=True)
+            if not _same_inode(os.stat(GLOBAL_LOCK.parent, follow_symlinks=False), os.fstat(parent)):
+                raise LocalAuditError("Global lock parent changed")
+            _check_binding(parent, GLOBAL_LOCK.name, fd)
+        validate()
+        try:
+            yield validate
+        finally:
+            validate()
     finally:
         if fd is not None:
             os.close(fd)
@@ -380,7 +439,15 @@ def _cgroup_session():
         # Require kill support before launching anything.
         handle = os.open("cgroup.kill", os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=leaf)
         os.close(handle)
-        boundary = _CgroupBoundary(leaf)
+        def validate():
+            _check_dir(parent, private=False)
+            _check_dir(leaf, private=False)
+            if not _same_inode(os.stat(CGROUP_PARENT.parent, follow_symlinks=False), os.fstat(root)):
+                raise LocalAuditError("Cgroup root changed")
+            _check_binding(root, CGROUP_PARENT.name, parent)
+            _check_binding(parent, name, leaf)
+        validate()
+        boundary = _CgroupBoundary(leaf, validate)
         if boundary.populated():
             raise LocalAuditError("New cgroup unexpectedly populated")
         yield boundary
@@ -391,6 +458,9 @@ def _cgroup_session():
                     raise LocalAuditError("Cgroup remains populated; retained for reconciliation")
                 if _control_fields(leaf, "cgroup.events").get("populated") != 0:
                     raise LocalAuditError("Cannot prove cgroup empty; retained")
+                # Never remove a replacement at the original path.
+                _check_binding(root, CGROUP_PARENT.name, parent)
+                _check_binding(parent, name, leaf)
                 os.rmdir(name, dir_fd=parent)
         finally:
             for handle in (leaf, parent, root):
@@ -398,28 +468,63 @@ def _cgroup_session():
                     os.close(handle)
 
 
+@contextmanager
+def _local_execution_session():
+    # Raw collection may seal independently while the same session still
+    # needs its host run for the guest stage. External readers must not infer
+    # successful teardown until both containment and lock contexts exit.
+    runs = []
+    session_token = _SESSION_RUNS.set(runs)
+    try:
+        with _global_lock() as check, _cgroup_session() as boundary:
+            lock_token = _LOCK_CHECK.set(check)
+            token = _BOUNDARY.set(boundary)
+            try:
+                yield
+            finally:
+                _BOUNDARY.reset(token)
+                _LOCK_CHECK.reset(lock_token)
+        for path, identity in runs:
+            _seal_session_run(path, identity)
+    finally:
+        _SESSION_RUNS.reset(session_token)
+
+
 def _guarded_local(func):
+    parameters = signature(func)
     @wraps(func)
     def guarded(*args, **kwargs):
         if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
             raise LocalAuditError("PVE root environment required")
+        bound = parameters.bind(*args, **kwargs)
+        bound.apply_defaults()
+        request = bound.arguments
+        if "per_command_bytes" in request:
+            v2 = "segment_bytes" in request
+            _limits(request["timeout"], request["whole_timeout"], request["per_command_bytes"],
+                    request["total_bytes"], request["reserve"], v2=v2)
+            if v2:
+                _segment_policy(request["segment_bytes"], request["per_command_bytes"])
+            if "qga_package_pages" in request and type(request["qga_package_pages"]) is not bool:
+                raise LocalAuditError("Invalid partition profile flag")
+            if request.get("operations") is not None:
+                _validate_plan(request["operations"])
+            if func.__name__ == "run_local_with_guests" and min(request["total_bytes"], request["whole_timeout"]) < 2:
+                raise LocalAuditError("Insufficient two-stage budget")
         if _BOUNDARY.get() is not None:
             return func(*args, **kwargs)
         if threading.active_count() != 1:
             raise LocalAuditError("Standalone single-threaded local runner required")
-        with _global_lock(), _cgroup_session() as boundary:
-            token = _BOUNDARY.set(boundary)
-            try:
-                return func(*args, **kwargs)
-            finally:
-                _BOUNDARY.reset(token)
+        with _local_execution_session():
+            return func(*args, **kwargs)
     return guarded
 
 
 def _stop_contained(proc, boundary):
     if boundary is None:
         return _stop(proc)
-    boundary.kill()
+    if not boundary.kill():
+        raise LocalAuditError("Contained processes did not terminate; no further capture")
     try:
         return proc.wait(timeout=2)
     except subprocess.TimeoutExpired:
@@ -483,6 +588,7 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
                 sinks[name] = _SegmentSink(folder, prefix + "." + name, segment_bytes)
         os.fsync(folder)
         try:
+            _check_lock()
             attach = boundary.spawn_kwargs() if boundary is not None else None
             try:
                 proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -570,8 +676,8 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
                         stop = "TIMEOUT"
                 if stop is not None:
                     status, uncertain = stop, True
-                    rc = _stop_contained(proc, boundary)
                     completed = True  # stop attempted; guest execution remains independent
+                    rc = _stop_contained(proc, boundary)
         for fd in fds.values():
             os.fsync(fd)
         for sink in sinks.values():
@@ -582,22 +688,22 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
                                 **({"parts": sinks[k].parts} if segment_bytes is not None else {})}
                             for k, v in streams.items()}}
     finally:
-        try:
+        # Register all handles before cleanup: even a compound stop/close
+        # failure must not leak the other pipe or retained segment handles.
+        with ExitStack() as closing:
+            for fd in fds.values():
+                closing.callback(os.close, fd)
+            for sink in sinks.values():
+                closing.callback(sink.close)
             if proc is not None:
-                if not completed:
-                    _stop_contained(proc, boundary)
-                proc.stdout.close()
-                proc.stderr.close()
-        finally:
+                closing.callback(proc.stdout.close)
+                closing.callback(proc.stderr.close)
             try:
-                if boundary is not None and boundary.populated():
-                    if not boundary.kill():
-                        raise LocalAuditError("Contained descendants remain; no further capture")
+                if proc is not None and not completed:
+                    _stop_contained(proc, boundary)
             finally:
-                for fd in fds.values():
-                    os.close(fd)
-                for sink in sinks.values():
-                    sink.close()
+                if boundary is not None and boundary.populated() and not boundary.kill():
+                    raise LocalAuditError("Contained descendants remain; no further capture")
 
 
 def _validate_plan(operations, *, v2=False, guest_plan=None):
@@ -749,6 +855,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
     folder = None
     name = "run-" + uuid.uuid4().hex
     try:
+        _check_lock()
         # Same private output base, cooperating local runs only. The dirfd
         # lock creates no lock file and is released automatically on close.
         import fcntl
@@ -756,10 +863,19 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
             fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise LocalAuditError("Output base already in use") from exc
-        metadata_reserve = reserve + META_CAP * (2 * len(operations) + 2)
+        session_runs = _SESSION_RUNS.get()
+        closure_required = execution_mode == "LOCAL_HOST" and session_runs is not None
+        metadata_reserve = reserve + META_CAP * (2 * len(operations) + 2 + int(closure_required))
         if _free(parent) < metadata_reserve:
             raise LocalAuditError("Insufficient output reserve")
         folder = _new_dir(parent, name)
+        if closure_required:
+            session_runs.append((Path(base) / name, _directory_identity(folder)))
+        def check_run():
+            _check_lock()
+            _check_path_binding(base, parent)
+            _check_binding(parent, name, folder)
+        check_run()
         _publish(folder, "manifest.json", {"schema": SCHEMA_GUEST if guest else SCHEMA_V2 if v2 else SCHEMA, "operations": list(operations),
                  "per_command_bytes": per_command_bytes, "total_bytes": total_bytes,
                  "timeout": timeout, "whole_timeout": whole_timeout, "reserve": reserve,
@@ -767,12 +883,14 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
+                 **({"session_cleanup_required": True} if closure_required else {}),
                  **({"containment": CONTAINMENT, "cpu_start_usec": boundary.usage()} if boundary is not None else {})})
         end = time.monotonic() + whole_timeout
         used = discarded = 0
         stop_reason = "PLAN_EXHAUSTED"
         outcomes = []
         for index, op in enumerate(operations):
+            check_run()
             if boundary is not None and boundary.exhausted():
                 stop_reason = "CPU_BUDGET"
                 break
@@ -819,11 +937,13 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                     result = {"state": "DEADLINE_NOT_STARTED", "returncode": None,
                               "execution_uncertain": False, "streams": {}}
                 else:
+                    check_run()
                     argv_digest = _argv_digest(argv)
                     result = _capture(folder, op, argv, timeout=left, cap=remaining, reserve=metadata_reserve,
                                       **({"segment_bytes": segment_bytes} if v2 else {}))
             used += sum(v["bytes"] for v in result["streams"].values())
             discarded += sum(v["discarded_bytes"] for v in result["streams"].values())
+            check_run()
             _publish(folder, op + ".result.json", {"operation": op, **result,
                      "argv_sha256": argv_digest, "elapsed_ns": time.monotonic_ns() - started,
                      "ended_unix_ns": time.time_ns()})
@@ -831,6 +951,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
             if result["execution_uncertain"]:
                 stop_reason = "UNCERTAIN_EXECUTION"
                 break  # no blind retries or continued work after uncertain process termination
+        check_run()
         _publish(folder, "summary.json", {"outcomes": outcomes, "raw_bytes": used,
                  "discarded_bytes_observed": discarded, "stop_reason": stop_reason,
                  "complete": len(outcomes) == len(operations) and all(s == "SUCCESS" for _, s in outcomes),
@@ -875,6 +996,55 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window)
 
 
+def _file_stamp(st):
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid,
+            st.st_nlink, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _file_snapshot(fd):
+    return {name: _file_stamp(os.stat(name, dir_fd=fd, follow_symlinks=False))
+            for name in os.listdir(fd)}
+
+
+def _check_path_binding(path, fd):
+    fresh = _private_dir(path)
+    try:
+        if not _same_inode(os.fstat(fresh), os.fstat(fd)):
+            raise LocalAuditError("Private directory path changed")
+    finally:
+        os.close(fresh)
+
+
+def _finish_snapshot(path, fd, snapshot):
+    _check_dir(fd, private=True)
+    if _file_snapshot(fd) != snapshot:
+        raise LocalAuditError("Evidence set changed during verification")
+    _check_path_binding(path, fd)
+
+
+def _session_closure_document(fd):
+    # A local consistency receipt, not a signature or proof against hostile root.
+    return {"schema": "pve-deepaudit-local-session-closure-v1",
+            "state": "OWNED_BOUNDARY_CLOSED",
+            "manifest_sha256": _read_blob(fd, "manifest.json", META_CAP)["sha256"],
+            "summary_sha256": _read_blob(fd, "summary.json", META_CAP)["sha256"]}
+
+
+def _seal_session_run(path, identity):
+    fd = _private_dir(path)
+    try:
+        if _directory_identity(fd) != identity or not _session_owns(path, fd):
+            raise LocalAuditError("Session run binding changed")
+        verdict = verify_local(path)
+        if not verdict["integrity_verified"] or verdict.get("session_cleanup") != "PENDING_ACTIVE_CONTEXT":
+            raise LocalAuditError("Unsealed session run cannot certify teardown")
+        _check_path_binding(path, fd)
+        _publish(fd, _SESSION_CLOSURE, _session_closure_document(fd))
+        _check_path_binding(path, fd)
+    finally:
+        os.close(fd)
+
+
 def _read_blob(folder, name, cap, *, metadata=False):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
     try:
@@ -895,10 +1065,9 @@ def _read_blob(folder, name, cap, *, metadata=False):
                 parts.append(data)
         after = os.fstat(fd)
         named = os.stat(name, dir_fd=folder, follow_symlinks=False)
-        if (named.st_dev, named.st_ino) != (after.st_dev, after.st_ino):
+        if _file_stamp(named) != _file_stamp(after):
             raise LocalAuditError("Evidence path changed during read")
-        if size != before.st_size or (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
-                after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+        if size != before.st_size or _file_stamp(before) != _file_stamp(after):
             raise LocalAuditError("Evidence changed during read")
         return b"".join(parts) if metadata else {"bytes": size, "sha256": h.hexdigest()}
     finally:
@@ -918,9 +1087,24 @@ def _invalid_constant(value):
     raise LocalAuditError("Nonfinite metadata")
 
 
+def _metadata_pending(folder, name):
+    for suffix in (".pending", _CHECKPOINT_SUFFIX):
+        try:
+            os.stat(name + suffix, dir_fd=folder, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
 def _meta(folder, name):
-    return json.loads(_read_blob(folder, name, META_CAP, metadata=True),
-                      object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+    if _metadata_pending(folder, name):
+        raise FileNotFoundError("Uncommitted metadata")
+    doc = json.loads(_read_blob(folder, name, META_CAP, metadata=True),
+                     object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+    if _metadata_pending(folder, name):
+        raise FileNotFoundError("Uncommitted metadata")
+    return doc
 
 
 def _segment_chunks(fd, prefix, info, size, cap, expected):
@@ -979,20 +1163,27 @@ def verify_local(path):
     """Verify local sealed files; incomplete/unsealed data is never called valid."""
     fd = _private_dir(path)
     try:
-        files = set(os.listdir(fd))
+        snapshot = _file_snapshot(fd)
+        actual_files = set(snapshot)
+        guards = {name for name in actual_files if name.endswith(_CHECKPOINT_SUFFIX)}
+        guarded = ({name[:-len(_CHECKPOINT_SUFFIX)] for name in guards} |
+                   {name[:-8] for name in actual_files - guards if name.endswith(".pending")})
+        for name in guards:
+            if _read_blob(fd, name, 0)["bytes"] != 0:
+                raise LocalAuditError("Invalid publication guard")
+        # A final filename with an outstanding checkpoint is not committed.
+        files = actual_files - guards - guarded
         if "manifest.json" not in files:
             # Crash before manifest publication: no operation may have started.
             # A pending record is never promoted or trusted as a plan.
             name = Path(path).name
             if (len(name) != 36 or not name.startswith("run-") or
                     any(c not in "0123456789abcdef" for c in name[4:]) or
-                    files - {"manifest.json.pending"}):
+                    actual_files - {"manifest.json", "manifest.json.pending", "manifest.json" + _CHECKPOINT_SUFFIX}):
                 raise LocalAuditError("Missing manifest with unexpected layout")
-            if files:
-                _read_blob(fd, "manifest.json.pending", META_CAP)
-            _check_dir(fd, private=True)
-            if set(os.listdir(fd)) != files:
-                raise LocalAuditError("Run layout changed during verification")
+            for filename in actual_files - guards:
+                _read_blob(fd, filename, META_CAP)
+            _finish_snapshot(path, fd, snapshot)
             return {"schema": SCHEMA, "integrity_verified": False, "complete": False,
                     "raw_bytes_sealed": 0, "raw_bytes_unsealed": 0,
                     "discarded_bytes_observed": 0, "stop_reason": "MANIFEST_UNCOMMITTED",
@@ -1007,12 +1198,16 @@ def verify_local(path):
                 "execution_mode", "registry_sha256", "source_observed_sha256"} |
                 ({"segment_bytes", "page_window"} if v2 else set()) |
                 ({"guest_plan"} if guest else set()) |
+                ({"session_cleanup_required"} if "session_cleanup_required" in plan else set()) |
                 ({"containment", "cpu_start_usec"} if "containment" in plan else set())) or plan.get("schema") not in {SCHEMA, SCHEMA_V2, SCHEMA_GUEST} or
                 type(plan.get("started_unix_ns")) is not int or plan["started_unix_ns"] <= 0 or
                 plan.get("execution_mode") not in {"SYNTHETIC_FIXTURE", "LOCAL_HOST"} or
                 plan.get("registry_sha256") != _registry_digest(v2, guest, bool(guest and
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("partition_profile"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
+        closure_required = "session_cleanup_required" in plan
+        if closure_required and (plan["session_cleanup_required"] is not True or plan["execution_mode"] != "LOCAL_HOST"):
+            raise LocalAuditError("Invalid session cleanup requirement")
         contained = "containment" in plan
         if contained and (plan["containment"] != CONTAINMENT or plan["execution_mode"] != "LOCAL_HOST" or
                           type(plan["cpu_start_usec"]) is not int or plan["cpu_start_usec"] < 0):
@@ -1020,6 +1215,11 @@ def verify_local(path):
         if guest and type(plan.get("guest_plan")) is not dict:
             raise LocalAuditError("Missing guest plan")
         ops = _validate_plan(plan.get("operations"), v2=v2, guest_plan=plan.get("guest_plan"))
+        pending_targets = {"summary.json", *[op + suffix for op in ops for suffix in (".start.json", ".result.json")]}
+        if closure_required:
+            pending_targets.add(_SESSION_CLOSURE)
+        if not guarded <= pending_targets:
+            raise LocalAuditError("Unexpected publication guard")
         per, total = plan.get("per_command_bytes"), plan.get("total_bytes")
         _limits(plan["timeout"], plan["whole_timeout"], per, total, plan["reserve"], v2=v2)
         if v2:
@@ -1159,18 +1359,29 @@ def verify_local(path):
                 raise LocalAuditError("Summary contradicts evidence")
         else:
             unsealed = True
-        extras = files - expected
-        if any(not f.endswith(".pending") or f[:-8] not in {"summary.json", *[op + suffix for op in ops for suffix in (".start.json", ".result.json")]} for f in extras):
+        session_cleanup = None
+        if closure_required:
+            if _SESSION_CLOSURE in files:
+                if "summary.json" not in files or unsealed or _meta(fd, _SESSION_CLOSURE) != _session_closure_document(fd):
+                    raise LocalAuditError("Session closure contradicts evidence")
+                expected.add(_SESSION_CLOSURE)
+                session_cleanup = "CLOSED"
+            elif _session_owns(path, fd):
+                session_cleanup = "PENDING_ACTIVE_CONTEXT"
+            else:
+                session_cleanup = "UNCONFIRMED"
+                unsealed = True
+        extras = actual_files - expected
+        if not extras <= ({name + ".pending" for name in pending_targets} | guards | guarded):
             raise LocalAuditError("Unexpected evidence files")
         if extras:
-            if "summary.json" in files:
+            closure_pending = {_SESSION_CLOSURE, _SESSION_CLOSURE + ".pending", _SESSION_CLOSURE + _CHECKPOINT_SUFFIX}
+            if "summary.json" in files and not (closure_required and session_cleanup != "CLOSED" and extras <= closure_pending):
                 raise LocalAuditError("Pending files in finalized run")
-            for filename in extras:
+            for filename in extras - guards:
                 _read_blob(fd, filename, META_CAP)
             unsealed = True
-        _check_dir(fd, private=True)
-        if set(os.listdir(fd)) != files:
-            raise LocalAuditError("Run layout changed during verification")
+        _finish_snapshot(path, fd, snapshot)
         return {"schema": plan["schema"], "integrity_verified": not unsealed,
                 "complete": complete and not unsealed, "raw_bytes_sealed": raw_bytes,
                 "raw_bytes_unsealed": unsealed_bytes, "discarded_bytes_observed": discarded,
@@ -1179,6 +1390,7 @@ def verify_local(path):
                 "source_matches_current": plan["source_observed_sha256"] == _source_digest(),
                 "outcomes": rows, "sealed_evidence": sealed_evidence,
                 "unsealed": unsealed, "scope": "local-raw-foundation-only",
+                **({"session_cleanup": session_cleanup} if closure_required else {}),
                 **({"segment_bytes": plan["segment_bytes"], "page_window": plan["page_window"], "allocations": allocations} if v2 else {}),
                 **({"guest_plan": plan["guest_plan"]} if guest else {}),
                 **({"containment": plan["containment"], "cpu_start_usec": plan["cpu_start_usec"],
@@ -1363,17 +1575,28 @@ def write_local_report(path, output):
     report = analyze_local(raw)
     if report["schema"] == GUEST_REPORT_SCHEMA:
         return _write_guest_report(raw, base, report)
-    parent = _private_dir(base)
-    folder = None
-    name = "report-" + uuid.uuid4().hex
+    return _write_local_documents(base, "report", (("report.json", report),))
+
+
+def verify_local_report(path, raw):
+    """Recompute a private host coverage report, including explicit partial raw."""
+    before = verify_local(raw)
+    if before["schema"] == SCHEMA_GUEST:
+        return verify_local_guest_report(path, raw)
+    report = analyze_local(raw)
+    fd = _private_dir(path)
     try:
-        folder = _new_dir(parent, name)
-        _publish(folder, "report.json", report)
-        return base / name
+        snapshot = _file_snapshot(fd)
+        if (set(snapshot) != {"report.json"} or Path(path).name.startswith("pending-") or
+                _read_blob(fd, "report.json", META_CAP, metadata=True) != _metadata_bytes(report)):
+            raise LocalAuditError("Host report differs from raw-derived projection")
+        _finish_snapshot(path, fd, snapshot)
+        if verify_local(raw) != before:
+            raise LocalAuditError("Raw changed during report verification")
+        return {"projection_verified": True, "raw_integrity_verified": before["integrity_verified"],
+                "full_inventory_verified": False}
     finally:
-        if folder is not None:
-            os.close(folder)
-        os.close(parent)
+        os.close(fd)
 
 
 def write_local_safe_bundle(path, output):
@@ -1382,7 +1605,7 @@ def write_local_safe_bundle(path, output):
     if raw.is_relative_to(base) or base.is_relative_to(raw):
         raise LocalAuditError("Safe output must be separate from raw run")
     verdict = verify_local(raw)
-    if not verdict["integrity_verified"]:
+    if not verdict["integrity_verified"] or verdict.get("session_cleanup") == "PENDING_ACTIVE_CONTEXT":
         raise LocalAuditError("Unsealed raw run cannot be exported")
     if verdict["schema"] == SCHEMA_GUEST:
         return _write_guest_safe(raw, base, verdict)
@@ -1473,16 +1696,15 @@ def _validate_safe_coverage(doc):
 def verify_local_safe_bundle(path):
     fd = _private_dir(path)
     try:
-        if set(os.listdir(fd)) != {"safe-coverage.json"}:
+        snapshot = _file_snapshot(fd)
+        if set(snapshot) != {"safe-coverage.json"} or Path(path).name.startswith("pending-"):
             raise LocalAuditError("Unexpected safe export layout")
         doc = _meta(fd, "safe-coverage.json")
         if type(doc) is dict and doc.get("schema") == GUEST_SAFE_SCHEMA:
             _validate_guest_safe(doc)
         else:
             _validate_safe_coverage(doc)
-        _check_dir(fd, private=True)
-        if set(os.listdir(fd)) != {"safe-coverage.json"}:
-            raise LocalAuditError("Safe export layout changed")
+        _finish_snapshot(path, fd, snapshot)
         return doc
     finally:
         os.close(fd)
@@ -1549,7 +1771,7 @@ GUEST_SAFE_SCHEMA = "pve-deepaudit-local-guest-safe-v1"
 GUEST_OBSERVATION_STATES = frozenset({"OBSERVED", "PARTIAL", "UNKNOWN", "NOT_ATTEMPTED",
     "GUEST_STOPPED", "ACCESS_UNAVAILABLE", "DEFERRED_TARGET_LIMIT", "TARGET_CHANGED", "NOT_APPLICABLE",
     "GUEST_OUTPUT_TRUNCATED", "OUTPUT_TRUNCATED", "DEFERRED_SIZE_LIMIT", "COMMAND_FAILED",
-    "TOOL_MISSING", "TIMEOUT", "UNSUPPORTED", "STORAGE_LIMIT", "PARSE_FAILED"})
+    "TOOL_MISSING", "TIMEOUT", "UNSUPPORTED", "STORAGE_LIMIT", "PARSE_FAILED", "DEADLINE_NOT_STARTED"})
 
 
 def _guest_routes(plan):
@@ -1633,6 +1855,8 @@ def _guest_source_plan(path, node, *, fixture=False, partition=False):
 
 def _guest_saved(fd, op, size):
     """Only completed result metadata and verified raw stdout, never a live read."""
+    if _metadata_pending(fd, op + ".result.json") or _metadata_pending(fd, op + ".start.json"):
+        return "INTERRUPTED_UNSEALED", None
     try:
         doc = _meta(fd, op + ".result.json")
     except FileNotFoundError:
@@ -1991,6 +2215,7 @@ def analyze_guest_local(path, *, verdict=None):
             if manager:
                 if manager == "deb" and plan.get("partition_profile") == PARTITION_PROFILE and target["type"] == "qemu":
                     obs["packages"], row["package_partitions"] = _merge_deb_partitions(values)
+                    row["package_partitions"]["page_observation_states"] = {page: row["operations"][page] for page in DEB_PAGES}
                     row["operations"]["packages"] = "OBSERVED" if obs["packages"]["status"] == "observed" else "PARTIAL"
                 else:
                     obs["packages"] = project_os_packages(manager, *values["packages"])
@@ -2004,7 +2229,7 @@ def analyze_guest_local(path, *, verdict=None):
                     # The reviewed APK profile has no systemd probe. Keep the
                     # raw capture state separately even if allocation stopped
                     # before these inapplicable slots were visited.
-                    if (row["operations"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "UNKNOWN") and
+                    if (row["operations"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "UNKNOWN", "DEADLINE_NOT_STARTED") and
                             row["capture_states"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "DEADLINE_NOT_STARTED")):
                         row["operations"][probe] = "NOT_APPLICABLE"
             try:
@@ -2107,18 +2332,7 @@ def _guest_report_documents(report):
 
 
 def _write_guest_report(raw, base, report):
-    parent = _private_dir(base)
-    folder = None
-    name = "report-" + uuid.uuid4().hex
-    try:
-        folder = _new_dir(parent, name)
-        for filename, doc in _guest_report_documents(report):
-            _publish(folder, filename, doc)
-        return base / name
-    finally:
-        if folder is not None:
-            os.close(folder)
-        os.close(parent)
+    return _write_local_documents(base, "report", _guest_report_documents(report))
 
 
 def verify_local_guest_report(path, raw):
@@ -2128,15 +2342,16 @@ def verify_local_guest_report(path, raw):
         raise LocalAuditError("Unsealed guest run cannot verify technical report")
     fd = _private_dir(path)
     try:
-        files = set(os.listdir(fd))
+        snapshot = _file_snapshot(fd)
+        files = set(snapshot)
         expected = set()
         for name, doc in _guest_report_documents(report):
             expected.add(name)
             if name not in files or _read_blob(fd, name, META_CAP, metadata=True) != _metadata_bytes(doc):
                 raise LocalAuditError("Technical report differs from raw-derived projection")
-        _check_dir(fd, private=True)
-        if files != expected or set(os.listdir(fd)) != files:
+        if files != expected or Path(path).name.startswith("pending-"):
             raise LocalAuditError("Unexpected technical report layout")
+        _finish_snapshot(path, fd, snapshot)
         return {"integrity_verified": True, "guest_count": len(report["guests"]),
                 "full_inventory_verified": False}
     finally:
@@ -2285,12 +2500,30 @@ def _write_local_documents(base, kind, documents):
     parent = _private_dir(base)
     folder = None
     name = kind + "-" + uuid.uuid4().hex
+    staging = "pending-" + name
+    guard = "publication.pending"
     try:
-        folder = _new_dir(parent, name)
+        folder = _new_dir(parent, staging)
+        _publication_guard(folder, guard)
         for filename, doc in documents:
-            if not re.fullmatch(r"[a-z0-9-]{1,120}\.json", filename):
+            if not re.fullmatch(r"[a-z0-9_-]{1,120}\.json", filename):
                 raise LocalAuditError("Unregistered document filename")
             _publish(folder, filename, doc)
+        _check_path_binding(base, parent)
+        _check_binding(parent, staging, folder)
+        try:
+            os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(name)
+        # A partially published set always retains the guard, including when
+        # the final directory rename succeeds but the parent fsync fails.
+        os.rename(staging, name, src_dir_fd=parent, dst_dir_fd=parent)
+        os.fsync(parent)
+        _check_binding(parent, name, folder)
+        _check_path_binding(base, parent)
+        os.unlink(guard, dir_fd=folder)
         return base / name
     finally:
         if folder is not None:
@@ -2451,14 +2684,15 @@ def verify_local_combined_report(path, host_run, guest_run):
     fd = _private_dir(path)
     try:
         expected = set()
-        files = set(os.listdir(fd))
+        snapshot = _file_snapshot(fd)
+        files = set(snapshot)
         for filename, doc in _combined_documents(report):
             expected.add(filename)
             if filename not in files or _read_blob(fd, filename, META_CAP, metadata=True) != _metadata_bytes(doc):
                 raise LocalAuditError("Combined report differs from sealed raw projection")
-        if files != expected or set(os.listdir(fd)) != files:
+        if files != expected or Path(path).name.startswith("pending-"):
             raise LocalAuditError("Combined report layout changed")
-        _check_dir(fd, private=True)
+        _finish_snapshot(path, fd, snapshot)
         return {"integrity_verified": True, "origin_cross_run_verified": True, "full_inventory_verified": False}
     finally:
         os.close(fd)
@@ -2487,6 +2721,8 @@ def write_local_combined_safe(host_run, guest_run, output):
     _disjoint_output(output, host_run, guest_run)
     host_run, guest_run = Path(host_run), Path(guest_run)
     hv, gv = verify_local(host_run), verify_local(guest_run)
+    if any(v.get("session_cleanup") == "PENDING_ACTIVE_CONTEXT" for v in (hv, gv)):
+        raise LocalAuditError("Session teardown not yet confirmed")
     if not verify_guest_origin(guest_run, host_run):
         raise LocalAuditError("Unverified guest origin")
     secret = os.urandom(32)
@@ -2504,12 +2740,11 @@ def verify_local_combined_safe(path):
     fd = _private_dir(path)
     try:
         files = {"host-safe.json", "guest-safe.json", "safe-index.json"}
-        if set(os.listdir(fd)) != files:
+        snapshot = _file_snapshot(fd)
+        if set(snapshot) != files or Path(path).name.startswith("pending-"):
             raise LocalAuditError("Unexpected combined Safe Bundle layout")
         _combined_safe_validate(_meta(fd, "safe-index.json"), _meta(fd, "host-safe.json"), _meta(fd, "guest-safe.json"))
-        _check_dir(fd, private=True)
-        if set(os.listdir(fd)) != files:
-            raise LocalAuditError("Combined Safe Bundle layout changed")
+        _finish_snapshot(path, fd, snapshot)
         return {"schema": COMBINED_SAFE_SCHEMA, "structure_verified": True, "source_authenticated": False, "raw_included": False}
     finally:
         os.close(fd)
