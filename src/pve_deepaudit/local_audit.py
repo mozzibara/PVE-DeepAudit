@@ -587,9 +587,11 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
             else:
                 sinks[name] = _SegmentSink(folder, prefix + "." + name, segment_bytes)
         os.fsync(folder)
+        # A failure to prepare the owned boundary is global, not a known
+        # per-command launch denial. Do not continue to another probe.
+        _check_lock()
+        attach = boundary.spawn_kwargs() if boundary is not None else None
         try:
-            _check_lock()
-            attach = boundary.spawn_kwargs() if boundary is not None else None
             try:
                 proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, shell=False, cwd="/", close_fds=True,
@@ -597,15 +599,15 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
                                         "LC_ALL": "C", "SYSTEMD_PAGER": "cat", "SYSTEMD_COLORS": "0"},
                                         **({"pass_fds": (attach,), "preexec_fn": lambda: _join_before_exec(attach)}
                                            if attach is not None else {}))
-            finally:
-                if attach is not None:
-                    os.close(attach)
-        except FileNotFoundError:
-            status, uncertain = "TOOL_MISSING", False
-        except PermissionError:
-            status, uncertain = "ACCESS_UNAVAILABLE", False
-        except OSError:
-            pass
+            except FileNotFoundError:
+                status, uncertain = "TOOL_MISSING", False
+            except PermissionError:
+                status, uncertain = "ACCESS_UNAVAILABLE", False
+            except OSError:
+                pass
+        finally:
+            if attach is not None:
+                os.close(attach)
         if proc is not None:
             with selectors.DefaultSelector() as selector:
                 selector.register(proc.stdout, selectors.EVENT_READ, "stdout")
@@ -820,6 +822,13 @@ def _page_argv(op, window):
     return ("/usr/bin/pvesh", *argv[1:])
 
 
+def _fixed_host_vectors(op, *, v2, window):
+    """Pure fixed host vectors, including the reviewed Debian ip alias."""
+    argv = _page_argv(op, window) if op in PAGE_IDS else REGISTRY[op]
+    variants = (argv, ("/usr/bin/ip", *argv[1:])) if op == "interfaces" else (argv,)
+    return tuple((*RESOURCE_WRAPPER, *item) if v2 else item for item in variants)
+
+
 def _resource_argv(argv):
     # Fixed exec wrapper, per-process resource ceilings; not a cgroup or an
     # aggregate descendant limit. Missing wrapper is a known unavailable route.
@@ -836,7 +845,8 @@ def _is_sha(value):
 
 
 def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_bytes, total_bytes, reserve,
-         execution_mode="SYNTHETIC_FIXTURE", segment_bytes=None, page_window=None, guest_plan=None):
+         execution_mode="SYNTHETIC_FIXTURE", segment_bytes=None, page_window=None, guest_plan=None,
+         host_argv_contract=False):
     v2 = segment_bytes is not None
     guest = guest_plan is not None
     if guest and not v2:
@@ -850,6 +860,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
         raise LocalAuditError("Page window requires segmented schema")
     if execution_mode not in {"SYNTHETIC_FIXTURE", "LOCAL_HOST"}:
         raise LocalAuditError("Invalid execution mode")
+    if type(host_argv_contract) is not bool or (host_argv_contract and (guest or execution_mode != "LOCAL_HOST")):
+        raise LocalAuditError("Invalid host argv contract")
     boundary = _BOUNDARY.get()
     parent = _private_dir(base)
     folder = None
@@ -883,6 +895,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
+                 **({"host_argv_contract": "fixed-canonical-v1"} if host_argv_contract else {}),
                  **({"session_cleanup_required": True} if closure_required else {}),
                  **({"containment": CONTAINMENT, "cpu_start_usec": boundary.usage()} if boundary is not None else {})})
         end = time.monotonic() + whole_timeout
@@ -932,6 +945,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                 result = {"state": "TOOL_MISSING" if isinstance(exc, FileNotFoundError) else "ACCESS_UNAVAILABLE",
                           "returncode": None, "execution_uncertain": False, "streams": {}}
             else:
+                if host_argv_contract and tuple(argv) not in _fixed_host_vectors(op, v2=v2, window=page_window):
+                    raise LocalAuditError("Host command outside fixed canonical vector")
                 left = min(timeout, operation_end - time.monotonic())
                 if left <= 0 or (guest and left < _guest_min_timeout(argv)):
                     result = {"state": "DEADLINE_NOT_STARTED", "returncode": None,
@@ -971,9 +986,14 @@ def run_local(base, operations=None, *, timeout=30, whole_timeout=900,
     if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
         raise LocalAuditError("PVE root environment required")
     _trusted_argv("pve-version")
-    return _run(base, tuple(REGISTRY) if operations is None else operations, _trusted_argv,
+    def resolver(op):
+        argv = _trusted_argv(op)
+        if argv not in _fixed_host_vectors(op, v2=False, window=None):
+            raise PermissionError("Noncanonical host executable path")
+        return argv
+    return _run(base, tuple(REGISTRY) if operations is None else operations, resolver,
                 timeout=timeout, whole_timeout=whole_timeout, per_command_bytes=per_command_bytes,
-                total_bytes=total_bytes, reserve=reserve, execution_mode="LOCAL_HOST")
+                total_bytes=total_bytes, reserve=reserve, execution_mode="LOCAL_HOST", host_argv_contract=True)
 
 
 @_guarded_local
@@ -990,10 +1010,13 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
         if op in PAGE_IDS and (window["node"] is None or _local_node() != window["node"]):
             raise PermissionError("Local node route changed or unavailable")
         argv = _trusted_vector(_page_argv(op, window)) if op in PAGE_IDS else _trusted_argv(op)
-        return _resource_argv(argv)
+        trusted = _resource_argv(argv)
+        if trusted not in _fixed_host_vectors(op, v2=True, window=window):
+            raise PermissionError("Noncanonical host executable path")
+        return trusted
     return _run(base, (*REGISTRY, *PAGE_IDS), resolver, timeout=timeout, whole_timeout=whole_timeout,
                 per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve,
-                execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window)
+                execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window, host_argv_contract=True)
 
 
 def _file_stamp(st):
@@ -1035,11 +1058,13 @@ def _seal_session_run(path, identity):
     try:
         if _directory_identity(fd) != identity or not _session_owns(path, fd):
             raise LocalAuditError("Session run binding changed")
+        snapshot = _file_snapshot(fd)
         verdict = verify_local(path)
         if not verdict["integrity_verified"] or verdict.get("session_cleanup") != "PENDING_ACTIVE_CONTEXT":
             raise LocalAuditError("Unsealed session run cannot certify teardown")
-        _check_path_binding(path, fd)
-        _publish(fd, _SESSION_CLOSURE, _session_closure_document(fd))
+        closure = _session_closure_document(fd)
+        _finish_snapshot(path, fd, snapshot)
+        _publish(fd, _SESSION_CLOSURE, closure)
         _check_path_binding(path, fd)
     finally:
         os.close(fd)
@@ -1198,6 +1223,7 @@ def verify_local(path):
                 "execution_mode", "registry_sha256", "source_observed_sha256"} |
                 ({"segment_bytes", "page_window"} if v2 else set()) |
                 ({"guest_plan"} if guest else set()) |
+                ({"host_argv_contract"} if "host_argv_contract" in plan else set()) |
                 ({"session_cleanup_required"} if "session_cleanup_required" in plan else set()) |
                 ({"containment", "cpu_start_usec"} if "containment" in plan else set())) or plan.get("schema") not in {SCHEMA, SCHEMA_V2, SCHEMA_GUEST} or
                 type(plan.get("started_unix_ns")) is not int or plan["started_unix_ns"] <= 0 or
@@ -1205,6 +1231,9 @@ def verify_local(path):
                 plan.get("registry_sha256") != _registry_digest(v2, guest, bool(guest and
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("partition_profile"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
+        host_contract = "host_argv_contract" in plan
+        if host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1"):
+            raise LocalAuditError("Unknown host argv contract")
         closure_required = "session_cleanup_required" in plan
         if closure_required and (plan["session_cleanup_required"] is not True or plan["execution_mode"] != "LOCAL_HOST"):
             raise LocalAuditError("Invalid session cleanup requirement")
@@ -1230,6 +1259,7 @@ def verify_local(path):
         sealed_evidence, allocations = {}, {}
         unsealed = False
         gap = False
+        prior_remaining_ns = plan["whole_timeout"] * 10**9
         for index, op in enumerate(ops):
             start, result = op + ".start.json", op + ".result.json"
             streams = {s: op + "." + s + ".bin" for s in ("stdout", "stderr")}
@@ -1250,10 +1280,11 @@ def verify_local(path):
                 allotted_ns, remaining_ns = start_doc["allocated_ns"], start_doc["remaining_ns_observed"]
                 if (type(available) is not int or available < 0 or type(cap) is not int or cap <= 0 or
                         cap != _operation_allocation(ops, index, per, total - raw_bytes, available, guest) or
-                        type(remaining_ns) is not int or not 0 < remaining_ns <= plan["whole_timeout"] * 10**9 or
+                        type(remaining_ns) is not int or not 0 < remaining_ns <= prior_remaining_ns or
                         type(allotted_ns) is not int or not 0 < allotted_ns == min(
                             plan["timeout"] * 10**9, _weighted_share(ops, index, remaining_ns, guest))):
                     raise LocalAuditError("Invalid dynamic allocation")
+                prior_remaining_ns = remaining_ns
                 allocations[op] = {k: start_doc[k] for k in ("allocated_bytes", "available_bytes_observed", "allocated_ns", "remaining_ns_observed")}
             if result not in files:
                 gap = unsealed = True
@@ -1291,6 +1322,13 @@ def verify_local(path):
                     (state == "SIGNALLED" and (type(rc) is not int or rc >= 0)) or
                     (state == "PROCESS_GROUP_UNCERTAIN" and (type(rc) is not int or rc < 0))):
                 raise LocalAuditError("Invalid result metadata")
+            if host_contract and doc["argv_sha256"] is not None:
+                try:
+                    vectors = _fixed_host_vectors(op, v2=v2, window=plan.get("page_window"))
+                except PermissionError as exc:
+                    raise LocalAuditError("Unavailable host route contradicts execution") from exc
+                if doc["argv_sha256"] not in {_argv_digest(argv) for argv in vectors}:
+                    raise LocalAuditError("Host argv digest contradicts fixed command")
             if guest and doc["argv_sha256"] is not None:
                 argv = _guest_expected_argv(fd, plan["guest_plan"], op, plan["segment_bytes"])
                 if argv is None or (plan["execution_mode"] == "LOCAL_HOST" and
@@ -1391,6 +1429,7 @@ def verify_local(path):
                 "outcomes": rows, "sealed_evidence": sealed_evidence,
                 "unsealed": unsealed, "scope": "local-raw-foundation-only",
                 **({"session_cleanup": session_cleanup} if closure_required else {}),
+                **({"host_argv_contract_verified": True} if host_contract else {}),
                 **({"segment_bytes": plan["segment_bytes"], "page_window": plan["page_window"], "allocations": allocations} if v2 else {}),
                 **({"guest_plan": plan["guest_plan"]} if guest else {}),
                 **({"containment": plan["containment"], "cpu_start_usec": plan["cpu_start_usec"],
@@ -1470,7 +1509,10 @@ def _array_count(chunks):
 def _verified_stdout(fd, op, info, verdict):
     if verdict["schema"] in (SCHEMA_V2, SCHEMA_GUEST):
         return _read_segments(fd, op + ".stdout", info, verdict["segment_bytes"], PARSE_CAP, set(), materialize=True)
-    return _read_blob(fd, op + ".stdout.bin", PARSE_CAP, metadata=True)
+    data = _read_blob(fd, op + ".stdout.bin", PARSE_CAP, metadata=True)
+    if len(data) != info["bytes"] or hashlib.sha256(data).hexdigest() != info["sha256"]:
+        raise LocalAuditError("Legacy local stream changed before consumption")
+    return data
 
 
 def _assess_pages(pages, window):
@@ -1672,6 +1714,11 @@ def _validate_safe_coverage(doc):
                 type(row["state"]) is not str or row["state"] not in STATES | {"NOT_ATTEMPTED"}):
             raise LocalAuditError("Unsafe coverage row")
     _validate_plan([row["operation"] for row in rows], v2=True)
+    stopped = False
+    for row in rows:
+        if stopped and row["state"] != "NOT_ATTEMPTED":
+            raise LocalAuditError("Safe coverage contradicts stop sequence")
+        stopped = row["state"] in UNCERTAIN or row["state"] == "NOT_ATTEMPTED"
     if doc["planned_commands_succeeded"] != all(row["state"] == "SUCCESS" for row in rows):
         raise LocalAuditError("Unsafe coverage completeness")
     inv = doc["guest_inventory"]
@@ -1858,14 +1905,27 @@ def _guest_saved(fd, op, size):
     if _metadata_pending(fd, op + ".result.json") or _metadata_pending(fd, op + ".start.json"):
         return "INTERRUPTED_UNSEALED", None
     try:
+        start = _meta(fd, op + ".start.json")
+    except FileNotFoundError:
+        try:
+            _meta(fd, op + ".result.json")
+        except FileNotFoundError:
+            return "NOT_ATTEMPTED", None
+        return "INTERRUPTED_UNSEALED", None
+    if type(start) is not dict or start.get("operation") != op:
+        raise LocalAuditError("Invalid guest evidence start")
+    try:
         doc = _meta(fd, op + ".result.json")
     except FileNotFoundError:
-        return "NOT_ATTEMPTED", None
-    if doc.get("operation") != op or doc.get("state") not in STATES:
+        return "INTERRUPTED_UNSEALED", None
+    if type(doc) is not dict or doc.get("operation") != op or doc.get("state") not in STATES:
         raise LocalAuditError("Invalid guest evidence result")
     state = doc["state"]
     if state != "SUCCESS":
         return state, None
+    if (type(doc.get("returncode")) is not int or doc["returncode"] != 0 or
+            doc.get("execution_uncertain") is not False or not _is_sha(doc.get("argv_sha256"))):
+        raise LocalAuditError("Guest success contradicts result metadata")
     info = doc["streams"]["stdout"]
     if info["bytes"] > PARSE_CAP:
         return "DEFERRED_SIZE_LIMIT", None
@@ -2337,8 +2397,9 @@ def _write_guest_report(raw, base, report):
 
 def verify_local_guest_report(path, raw):
     """Offline exact deterministic recomputation against the sealed raw run."""
-    report = analyze_guest_local(raw)
-    if not report["integrity_verified"]:
+    before = verify_local(raw)
+    report = analyze_guest_local(raw, verdict=before)
+    if not report["integrity_verified"] or before.get("session_cleanup") == "PENDING_ACTIVE_CONTEXT":
         raise LocalAuditError("Unsealed guest run cannot verify technical report")
     fd = _private_dir(path)
     try:
@@ -2352,6 +2413,8 @@ def verify_local_guest_report(path, raw):
         if files != expected or Path(path).name.startswith("pending-"):
             raise LocalAuditError("Unexpected technical report layout")
         _finish_snapshot(path, fd, snapshot)
+        if verify_local(raw) != before:
+            raise LocalAuditError("Raw changed during guest report verification")
         return {"integrity_verified": True, "guest_count": len(report["guests"]),
                 "full_inventory_verified": False}
     finally:
@@ -2418,7 +2481,8 @@ def _validate_guest_safe(doc):
                 row["packages_observed"] is not None and probes.get("packages") != "OBSERVED" or
                 row["services_observed"] is not None and any(probes.get(p) != "OBSERVED" for p in GUEST_PROBES[3:]) or
                 row["state"] == "GUEST_STOPPED" and (probes or not row["bounded_stage_complete"]) or
-                row["state"] == "PARTIAL" and "OBSERVED" not in probes.values()):
+                row["state"] == "PARTIAL" and "OBSERVED" not in probes.values() or
+                row["state"] == "UNKNOWN" and "OBSERVED" in probes.values()):
             raise LocalAuditError("Guest observation contradicts probe states")
         if row["bounded_stage_complete"] and row["state"] == "PARTIAL":
             # The only bounded complete platform profiles are Debian/RPM with
@@ -2446,8 +2510,8 @@ def verify_guest_origin(guest_run, host_run):
                                   partition=verdict["guest_plan"].get("partition_profile") == PARTITION_PROFILE)
     if expected != verdict["guest_plan"]:
         raise LocalAuditError("Guest origin binding mismatch")
-    if verify_local(guest_run) != verdict:
-        raise LocalAuditError("Guest run changed during origin check")
+    if verify_local(guest_run) != verdict or verify_local(host_run) != host:
+        raise LocalAuditError("Linked run changed during origin check")
     return True
 
 
@@ -2619,7 +2683,9 @@ def analyze_local_combined(host_run, guest_run):
     """Cross-link the two sealed stages, then reuse bounded pure analyzers."""
     host_run, guest_run = Path(host_run), Path(guest_run)
     hv, gv = verify_local(host_run), verify_local(guest_run)
-    if not hv["integrity_verified"] or not gv["integrity_verified"] or not verify_guest_origin(guest_run, host_run):
+    if (not hv["integrity_verified"] or not gv["integrity_verified"] or
+            any(v.get("session_cleanup") == "PENDING_ACTIVE_CONTEXT" for v in (hv, gv)) or
+            not verify_guest_origin(guest_run, host_run)):
         raise LocalAuditError("Sealed linked host and guest runs required")
     host, guest = analyze_local(host_run), analyze_guest_local(guest_run, verdict=gv)
     detail = _host_technical(host_run, hv)
@@ -2680,6 +2746,7 @@ def write_local_combined_report(host_run, guest_run, output):
 
 
 def verify_local_combined_report(path, host_run, guest_run):
+    before = (verify_local(host_run), verify_local(guest_run))
     report = analyze_local_combined(host_run, guest_run)
     fd = _private_dir(path)
     try:
@@ -2693,6 +2760,8 @@ def verify_local_combined_report(path, host_run, guest_run):
         if files != expected or Path(path).name.startswith("pending-"):
             raise LocalAuditError("Combined report layout changed")
         _finish_snapshot(path, fd, snapshot)
+        if (verify_local(host_run), verify_local(guest_run)) != before:
+            raise LocalAuditError("Linked raw changed during combined report verification")
         return {"integrity_verified": True, "origin_cross_run_verified": True, "full_inventory_verified": False}
     finally:
         os.close(fd)
@@ -2755,7 +2824,8 @@ def compare_local_runs(previous, current):
     from .history import diff_reports
     before, after = verify_local(previous), verify_local(current)
     if (not before["integrity_verified"] or not after["integrity_verified"] or before["schema"] != after["schema"] or
-            before["execution_mode"] != after["execution_mode"]):
+            before["execution_mode"] != after["execution_mode"] or
+            any(v.get("session_cleanup") == "PENDING_ACTIVE_CONTEXT" for v in (before, after))):
         raise LocalAuditError("Comparable sealed raw schema and execution mode required")
     reports = (analyze_local(previous), analyze_local(current))
     def coverage(report):
@@ -2785,3 +2855,21 @@ def compare_local_runs(previous, current):
 def write_local_comparison(previous, current, output):
     _disjoint_output(output, previous, current)
     return _write_local_documents(output, "comparison", (("comparison.json", compare_local_runs(previous, current)),))
+
+
+def verify_local_comparison(path, previous, current):
+    """Verify a private comparison without asserting common physical identity."""
+    before = (verify_local(previous), verify_local(current))
+    report = compare_local_runs(previous, current)
+    fd = _private_dir(path)
+    try:
+        snapshot = _file_snapshot(fd)
+        if (set(snapshot) != {"comparison.json"} or Path(path).name.startswith("pending-") or
+                _read_blob(fd, "comparison.json", META_CAP, metadata=True) != _metadata_bytes(report)):
+            raise LocalAuditError("Comparison differs from raw-derived projection")
+        _finish_snapshot(path, fd, snapshot)
+        if (verify_local(previous), verify_local(current)) != before:
+            raise LocalAuditError("Raw changed during comparison verification")
+        return {"projection_verified": True, "identity_verified": False, "full_inventory_verified": False}
+    finally:
+        os.close(fd)

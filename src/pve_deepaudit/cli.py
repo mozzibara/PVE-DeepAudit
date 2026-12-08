@@ -885,6 +885,15 @@ def main(argv: list[str] | None = None) -> int:
             print(fn(a.first, a.second, a.output))
             return 0
         p_local_document.set_defaults(func=do_local_document)
+    p_local_compare_verify = commands.add_parser("local-compare-verify", help="Offline exact private comparison verification")
+    p_local_compare_verify.add_argument("report_dir", type=Path)
+    p_local_compare_verify.add_argument("previous_run", type=Path)
+    p_local_compare_verify.add_argument("current_run", type=Path)
+    def do_local_compare_verify(a):
+        from .local_audit import verify_local_comparison
+        print(json.dumps(verify_local_comparison(a.report_dir, a.previous_run, a.current_run), sort_keys=True))
+        return 0
+    p_local_compare_verify.set_defaults(func=do_local_compare_verify)
     p_local_combined_verify = commands.add_parser("local-combined-report-verify", help="Offline exact linked report verification")
     p_local_combined_verify.add_argument("report_dir", type=Path)
     p_local_combined_verify.add_argument("host_run", type=Path)

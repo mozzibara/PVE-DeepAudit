@@ -1,0 +1,42 @@
+# STEP 02 known residual contract register — increment 12
+
+Source review baseline b6d4a4fec1988c57e2c71b97ae10ea357fb22007; see increment 11 review, STEP02 design/acceptance and increment 12 review. Preserve UC-01–20 and AC-01–20. This is a work/evidence partition, not a waiver or change to scope. OFFLINE_SOURCE = code/fixture work without real PVE; DISPOSABLE_LINUX = real nonproduction kernel/storage evidence; LIVE_PVE = target compatibility/physical evidence under separate STEP 11 approval; OPERATOR_DECISION = change of authority or prerequisite; LATER_STEP = already designated source-specific/detail scope, not a new STEP 02 requirement. PASS_LOCAL means tested sub-contract only; all parent P0 gates remain PARTIAL. Exact candidate hosted CI remains pending.
+
+| ID | Area | Contract / remaining evidence | Class | State / acceptance boundary |
+|---|---|---|---|---|
+| R01 | P0-01 | Attach preparation and descriptor close fault; distinguish known launch denial | OFFLINE_SOURCE | PASS_LOCAL: no subsequent command, cleanup and independent positive control |
+| R02 | P0-01 | Lock, output and cgroup binding checks; combined failure closure | OFFLINE_SOURCE | Prior+new fixtures; remaining race/fault matrix, no claim of global protection against noncooperating privileged callers |
+| R03 | P0-01 | Exact default 300 CPU-second aggregate exhaustion | DISPOSABLE_LINUX | OPEN: bounded 200000us fixture and readback pass; full default stress not run, no actual PVE needed |
+| R04 | P0-01 | PID/OOM/setsid, teardown and absent/delegation faults | DISPOSABLE_LINUX | Prior actual kernel fixture PASS; candidate hosted fixture pending; more injected teardown and absent-controller paths open |
+| R05 | P0-01 | Stale owned leaf reconciliation and predelegated parent provisioning | OPERATOR_DECISION | Fail closed already; no automatic cleanup/mutation or kill of unidentified processes |
+| R06 | P0-01 | Uninterruptible kernel I/O and daemon-side QGA/LXC execution | DISPOSABLE_LINUX / LIVE_PVE | OPEN: disposable error-device tests can exercise uncertain return, actual daemon/device behavior target-dependent; cannot guarantee termination |
+| R07 | P0-02 | Compound metadata fsync+rollback and derived-directory publication | OFFLINE_SOURCE | Prior independent fixtures pass; retain pending markers and Raw; additional combinations open |
+| R08 | P0-02 | Session closure read-set binding and legacy v1 hash at consumption | OFFLINE_SOURCE | PASS_LOCAL: reject changed bytes before receipt or consumption |
+| R09 | P0-02 | Independent host/guest closures and multi-run publication failure | OFFLINE_SOURCE | PASS_LOCAL for pending second run comparison; combined requires both sealed; no all-runs atomic transaction; more cross-run fault cases open |
+| R10 | P0-02 | Complete per-write/close/rename/fsync/ENOSPC and concurrent namespace no-overwrite matrix | OFFLINE_SOURCE | OPEN: prioritize reachable failure pairs and partial bytes/unknown, not combinatorial success claims |
+| R11 | P0-02 | Abrupt process death and disposable filesystem crash/replay | DISPOSABLE_LINUX | Prior SIGKILL fixture PASS; full crash-point matrix open, no physical storage guarantee |
+| R12 | P0-02 | Actual storage/controller power loss durability and free-space behavior | LIVE_PVE | OPEN: cannot prove target hardware from simulated exceptions; no destructive test authorization |
+| R13 | P0-03 | Dynamic remaining time, byte caps and weighted share | OFFLINE_SOURCE | PASS_LOCAL for monotonic+arithmetic fixture; storage headroom and cumulative elapsed/boundary fault tests remain |
+| R14 | P0-03 | Large segments and strict row parsing, malformed/oversized result | OFFLINE_SOURCE | Prior streaming fixture; additional bounded parser/pagination cases open; cap/partial distinct from absent |
+| R15 | P0-03 | QGA single page overflow, partition selectivity and RPM/APK/Pacman coverage | OFFLINE_SOURCE / LATER_STEP | OPEN: only reviewed Debian partitions; safe new source-specific read review STEP 06–08; no speculative route |
+| R16 | P0-03 | Backup task window beyond five fixed pages and stable snapshot | LATER_STEP / LIVE_PVE | Bounded partial foundation; source-specific task API STEP 04; live archive drift not snapshot proof |
+| R17 | P0-03 | Guest transport truncation and explicit completion flags | LIVE_PVE | Existing synthetic contracts pass; real QGA/PVE version behavior unknown |
+| R18 | P0-04 | Fixed host argv including page/window and reviewed ip alias | OFFLINE_SOURCE | PASS_LOCAL, attempted digest only; prior unmarked raw not retroactively certified |
+| R19 | P0-04 | Invalid preflight and uncertainty continuation policy | OFFLINE_SOURCE | Prior+new tests; further negative CLI/probe sequence and safe preflight matrix open |
+| R20 | P0-04 | Default host 900s and combined/guest 1800s bounds, desired policy alignment | OPERATOR_DECISION | Preserve defaults; no unilateral scope/budget increase |
+| R21 | P0-04 | Canonical binary/tool paths, permissions, local node and delegated cgroup prerequisites | LIVE_PVE | OPEN: target PVE8/9 and exact installed packages; noncanonical executable unavailable, no fallback |
+| R22 | P0-04 | Detailed approved read-only endpoint and tool coverage | LATER_STEP | STEP 03–08, not claim complete from common runner |
+| R23 | P0-05 | Deterministic private comparison verification | OFFLINE_SOURCE | PASS_LOCAL including CLI tamper rejection; identity/full inventory false |
+| R24 | P0-05 | Host/guest/combined report raw rechecks and publication | OFFLINE_SOURCE | New rechecks and prior normal/tamper fixtures; additional cross-run races and active private-report semantics open |
+| R25 | P0-05 | Independent physical identity/incarnation and identity-qualified deltas | OFFLINE_SOURCE / LIVE_PVE | Contract can be designed offline, actual stable identity and drift evidence target-dependent; no guessed identity |
+| R26 | P0-05 | Detailed topology/correlation/normalized fields and report pagination across all layers | LATER_STEP | STEP 09 and source coverage STEP 03–08 |
+| R27 | P0-06 | Safe host sequence and guest UNKNOWN contradiction | OFFLINE_SOURCE | PASS_LOCAL; actual ordinary failure continuation positive control |
+| R28 | P0-06 | Complete allowlist negative matrix, bounded parser and dataflow/noninterference | OFFLINE_SOURCE | OPEN: exact field origin, secret fixture and all export paths; no actual private host data needed |
+| R29 | P0-06 | Raw/private permission and real filesystem behavior | DISPOSABLE_LINUX / LIVE_PVE | Prior fixture evidence; exact production mount/owner restrictions need live read-only acceptance |
+| R30 | P0-06 | Independent authentication or stable cross-export identity | OPERATOR_DECISION | Not supplied by local consistency or per-export HMAC; no new signing/auth requirements inferred |
+| R31 | P0-07 | Saved guest consumer start/result/exit consistency | OFFLINE_SOURCE | PASS_LOCAL; prior guest and parser regression retained |
+| R32 | P0-07 | Full transitive Legacy execution separation, 23 indirect consumers and 2952 Assertion semantics | OFFLINE_SOURCE | OPEN STEP 01-D; recover exact prior registers or reconstruct IDs, no double counting |
+| R33 | P0-07 | 100 upstream source-to-Local functional connections and approved domain mapping | OFFLINE_SOURCE / LATER_STEP | OPEN: historical path map only; no blanket upstream parity objective |
+| R34 | P0-07 | Actual PVE/LXC/QGA/PBS compatibility and source-origin target mapping | LIVE_PVE | STEP 11 after all required source/fixture gates; no current operational authority |
+
+Explicitly unproved: all possible fault combinations, hard I/O deadline, physical power loss, hostile privileged concurrent mutation, independent authenticity/incarnation, full upstream and assertion semantics. Preserve current stop/partial contracts. Work requiring no actual PVE is not automatically completed or deferred merely because operational testing is later. Full hosted CI alone cannot close these semantic gates.
