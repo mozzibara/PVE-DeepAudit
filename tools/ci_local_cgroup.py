@@ -190,6 +190,12 @@ finally:
                       "memory_pressure_limit_bytes": 64 * 1024**2, "cpu_short_budget_pressure_test": True,
                       "cpu_short_budget_usec": 200000, **full_cpu, "guest_execution_contained": False,
                       "actual_pve": False, "installation_authorized": False}, sort_keys=True))
+    # The same already-authorized disposable fixture service runs a separate
+    # private mount namespace. No new workflow, deployment or physical device.
+    subprocess.run(['/usr/bin/unshare', '--mount', '--propagation', 'private',
+                    '/usr/bin/python3', '-I', '-B',
+                    str(Path(__file__).resolve().with_name('ci_local_crash_replay.py'))],
+                   check=True, timeout=240)
 
 
 if __name__ == "__main__":

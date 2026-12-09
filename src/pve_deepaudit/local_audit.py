@@ -97,8 +97,10 @@ def _private_dir(path):
         for part in path.parts[1:]:
             _check_dir(fd, private=False)
             child = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
+            # Transfer ownership before close: on Linux an error may be
+            # reported after the old descriptor was released. Never retry it.
+            previous, fd = fd, child
+            os.close(previous)
         _check_dir(fd, private=True)
         return fd
     except BaseException:
@@ -996,9 +998,12 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                  **({"cpu_end_usec": boundary.usage()} if boundary is not None else {})})
         return Path(base) / name
     finally:
-        if folder is not None:
-            os.close(folder)
-        os.close(parent)
+        try:
+            if folder is not None:
+                os.close(folder)
+        finally:
+            # Release the cooperating output lock even if folder close fails.
+            os.close(parent)
 
 
 @_guarded_local
