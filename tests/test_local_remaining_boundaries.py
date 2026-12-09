@@ -306,12 +306,20 @@ class RemainingBoundaryTests(unittest.TestCase):
                     self.assertEqual(stdout.getvalue(), '')
                     self.assertEqual(stderr.getvalue(), 'ERROR: Invalid local audit arguments\n')
         # A Local-looking positional value cannot reclassify an actual Legacy command.
-        for argv in (['verify', 'local-safe-verify', '--legacy-fixture-argument'],
-                     ['--', 'verify', 'local-safe-verify', '--legacy-fixture-argument']):
-            with self.subTest(argv=argv), redirect_stderr(StringIO()) as stderr, self.assertRaises(SystemExit) as error:
-                main(argv)
-            self.assertEqual(error.exception.code, 2)
-            self.assertIn('--legacy-fixture-argument', stderr.getvalue())
+        for prefix in ([], ['--']):
+            diagnostics = []
+            for path in ('ordinary-legacy-path', 'local-safe-verify'):
+                argv = [*prefix, 'verify', path, '--legacy-fixture-argument']
+                with self.subTest(argv=argv), redirect_stderr(StringIO()) as stderr, self.assertRaises(SystemExit) as error:
+                    main(argv)
+                self.assertEqual(error.exception.code, 2)
+                diagnostics.append(stderr.getvalue())
+            # argparse 3.11 can reject the leading separator itself; 3.13
+            # can reach the invalid trailing option. Neither is a Local call.
+            self.assertEqual(diagnostics[0], diagnostics[1])
+            self.assertIn('pve-deepaudit: error:', diagnostics[1])
+            if not prefix:
+                self.assertIn('--legacy-fixture-argument', diagnostics[1])
         self.assertEqual(list(self.base.iterdir()), [])
 
     def test_local_cli_malformed_manifest_enum_has_fixed_diagnostic(self):
