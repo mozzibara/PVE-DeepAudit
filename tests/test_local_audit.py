@@ -539,20 +539,20 @@ class LocalAuditTests(unittest.TestCase):
 
     def test_v2_page_run_preserves_all_pages_and_does_not_claim_snapshot(self):
         until=1796688000; window={"node":"fixture-node","since":until-90*86400,"until":until}
-        task={"upid":"fixture-private-upid","node":window["node"],"type":"vzdump","starttime":until}
+        task={"upid":f"UPID:fixture-node:00000001:00000002:{until:08X}:vzdump:101:fixture-private-user@pam:","node":window["node"],"type":"vzdump","starttime":until}
         programs={op:"print("+repr(json.dumps([task] if i==0 else []))+")" for i,op in enumerate(a.PAGE_IDS)}
         path=self.segmented(a.PAGE_IDS,programs,page_window=window)
         v=a.verify_local(path); self.assertTrue(v["complete"])
         self.assertEqual(v["page_window"],window)
         report=a.analyze_local(path)
         self.assertEqual(report["pagination"],{"status":"WINDOW_END_OBSERVED_NOT_SNAPSHOT","page_counts_observed":[1,0,0,0,0],"snapshot_complete":False})
-        self.assertNotIn("fixture-private-upid",json.dumps(report))
+        self.assertNotIn("fixture-private-user@pam",json.dumps(report))
         self.assertEqual(len(list(path.glob("backup-task-page-*.result.json"))),5)
 
     def test_v2_page_duplicate_gap_wrong_node_and_full_limit(self):
         until=1796688000; window={"node":"fixture","since":until-90*86400,"until":until}
         def rows(offset,count):
-            return json.dumps([{"upid":str(i),"node":"fixture","type":"vzdump","starttime":until} for i in range(offset,offset+count)]).encode()
+            return json.dumps([{"upid":f"UPID:fixture:{i:08X}:00000002:{until:08X}:vzdump:101:fixture@pam:","node":"fixture","type":"vzdump","starttime":until} for i in range(offset,offset+count)]).encode()
         pages={op:rows(i*200,200) for i,op in enumerate(a.PAGE_IDS)}
         self.assertEqual(a._assess_pages(pages,window)["status"],"PAGE_LIMIT_REACHED")
         for bad in (rows(0,200),b"[]",b"not-json",rows(200,201),rows(200,200).replace(b'fixture',b'other')):
@@ -560,6 +560,52 @@ class LocalAuditTests(unittest.TestCase):
         del pages[a.PAGE_IDS[2]]
         self.assertIsNone(a._assess_pages(pages,window)["page_counts_observed"][2])
         self.assertFalse(a._assess_pages(pages,window)["snapshot_complete"])
+
+    def test_local_upid_qualification_rejects_contradictions_and_aliases(self):
+        # Independent fixed upstream-format vectors; no product parser builds expectations.
+        window = {"node": "fixture", "since": 1700000000, "until": 1700000000 + 90*86400}
+        row = {"upid": "UPID:fixture:000000AB:10000000A:6553F101:vzdump:101:private-user@pam:",
+               "node": "fixture", "type": "vzdump", "starttime": 1700000001}
+        def assess(rows):
+            pages = {op: b"[]" for op in a.PAGE_IDS}
+            pages[a.PAGE_IDS[0]] = json.dumps(rows).encode()
+            return a._assess_pages(pages, window)
+        for upid in (row["upid"], row["upid"].replace("10000000A", "0000000A")):
+            result = assess([{**row, "upid": upid}])
+            self.assertEqual(result, {"status": "WINDOW_END_OBSERVED_NOT_SNAPSHOT",
+                                      "page_counts_observed": [1, 0, 0, 0, 0], "snapshot_complete": False})
+        for upid in ("opaque", row["upid"].replace("10000000A", "010000000A"),
+                     row["upid"].replace("UPID:fixture:", "UPID:other:"),
+                     row["upid"].replace(":vzdump:", ":qmstart:"),
+                     row["upid"].replace("6553F101", "6553F102"),
+                     row["upid"].replace("private-user", "private/user"), row["upid"][:-1]):
+            with self.subTest(upid=upid):
+                result = assess([{**row, "upid": upid}])
+                self.assertEqual(result["status"], "PARTIAL")
+                self.assertIsNone(result["page_counts_observed"][0])
+                self.assertFalse(result["snapshot_complete"])
+        alias = {**row, "upid": row["upid"].replace("000000AB", "000000ab").replace("10000000A", "10000000a")}
+        self.assertEqual(assess([row, alias])["status"], "PARTIAL")
+        # Same pstart value with a different accepted width must not evade detection.
+        narrow = {**row, "upid": row["upid"].replace("10000000A", "0000000A")}
+        wide = {**row, "upid": row["upid"].replace("10000000A", "00000000a")}
+        self.assertEqual(assess([narrow, wide])["status"], "PARTIAL")
+
+    def test_local_upid_technical_counts_reject_conflicting_evidence(self):
+        until = 1796688000
+        window = {"node": "fixture", "since": until-90*86400, "until": until}
+        row = {"upid": f"UPID:fixture:000000AB:10000000A:{until:08X}:vzdump:101:private-user@pam:",
+               "node": "fixture", "type": "vzdump", "starttime": until}
+        for records, expected in (([row], 1), ([{**row, "upid": row["upid"].replace(":vzdump:", ":qmstart:")}], None),
+                                  ([row, {**row, "upid": row["upid"].replace("000000AB", "000000ab")}], None)):
+            with self.subTest(expected=expected):
+                programs = {op: "print("+repr(json.dumps(records if i == 0 else []))+")" for i, op in enumerate(a.PAGE_IDS)}
+                raw = self.segmented(a.PAGE_IDS, programs, page_window=window)
+                before = {p.name: p.read_bytes() for p in raw.iterdir()}
+                technical = a._host_technical(raw, a.verify_local(raw))
+                self.assertEqual(technical["backup_page_validation"][0]["validated_records"], expected)
+                self.assertNotIn("private-user@pam", json.dumps(technical))
+                self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, before)
 
     def test_v2_local_node_link_consensus_and_drift_no_execution(self):
         with patch.object(a.socket,"gethostname",return_value="fixture.example"), patch.object(a.os,"readlink",return_value="nodes/fixture"):

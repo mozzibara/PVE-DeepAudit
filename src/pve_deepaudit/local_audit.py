@@ -1620,6 +1620,53 @@ def _verified_stdout(fd, op, info, verdict):
     return data
 
 
+# Local-only qualification, reviewed against pve-common PVE/UPID.pm at
+# 54925b0ac565c164355f154b7f97d9cc031005cc. Legacy task_response is unchanged.
+_LOCAL_TASK_UPID = re.compile(
+    r"UPID:([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?):"
+    r"([0-9A-Fa-f]{8}):([0-9A-Fa-f]{8,9}):([0-9A-Fa-f]{8}):"
+    r"([^:\s/]+):([^:\s/]*):([^:\s/]+):"
+)
+
+
+def _local_task_keys(rows, window):
+    """Qualified reported task keys, not independently authenticated process IDs."""
+    if type(rows) is not list or len(rows) > PAGE_SIZE or window["node"] is None:
+        return None
+    keys = []
+    for row in rows:
+        if (type(row) is not dict or type(row.get("upid")) is not str or
+                not 0 < len(row["upid"]) <= 1024 or row.get("node") != window["node"] or
+                row.get("type") != "vzdump" or type(row.get("starttime")) is not int or
+                not window["since"] <= row["starttime"] <= window["until"]):
+            return None
+        upid = row["upid"]
+        if any(ord(c) < 32 or 127 <= ord(c) <= 159 or 0xD800 <= ord(c) <= 0xDFFF for c in upid):
+            return None
+        match = _LOCAL_TASK_UPID.fullmatch(upid)
+        if match is None:
+            return None
+        node, pid, pstart, start, kind, target, principal = match.groups()
+        stamp = int(start, 16)
+        if node != row["node"] or kind != row["type"] or stamp != row["starttime"]:
+            return None
+        # Preserve the previous technical decoder's optional status/time checks.
+        end = row.get("endtime")
+        if end is not None:
+            if type(end) is str and re.fullmatch(r"[0-9]{1,10}", end):
+                end = int(end)
+            if type(end) is not int or not stamp <= end <= 4102444800:
+                return None
+        for field in ("status", "exitstatus"):
+            if field in row and (type(row[field]) is not str or not row[field].strip() or len(row[field]) > 1024):
+                return None
+        if row.get("status", "").upper() == "RUNNING" and end is not None:
+            return None
+        # Numeric hex aliases do not denote additional observed tasks.
+        keys.append((node, int(pid, 16), int(pstart, 16), stamp, kind, target, principal))
+    return keys
+
+
 def _assess_pages(pages, window):
     # Offset pagination is not a snapshot. Do not infer completeness from a
     # short page alone; inspect all planned pages and detect visible drift.
@@ -1632,21 +1679,19 @@ def _assess_pages(pages, window):
             continue
         try:
             rows = json.loads(pages[op].decode("utf-8", errors="strict"), object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
-            if type(rows) is not list or len(rows) > PAGE_SIZE or any(
-                    type(row) is not dict or type(row.get("upid")) is not str or not 0 < len(row["upid"]) <= 1024 or
-                    row.get("node") != window["node"] or window["node"] is None or row.get("type") != "vzdump" or
-                    type(row.get("starttime")) is not int or not window["since"] <= row["starttime"] <= window["until"] for row in rows):
+            keys = _local_task_keys(rows, window)
+            if keys is None:
                 raise LocalAuditError("Invalid task page")
         except (ValueError, UnicodeError, RecursionError):
             status = "PARTIAL"
             counts.append(None)
             continue
-        counts.append(len(rows))
-        for row in rows:
-            if row["upid"] in seen or short:
+        counts.append(len(keys))
+        for key in keys:
+            if key in seen or short:
                 status = "PARTIAL"
-            seen.add(row["upid"])
-        short = short or len(rows) < PAGE_SIZE
+            seen.add(key)
+        short = short or len(keys) < PAGE_SIZE
     if not short and status != "PARTIAL":
         status = "PAGE_LIMIT_REACHED"
     return {"status": status, "page_counts_observed": counts, "snapshot_complete": False}
@@ -2862,7 +2907,6 @@ def _host_technical(host, verdict, *, identity_only=False):
     from .topology import build_topology, topology_checks
     from .pve_status import guest_lock_checks
     from .privacy_projection import project_network_metadata
-    from .task_response import decode_task_page
     fd = _private_dir(host)
     try:
         block = _host_json(fd, verdict, "block-devices")
@@ -2890,10 +2934,10 @@ def _host_technical(host, verdict, *, identity_only=False):
         if window is not None:
             for op in PAGE_IDS:
                 page = _host_json(fd, verdict, op)
-                decoded = decode_task_page(json.dumps(page, allow_nan=False), expected_node=window["node"]) if page is not None and window["node"] is not None else None
-                if decoded is not None and (any(type(row.get("starttime")) is not int or not window["since"] <= row["starttime"] <= window["until"] for row in decoded)):
-                    decoded = None
-                task_counts.append({"operation": op, "validated_records": len(decoded) if decoded is not None else None})
+                keys = _local_task_keys(page, window) if page is not None and len(json.dumps(page, allow_nan=False)) <= 120_000 else None
+                if keys is not None and len(set(keys)) != len(keys):
+                    keys = None
+                task_counts.append({"operation": op, "validated_records": len(keys) if keys is not None else None})
         return {"disk_metrics": disks, "storage_topology": graph, "findings": findings,
                 "network_structural": json.loads(network) if network is not None else None,
                 "backup_page_validation": task_counts,

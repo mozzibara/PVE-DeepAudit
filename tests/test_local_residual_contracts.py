@@ -78,7 +78,7 @@ class LocalResidualContractTests(unittest.TestCase):
 
     def test_page_and_technical_json_consistent_on_malformed_input(self):
         window={'node':'fixture','since':1700000000,'until':1700000000+90*86400}
-        page=[{'upid':'fixture-task','node':'fixture','type':'vzdump','starttime':1700000001}]
+        page=[{'upid':'UPID:fixture:00000001:00000002:6553F101:vzdump:101:fixture@pam:','node':'fixture','type':'vzdump','starttime':1700000001}]
         for payload in (json.dumps(page).encode('utf-16'), json.dumps(page).encode('utf-32'),
                         json.dumps(page).replace('"upid":','"unbounded":1e400,"upid":').encode()):
             with self.subTest(payload=payload[:16]):
