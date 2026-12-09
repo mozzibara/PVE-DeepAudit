@@ -1257,7 +1257,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (OSError, ValueError, RuntimeError) as exc:
+    except KeyboardInterrupt:
+        if not args.command.startswith("local-"):
+            raise
+        # Do not expose interruption arguments or claim cleanup completed.
+        print("ERROR: Local audit interrupted", file=sys.stderr)
+        return 130
+    except Exception as exc:
         if args.command.startswith("local-"):
             # Local raw paths and external exception arguments are private.
             # LocalAuditError messages are fixed product diagnostics, not raw
@@ -1273,6 +1279,9 @@ def main(argv: list[str] | None = None) -> int:
                 message = "Local audit input or execution failed"
             print(f"ERROR: {message}", file=sys.stderr)
         else:
+            # Keep the historical Legacy exception contract exactly.
+            if not isinstance(exc, (OSError, ValueError, RuntimeError)):
+                raise
             print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 

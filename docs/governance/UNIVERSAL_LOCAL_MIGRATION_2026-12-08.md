@@ -62,3 +62,7 @@ STEP 00 operator approved and documented; repository adoption requires reviewed 
 
 ## 2026-12-09 I20 final / I21 candidate addendum
 See [exact hosted evidence and remaining limitations](UNIVERSAL_LOCAL_INCREMENT20_REVIEW_2026-12-09.md). I20 hosted 16/16 workflows and 23/23 jobs PASS; I21 targeted 11/11 PASS, exact hosted CI pending. No historical evidence removed and no parent gate promoted. R28 PARTIAL, R32/R33 OPEN, STEP01-D/02 PARTIAL, STEP03 BLOCKED; existing operator/live/later boundaries unchanged.
+
+
+## 2026-12-09 — I27 bounded observed-gap review
+Local-only changes in existing cli.py and local_audit.py; no file disposition, Legacy shared parser, collection allowlist or authority change. Five prior failed upstream selected body lookups recovered; see exact I27 review and R33 scope register. R32 historical assertion closure and R33 complete mapping remain open; no migration/STEP completion promotion.

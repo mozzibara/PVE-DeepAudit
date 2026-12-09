@@ -789,3 +789,126 @@ class RemainingBoundaryTests(unittest.TestCase):
                         self.assertEqual(stdout.getvalue(), '')
                         self.assertEqual(stderr.getvalue(), 'ERROR: Local audit I/O failed (ENOENT)\n')
         self.assertEqual(list(out.iterdir()), [])
+
+    def test_local_cli_unexpected_exception_arguments_are_private(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from pve_deepaudit.cli import main
+        import socket
+        path = str(self.base / 'private-fixture')
+        out = ['--output', str(self.base)]
+        commands = {
+            'local-verify': ('verify_local', [path]),
+            'local-report': ('write_local_report', [path, *out]),
+            'local-report-verify': ('verify_local_report', [path, path]),
+            'local-guest-report-verify': ('verify_local_guest_report', [path, path]),
+            'local-audit': ('run_segmented_local', out),
+            'local-guest-audit': ('run_guest_local', [path, *out]),
+            'local-combined-report': ('write_local_combined_report', [path, path, *out]),
+            'local-combined-safe': ('write_local_combined_safe', [path, path, *out]),
+            'local-compare': ('write_local_comparison', [path, path, *out]),
+            'local-compare-verify': ('verify_local_comparison', [path, path, path]),
+            'local-combined-report-verify': ('verify_local_combined_report', [path, path, path]),
+            'local-combined-safe-verify': ('verify_local_combined_safe', [path]),
+            'local-safe-bundle': ('write_local_safe_bundle', [path, *out]),
+            'local-safe-verify': ('verify_local_safe_bundle', [path]),
+        }
+        for command, (entry, args) in commands.items():
+            for exc in (TypeError('private-한국어-alpha'), KeyError('private-beta'),
+                        KeyboardInterrupt('private-gamma')):
+                with self.subTest(command=command, error=type(exc).__name__), \
+                     patch.object(a, entry, side_effect=exc) as fault, \
+                     patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')) as spawn, \
+                     patch.object(socket, 'socket', side_effect=AssertionError('no network')) as net, \
+                     redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                    try:
+                        code = main([command, *args])
+                    except (Exception, KeyboardInterrupt):
+                        self.fail('exception escaped Local CLI')
+                    fault.assert_called_once()
+                    spawn.assert_not_called()
+                    net.assert_not_called()
+                    self.assertEqual(code, 130 if isinstance(exc, KeyboardInterrupt) else 2)
+                    self.assertEqual(stdout.getvalue(), '')
+                    self.assertEqual(stderr.getvalue(), 'ERROR: Local audit interrupted\n' if isinstance(exc, KeyboardInterrupt)
+                                     else 'ERROR: Local audit input or execution failed\n')
+        with patch('pve_deepaudit.cli.verify_run', side_effect=TypeError('legacy-fixture')):
+            with self.assertRaisesRegex(TypeError, 'legacy-fixture'):
+                main(['verify', path])
+        self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_partial_guest_guard_retains_independent_contradiction(self):
+        import socket
+        out = self.base / 'partial-guard-safe'
+        out.mkdir(mode=0o700)
+        for config, status, expected in (({}, {'status':'running','pid':901,'uptime':300}, 'TARGET_CHANGED'),
+                ({'digest':'b'*40}, {}, 'TARGET_CHANGED'),
+                ({}, {'status':'running','pid':900,'uptime':1}, 'TARGET_CHANGED'),
+                ({}, {'status':'running','pid':900,'uptime':300}, 'UNKNOWN')):
+            with self.subTest(config=config, status=status, expected=expected):
+                def alter(op, payload):
+                    if op == 'g000-kernel-post-config':
+                        return config
+                    if op == 'g000-kernel-post-status':
+                        return status
+                    return payload
+                host, raw, launched = self.guest_fixture(alter=alter)
+                self.assertIn('g000-kernel-read', launched)
+                self.assertNotIn('g000-os-read', launched)
+                before = {p.name:p.read_bytes() for p in raw.iterdir()}
+                with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')), \
+                     patch.object(socket, 'socket', side_effect=AssertionError('no network')):
+                    row = a.analyze_guest_local(raw)['guests'][0]
+                    self.assertEqual(row['state'], expected)
+                    self.assertEqual(row['operations']['kernel'], expected)
+                    self.assertFalse(row['independent_incarnation_verified'])
+                    self.assertFalse(row['bounded_stage_complete'])
+                    safe = a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, out))
+                    projected = safe['guests'][0]
+                    self.assertEqual(projected['state'], expected)
+                    self.assertIsNone(projected['packages_observed'])
+                    self.assertIsNone(projected['services_observed'])
+                    self.assertFalse(projected['platform_observed'])
+                    combined = a.write_local_combined_safe(host, raw, out)
+                    self.assertTrue(a.verify_local_combined_safe(combined)['structure_verified'])
+                self.assertEqual({p.name:p.read_bytes() for p in raw.iterdir()}, before)
+
+    def test_reported_kernel_name_alias_cannot_count_as_independent_disk(self):
+        def disk(name, kname, serial):
+            return {'name':name, 'kname':kname, 'type':'disk', 'model':'MODEL', 'serial':serial, 'size':1024}
+        def capture(rows):
+            return self.run_fixture(('block-devices',), {'block-devices':'print('+repr(json.dumps({'blockdevices':rows}))+')'})
+        old = capture([disk('sda','sda','SERIAL-A'), disk('sdb','sdb','SERIAL-B')])
+        positive = capture([disk('sdc','sdc','SERIAL-A'), disk('sdd','sdd','SERIAL-B')])
+        self.assertEqual(a.compare_local_runs(old, positive)['identity_qualification']['matching_candidates'], 2)
+        for rows in ([disk('sdc','sdc','SERIAL-A'), disk('alias','sdc','SERIAL-B')],
+                     [disk('sdc',{'invalid':'private'},'SERIAL-A'), disk('sdd','sdd','SERIAL-B')]):
+            with self.subTest(rows=rows):
+                raw = capture(rows)
+                verdict = a.compare_local_runs(old, raw)['identity_qualification']
+                self.assertEqual(verdict['state'], 'UNAVAILABLE')
+                self.assertIsNone(verdict['matching_candidates'])
+                self.assertFalse(verdict['physical_identity_verified'])
+                self.assertIsNone(verdict['identity_qualified_deltas'])
+
+    def test_duplicate_systemd_rows_do_not_qualify_observed_service_count(self):
+        out = self.base / 'duplicate-unit-safe'
+        out.mkdir(mode=0o700)
+        for probe, value in (('service-files','ssh.service enabled\nssh.service disabled\n'),
+                ('service-units','ssh.service loaded active running\nssh.service loaded failed failed\n'),
+                ('timer-files','apt-daily.timer enabled\napt-daily.timer enabled\n'),
+                ('timer-units','apt-daily.timer loaded active waiting\napt-daily.timer loaded inactive dead\n'),
+                ('service-files','ssh.service enabled\nother.service disabled\n')):
+            duplicate = len({line.split()[0] for line in value.splitlines()}) != len(value.splitlines())
+            with self.subTest(probe=probe, duplicate=duplicate):
+                host, raw, _ = self.guest_fixture(alter=lambda op,payload: value if op == 'g000-'+probe+'-read' else payload)
+                before = {p.name:p.read_bytes() for p in raw.iterdir()}
+                row = a.analyze_guest_local(raw)['guests'][0]
+                self.assertEqual(row['state'], 'PARTIAL')
+                self.assertEqual(row['bounded_stage_complete'], not duplicate)
+                self.assertEqual(row['observations']['systemd']['status'], 'partial' if duplicate else 'observed')
+                safe = a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, out))
+                self.assertEqual(safe['guests'][0]['services_observed'], None if duplicate else 2)
+                self.assertEqual(safe['guests'][0]['packages_observed'], 1)
+                self.assertFalse(row['independent_incarnation_verified'])
+                self.assertEqual({p.name:p.read_bytes() for p in raw.iterdir()}, before)

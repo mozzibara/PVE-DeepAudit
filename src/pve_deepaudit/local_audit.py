@@ -2163,6 +2163,23 @@ def _guest_guard(fd, plan, target, prefix, phase, size):
         return None
 
 
+def _guest_guard_parts(fd, prefix, phase, size):
+    """Reported contradictions survive a missing component; no positive qualification."""
+    config = _guest_json(fd, prefix + "-" + phase + "-config", size)
+    status = _guest_json(fd, prefix + "-" + phase + "-status", size)
+    digest = config.get("digest") if type(config) is dict else None
+    if type(digest) is not str or not re.fullmatch(r"[0-9a-f]{40}", digest):
+        digest = None
+    pid = uptime = None
+    if type(status) is dict and status.get("status") == "running" and status.get("qmpstatus") in (None, "running"):
+        pid, uptime = status.get("pid"), status.get("uptime")
+        if type(pid) is not int or pid <= 0:
+            pid = None
+        if type(uptime) is not int or uptime < 0:
+            uptime = None
+    return digest, pid, uptime
+
+
 def _guest_same(before, after):
     return before is not None and after is not None and before[:2] == after[:2] and before[2] <= after[2]
 
@@ -2406,6 +2423,32 @@ def analyze_guest_local(path, *, verdict=None):
         return report
 
 
+def _qualify_local_systemd(projection):
+    # The fixed single-guest systemctl sources enumerate named units. Repeated
+    # identifiers within one source are ambiguous, not additional units.
+    # Preserve the sealed Raw and unaffected rows; do not modify Legacy parsing.
+    for rows_key, status_key in (("installed", "unit_files_status"), ("runtime", "runtime_status"),
+                                 ("timers", "timer_files_status"), ("timer_runtime", "timer_runtime_status")):
+        rows = projection[rows_key]
+        seen, duplicates = set(), set()
+        for row in rows:
+            unit = row["unit"]
+            if unit in seen:
+                duplicates.add(unit)
+            seen.add(unit)
+        if duplicates:
+            valid = [row for row in rows if row["unit"] not in duplicates]
+            projection["malformed"] += len(rows) - len(valid)
+            projection[rows_key] = valid
+            if projection[status_key] == "observed":
+                projection[status_key] = "partial"
+            if projection["status"] == "observed":
+                projection["status"] = "partial"
+    projection["failed"] = sorted({row["unit"] for key in ("runtime", "timer_runtime")
+                                   for row in projection[key] if row["active"] == "failed"})
+    return projection
+
+
 def _analyze_guest_local(path, *, verdict=None):
     from .guest_readonly_collector import project_os_packages, project_systemd_services
     from .admin_readonly_runtime import LINUX_DISTRIBUTION_MANAGERS
@@ -2450,6 +2493,7 @@ def _analyze_guest_local(path, *, verdict=None):
             obs = {}
             values = {}
             previous = None
+            last_known = [None, None, None]
             changed = False
             for probe in _guest_probes(plan, target):
                 p = prefix + probe
@@ -2463,6 +2507,19 @@ def _analyze_guest_local(path, *, verdict=None):
                     if not _guest_same(before, after):
                         state, value = "TARGET_CHANGED", None
                     previous = after
+                # A missing digest must not hide a reported PID/uptime
+                # contradiction, nor may a missing status hide digest drift.
+                # This is negative evidence only; the full guard still gates
+                # execution and positive observation, unchanged.
+                for phase, sample in (("pre", before), ("post", after)):
+                    parts = sample if sample is not None else _guest_guard_parts(fd, p, phase, size)
+                    for index, current in enumerate(parts):
+                        if current is None:
+                            continue
+                        prior = last_known[index]
+                        if prior is not None and (current < prior if index == 2 else current != prior):
+                            state, value = "TARGET_CHANGED", None
+                        last_known[index] = current
                 changed |= state == "TARGET_CHANGED"
                 if state not in GUEST_OBSERVATION_STATES:
                     state = "UNKNOWN"
@@ -2483,8 +2540,9 @@ def _analyze_guest_local(path, *, verdict=None):
                 else:
                     obs["packages"] = project_os_packages(manager, *values["packages"])
                 if manager in ("deb", "rpm"):
-                    obs["systemd"] = project_systemd_services({"service": (values["service-files"], values["service-units"]),
-                        "timer": (values["timer-files"], values["timer-units"])})
+                    obs["systemd"] = _qualify_local_systemd(project_systemd_services({
+                        "service": (values["service-files"], values["service-units"]),
+                        "timer": (values["timer-files"], values["timer-units"])}))
             for page in DEB_PAGES:
                 row["operations"].pop(page, None)
             if manager == "apk":
@@ -2871,7 +2929,7 @@ def _reported_disk_keys(block):
     """Bounded *reported* identifiers only; not physical identity or provenance."""
     if not _validated_block_tree(block):
         return None
-    keys, ambiguous, names = {}, set(), set()
+    keys, ambiguous, names, kernel_names = {}, set(), set(), set()
     def label(value):
         if (type(value) is not str or not re.fullmatch(r"[ -~]{1,256}", value) or
                 value.strip().lower() in ("", "unknown", "none", "n/a", "null", "not specified", "0", "0000000000000000")):
@@ -2885,6 +2943,14 @@ def _reported_disk_keys(block):
         if name in names:
             return None
         names.add(name)
+        # KNAME is already in the fixed lsblk vector. Distinct display names
+        # can refer to one reported kernel device; never count them twice.
+        # Missing KNAME (including historical Raw) supplies no new proof.
+        kname = row.get("kname")
+        if kname is not None:
+            if type(kname) is not str or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", kname) or kname in kernel_names:
+                return None
+            kernel_names.add(kname)
         if serial is None:
             continue
         if serial in keys:
