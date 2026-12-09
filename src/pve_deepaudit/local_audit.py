@@ -5,6 +5,7 @@ non-PVE tests. Raw files are local only, never sent to report/AI export paths.
 """
 from __future__ import annotations
 
+import base64
 import codecs
 import errno
 from contextlib import ExitStack, contextmanager
@@ -1878,6 +1879,11 @@ def _safe_guest_inventory(raw, verdict, secret):
                     not re.fullmatch(r"[1-9][0-9]{2,8}", str(vmid))):
                 raise LocalAuditError("Guest safe projection failed")
             vmid = str(vmid)
+            # Match the Local authoritative inventory's reported-identity
+            # consistency gate. A contradictory optional resource ID cannot
+            # qualify a guest pseudonym; the raw value is never published.
+            if row.get("id") not in (None, row["type"] + "/" + vmid):
+                raise LocalAuditError("Conflicting guest identifier")
             if vmid in seen:
                 raise LocalAuditError("Duplicate guest identifier")
             seen.add(vmid)
@@ -1964,6 +1970,25 @@ def qga_transport_state(raw, *, encoding="pve-text"):
     if (set(doc) - {"exited", "exitcode", "signal", "out-data", "err-data", "out-truncated", "err-truncated", "pid"} or
             type(doc.get("exitcode")) is not int or not 0 <= doc["exitcode"] <= 255 or "signal" in doc):
         return "UNKNOWN"
+    # Validate optional fields before classifying even failed/truncated
+    # completions. QAPI GuestExecStatus types and the PVE text conversion do
+    # not allow objects, null or numbers in stdout/stderr. A malformed
+    # completion cannot qualify the next operation on the affected route.
+    if "pid" in doc and (type(doc["pid"]) is not int or not 0 < doc["pid"] < 2**63):
+        return "UNKNOWN"
+    for field in ("out-data", "err-data"):
+        if field not in doc:
+            continue
+        if type(doc[field]) is not str:
+            return "UNKNOWN"
+        try:
+            doc[field].encode("utf-8", errors="strict")
+            if encoding == "qga-base64":
+                # A truncated byte stream may end mid-character. Validate
+                # the transport encoding, not the completeness of its text.
+                base64.b64decode(doc[field], validate=True)
+        except (ValueError, UnicodeError):
+            return "UNKNOWN"
     if doc["out-truncated"] or doc["err-truncated"]:
         return "GUEST_OUTPUT_TRUNCATED"
     from .admin_readonly_projection import decode_qga_completion
@@ -2388,8 +2413,39 @@ def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, guest_plan=plan)
 
 
+def _project_local_packages(manager, output, state):
+    from .guest_readonly_collector import project_os_packages, MAX_OUTPUT
+    if manager != "deb" or state != "observed" or type(output) is not str or len(output) > MAX_OUTPUT:
+        return project_os_packages(manager, output, state)
+    # dpkg-query db:Status-Abbrev is wanted/actual/error. A hold or pending
+    # removal selection is not absence. The shared historical parser expects
+    # "ii "; adapt only qualified Local rows, never change sealed Raw.
+    rows, malformed = [], 0
+    for line in output.splitlines():
+        fields = line.split("\t", 4)
+        if len(fields) != 5 or not re.fullmatch(r"[uihrp][ncHUFWti][ R]", fields[3]):
+            malformed += 1
+            continue
+        status = fields[3]
+        if status[2] != " " or status[1] not in "nci":
+            # The bounded installed-package projection cannot describe
+            # transitional/error states as qualified installed or absent.
+            malformed += 1
+            continue
+        if status[1] == "i":
+            fields[3] = "ii "
+            rows.append("\t".join(fields))
+    result = project_os_packages(manager, "\n".join(rows), state)
+    if malformed:
+        result["malformed"] = min(120000, result["malformed"] + malformed)
+        if result["status"] == "observed":
+            result["status"] = "partial"
+        result["dependency_constraints_partial"] = True
+    return result
+
+
 def _merge_deb_partitions(values):
-    from .guest_readonly_collector import project_os_packages, MAX_PACKAGES
+    from .guest_readonly_collector import MAX_PACKAGES
     rows, states, observations, seen, duplicates = [], {}, [], set(), set()
     malformed = 0
     dependency_partial = False
@@ -2398,7 +2454,7 @@ def _merge_deb_partitions(values):
     # no arbitrary first occurrence may become qualified private evidence.
     for index, page in enumerate(DEB_PAGES):
         value, state = values[page]
-        parsed = project_os_packages("deb", value, state)
+        parsed = _project_local_packages("deb", value, state)
         states[page] = parsed["status"]
         dependency_partial |= parsed["dependency_constraints_partial"]
         malformed += parsed["malformed"]
@@ -2484,7 +2540,7 @@ def _qualify_local_systemd(projection):
 
 
 def _analyze_guest_local(path, *, verdict=None):
-    from .guest_readonly_collector import project_os_packages, project_systemd_services
+    from .guest_readonly_collector import project_systemd_services
     from .admin_readonly_runtime import LINUX_DISTRIBUTION_MANAGERS
     from .technical_reports import _admin_linux_detail
     verdict = verify_local(path) if verdict is None else verdict
@@ -2572,7 +2628,7 @@ def _analyze_guest_local(path, *, verdict=None):
                     row["operations"]["packages"] = ("TARGET_CHANGED" if any(row["operations"][page] == "TARGET_CHANGED" for page in DEB_PAGES)
                                                      else "OBSERVED" if obs["packages"]["status"] == "observed" else "PARTIAL")
                 else:
-                    obs["packages"] = _qualify_local_packages(project_os_packages(manager, *values["packages"]))
+                    obs["packages"] = _qualify_local_packages(_project_local_packages(manager, *values["packages"]))
                 if manager in ("deb", "rpm"):
                     obs["systemd"] = _qualify_local_systemd(project_systemd_services({
                         "service": (values["service-files"], values["service-units"]),

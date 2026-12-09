@@ -994,3 +994,120 @@ class RemainingBoundaryTests(unittest.TestCase):
         self.assertFalse(safe['bounded_stage_complete'])
         self.assertTrue(a.verify_guest_origin(raw, host))
         self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, sealed)
+
+    def test_local_qga_envelope_optional_fields_typed_on_all_completion_paths(self):
+        base = {'exited': 1, 'exitcode': 0, 'out-truncated': 0, 'err-truncated': 0,
+                'out-data': 'fixture', 'err-data': '', 'pid': 123}
+        cases = (
+            ({'pid': True}, 'pve-text'),
+            ({'pid': 0}, 'pve-text'),
+            ({'pid': {'private': 'fixture'}}, 'pve-text'),
+            ({'out-data': '\ud800'}, 'pve-text'),
+            ({'err-data': '\udfff'}, 'pve-text'),
+            ({'exitcode': 1, 'out-data': []}, 'pve-text'),
+            ({'exitcode': 1, 'err-data': None}, 'pve-text'),
+            ({'out-truncated': 1, 'out-data': {}}, 'pve-text'),
+            ({'err-truncated': 1, 'err-data': 5}, 'pve-text'),
+            ({'exitcode': 1, 'out-data': '!!', 'err-data': ''}, 'qga-base64'),
+            ({'out-truncated': 1, 'out-data': '!!', 'err-data': ''}, 'qga-base64'),
+        )
+        for changes, encoding in cases:
+            with self.subTest(changes=changes, encoding=encoding):
+                self.assertEqual(a.qga_transport_state(json.dumps({**base, **changes}).encode(), encoding=encoding), 'UNKNOWN')
+        for changes, encoding, expected in (
+                ({}, 'pve-text', 'SUCCESS'),
+                ({'exitcode': 3, 'out-data': '', 'err-data': 'failure'}, 'pve-text', 'COMMAND_FAILED'),
+                ({'out-truncated': 1, 'out-data': 'part'}, 'pve-text', 'GUEST_OUTPUT_TRUNCATED'),
+                ({'out-data': 'Zml4dHVyZQ==', 'err-data': ''}, 'qga-base64', 'SUCCESS'),
+                ({'out-truncated': 1, 'out-data': '/w==', 'err-data': ''}, 'qga-base64', 'GUEST_OUTPUT_TRUNCATED')):
+            with self.subTest(positive=changes, encoding=encoding):
+                self.assertEqual(a.qga_transport_state(json.dumps({**base, **changes}).encode(), encoding=encoding), expected)
+
+    def test_qga_malformed_completion_blocks_only_affected_route(self):
+        resources = [{'vmid': 101, 'type': 'qemu', 'node': 'fixture', 'status': 'running'},
+                     {'vmid': 102, 'type': 'lxc', 'node': 'fixture', 'status': 'running'}]
+        out = self.base / 'typed-qga-safe'; out.mkdir(mode=0o700)
+        for malformed in (True, False):
+            with self.subTest(malformed=malformed):
+                def alter(op, payload):
+                    if op == 'g000-packages-read':
+                        return {**payload, 'exitcode': 3, 'out-data': [] if malformed else '', 'err-data': 'fixture-failure'}
+                    return payload
+                host, raw, launched = self.guest_fixture(resources, alter)
+                sealed = {p.name: p.read_bytes() for p in raw.iterdir()}
+                report = a.analyze_guest_local(raw)
+                first, second = report['guests']
+                self.assertEqual(first['operations']['packages'], 'UNKNOWN' if malformed else 'COMMAND_FAILED')
+                self.assertEqual('g000-service-files-read' in launched, not malformed)
+                self.assertIn('g001-packages-read', launched)
+                self.assertTrue(second['bounded_stage_complete'])
+                self.assertFalse(first['bounded_stage_complete'])
+                self.assertIsNone(a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, out))['guests'][0]['packages_observed'])
+                self.assertTrue(a.verify_guest_origin(raw, host))
+                self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, sealed)
+
+    def test_debian_installed_state_not_selection_state(self):
+        # dpkg-query(1) db:Status-Abbrev: want, actual state, error flag.
+        # Hold/removal selection is not evidence of actual removal.
+        good = ('alpha\t1\tamd64\tii \t\n'
+                'beta\t2\tamd64\thi \t\n'
+                'charlie\t3\tarm64\tri \t\n'
+                'delta\t4\tamd64\tpi \t\n'
+                'echo\t5\tamd64\trc \t\n')
+        bad = ('fault\t1\tamd64\tiiR\t\n'
+               'gamma\t1\tamd64\tiH \t\n'
+               'hotel\t1\tamd64\tiU \t\n'
+               'india\t1\tamd64\t?? \t\n'
+               'juliet\t1\tamd64\tii-invalid\t\n'
+               'kilo\t1\tamd64\txi \t\n'
+               'lima\t1\tamd64\tii extra\t\n')
+        out = self.base / 'debian-status-safe'; out.mkdir(mode=0o700)
+        for partition in (False, True):
+            for defective in (False, True):
+                with self.subTest(partition=partition, defective=defective):
+                    resources = [{'vmid': 101, 'type': 'qemu' if partition else 'lxc', 'node': 'fixture', 'status': 'running'}]
+                    def alter(op, payload):
+                        if partition and any(op.endswith(p + '-read') for p in a.DEB_PAGES):
+                            page = next(p for p in a.DEB_PAGES if op.endswith(p + '-read'))
+                            group = a.DEB_GROUPS[a.DEB_PAGES.index(page)]
+                            rows = ''.join(line + '\n' for line in (good + (bad if defective else '')).splitlines() if line[0] in group)
+                            return {**payload, 'out-data': rows}
+                        if not partition and op == 'g000-packages-read':
+                            return good + (bad if defective else '')
+                        return payload
+                    host, raw, _ = self.guest_fixture(resources, alter, partition=partition)
+                    sealed = {p.name: p.read_bytes() for p in raw.iterdir()}
+                    row = a.analyze_guest_local(raw)['guests'][0]
+                    packages = row['observations']['packages']
+                    self.assertEqual([p['name'] for p in packages['packages']], ['alpha', 'beta', 'charlie', 'delta'])
+                    self.assertEqual(packages['status'], 'partial' if defective else 'observed')
+                    self.assertEqual(packages['malformed'], 7 if defective else 0)
+                    self.assertEqual(row['bounded_stage_complete'], not defective)
+                    safe = a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, out))['guests'][0]
+                    self.assertEqual(safe['packages_observed'], None if defective else 4)
+                    self.assertTrue(a.verify_guest_origin(raw, host))
+                    self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, sealed)
+
+    def test_host_safe_rejects_conflicting_reported_resource_identity(self):
+        # PVE cluster/resources supplies id=type/vmid. A contradictory id
+        # cannot qualify a public pseudonym, even if vmid alone looks valid.
+        row = {'type': 'qemu', 'vmid': 101, 'node': 'fixture', 'status': 'running'}
+        out = self.base / 'id-safe'; out.mkdir(mode=0o700)
+        for extra in ({'id': 'qemu/102'}, {'id': 'lxc/101'}, {'id': 'qemu/0101'}, {'id': 101}, {'id': {'unexpected': 'fixture'}}):
+            with self.subTest(extra=extra):
+                raw = self.run_fixture(('pve-guests',), {'pve-guests': 'print(' + repr(json.dumps([{**row, **extra}])) + ')' })
+                sealed = {p.name: p.read_bytes() for p in raw.iterdir()}
+                before = set(out.iterdir())
+                with self.assertRaises(a.LocalAuditError):
+                    a.write_local_safe_bundle(raw, out)
+                self.assertEqual(set(out.iterdir()), before)
+                self.assertTrue(a.verify_local(raw)['integrity_verified'])
+                self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, sealed)
+        for extra in ({}, {'id': None}, {'id': 'qemu/101'}):
+            with self.subTest(positive=extra):
+                raw = self.run_fixture(('pve-guests',), {'pve-guests': 'print(' + repr(json.dumps([{**row, **extra}])) + ')' })
+                doc = a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, out))
+                self.assertEqual(doc['guest_inventory']['state'], 'OBSERVED')
+                result, = doc['guest_inventory']['rows']
+                self.assertEqual((result['type'], result['state']), ('qemu', 'running'))
+                self.assertEqual(set(result), {'guest_ref', 'type', 'state'})
