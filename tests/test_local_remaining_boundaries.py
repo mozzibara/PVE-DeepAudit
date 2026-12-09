@@ -1174,6 +1174,75 @@ class RemainingBoundaryTests(unittest.TestCase):
         self.assertEqual(verdict['outcomes'], [['kernel','SUCCESS'],['cpu','NOT_ATTEMPTED']])
         self.assertEqual(verdict['stop_reason'], 'TOTAL_RAW_LIMIT')
 
+    def test_raw_stop_reason_preserves_exhausted_budget_precedence(self):
+        # In v1, the next loop first checks aggregate CPU and then raw bytes,
+        # before time or storage. A complete byte prefix cannot be relabeled.
+        raw = self.run_fixture(('kernel', 'cpu'),
+                               {'kernel': 'import os; os.write(1,b"x"*64)', 'cpu': 'pass'},
+                               per_command_bytes=64, total_bytes=64)
+        self.assertEqual(a.verify_local(raw)['stop_reason'], 'TOTAL_RAW_LIMIT')
+        path = raw/'summary.json'
+        original = json.loads(path.read_bytes())
+        for reason in ('RUN_TIMEOUT', 'STORAGE_RESERVE'):
+            with self.subTest(reason=reason):
+                path.write_text(json.dumps({**original, 'stop_reason': reason}))
+                before = {p.name:p.read_bytes() for p in raw.iterdir()}
+                with self.assertRaises(a.LocalAuditError):
+                    a.verify_local(raw)
+                self.assertEqual({p.name:p.read_bytes() for p in raw.iterdir()}, before)
+        # Last-operation exhaustion is legitimate: no next iteration exists.
+        positive = self.run_fixture(programs={'kernel':'import os; os.write(1,b"x"*64)'},
+                                    per_command_bytes=64, total_bytes=64)
+        self.assertTrue(a.verify_local(positive)['complete'])
+        self.assertEqual(a.verify_local(positive)['stop_reason'], 'PLAN_EXHAUSTED')
+        # CPU can win the next-iteration check, even with zero remaining bytes.
+        manifest_path = raw/'manifest.json'
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest_path.write_text(json.dumps({**manifest, 'execution_mode':'LOCAL_HOST',
+                                            'containment':a.CONTAINMENT, 'cpu_start_usec':0}))
+        path.write_text(json.dumps({**original, 'stop_reason':'CPU_BUDGET',
+                                   'cpu_end_usec':a.CPU_BUDGET_USEC}))
+        self.assertEqual(a.verify_local(raw)['stop_reason'], 'CPU_BUDGET')
+
+    def test_raw_preexhausted_cpu_cannot_start_or_report_other_stop(self):
+        from types import SimpleNamespace
+        for segment in (None, 4096):
+            with self.subTest(segment=segment, case='no-launch'):
+                token = a._BOUNDARY.set(SimpleNamespace(exhausted=lambda:True,
+                                                        usage=lambda:a.CPU_BUDGET_USEC))
+                try:
+                    with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no launch')) as spawn:
+                        raw = self.run_fixture(execution_mode='LOCAL_HOST', segment_bytes=segment,
+                                               per_command_bytes=8192, total_bytes=8192)
+                    spawn.assert_not_called()
+                finally:
+                    a._BOUNDARY.reset(token)
+                self.assertEqual(a.verify_local(raw)['stop_reason'], 'CPU_BUDGET')
+                path = raw/'summary.json'
+                original = json.loads(path.read_bytes())
+                for reason in ('RUN_TIMEOUT', 'STORAGE_RESERVE'):
+                    with self.subTest(reason=reason):
+                        path.write_text(json.dumps({**original, 'stop_reason':reason}))
+                        with self.assertRaises(a.LocalAuditError):
+                            a.verify_local(raw)
+            with self.subTest(segment=segment, case='started'):
+                raw = self.run_fixture(segment_bytes=segment, per_command_bytes=8192, total_bytes=8192)
+                self.assertTrue(a.verify_local(raw)['complete'])
+                manifest_path, summary_path = raw/'manifest.json', raw/'summary.json'
+                manifest = json.loads(manifest_path.read_bytes())
+                summary = json.loads(summary_path.read_bytes())
+                manifest_path.write_text(json.dumps({**manifest, 'execution_mode':'LOCAL_HOST',
+                                                    'containment':a.CONTAINMENT, 'cpu_start_usec':a.CPU_BUDGET_USEC}))
+                summary_path.write_text(json.dumps({**summary, 'cpu_end_usec':a.CPU_BUDGET_USEC}))
+                with self.subTest(closure='sealed'):
+                    with self.assertRaises(a.LocalAuditError):
+                        a.verify_local(raw)
+                # Unsealed prefix is not an exemption from the start contract.
+                summary_path.unlink()
+                with self.subTest(closure='unsealed'):
+                    with self.assertRaises(a.LocalAuditError):
+                        a.verify_local(raw)
+
     def test_deadline_and_discard_observation_order_without_wall_clock_race(self):
         # The observation clock, not child scheduling or fsync duration,
         # decides which bytes have actually been read before the deadline.

@@ -1365,6 +1365,10 @@ def verify_local(path):
                 gap = True
                 rows.append([op, "NOT_ATTEMPTED"])
                 continue
+            # The owned cgroup counter is monotonic. An exhausted manifest
+            # observation cannot precede any valid operation start.
+            if contained and plan["cpu_start_usec"] >= CPU_BUDGET_USEC:
+                raise LocalAuditError("Started operation after CPU budget exhaustion")
             start_doc = _meta(fd, start)
             if (gap or type(start_doc) is not dict or set(start_doc) != ({"operation", "started_unix_ns"} |
                     ({"allocated_bytes", "available_bytes_observed", "allocated_ns", "remaining_ns_observed"} if v2 else set())) or
@@ -1502,6 +1506,12 @@ def verify_local(path):
             if (type(stop_reason) is not str or stop_reason not in STOP_REASONS or
                     (stop_reason == "PLAN_EXHAUSTED") != (len(sealed) == len(ops) and not last_uncertain) or
                     (stop_reason == "UNCERTAIN_EXECUTION") != last_uncertain or
+                    (contained and plan["cpu_start_usec"] >= CPU_BUDGET_USEC and stop_reason != "CPU_BUDGET") or
+                    # The runner checks CPU, then exhausted raw bytes, before
+                    # time or storage on the next iteration. A final operation
+                    # or an uncertain execution does not reach that check.
+                    (len(sealed) < len(ops) and raw_bytes == total and not last_uncertain and
+                     stop_reason not in {"TOTAL_RAW_LIMIT", "CPU_BUDGET"}) or
                     (stop_reason == "TOTAL_RAW_LIMIT" and (
                         (len(sealed) >= len(ops) or _operation_allocation(ops, len(sealed), per, total - raw_bytes,
                          total - raw_bytes, guest) > 0) if v2 else raw_bytes != total)) or
