@@ -15,6 +15,50 @@ from test_local_persistence_matrix import fixture_run, fd_path
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux fd contract')
 class PersistenceBranchTests(unittest.TestCase):
+    def test_inplace_metadata_drift_during_checkpoint_blocks_collection(self):
+        # The directory checkpoint can succeed while an observed same-inode
+        # metadata change makes the bytes different from the writer's record.
+        # Detect this before removing the guard or starting another operation.
+        for segmented in (False, True):
+            for target in ('manifest.json', 'kernel.result.json'):
+                with self.subTest(segmented=segmented, target=target), tempfile.TemporaryDirectory() as temp:
+                    base = Path(temp)
+                    sync = os.fsync
+                    hits = []
+                    def drift(fd):
+                        path = fd_path(fd)
+                        if (not hits and path is not None and path.parent == base and
+                                (path/target).is_file() and (path/(target+a._CHECKPOINT_SUFFIX)).is_file()):
+                            record = path/target
+                            before = record.stat().st_ino
+                            doc = json.loads(record.read_bytes())
+                            field = 'started_unix_ns' if target == 'manifest.json' else 'elapsed_ns'
+                            doc[field] += 1
+                            # Real same-inode write, not a fake verifier return.
+                            record.write_bytes(a._metadata_bytes(doc))
+                            self.assertEqual(record.stat().st_ino, before)
+                            hits.append(record)
+                        return sync(fd)
+                    with patch.object(a.os, 'fsync', new=drift), self.assertRaises(a.LocalAuditError):
+                        fixture_run(base, segmented=segmented)
+                    self.assertEqual(len(hits), 1)
+                    raw = hits[0].parent
+                    self.assertTrue((raw/(target+a._CHECKPOINT_SUFFIX)).is_file())
+                    self.assertFalse((raw/'cpu.start.json').exists())
+                    verdict = a.verify_local(raw)
+                    self.assertFalse(verdict['integrity_verified'])
+                    self.assertFalse(verdict['complete'])
+                    if target == 'manifest.json':
+                        self.assertFalse((raw/'kernel.start.json').exists())
+                        self.assertEqual(verdict['stop_reason'], 'MANIFEST_UNCOMMITTED')
+                    else:
+                        self.assertEqual(verdict['raw_bytes_unsealed'], 5017)
+                        self.assertEqual(verdict['outcomes'], [['kernel', 'INTERRUPTED_UNSEALED'], ['cpu', 'NOT_ATTEMPTED']])
+                        if segmented:
+                            self.assertEqual((raw/'kernel.stdout.part-0000.bin').read_bytes(), b'A'*4096)
+                        else:
+                            self.assertEqual((raw/'kernel.stdout.bin').read_bytes(), b'A'*5000)
+
     def test_rollback_never_moves_observed_replacement(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

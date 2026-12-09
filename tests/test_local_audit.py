@@ -607,6 +607,50 @@ class LocalAuditTests(unittest.TestCase):
                 self.assertNotIn("private-user@pam", json.dumps(technical))
                 self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, before)
 
+    def test_local_upid_reported_process_identity_types_and_values(self):
+        # Fixed independent vectors include the official nine-digit pstart form.
+        window = {"node": "fixture", "since": 1700000000, "until": 1700000000 + 90*86400}
+        row = {"upid": "UPID:fixture:000000AB:10000000A:6553F101:vzdump:101:private-user@pam:",
+               "node": "fixture", "type": "vzdump", "starttime": 1700000001}
+        for fields in ({}, {"pid": 171}, {"pstart": 4294967306}, {"pid": 171, "pstart": 4294967306}):
+            with self.subTest(valid=fields):
+                pages = {op: json.dumps([{**row, **fields}] if i == 0 else []).encode()
+                         for i, op in enumerate(a.PAGE_IDS)}
+                self.assertEqual(a._assess_pages(pages, window),
+                                 {"status": "WINDOW_END_OBSERVED_NOT_SNAPSHOT", "page_counts_observed": [1, 0, 0, 0, 0], "snapshot_complete": False})
+        for field, expected in (("pid", 171), ("pstart", 4294967306)):
+            for invalid in (expected + 1, -1, True, False, str(expected), float(expected), None, [], {}):
+                with self.subTest(field=field, invalid=invalid):
+                    pages = {op: json.dumps([{**row, field: invalid}] if i == 0 else []).encode()
+                             for i, op in enumerate(a.PAGE_IDS)}
+                    self.assertEqual(a._assess_pages(pages, window),
+                                     {"status": "PARTIAL", "page_counts_observed": [None, 0, 0, 0, 0], "snapshot_complete": False})
+
+    def test_local_upid_reported_process_identity_raw_and_technical(self):
+        until = 1796688000
+        window = {"node": "fixture", "since": until-90*86400, "until": until}
+        row = {"upid": f"UPID:fixture:000000AB:10000000A:{until:08X}:vzdump:101:private-user@pam:",
+               "node": "fixture", "type": "vzdump", "starttime": until}
+        for fields, expected in (({}, 1), ({"pid": 171, "pstart": 4294967306}, 1),
+                                 ({"pid": 172}, None), ({"pstart": 4294967307}, None),
+                                 ({"pid": 171.0}, None), ({"pstart": None}, None)):
+            with self.subTest(fields=fields):
+                programs = {op: "print("+repr(json.dumps([{**row, **fields}] if i == 0 else []))+")"
+                            for i, op in enumerate(a.PAGE_IDS)}
+                raw = self.segmented(a.PAGE_IDS, programs, page_window=window)
+                before = {p.name: p.read_bytes() for p in raw.iterdir()}
+                verdict = a.verify_local(raw)
+                self.assertTrue(verdict["integrity_verified"])
+                self.assertTrue(verdict["complete"])  # capture complete != qualified observation
+                assessment = a.analyze_local(raw)["pagination"]
+                self.assertEqual(assessment["page_counts_observed"], [expected, 0, 0, 0, 0])
+                self.assertEqual(assessment["status"], "PARTIAL" if expected is None else "WINDOW_END_OBSERVED_NOT_SNAPSHOT")
+                self.assertFalse(assessment["snapshot_complete"])
+                technical = a._host_technical(raw, verdict)
+                self.assertEqual(technical["backup_page_validation"][0]["validated_records"], expected)
+                self.assertNotIn("private-user@pam", json.dumps(technical))
+                self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, before)
+
     def test_local_upid_casefold_duplicate_keys_are_not_validated(self):
         until = 1796688000
         window = {"node": "fixture", "since": until-90*86400, "until": until}

@@ -209,6 +209,11 @@ def _publish(folder, name, obj):
         raise
     if not _same_inode(written, os.stat(name, dir_fd=folder, follow_symlinks=False)):
         raise LocalAuditError("Published metadata binding changed")
+    # A same-inode modification during the checkpoint must not be accepted.
+    # Read back the bounded exact bytes while the durable guard still exists.
+    if (_read_blob(folder, name, META_CAP, metadata=True) != data or
+            not _same_inode(written, os.stat(name, dir_fd=folder, follow_symlinks=False))):
+        raise LocalAuditError("Published metadata changed before commit")
     # Final file and name were checkpointed before guard removal. A crash
     # that resurrects the guard is conservatively incomplete, never complete.
     os.unlink(guard, dir_fd=folder)
@@ -1680,6 +1685,11 @@ def _local_task_keys(rows, window):
         stamp = int(start, 16)
         if node != row["node"] or kind != row["type"] or stamp != row["starttime"]:
             return None
+        # Optional PVE process metadata must agree with the embedded UPID.
+        # Agreement is a reported consistency check, not process authentication.
+        for field, encoded in (("pid", pid), ("pstart", pstart)):
+            if field in row and (type(row[field]) is not int or row[field] != int(encoded, 16)):
+                return None
         # Preserve the previous technical decoder's optional status/time checks.
         end = row.get("endtime")
         if end is not None:
