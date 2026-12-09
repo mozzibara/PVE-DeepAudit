@@ -1,0 +1,107 @@
+test_pid_pstart_contradiction (__main__.Probe.test_pid_pstart_contradiction) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 12.564s
+
+OK
+[
+  {
+    "case": "matching",
+    "pagination": {
+      "status": "WINDOW_END_OBSERVED_NOT_SNAPSHOT",
+      "page_counts_observed": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "snapshot_complete": false
+    },
+    "expected_qualified": true,
+    "technical": 1,
+    "raw_integrity": true,
+    "raw_unchanged": true
+  },
+  {
+    "case": "pid_conflict",
+    "pagination": {
+      "status": "WINDOW_END_OBSERVED_NOT_SNAPSHOT",
+      "page_counts_observed": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "snapshot_complete": false
+    },
+    "expected_qualified": false,
+    "technical": 1,
+    "raw_integrity": true,
+    "raw_unchanged": true
+  },
+  {
+    "case": "pstart_conflict",
+    "pagination": {
+      "status": "WINDOW_END_OBSERVED_NOT_SNAPSHOT",
+      "page_counts_observed": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "snapshot_complete": false
+    },
+    "expected_qualified": false,
+    "technical": 1,
+    "raw_integrity": true,
+    "raw_unchanged": true
+  },
+  {
+    "case": "bool_pid",
+    "pagination": {
+      "status": "WINDOW_END_OBSERVED_NOT_SNAPSHOT",
+      "page_counts_observed": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "snapshot_complete": false
+    },
+    "expected_qualified": false
+  },
+  {
+    "case": "str_pstart",
+    "pagination": {
+      "status": "WINDOW_END_OBSERVED_NOT_SNAPSHOT",
+      "page_counts_observed": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "snapshot_complete": false
+    },
+    "expected_qualified": false
+  },
+  {
+    "case": "null_pid",
+    "pagination": {
+      "status": "WINDOW_END_OBSERVED_NOT_SNAPSHOT",
+      "page_counts_observed": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "snapshot_complete": false
+    },
+    "expected_qualified": false
+  }
+]

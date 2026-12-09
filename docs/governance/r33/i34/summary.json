@@ -1,0 +1,66 @@
+{
+  "head": "3044d9e4e692a667671d15d348a48e0293c1e60e",
+  "tree": "f594ecef1c6433643cf151fbe9310088f5dd40d8",
+  "prior_evidence_sha256": "0b299818a5ab49244c7b92461293e43e77098f377f463f4d211f9ede1af25165",
+  "pair_count": 123,
+  "unique_ids": 123,
+  "repo_count": 100,
+  "direct_step02": 15,
+  "priority_union": 36,
+  "priority_repos": 28,
+  "fresh_source_files": 33,
+  "prior_common_analogues": 18,
+  "scope_disposition": {
+    "EXCLUDED_ACTIVE_POLICY": 22,
+    "DEFERRED_EXTERNAL_NOT_WAIVED": 13,
+    "LATER_DOMAIN_REQUIRED_WHEN_APPLICABLE": 55,
+    "COMMON_REQUIRED_PLUS_LATER_DOMAIN": 8,
+    "LEGACY_DATA_ONLY_ACTIVE_EXCLUDED": 10,
+    "ALTERNATE_BACKEND_EXCLUDED_COMMON_PRINCIPLE_REFERENCE": 4,
+    "CONDITIONAL_LATER_IF_APPLICABLE": 2,
+    "DEFERRED_REMOTE_NOT_WAIVED": 5,
+    "COMMON_PRINCIPLE_REFERENCE_DOMAIN_MAPPING_OPEN": 3,
+    "REFERENCE_NOT_PRODUCT_REQUIREMENT": 1
+  },
+  "priority_status": {
+    "BOUNDED_COMMON_SLICE_NOT_FULL_CLOSURE": 8,
+    "IDENTITY_QUALIFICATION_OPEN_R25": 7,
+    "REFERENCE_ONLY_ALTERNATE_BACKEND_NOT_REQUIRED": 4,
+    "BOUNDED_NATIVE_CONTRACT_REMAINS_OPEN": 4,
+    "DIRECT_COUNTER_MAPPING_NOT_ESTABLISHED": 3,
+    "CONFIRMED_SHARED_GAP_G01": 4,
+    "LATER_OR_DEFERRED_DOMAIN_NO_NEW_COMMON_CLOSURE": 6
+  },
+  "all_status": {
+    "SCOPE_SCREEN_ONLY_NO_NEW_FUNCTIONAL_CLOSURE": 69,
+    "PRIOR_COMMON_ANALOGUE_RETAINED_NOT_FRESH_BODY_REVIEW": 18,
+    "BOUNDED_COMMON_SLICE_NOT_FULL_CLOSURE": 8,
+    "IDENTITY_QUALIFICATION_OPEN_R25": 7,
+    "REFERENCE_ONLY_ALTERNATE_BACKEND_NOT_REQUIRED": 4,
+    "BOUNDED_NATIVE_CONTRACT_REMAINS_OPEN": 4,
+    "DIRECT_COUNTER_MAPPING_NOT_ESTABLISHED": 3,
+    "CONFIRMED_SHARED_GAP_G01": 4,
+    "LATER_OR_DEFERRED_DOMAIN_NO_NEW_COMMON_CLOSURE": 6
+  },
+  "regression_pass": 22,
+  "regression_skip": 0,
+  "regression_fail": 0,
+  "new_product_gap_count": 1,
+  "affected_pair_ids": [
+    "R33-047-F08",
+    "R33-066-F01",
+    "R33-066-F08",
+    "R33-067-F01"
+  ],
+  "probe_negative_accepted": 5,
+  "e2e_negative_accepted": 2,
+  "closure_credit": 0,
+  "R33": "OPEN",
+  "product_source_changed": false,
+  "remote_write": false,
+  "notes": [
+    "All 123 scope adjudications are review dispositions, not full functional closure.",
+    "Priority 36 were reviewed at selected pinned contexts; 87 outside union were screened using I33 evidence, not all upstream bodies freshly inspected.",
+    "No independent physical identity proof, no real PVE/PBS acceptance, no new permissions or authority."
+  ]
+}
