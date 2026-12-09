@@ -2423,6 +2423,31 @@ def analyze_guest_local(path, *, verdict=None):
         return report
 
 
+def _qualify_local_packages(projection):
+    # Qualify reported identities, not physical package instances. RPM's fixed
+    # query includes epoch/version/release: multiple installed versions are
+    # legitimate. Debian uses name/architecture; APK has no captured arch.
+    def key(row):
+        base = (row["name"], row["architecture"])
+        return (*base, row["version"]) if projection["manager"] == "rpm" else base
+
+    rows = projection["packages"]
+    seen, duplicates = set(), set()
+    for row in rows:
+        ident = key(row)
+        if ident in seen:
+            duplicates.add(ident)
+        seen.add(ident)
+    if duplicates:
+        valid = [row for row in rows if key(row) not in duplicates]
+        projection["malformed"] = min(120000, projection["malformed"] + len(rows) - len(valid))
+        projection["packages"] = valid
+        if projection["status"] == "observed":
+            projection["status"] = "partial"
+        projection["dependency_constraints_partial"] = True
+    return projection
+
+
 def _qualify_local_systemd(projection):
     # The fixed single-guest systemctl sources enumerate named units. Repeated
     # identifiers within one source are ambiguous, not additional units.
@@ -2538,7 +2563,7 @@ def _analyze_guest_local(path, *, verdict=None):
                     row["operations"]["packages"] = ("TARGET_CHANGED" if any(row["operations"][page] == "TARGET_CHANGED" for page in DEB_PAGES)
                                                      else "OBSERVED" if obs["packages"]["status"] == "observed" else "PARTIAL")
                 else:
-                    obs["packages"] = project_os_packages(manager, *values["packages"])
+                    obs["packages"] = _qualify_local_packages(project_os_packages(manager, *values["packages"]))
                 if manager in ("deb", "rpm"):
                     obs["systemd"] = _qualify_local_systemd(project_systemd_services({
                         "service": (values["service-files"], values["service-units"]),

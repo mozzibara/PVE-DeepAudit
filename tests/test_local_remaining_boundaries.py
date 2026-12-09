@@ -912,3 +912,33 @@ class RemainingBoundaryTests(unittest.TestCase):
                 self.assertEqual(safe['guests'][0]['packages_observed'], 1)
                 self.assertFalse(row['independent_incarnation_verified'])
                 self.assertEqual({p.name:p.read_bytes() for p in raw.iterdir()}, before)
+
+    def test_local_package_duplicate_reported_keys_do_not_qualify_counts(self):
+        cases = (
+            ('debian', 'bash\t5.2\tamd64\tii \t\nbash\t5.3\tamd64\tii \t\n', True, []),
+            ('debian', 'bash\t5.2\tamd64\tii \t\nbash\t5.2\tarm64\tii \t\n', False, ['5.2', '5.2']),
+            ('fedora', 'kernel\t0:6.8-1\tx86_64\nkernel\t0:6.9-1\tx86_64\n', False, ['0:6.8-1', '0:6.9-1']),
+            ('fedora', 'kernel\t0:6.8-1\tx86_64\nkernel\t0:6.8-1\tx86_64\nother\t0:1-1\tx86_64\n', True, ['0:1-1']),
+            ('alpine', 'busybox-1.36-r0\nbusybox-1.37-r0\n', True, []),
+        )
+        out = self.base / 'package-qualification-safe'
+        out.mkdir(mode=0o700)
+        for distribution, payload, ambiguous, versions in cases:
+            with self.subTest(distribution=distribution, payload=payload):
+                def alter(op, value):
+                    if op == 'g000-os-read':
+                        return f'ID={distribution}\nVERSION_ID=12\n'
+                    if op == 'g000-packages-read':
+                        return payload
+                    return value
+                _, raw, _ = self.guest_fixture(alter=alter)
+                sealed = {p.name:p.read_bytes() for p in raw.iterdir()}
+                report = a.analyze_guest_local(raw)['guests'][0]
+                packages = report['observations']['packages']
+                self.assertEqual(packages['status'], 'partial' if ambiguous else 'observed')
+                self.assertEqual([p['version'] for p in packages['packages']], versions)
+                self.assertEqual(report['bounded_stage_complete'], not ambiguous)
+                safe = a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, out))['guests'][0]
+                self.assertEqual(safe['packages_observed'], None if ambiguous else len(versions))
+                self.assertFalse(report['independent_incarnation_verified'])
+                self.assertEqual({p.name:p.read_bytes() for p in raw.iterdir()}, sealed)
