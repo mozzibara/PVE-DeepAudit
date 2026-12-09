@@ -1806,8 +1806,25 @@ def _safe_guest_inventory(raw, verdict, secret):
         raise LocalAuditError("Guest evidence changed before export")
     try:
         text = payload.decode("utf-8", errors="strict")
-        json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
-        projected = project_cluster_resources(text, secret)
+        source = json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
+        if type(source) is dict and set(source) == {"data"}:
+            source = source["data"]
+        if type(source) is not list or len(source) > 4096 or any(type(row) is not dict for row in source):
+            raise LocalAuditError("Guest safe projection failed")
+        # The legacy projector also hashes names, but Local never publishes
+        # that field. Do not transform private names or let their encoding
+        # influence export success. Keep the raw size and strict parser gates.
+        if any(row.get("type") not in ("qemu", "lxc") or
+               not (type(row.get("vmid")) is int or type(row.get("vmid")) is str) or
+               not re.fullmatch(r"[1-9][0-9]{0,9}", str(row["vmid"])) for row in source):
+            raise LocalAuditError("Guest safe projection failed")
+        if len(source) > 256:
+            return {"state": "DEFERRED_SIZE_LIMIT", "rows": []}
+        structural = [{"type": row.get("type"), "vmid": row.get("vmid"),
+                       "status": row.get("status") if row.get("status") in
+                       ("running", "stopped", "paused", "suspended") else "unknown"}
+                      for row in source]
+        projected = project_cluster_resources(json.dumps(structural, separators=(",", ":")), secret)
         if projected is None:
             raise LocalAuditError("Guest safe projection failed")
         data = json.loads(projected)
@@ -2696,6 +2713,7 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
 COMBINED_REPORT_SCHEMA = "pve-deepaudit-local-combined-report-v1"
 COMBINED_SAFE_SCHEMA = "pve-deepaudit-local-combined-safe-v1"
 COMPARE_SCHEMA = "pve-deepaudit-local-comparison-v1"
+COMPARE_SCHEMA_V2 = "pve-deepaudit-local-comparison-v2"
 
 
 def _write_local_documents(base, kind, documents, *, check_inputs=None):
@@ -2794,7 +2812,51 @@ def _validated_block_tree(data):
     return True
 
 
-def _host_technical(host, verdict):
+def _reported_disk_keys(block):
+    """Bounded *reported* identifiers only; not physical identity or provenance."""
+    if not _validated_block_tree(block):
+        return None
+    keys, ambiguous, names = {}, set(), set()
+    def label(value):
+        if (type(value) is not str or not re.fullmatch(r"[ -~]{1,256}", value) or
+                value.strip().lower() in ("", "unknown", "none", "n/a", "null", "not specified", "0")):
+            return None
+        return value.strip()
+    for row in block["blockdevices"]:
+        if row["type"] != "disk":
+            continue
+        name, serial, model = row["name"], label(row.get("serial")), label(row.get("model"))
+        # A repeated device path makes the observation internally ambiguous.
+        if name in names:
+            return None
+        names.add(name)
+        if serial is None:
+            continue
+        if serial in keys:
+            ambiguous.add(serial)
+        keys[serial] = model
+    return keys, ambiguous
+
+
+def _disk_identity_qualification(left, right):
+    result = {"state": "UNAVAILABLE", "matching_candidates": None,
+              "conflicting_model_candidates": None, "ambiguous_serials": None,
+              "physical_identity_verified": False, "guest_incarnation_verified": False,
+              "identity_qualified_deltas": None}
+    if left is None or right is None:
+        return result
+    old, old_ambiguous = left
+    new, new_ambiguous = right
+    ambiguous = old_ambiguous | new_ambiguous
+    shared = (old.keys() & new.keys()) - ambiguous
+    comparable = [serial for serial in shared if old[serial] is not None and new[serial] is not None]
+    return {**result, "state": "REPORTED_MODEL_SERIAL_ONLY",
+            "matching_candidates": sum(old[serial] == new[serial] for serial in comparable),
+            "conflicting_model_candidates": sum(old[serial] != new[serial] for serial in comparable),
+            "ambiguous_serials": len(ambiguous)}
+
+
+def _host_technical(host, verdict, *, identity_only=False):
     from .metrics import disk_metrics
     from .topology import build_topology, topology_checks
     from .pve_status import guest_lock_checks
@@ -2803,6 +2865,8 @@ def _host_technical(host, verdict):
     fd = _private_dir(host)
     try:
         block = _host_json(fd, verdict, "block-devices")
+        if identity_only:
+            return _reported_disk_keys(block)
         resources = _host_json(fd, verdict, "pve-guests")
         interfaces = _host_json(fd, verdict, "interfaces")
         disks, graph = [], {"status": "unavailable", "nodes": [], "edges": [], "arrays": [], "missing": ["validated lsblk unavailable"], "evidence_ids": []}
@@ -3022,9 +3086,12 @@ def _compare_local_runs(previous, current):
             comparable = a.get("normalization_state") == b.get("normalization_state") == "OBSERVED" and type(x) is type(y) is int
             deltas.append({"operation": op, "previous_observed": x, "current_observed": y,
                            "observed_count_delta": y - x if comparable else None})
+    identity = _disk_identity_qualification(
+        _host_technical(previous, before, identity_only=True),
+        _host_technical(current, after, identity_only=True)) if before["schema"] != SCHEMA_GUEST else _disk_identity_qualification(None, None)
     if verify_local(previous) != before or verify_local(current) != after:
         raise LocalAuditError("Raw changed during comparison")
-    return {"schema": COMPARE_SCHEMA, "private_only": True, "identity_verified": False,
+    return {"schema": COMPARE_SCHEMA_V2, "identity_qualification": identity, "private_only": True, "identity_verified": False,
             "full_inventory_verified": False, "coverage_regressions": regressions, "counts": deltas,
             "previous_run": Path(previous).name, "current_run": Path(current).name,
             "warning": "Coverage changes are not proof of identity, remediation, or actual inventory change."}
@@ -3044,8 +3111,12 @@ def verify_local_comparison(path, previous, current):
         fd = _private_dir(path)
         try:
             snapshot = _file_snapshot(fd)
-            if (set(snapshot) != {"comparison.json"} or Path(path).name.startswith("pending-") or
-                    _read_blob(fd, "comparison.json", META_CAP, metadata=True) != _metadata_bytes(report)):
+            if set(snapshot) != {"comparison.json"} or Path(path).name.startswith("pending-"):
+                raise LocalAuditError("Comparison differs from raw-derived projection")
+            actual = _read_blob(fd, "comparison.json", META_CAP, metadata=True)
+            legacy = {k: v for k, v in report.items() if k != "identity_qualification"}
+            legacy["schema"] = COMPARE_SCHEMA
+            if actual not in (_metadata_bytes(report), _metadata_bytes(legacy)):
                 raise LocalAuditError("Comparison differs from raw-derived projection")
             if (verify_local(previous), verify_local(current)) != before:
                 raise LocalAuditError("Raw changed during comparison verification")

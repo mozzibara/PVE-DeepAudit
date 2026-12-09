@@ -443,3 +443,127 @@ class RemainingBoundaryTests(unittest.TestCase):
         row = next(r for r in expected_changed[1]['guests'] if r['guest_ref'] == expected('local-guest-id', '101'))
         row['packages_observed'] = 2
         self.assertEqual(third, expected_changed)
+
+    def test_host_safe_does_not_transform_private_guest_names(self):
+        import hashlib
+        import hmac
+        import socket
+        secret = b'x' * 32
+        out = self.base / 'safe-out'
+        out.mkdir(mode=0o700)
+        expected = hmac.new(secret, b'local-guest-id\0' + b'101', hashlib.sha256).hexdigest()[:32]
+        urandom = a.os.urandom
+        for name in ('normal-private', '\ud800', '\udfff', {'private': ['nested']}):
+            with self.subTest(name=repr(name)):
+                raw = self.run_fixture(('pve-guests',), {'pve-guests': 'print(' + repr(json.dumps([
+                    {'type': 'lxc', 'vmid': 101, 'status': 'running', 'name': name}])) + ')'})
+                with patch.object(a.os, 'urandom', side_effect=lambda size: secret if size == 32 else urandom(size)), \
+                     patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')), \
+                     patch.object(socket, 'socket', side_effect=AssertionError('no network')):
+                    doc = a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, out))
+                self.assertEqual(doc['guest_inventory'], {'state': 'OBSERVED', 'rows': [
+                    {'guest_ref': expected, 'type': 'lxc', 'state': 'running'}]})
+                self.assertTrue(a.verify_local(raw)['integrity_verified'])
+        raw = self.run_fixture(('pve-guests',), {'pve-guests': 'print(' + repr(json.dumps([
+            {'type': 'lxc', 'vmid': True, 'status': 'running', 'name': 'private'}])) + ')'})
+        before = set(out.iterdir())
+        with self.assertRaises(a.LocalAuditError):
+            a.write_local_safe_bundle(raw, out)
+        self.assertEqual(set(out.iterdir()), before)
+        self.assertTrue(a.verify_local(raw)['integrity_verified'])
+
+    def test_reported_disk_candidates_never_certify_incarnation(self):
+        def disk(name, serial, model='MODEL'):
+            return {'name': name, 'type': 'disk', 'serial': serial, 'model': model, 'size': 1024}
+        def capture(rows):
+            return self.run_fixture(('block-devices',), {'block-devices': 'print(' + repr(json.dumps({'blockdevices': rows})) + ')'})
+        left = capture([disk('sda', 'SERIAL-A'), disk('sdb', 'SERIAL-B'), disk('sdc', 'SERIAL-C'), disk('sdd', 'unknown')])
+        right = capture([disk('sde', 'SERIAL-A'), disk('sdf', 'SERIAL-B', 'OTHER'), disk('sdg', 'SERIAL-C'), disk('sdh', 'SERIAL-C')])
+        out = self.base / 'comparison-out'
+        out.mkdir(mode=0o700)
+        with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')):
+            report = a.compare_local_runs(left, right)
+            self.assertFalse(report['identity_verified'])
+            self.assertEqual(report['identity_qualification'], {
+                'state': 'REPORTED_MODEL_SERIAL_ONLY', 'matching_candidates': 1,
+                'conflicting_model_candidates': 1, 'ambiguous_serials': 1,
+                'physical_identity_verified': False, 'guest_incarnation_verified': False,
+                'identity_qualified_deltas': None})
+            path = a.write_local_comparison(left, right, out)
+            self.assertTrue(a.verify_local_comparison(path, left, right)['projection_verified'])
+            self.assertNotIn('SERIAL-A', (path/'comparison.json').read_text())
+            data = json.loads((path/'comparison.json').read_bytes())
+            data['identity_qualification']['matching_candidates'] = 2
+            (path/'comparison.json').write_text(json.dumps(data))
+            with self.assertRaises(a.LocalAuditError):
+                a.verify_local_comparison(path, left, right)
+        missing = self.run_fixture()
+        self.assertEqual(a.compare_local_runs(left, missing)['identity_qualification']['state'], 'UNAVAILABLE')
+        self.assertIsNone(a.compare_local_runs(left, missing)['identity_qualification']['identity_qualified_deltas'])
+
+    def test_host_safe_size_and_count_boundaries_preserved(self):
+        out = self.base / 'safe-size'
+        out.mkdir(mode=0o700)
+        cases = []
+        for size in (119999, 120000, 120001):
+            doc = {'type': 'qemu', 'vmid': 100, 'status': 'running', 'name': ''}
+            prefix = json.dumps([doc], separators=(',', ':'))
+            doc['name'] = 'p' * (size - len(prefix))
+            payload = json.dumps([doc], separators=(',', ':'))
+            self.assertEqual(len(payload.encode('utf-8')), size)
+            cases.append((payload, 'OBSERVED' if size <= 120000 else 'DEFERRED_SIZE_LIMIT', 1 if size <= 120000 else 0))
+        for count in (256, 257):
+            cases.append((json.dumps([{'type': 'lxc', 'vmid': 100+i, 'status': 'stopped'} for i in range(count)]),
+                          'OBSERVED' if count == 256 else 'DEFERRED_SIZE_LIMIT', 256 if count == 256 else 0))
+        for payload, expected, count in cases:
+            with self.subTest(size=len(payload), state=expected):
+                # Construct the large payload inside the synthetic child to avoid argv size limits.
+                import base64
+                import zlib
+                encoded = base64.b64encode(zlib.compress(payload.encode('utf-8'))).decode('ascii')
+                program = 'import base64,zlib,sys;sys.stdout.buffer.write(zlib.decompress(base64.b64decode(' + repr(encoded) + ')))'
+                raw = self.run_fixture(('pve-guests',), {'pve-guests': program})
+                with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')):
+                    doc = a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, out))
+                self.assertEqual(doc['guest_inventory']['state'], expected)
+                self.assertEqual(len(doc['guest_inventory']['rows']), count)
+                self.assertTrue(a.verify_local(raw)['integrity_verified'])
+
+    def test_reported_disk_qualification_rejects_untyped_duplicate_and_missing_ids(self):
+        def row(name, serial, model='MODEL'):
+            return {'name': name, 'type': 'disk', 'serial': serial, 'model': model}
+        def block(rows):
+            return {'blockdevices': rows}
+        left = block([row('sda', 'A')])
+        for rows in ([row('sda', ['A'])], [row('sda', True)], [row('sda', 'A', {})],
+                     [row('sda', 'unknown')], [row('sda', 'A\0')], [row('sda', 'A'), row('sdb', 'A')]):
+            with self.subTest(rows=rows):
+                result = a._disk_identity_qualification(a._reported_disk_keys(left), a._reported_disk_keys(block(rows)))
+                self.assertEqual(result['matching_candidates'], 0)
+                self.assertFalse(result['physical_identity_verified'])
+                self.assertIsNone(result['identity_qualified_deltas'])
+        self.assertIsNone(a._reported_disk_keys(block([row('sda', 'A'), row('sda', 'B')])))
+        self.assertIsNone(a._reported_disk_keys(block([{'name': 'sda', 'type': 'disk', 'children': 'invalid'}])))
+        positive = a._disk_identity_qualification(a._reported_disk_keys(left), a._reported_disk_keys(block([row('sdb', 'A')])))
+        self.assertEqual(positive['matching_candidates'], 1)
+        self.assertFalse(positive['physical_identity_verified'])
+
+    def test_private_comparison_v1_recomputation_retains_narrow_contract(self):
+        left, right = self.run_fixture(), self.run_fixture()
+        out = self.base / 'old-comparison'
+        out.mkdir(mode=0o700)
+        path = a.write_local_comparison(left, right, out)
+        # Literal old v1 contract, not generated by the candidate implementation.
+        old = {'schema': 'pve-deepaudit-local-comparison-v1', 'private_only': True,
+               'identity_verified': False, 'full_inventory_verified': False,
+               'coverage_regressions': [], 'counts': [{'operation': 'kernel', 'previous_observed': None,
+                   'current_observed': None, 'observed_count_delta': None}],
+               'previous_run': left.name, 'current_run': right.name,
+               'warning': 'Coverage changes are not proof of identity, remediation, or actual inventory change.'}
+        (path/'comparison.json').write_text(json.dumps(old, sort_keys=True, separators=(',', ':')) + '\n')
+        self.assertEqual(a.verify_local_comparison(path, left, right), {'projection_verified': True,
+            'identity_verified': False, 'full_inventory_verified': False})
+        old['identity_verified'] = True
+        (path/'comparison.json').write_text(json.dumps(old, sort_keys=True, separators=(',', ':')) + '\n')
+        with self.assertRaises(a.LocalAuditError):
+            a.verify_local_comparison(path, left, right)
