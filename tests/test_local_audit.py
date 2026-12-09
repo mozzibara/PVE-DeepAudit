@@ -607,6 +607,28 @@ class LocalAuditTests(unittest.TestCase):
                 self.assertNotIn("private-user@pam", json.dumps(technical))
                 self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, before)
 
+    def test_local_upid_casefold_duplicate_keys_are_not_validated(self):
+        until = 1796688000
+        window = {"node": "fixture", "since": until-90*86400, "until": until}
+        row = {"upid": f"UPID:fixture:000000AB:10000000A:{until:08X}:vzdump:101:private-user@pam:",
+               "node": "fixture", "type": "vzdump", "starttime": until, "status": "OK"}
+        for records, expected in (([row], 1), ([{**row, "Status": "RUNNING"}], None),
+                                  ([{**row, "metadata": {"Label": "private-a", "label": "private-b"}}], None)):
+            with self.subTest(expected=expected, nested="metadata" in records[0]):
+                pages = {op: json.dumps(records if i == 0 else []).encode() for i, op in enumerate(a.PAGE_IDS)}
+                assessment = a._assess_pages(pages, window)
+                self.assertEqual(assessment["status"], "WINDOW_END_OBSERVED_NOT_SNAPSHOT" if expected else "PARTIAL")
+                self.assertEqual(assessment["page_counts_observed"][0], expected)
+                self.assertFalse(assessment["snapshot_complete"])
+                programs = {op: "print("+repr(page.decode())+")" for op, page in pages.items()}
+                raw = self.segmented(a.PAGE_IDS, programs, page_window=window)
+                before = {p.name: p.read_bytes() for p in raw.iterdir()}
+                technical = a._host_technical(raw, a.verify_local(raw))
+                self.assertEqual(technical["backup_page_validation"][0]["validated_records"], expected)
+                self.assertNotIn("private-user@pam", json.dumps(technical))
+                self.assertNotIn("private-a", json.dumps(technical))
+                self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, before)
+
     def test_v2_local_node_link_consensus_and_drift_no_execution(self):
         with patch.object(a.socket,"gethostname",return_value="fixture.example"), patch.object(a.os,"readlink",return_value="nodes/fixture"):
             self.assertEqual(a._local_node(),"fixture")

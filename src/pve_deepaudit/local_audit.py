@@ -1629,6 +1629,15 @@ _LOCAL_TASK_UPID = re.compile(
 )
 
 
+def _local_task_pairs(pairs):
+    # Preserve Legacy task decoding's case-ambiguous key rejection at every
+    # nested object, without changing unrelated Local or Legacy consumers.
+    result = _unique_pairs(pairs)
+    if len({key.casefold() for key in result}) != len(result):
+        raise LocalAuditError("Duplicate task metadata key")
+    return result
+
+
 def _local_task_keys(rows, window):
     """Qualified reported task keys, not independently authenticated process IDs."""
     if type(rows) is not list or len(rows) > PAGE_SIZE or window["node"] is None:
@@ -1678,7 +1687,7 @@ def _assess_pages(pages, window):
             counts.append(None)
             continue
         try:
-            rows = json.loads(pages[op].decode("utf-8", errors="strict"), object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
+            rows = json.loads(pages[op].decode("utf-8", errors="strict"), object_pairs_hook=_local_task_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
             keys = _local_task_keys(rows, window)
             if keys is None:
                 raise LocalAuditError("Invalid task page")
@@ -2834,7 +2843,7 @@ def _host_json(fd, verdict, op):
     if len(raw) != info["bytes"] or hashlib.sha256(raw).hexdigest() != info["sha256"]:
         raise LocalAuditError("Host evidence changed before analysis")
     try:
-        return json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
+        return json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_local_task_pairs if op in PAGE_IDS else _unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
     except (ValueError, UnicodeError, RecursionError):
         return None
 
