@@ -185,20 +185,28 @@ def _publish(folder, name, obj):
     try:
         _write_all(fd, data)
         os.fsync(fd)
+        written = os.fstat(fd)
     finally:
         os.close(fd)
     # The independent guard survives even if BOTH the directory checkpoint
     # and the rollback rename fail. Never infer publication from a final name.
     guard = name + _CHECKPOINT_SUFFIX
     _publication_guard(folder, guard)
+    if _file_stamp(os.stat(pending, dir_fd=folder, follow_symlinks=False)) != _file_stamp(written):
+        raise LocalAuditError("Pending metadata changed before publication")
     _rename_noreplace(folder, pending, name)
     try:
         os.fsync(folder)
     except OSError:
         # Best effort withdrawal. The already durable guard remains even if
         # rollback fails; the verifier will not trust this final file.
-        _rename_noreplace(folder, name, pending)
+        # Do not withdraw an observed replacement at the final name.
+        # This is a bounded identity check, not an atomic hostile-writer fence.
+        if _same_inode(written, os.stat(name, dir_fd=folder, follow_symlinks=False)):
+            _rename_noreplace(folder, name, pending)
         raise
+    if not _same_inode(written, os.stat(name, dir_fd=folder, follow_symlinks=False)):
+        raise LocalAuditError("Published metadata binding changed")
     # Final file and name were checkpointed before guard removal. A crash
     # that resurrects the guard is conservatively incomplete, never complete.
     os.unlink(guard, dir_fd=folder)
@@ -996,6 +1004,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                  "discarded_bytes_observed": discarded, "stop_reason": stop_reason,
                  "complete": len(outcomes) == len(operations) and all(s == "SUCCESS" for _, s in outcomes),
                  **({"cpu_end_usec": boundary.usage()} if boundary is not None else {})})
+        check_run()
         return Path(base) / name
     finally:
         try:
@@ -2690,6 +2699,9 @@ def _write_local_documents(base, kind, documents, *, check_inputs=None):
             check_inputs()
         _finish_snapshot(base / name, folder, expected)
         os.unlink(guard, dir_fd=folder)
+        # Guard removal can itself interleave with a namespace change.
+        _check_binding(parent, name, folder)
+        _check_path_binding(base, parent)
         return base / name
     finally:
         with ExitStack() as closing:
