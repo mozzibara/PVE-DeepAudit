@@ -667,7 +667,7 @@ def doctor(_: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = sys.argv[1:] if argv is None else argv
-    local_invocation = bool(raw_argv and raw_argv[0].startswith("local-"))
+    local_invocation = False
 
     class AuditArgumentParser(argparse.ArgumentParser):
         def error(self, message):
@@ -893,7 +893,10 @@ def main(argv: list[str] | None = None) -> int:
             from .local_audit import write_local_combined_report, write_local_combined_safe, write_local_comparison
             fn = {"write_local_combined_report": write_local_combined_report,
                   "write_local_combined_safe": write_local_combined_safe, "write_local_comparison": write_local_comparison}[writer]
-            print(fn(a.first, a.second, a.output))
+            path = fn(a.first, a.second, a.output)
+            # Safe export status may be shared; the operator already knows
+            # the requested parent. Private report/comparison paths stay local.
+            print(path.name if writer == "write_local_combined_safe" else path)
             return 0
         p_local_document.set_defaults(func=do_local_document)
     p_local_compare_verify = commands.add_parser("local-compare-verify", help="Offline exact private comparison verification")
@@ -926,7 +929,7 @@ def main(argv: list[str] | None = None) -> int:
     p_local_safe.add_argument("--output", type=Path, required=True)
     def do_local_safe(a: argparse.Namespace) -> int:
         from .local_audit import write_local_safe_bundle
-        print(write_local_safe_bundle(a.run_dir, a.output))
+        print(write_local_safe_bundle(a.run_dir, a.output).name)
         return 0
     p_local_safe.set_defaults(func=do_local_safe)
     p_local_safe_verify = commands.add_parser("local-safe-verify", help="Validate minimized local coverage export")
@@ -1244,6 +1247,13 @@ def main(argv: list[str] | None = None) -> int:
     p_ai.add_argument("report", type=Path)
     p_ai.add_argument("--timeout", type=int, default=240)
     p_ai.set_defaults(func=lambda a: print(analyze(a.report, timeout=a.timeout)) or 0)
+    # A top-level `--` or rejected prefix option can precede the command.
+    # Select the first registered command or Local-like selector, so errors
+    # before Local parsing cannot echo private argv. An earlier Legacy
+    # selector wins even when its positional values look like Local commands.
+    first_selector = next((arg for arg in raw_argv
+                           if arg in commands.choices or arg.startswith("local-")), "")
+    local_invocation = first_selector.startswith("local-")
     args = parser.parse_args(argv)
     try:
         return args.func(args)

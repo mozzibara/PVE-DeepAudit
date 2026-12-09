@@ -284,6 +284,90 @@ class RemainingBoundaryTests(unittest.TestCase):
         self.assertIn('--legacy-fixture-argument', stderr.getvalue())
         self.assertEqual(list(self.base.iterdir()), [])
 
+    def test_local_cli_prefixed_argument_errors_are_private(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from pve_deepaudit.cli import main
+
+        markers = ('private-prefix-한국어-719', 'private-prefix-beta-928')
+        for marker in markers:
+            cases = (
+                ['--', 'local-safe-verify', str(self.base), marker],
+                ['--' + marker, 'local-safe-verify', str(self.base)],
+                ['--unregistered', marker, 'local-safe-verify', str(self.base)],
+                ['--', 'local-audit', '--output', str(self.base), '--total-mib', marker],
+            )
+            for argv in cases:
+                with self.subTest(argv=argv), patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')):
+                    stdout, stderr = StringIO(), StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                        main(argv)
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertEqual(stdout.getvalue(), '')
+                    self.assertEqual(stderr.getvalue(), 'ERROR: Invalid local audit arguments\n')
+        # A Local-looking positional value cannot reclassify an actual Legacy command.
+        for argv in (['verify', 'local-safe-verify', '--legacy-fixture-argument'],
+                     ['--', 'verify', 'local-safe-verify', '--legacy-fixture-argument']):
+            with self.subTest(argv=argv), redirect_stderr(StringIO()) as stderr, self.assertRaises(SystemExit) as error:
+                main(argv)
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn('--legacy-fixture-argument', stderr.getvalue())
+        self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_local_cli_malformed_manifest_enum_has_fixed_diagnostic(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from pve_deepaudit.cli import main
+
+        raw = self.run_fixture()
+        manifest = raw / 'manifest.json'
+        original = manifest.read_bytes()
+        for field in ('schema', 'execution_mode'):
+            for value in (['private-list-한국어'], {'private-key': 'private-value'}):
+                with self.subTest(field=field, value=value):
+                    doc = json.loads(original)
+                    doc[field] = value
+                    manifest.write_text(json.dumps(doc))
+                    try:
+                        with self.assertRaisesRegex(a.LocalAuditError, '^Unknown manifest$'):
+                            a.verify_local(raw)
+                        stdout, stderr = StringIO(), StringIO()
+                        with redirect_stdout(stdout), redirect_stderr(stderr), patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')):
+                            self.assertEqual(main(['local-verify', str(raw)]), 2)
+                        self.assertEqual(stdout.getvalue(), '')
+                        self.assertEqual(stderr.getvalue(), 'ERROR: Unknown manifest\n')
+                    finally:
+                        manifest.write_bytes(original)
+        self.assertTrue(a.verify_local(raw)['integrity_verified'])
+
+    def test_public_safe_cli_creation_omits_private_output_parent(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        import re
+        from pve_deepaudit.cli import main
+
+        host, guest, _ = self.guest_fixture()
+        for marker in ('private-path-한국어-719', 'private-path-beta-928'):
+            out = self.base / marker
+            out.mkdir(mode=0o700)
+            cases = (('local-safe-bundle', [str(host)]),
+                     ('local-safe-bundle', [str(guest)]),
+                     ('local-combined-safe', [str(host), str(guest)]))
+            for command, args in cases:
+                with self.subTest(command=command, marker=marker):
+                    before = set(out.iterdir())
+                    stdout, stderr = StringIO(), StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr), patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')):
+                        self.assertEqual(main([command, *args, '--output', str(out)]), 0)
+                    created, = set(out.iterdir()) - before
+                    self.assertIsNotNone(re.fullmatch(r'safe-[0-9a-f]{32}', created.name))
+                    self.assertEqual(stdout.getvalue(), created.name + '\n')
+                    self.assertEqual(stderr.getvalue(), '')
+                    if command == 'local-combined-safe':
+                        self.assertTrue(a.verify_local_combined_safe(created)['structure_verified'])
+                    else:
+                        self.assertIs(a.verify_local_safe_bundle(created)['raw_included'], False)
+
     def test_guest_safe_private_content_noninterference_with_independent_hmac(self):
         import hashlib
         import hmac

@@ -1310,7 +1310,7 @@ def verify_local(path):
                     "unsealed": True, "scope": "local-raw-foundation-only"}
         plan = _meta(fd, "manifest.json")
         guest = type(plan) is dict and plan.get("schema") == SCHEMA_GUEST
-        v2 = type(plan) is dict and plan.get("schema") in {SCHEMA_V2, SCHEMA_GUEST}
+        v2 = type(plan) is dict and plan.get("schema") in (SCHEMA_V2, SCHEMA_GUEST)
         if (type(plan) is not dict or set(plan) != ({"schema", "operations", "per_command_bytes",
                 "total_bytes", "started_unix_ns", "timeout", "whole_timeout", "reserve",
                 "execution_mode", "registry_sha256", "source_observed_sha256"} |
@@ -1318,9 +1318,10 @@ def verify_local(path):
                 ({"guest_plan"} if guest else set()) |
                 ({"host_argv_contract"} if "host_argv_contract" in plan else set()) |
                 ({"session_cleanup_required"} if "session_cleanup_required" in plan else set()) |
-                ({"containment", "cpu_start_usec"} if "containment" in plan else set())) or plan.get("schema") not in {SCHEMA, SCHEMA_V2, SCHEMA_GUEST} or
+                ({"containment", "cpu_start_usec"} if "containment" in plan else set())) or
+                type(plan.get("schema")) is not str or plan["schema"] not in {SCHEMA, SCHEMA_V2, SCHEMA_GUEST} or
                 type(plan.get("started_unix_ns")) is not int or plan["started_unix_ns"] <= 0 or
-                plan.get("execution_mode") not in {"SYNTHETIC_FIXTURE", "LOCAL_HOST"} or
+                type(plan.get("execution_mode")) is not str or plan["execution_mode"] not in {"SYNTHETIC_FIXTURE", "LOCAL_HOST"} or
                 plan.get("registry_sha256") != _registry_digest(v2, guest, bool(guest and
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("partition_profile"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
