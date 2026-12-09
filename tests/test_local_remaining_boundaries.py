@@ -942,3 +942,55 @@ class RemainingBoundaryTests(unittest.TestCase):
                 self.assertEqual(safe['packages_observed'], None if ambiguous else len(versions))
                 self.assertFalse(report['independent_incarnation_verified'])
                 self.assertEqual({p.name:p.read_bytes() for p in raw.iterdir()}, sealed)
+
+    def test_partition_package_identity_qualification(self):
+        # Independent literals: each selector is disjoint; duplicate identity
+        # groups (including a wrong-selector copy) cannot be qualified.
+        values = dict.fromkeys(a.DEB_PAGES, ('', 'observed'))
+        values['package-page-1'] = ('alpha\t1\tamd64\tii \t\n'
+            'alpha\t2\tamd64\tii \t\nalpha\t1\tarm64\tii \t\n'
+            'beta\t1\tamd64\tii \t\ncharlie\t1\tamd64\tii \t\n', 'observed')
+        values['package-page-2'] = ('beta\t1\tamd64\tii \t\ngamma\t1\tamd64\tii \t\n'
+            'wrong\t1\tamd64\tii \t\n', 'observed')
+        merged, coverage = a._merge_deb_partitions(values)
+        self.assertEqual([(r['name'], r['architecture']) for r in merged['packages']],
+                         [('alpha', 'arm64'), ('charlie', 'amd64'), ('gamma', 'amd64')])
+        self.assertEqual(merged['malformed'], 5)
+        self.assertEqual(merged['status'], 'partial')
+        self.assertTrue(merged['dependency_constraints_partial'])
+        self.assertEqual(coverage['page_states']['package-page-1'], 'partial')
+        self.assertEqual(coverage['page_states']['package-page-2'], 'partial')
+        self.assertFalse(coverage['all_selectors_observed'])
+        self.assertFalse(coverage['snapshot_complete'])
+        values['package-page-1'] = ('alpha\t1\tamd64\tii \t\nalpha\t1\tarm64\tii \t\n', 'observed')
+        values['package-page-2'] = ('gamma\t1\tamd64\tii \t\n', 'observed')
+        merged, coverage = a._merge_deb_partitions(values)
+        self.assertEqual([(r['name'], r['architecture']) for r in merged['packages']],
+                         [('alpha', 'amd64'), ('alpha', 'arm64'), ('gamma', 'amd64')])
+        self.assertEqual(merged['status'], 'observed')
+        self.assertTrue(coverage['all_selectors_observed'])
+        self.assertFalse(coverage['snapshot_complete'])
+
+    def test_partition_duplicate_raw_private_safe_flow(self):
+        resources = [{'vmid': 101, 'type': 'qemu', 'node': 'fixture', 'status': 'running'}]
+        def alter(op, payload):
+            if op == 'g000-package-page-1-read':
+                return {**payload, 'out-data': ('alpha\t1\tamd64\tii \t\n'
+                    'alpha\t2\tamd64\tii \t\nalpha\t1\tarm64\tii \t\n')}
+            return payload
+        host, raw, _ = self.guest_fixture(resources, alter, partition=True)
+        sealed = {p.name: p.read_bytes() for p in raw.iterdir()}
+        row = a.analyze_guest_local(raw)['guests'][0]
+        packages = row['observations']['packages']
+        self.assertEqual([(r['version'], r['architecture']) for r in packages['packages']
+                          if r['name'] == 'alpha'], [('1', 'arm64')])
+        self.assertEqual(packages['malformed'], 2)
+        self.assertEqual(row['operations']['packages'], 'PARTIAL')
+        self.assertFalse(row['bounded_stage_complete'])
+        self.assertFalse(row['independent_incarnation_verified'])
+        out = self.base / 'partition-safe'; out.mkdir(mode=0o700)
+        safe = a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, out))['guests'][0]
+        self.assertIsNone(safe['packages_observed'])
+        self.assertFalse(safe['bounded_stage_complete'])
+        self.assertTrue(a.verify_guest_origin(raw, host))
+        self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, sealed)

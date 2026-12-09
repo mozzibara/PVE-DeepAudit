@@ -1238,7 +1238,10 @@ with patch.object(a,'_publish',side_effect=checkpoint):
         values[a.DEB_PAGES[1]]=("alpha\t1\tamd64\tii \t\n"*2,"observed")
         merged,coverage=a._merge_deb_partitions(values)
         self.assertEqual(merged["status"],"partial")
-        self.assertEqual(len(merged["packages"]),1)
+        # Both copies of an ambiguous reported identity are unqualified.
+        self.assertEqual(merged["packages"], [])
+        self.assertEqual(merged["malformed"], 2)
+        self.assertFalse(coverage["all_selectors_observed"])
         page=a.DEB_PAGES[0]
         no_match={"exited":1,"exitcode":1,"out-data":"","err-data":"dpkg-query: no packages found matching "+a._deb_pattern(page)+"\n","out-truncated":0,"err-truncated":0}
         self.assertTrue(a._empty_deb_partition(json.dumps(no_match).encode(),page))

@@ -2390,9 +2390,12 @@ def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
 
 def _merge_deb_partitions(values):
     from .guest_readonly_collector import project_os_packages, MAX_PACKAGES
-    rows, seen, states = [], set(), {}
+    rows, states, observations, seen, duplicates = [], {}, [], set(), set()
     malformed = 0
     dependency_partial = False
+    # Qualify the complete bounded set before selecting rows. A duplicate
+    # reported identity is ambiguous even if one copy is in a wrong selector;
+    # no arbitrary first occurrence may become qualified private evidence.
     for index, page in enumerate(DEB_PAGES):
         value, state = values[page]
         parsed = project_os_packages("deb", value, state)
@@ -2401,12 +2404,18 @@ def _merge_deb_partitions(values):
         malformed += parsed["malformed"]
         for row in parsed["packages"]:
             key = (row["name"], row["architecture"])
-            if (not row["name"] or row["name"][0] not in DEB_GROUPS[index] or key in seen or
-                    len(rows) >= MAX_PACKAGES):
-                states[page] = "partial"
-                continue
+            if key in seen:
+                duplicates.add(key)
             seen.add(key)
-            rows.append(row)
+            observations.append((index, page, key, row))
+    for index, page, key, row in observations:
+        if (not row["name"] or row["name"][0] not in DEB_GROUPS[index] or key in duplicates or
+                len(rows) >= MAX_PACKAGES):
+            if states[page] == "observed":
+                states[page] = "partial"
+            malformed += 1
+            continue
+        rows.append(row)
     complete = all(state == "observed" for state in states.values())
     return ({"manager": "deb", "status": "observed" if complete else "partial",
              "packages": rows, "malformed": min(120000, malformed),
