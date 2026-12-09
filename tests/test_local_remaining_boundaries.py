@@ -567,3 +567,225 @@ class RemainingBoundaryTests(unittest.TestCase):
         (path/'comparison.json').write_text(json.dumps(old, sort_keys=True, separators=(',', ':')) + '\n')
         with self.assertRaises(a.LocalAuditError):
             a.verify_local_comparison(path, left, right)
+
+    def test_safe_inventory_deferred_count_does_not_bypass_identity_validation(self):
+        out = self.base / 'safe-count'
+        out.mkdir(mode=0o700)
+        rows = [{'type': 'lxc', 'vmid': i+100, 'status': 'running'} for i in range(257)]
+        for invalid in (100, '100', 99, 1000000000):
+            with self.subTest(invalid=invalid):
+                values = copy.deepcopy(rows)
+                values[-1]['vmid'] = invalid
+                raw = self.run_fixture(('pve-guests',), {'pve-guests': 'print(' + repr(json.dumps(values)) + ')'})
+                with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')):
+                    with self.assertRaises(a.LocalAuditError):
+                        a.write_local_safe_bundle(raw, out)
+                self.assertEqual(list(out.iterdir()), [])
+                self.assertTrue(a.verify_local(raw)['integrity_verified'])
+        raw = self.run_fixture(('pve-guests',), {'pve-guests': 'print(' + repr(json.dumps(rows)) + ')'})
+        self.assertEqual(a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, out))['guest_inventory'],
+                         {'state': 'DEFERRED_SIZE_LIMIT', 'rows': []})
+
+    def test_guest_change_dominates_private_detail_rejection(self):
+        import socket
+        results = []
+        out = self.base / 'identity-safe'
+        out.mkdir(mode=0o700)
+        for unit in ('ordinary-agent', 'secret-agent'):
+            def alter(op, payload):
+                if op == 'g000-service-files-read':
+                    return unit + '.service enabled\n'
+                if op == 'g000-service-units-read':
+                    return unit + '.service loaded active running\n'
+                if op == 'g000-timer-units-post-status':
+                    return {**payload, 'uptime': 1}
+                return payload
+            host, guest, _ = self.guest_fixture(alter=alter)
+            with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')), \
+                 patch.object(socket, 'socket', side_effect=AssertionError('no network')):
+                row = a.analyze_guest_local(guest)['guests'][0]
+                self.assertEqual(row['state'], 'TARGET_CHANGED')
+                self.assertEqual(row['operations']['timer-units'], 'TARGET_CHANGED')
+                self.assertEqual(row['observations'], {})
+                self.assertFalse(row['independent_incarnation_verified'])
+                safe = a.verify_local_safe_bundle(a.write_local_safe_bundle(guest, out))
+                combined = a.write_local_combined_safe(host, guest, out)
+                self.assertTrue(a.verify_local_combined_safe(combined)['structure_verified'])
+                self.assertEqual(json.loads((combined/'guest-safe.json').read_bytes())['guests'][0]['state'], 'TARGET_CHANGED')
+                projected = safe['guests'][0]
+                self.assertEqual(projected['state'], 'TARGET_CHANGED')
+                self.assertIsNone(projected['services_observed'])
+                self.assertIsNone(projected['packages_observed'])
+                self.assertFalse(projected['bounded_stage_complete'])
+                projected.pop('guest_ref')
+                results.append(projected)
+        self.assertEqual(results[0], results[1])
+
+    def test_public_safe_verifiers_reject_changed_identity_disguised_as_parse_failure(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from pve_deepaudit.cli import main
+        fixture = fixture_s.LocalSafeConsistencyTests()
+        fixture.setUp()
+        doc = fixture.unobserved('PARSE_FAILED')
+        doc['guests'][0]['probe_states'] = dict.fromkeys(('kernel', 'os', 'packages', 'service-files',
+            'service-units', 'timer-files', 'timer-units'), 'UNKNOWN')
+        doc['guests'][0]['probe_states']['kernel'] = 'TARGET_CHANGED'
+        for combined in (False, True):
+            with self.subTest(combined=combined):
+                target = self.base / ('combined' if combined else 'guest')
+                target.mkdir(mode=0o700)
+                files = {'host-safe.json': fixture.host, 'guest-safe.json': doc, 'safe-index.json': fixture.index} if combined else {'safe-coverage.json': doc}
+                for name, value in files.items():
+                    (target/name).write_text(json.dumps(value))
+                    (target/name).chmod(0o600)
+                with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                    self.assertEqual(main(['local-combined-safe-verify' if combined else 'local-safe-verify', str(target)]), 2)
+                self.assertEqual(stdout.getvalue(), '')
+                self.assertEqual(stderr.getvalue(), 'ERROR: Guest observation contradicts probe states\n')
+
+    def test_matching_guest_guards_do_not_qualify_cross_run_identity(self):
+        host, first, _ = self.guest_fixture()
+        other_host, second, _ = self.guest_fixture()
+        # Identical config digest, PID, uptime, selector and observed package/service values.
+        for raw, origin in ((first, host), (second, other_host)):
+            self.assertTrue(a.verify_guest_origin(raw, origin))
+            report = a.analyze_guest_local(raw)
+            self.assertTrue(report['bounded_stage_complete'])
+            self.assertFalse(report['guests'][0]['independent_incarnation_verified'])
+        for left, right in ((first, first), (first, second)):
+            with self.subTest(same_run=left == right):
+                report = a.compare_local_runs(left, right)
+                self.assertFalse(report['identity_verified'])
+                self.assertFalse(report['full_inventory_verified'])
+                self.assertEqual(report['counts'], [])
+                self.assertFalse(report['identity_qualification']['guest_incarnation_verified'])
+                self.assertIsNone(report['identity_qualification']['identity_qualified_deltas'])
+
+    def test_public_safe_verifier_leaf_and_key_matrix(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from pve_deepaudit.cli import main
+        import socket
+        fixture = fixture_s.LocalSafeConsistencyTests()
+        fixture.setUp()
+        index = {**fixture.index, 'schema': 'pve-deepaudit-local-combined-safe-v1'}
+        marker = 'private-public-sink-한국어-719'
+
+        def mutations(doc, path=()):
+            if type(doc) is dict:
+                yield path, 'key'
+                for key, value in doc.items():
+                    yield from mutations(value, path + (key,))
+            elif type(doc) is list:
+                for i, value in enumerate(doc):
+                    yield from mutations(value, path + (i,))
+            else:
+                yield path, 'leaf'
+
+        def changed(doc, path, kind):
+            result = copy.deepcopy(doc)
+            target = result
+            for key in path[:-1] if kind == 'leaf' else path:
+                target = target[key]
+            if kind == 'leaf':
+                target[path[-1]] = {'private': marker}
+            else:
+                target[marker] = marker
+            return result
+
+        layouts = (
+            ('host', {'safe-coverage.json': fixture.host}, 'local-safe-verify', fixture.host),
+            ('guest', {'safe-coverage.json': fixture.guest}, 'local-safe-verify', fixture.guest),
+            ('combined', {'host-safe.json': fixture.host, 'guest-safe.json': fixture.guest,
+                          'safe-index.json': index}, 'local-combined-safe-verify',
+             {'schema': 'pve-deepaudit-local-combined-safe-v1', 'structure_verified': True,
+              'source_authenticated': False, 'raw_included': False}),
+        )
+        cases = 0
+        with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')), \
+             patch.object(socket, 'socket', side_effect=AssertionError('no network')):
+            for name, documents, command, expected in layouts:
+                folder = self.base / name
+                folder.mkdir(mode=0o700)
+                def invoke(success):
+                    with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                        status = main([command, str(folder)])
+                    self.assertNotIn(marker, stdout.getvalue() + stderr.getvalue())
+                    if success:
+                        self.assertEqual(status, 0)
+                        self.assertEqual(stderr.getvalue(), '')
+                        self.assertEqual(json.loads(stdout.getvalue()), expected)
+                    else:
+                        self.assertEqual(status, 2)
+                        self.assertEqual(stdout.getvalue(), '')
+                        self.assertTrue(stderr.getvalue().startswith('ERROR: '))
+                for filename, doc in documents.items():
+                    (folder/filename).write_text(json.dumps(doc))
+                    (folder/filename).chmod(0o600)
+                invoke(True)
+                for filename, doc in documents.items():
+                    for path, kind in mutations(doc):
+                        with self.subTest(layout=name, file=filename, field=path, kind=kind):
+                            (folder/filename).write_text(json.dumps(changed(doc, path, kind)))
+                            invoke(False)
+                            cases += 1
+                    for invalid in (b'{"private":1,"private":2}', b'\xff', b'['*1100+b']'*1100):
+                        (folder/filename).write_bytes(invalid)
+                        invoke(False)
+                        cases += 1
+                    (folder/filename).write_text(json.dumps(doc))
+                invoke(True)
+        self.assertEqual(cases, 100)
+
+    def test_reported_zero_serial_placeholder_cannot_match(self):
+        # The prior legacy disk projector explicitly rejects this placeholder.
+        # Matching two such reported strings is not evidence of a candidate.
+        left = {'blockdevices': [{'name': 'sda', 'type': 'disk', 'serial': '0000000000000000', 'model': 'MODEL'}]}
+        right = {'blockdevices': [{'name': 'sdb', 'type': 'disk', 'serial': '0000000000000000', 'model': 'MODEL'}]}
+        result = a._disk_identity_qualification(a._reported_disk_keys(left), a._reported_disk_keys(right))
+        self.assertEqual(result['matching_candidates'], 0)
+        self.assertFalse(result['physical_identity_verified'])
+        self.assertIsNone(result['identity_qualified_deltas'])
+
+    def test_all_local_cli_error_boundaries_with_literal_command_inventory(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from pve_deepaudit.cli import main
+        import socket
+        out = self.base / 'output'
+        out.mkdir(mode=0o700)
+        for marker in ('private-cli-alpha-719', 'private-cli-한국어-928'):
+            path = str(self.base / marker)
+            destination = ['--output', str(out)]
+            offline = {
+                'local-verify': [path], 'local-report': [path, *destination],
+                'local-report-verify': [path, path], 'local-guest-report-verify': [path, path],
+                'local-combined-report': [path, path, *destination],
+                'local-combined-safe': [path, path, *destination],
+                'local-compare': [path, path, *destination],
+                'local-compare-verify': [path, path, path],
+                'local-combined-report-verify': [path, path, path],
+                'local-combined-safe-verify': [path],
+                'local-safe-bundle': [path, *destination], 'local-safe-verify': [path],
+            }
+            # Collection commands are parser-only tests. Never enter their
+            # execution handlers, even with a synthetic missing target.
+            commands = {**offline, 'local-audit': destination,
+                        'local-guest-audit': [path, *destination]}
+            self.assertEqual(len(commands), 14)
+            with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')), \
+                 patch.object(socket, 'socket', side_effect=AssertionError('no network')):
+                for command, args in commands.items():
+                    with self.subTest(command=command, marker=marker), redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                        with self.assertRaises(SystemExit) as error:
+                            main([command, *args, '--' + marker])
+                        self.assertEqual(error.exception.code, 2)
+                        self.assertEqual(stdout.getvalue(), '')
+                        self.assertEqual(stderr.getvalue(), 'ERROR: Invalid local audit arguments\n')
+                for command, args in offline.items():
+                    with self.subTest(command=command, marker=marker), redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                        self.assertEqual(main([command, *args]), 2)
+                        self.assertEqual(stdout.getvalue(), '')
+                        self.assertEqual(stderr.getvalue(), 'ERROR: Local audit I/O failed (ENOENT)\n')
+        self.assertEqual(list(out.iterdir()), [])

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
 import json
 from pathlib import Path
 import tempfile
@@ -99,9 +100,15 @@ class SourceProjectionUnitTests(unittest.TestCase):
         row = json.loads(projected)["blockdevices"][0]
         self.assertEqual(row["type"], "disk")
         self.assertEqual(row["tran"], "usb")
-        self.assertIn("serial_hmac", row)
-        self.assertIn("wwn_hmac", row)
-        self.assertTrue(row["mountpoint"].startswith("mount-hmac:"))
+        # Independent domain/value expectations, including normalized WWN.
+        def expected(domain, value):
+            return hmac.new(KEY, (domain + "\0" + value).encode("utf-8"),
+                            hashlib.sha256).hexdigest()[:32]
+        self.assertEqual(row["serial_hmac"], expected("serial", "PERSONAL-SERIAL-9999"))
+        self.assertEqual(row["wwn_hmac"], expected("wwn", "5000c5001234abcd"))
+        self.assertEqual(row["mountpoint"], "mount-hmac:" + expected("mount", "/mnt/USER-PERSONAL-FILES"))
+        self.assertEqual(row["children"][0]["mountpoint"],
+                         "mount-hmac:" + expected("mount", "/home/SECRET-MOUNT-PATH"))
         self.assertEqual(row["children"][0]["pkname"], "sda")
         self.assertNotEqual(projected, project_lsblk(fixture_lsblk(), OTHER))
 

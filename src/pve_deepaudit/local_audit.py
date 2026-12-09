@@ -1790,7 +1790,7 @@ def _host_safe_document(raw, verdict, secret):
 
 
 def _safe_guest_inventory(raw, verdict, secret):
-    from .privacy_projection import project_cluster_resources, token
+    from .privacy_projection import token
     states = dict(verdict["outcomes"])
     if states.get("pve-guests") != "SUCCESS":
         return {"state": "UNKNOWN" if "pve-guests" in states else "NOT_ATTEMPTED", "rows": []}
@@ -1811,29 +1811,28 @@ def _safe_guest_inventory(raw, verdict, secret):
             source = source["data"]
         if type(source) is not list or len(source) > 4096 or any(type(row) is not dict for row in source):
             raise LocalAuditError("Guest safe projection failed")
-        # The legacy projector also hashes names, but Local never publishes
-        # that field. Do not transform private names or let their encoding
-        # influence export success. Keep the raw size and strict parser gates.
-        if any(row.get("type") not in ("qemu", "lxc") or
-               not (type(row.get("vmid")) is int or type(row.get("vmid")) is str) or
-               not re.fullmatch(r"[1-9][0-9]{0,9}", str(row["vmid"])) for row in source):
-            raise LocalAuditError("Guest safe projection failed")
-        if len(source) > 256:
+        # Validate every structural identifier before the count deferral. A
+        # duplicate selector is ambiguous even when no rows will be exported.
+        # The raw byte limit above is intentionally retained. Avoid re-encoding
+        # unused private fields or invoking the legacy name projector.
+        seen = set()
+        structural = []
+        for row in source:
+            vmid = row.get("vmid")
+            if (row.get("type") not in ("qemu", "lxc") or
+                    type(vmid) not in (int, str) or
+                    not re.fullmatch(r"[1-9][0-9]{2,8}", str(vmid))):
+                raise LocalAuditError("Guest safe projection failed")
+            vmid = str(vmid)
+            if vmid in seen:
+                raise LocalAuditError("Duplicate guest identifier")
+            seen.add(vmid)
+            structural.append((vmid, row["type"], row.get("status") if row.get("status") in
+                               ("running", "stopped", "paused", "suspended") else "unknown"))
+        if len(structural) > 256:
             return {"state": "DEFERRED_SIZE_LIMIT", "rows": []}
-        structural = [{"type": row.get("type"), "vmid": row.get("vmid"),
-                       "status": row.get("status") if row.get("status") in
-                       ("running", "stopped", "paused", "suspended") else "unknown"}
-                      for row in source]
-        projected = project_cluster_resources(json.dumps(structural, separators=(",", ":")), secret)
-        if projected is None:
-            raise LocalAuditError("Guest safe projection failed")
-        data = json.loads(projected)
-        if len(data) > 256:
-            return {"state": "DEFERRED_SIZE_LIMIT", "rows": []}
-        if any(type(row["vmid"]) is not int or not 100 <= row["vmid"] <= 999999999 for row in data):
-            raise LocalAuditError("Guest identifier outside local selector domain")
-        rows = [{"guest_ref": token(secret, "local-guest-id", str(row["vmid"])),
-                 "type": row["type"], "state": row["status"]} for row in data]
+        rows = [{"guest_ref": token(secret, "local-guest-id", vmid),
+                 "type": kind, "state": state} for vmid, kind, state in structural]
     except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
         raise LocalAuditError("Guest safe projection failed") from None
     return {"state": "OBSERVED", "rows": rows}
@@ -2442,16 +2441,19 @@ def _analyze_guest_local(path, *, verdict=None):
                     if (row["operations"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "UNKNOWN", "DEADLINE_NOT_STARTED") and
                             row["capture_states"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "DEADLINE_NOT_STARTED")):
                         row["operations"][probe] = "NOT_APPLICABLE"
+            if changed:
+                # An incarnation contradiction takes precedence over detail
+                # validation. Never let a private label hide target change.
+                row["observations"] = {}
+                row["state"] = "TARGET_CHANGED"
+                row["evidence_operations"] = [op for op in verdict["sealed_evidence"] if op.startswith(prefix)]
+                continue
             try:
                 row["observations"] = _admin_linux_detail(obs)
             except ValueError:
                 row["state"] = "PARSE_FAILED"
                 continue
-            if changed:
-                # Never combine metadata from potentially different guest incarnations.
-                row["observations"] = {}
-                row["state"] = "TARGET_CHANGED"
-            elif any(state == "OBSERVED" for state in row["operations"].values()):
+            if any(state == "OBSERVED" for state in row["operations"].values()):
                 row["state"] = "PARTIAL"  # bounded stage, not complete guest inventory
                 required = GUEST_PROBES if manager in ("deb", "rpm") else GUEST_PROBES[:3]
                 row["bounded_stage_complete"] = bool(manager and obs["platform"]["status"] == "observed" and
@@ -2635,8 +2637,7 @@ def _validate_guest_safe(doc):
                 row["state"] == "GUEST_STOPPED" and (probes or not row["bounded_stage_complete"]) or
                 row["state"] == "PARTIAL" and "OBSERVED" not in probes.values() or
                 row["state"] == "UNKNOWN" and "OBSERVED" in probes.values() or
-                row["state"] in ("PARTIAL", "UNKNOWN") and "TARGET_CHANGED" in probes.values() or
-                row["state"] == "TARGET_CHANGED" and "TARGET_CHANGED" not in probes.values()):
+                (row["state"] == "TARGET_CHANGED") != ("TARGET_CHANGED" in probes.values())):
             raise LocalAuditError("Guest observation contradicts probe states")
         if row["bounded_stage_complete"] and row["state"] == "PARTIAL":
             # The only bounded complete platform profiles are Debian/RPM with
@@ -2819,7 +2820,7 @@ def _reported_disk_keys(block):
     keys, ambiguous, names = {}, set(), set()
     def label(value):
         if (type(value) is not str or not re.fullmatch(r"[ -~]{1,256}", value) or
-                value.strip().lower() in ("", "unknown", "none", "n/a", "null", "not specified", "0")):
+                value.strip().lower() in ("", "unknown", "none", "n/a", "null", "not specified", "0", "0000000000000000")):
             return None
         return value.strip()
     for row in block["blockdevices"]:
