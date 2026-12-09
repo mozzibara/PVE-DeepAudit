@@ -59,6 +59,67 @@ class PersistenceBranchTests(unittest.TestCase):
                         else:
                             self.assertEqual((raw/'kernel.stdout.bin').read_bytes(), b'A'*5000)
 
+    def test_checkpoint_guard_replacement_never_unlinks_foreign_inode(self):
+        for segmented in (False, True):
+            for target in ('manifest.json', 'kernel.result.json'):
+                with self.subTest(segmented=segmented, target=target), tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp)
+                    base = root/'raw'; base.mkdir(mode=0o700)
+                    original = root/'original-guard'
+                    sync = os.fsync
+                    hits = []
+                    def replace(fd):
+                        path = fd_path(fd)
+                        name = target+a._CHECKPOINT_SUFFIX
+                        if (not hits and path is not None and path.parent == base and
+                                (path/target).is_file() and (path/name).is_file()):
+                            guard = path/name
+                            guard.rename(original)
+                            guard.touch(mode=0o600)
+                            hits.append((guard, guard.stat().st_ino))
+                        return sync(fd)
+                    with patch.object(a.os, 'fsync', new=replace), self.assertRaises(a.LocalAuditError):
+                        fixture_run(base, segmented=segmented)
+                    self.assertEqual(len(hits), 1)
+                    guard, inode = hits[0]
+                    self.assertEqual(guard.stat().st_ino, inode)
+                    self.assertNotEqual(inode, original.stat().st_ino)
+                    self.assertEqual(guard.read_bytes(), b'')
+                    self.assertFalse((guard.parent/'cpu.start.json').exists())
+                    verdict = a.verify_local(guard.parent)
+                    self.assertFalse(verdict['integrity_verified'])
+                    self.assertFalse(verdict['complete'])
+
+    def test_derived_initial_guard_replacement_never_commits(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            raw_base = root/'raw'; raw_base.mkdir(mode=0o700)
+            output = root/'out'; output.mkdir(mode=0o700)
+            raw = fixture_run(raw_base)
+            before = snapshot(raw)
+            original = root/'original-guard'
+            sync = os.fsync
+            hits = []
+            def replace(fd):
+                path = fd_path(fd)
+                if (not hits and path is not None and path.parent == output and
+                        (path/'publication.pending').is_file()):
+                    guard = path/'publication.pending'
+                    guard.rename(original)
+                    guard.touch(mode=0o600)
+                    hits.append((guard, guard.stat().st_ino))
+                return sync(fd)
+            with patch.object(a.os, 'fsync', new=replace), self.assertRaises(a.LocalAuditError):
+                a.write_local_safe_bundle(raw, output)
+            self.assertEqual(len(hits), 1)
+            guard, inode = hits[0]
+            self.assertEqual(guard.stat().st_ino, inode)
+            self.assertNotEqual(inode, original.stat().st_ino)
+            self.assertTrue(guard.parent.name.startswith('pending-'))
+            self.assertEqual(snapshot(raw), before)
+            self.assertTrue(a.verify_local(raw)['integrity_verified'])
+            self.assertTrue(a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, output)))
+
     def test_rollback_never_moves_observed_replacement(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
@@ -92,11 +153,12 @@ class PersistenceBranchTests(unittest.TestCase):
             guard = a._publication_guard
             hits = []
             def replace(folder, name):
-                guard(folder, name)
+                stamp = guard(folder, name)
                 (base/'record.json.pending').rename(base/'original')
                 (base/'record.json.pending').write_bytes(b'{"fixture":2}\n')
                 (base/'record.json.pending').chmod(0o600)
                 hits.append((base/'record.json.pending').stat().st_ino)
+                return stamp
             try:
                 with patch.object(a, '_publication_guard', new=replace), self.assertRaises(a.LocalAuditError):
                     a._publish(fd, 'record.json', {'fixture': 1})

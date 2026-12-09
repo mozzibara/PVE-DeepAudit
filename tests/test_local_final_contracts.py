@@ -29,12 +29,13 @@ class LocalFinalContracts(unittest.TestCase):
         fd = a._private_dir(self.base)
         original = a._publication_guard
         def collide(folder, name):
-            original(folder, name)
+            stamp = original(folder, name)
             handle = a._new_file(folder, 'result.json')
             try:
                 os.write(handle, b'independent owner')
             finally:
                 os.close(handle)
+            return stamp
         try:
             with patch.object(a, '_publication_guard', side_effect=collide), self.assertRaises(FileExistsError):
                 a._publish(fd, 'result.json', {'fixture': 1})
@@ -359,13 +360,14 @@ a.write_local_safe_bundle(raw,output)
         raw = self.run_fixture()
         original = a._publication_guard
         def inject(fd, name):
-            original(fd, name)
+            stamp = original(fd, name)
             if name == 'publication.pending':
                 extra = a._new_file(fd, 'unreviewed-private.json')
                 try:
                     os.write(extra, b'fixture-private-marker')
                 finally:
                     os.close(extra)
+            return stamp
         with patch.object(a, '_publication_guard', side_effect=inject), self.assertRaises(a.LocalAuditError):
             a.write_local_safe_bundle(raw, self.output)
         staged, = self.output.iterdir()

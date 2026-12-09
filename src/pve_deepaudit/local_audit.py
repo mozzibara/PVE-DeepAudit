@@ -148,10 +148,14 @@ def _publication_guard(folder, name):
     """Durable empty sentinel, retained until the publication checkpoint succeeds."""
     fd = _new_file(folder, name)
     try:
+        written = _file_stamp(os.fstat(fd))
         os.fsync(fd)
     finally:
         os.close(fd)
     os.fsync(folder)
+    if _file_stamp(os.stat(name, dir_fd=folder, follow_symlinks=False)) != written:
+        raise LocalAuditError("Publication guard changed during checkpoint")
+    return written
 
 
 def _rename_noreplace(parent, source, destination):
@@ -193,7 +197,7 @@ def _publish(folder, name, obj):
     # The independent guard survives even if BOTH the directory checkpoint
     # and the rollback rename fail. Never infer publication from a final name.
     guard = name + _CHECKPOINT_SUFFIX
-    _publication_guard(folder, guard)
+    guard_stamp = _publication_guard(folder, guard)
     if _file_stamp(os.stat(pending, dir_fd=folder, follow_symlinks=False)) != _file_stamp(written):
         raise LocalAuditError("Pending metadata changed before publication")
     _rename_noreplace(folder, pending, name)
@@ -216,6 +220,8 @@ def _publish(folder, name, obj):
         raise LocalAuditError("Published metadata changed before commit")
     # Final file and name were checkpointed before guard removal. A crash
     # that resurrects the guard is conservatively incomplete, never complete.
+    if _file_stamp(os.stat(guard, dir_fd=folder, follow_symlinks=False)) != guard_stamp:
+        raise LocalAuditError("Publication guard changed before commit")
     os.unlink(guard, dir_fd=folder)
 
 
@@ -2960,9 +2966,10 @@ def _write_local_documents(base, kind, documents, *, check_inputs=None):
     guard = "publication.pending"
     try:
         folder = _new_dir(parent, staging)
-        _publication_guard(folder, guard)
+        guard_stamp = _publication_guard(folder, guard)
         expected = _file_snapshot(folder)
-        if set(expected) != {guard} or _read_blob(folder, guard, 0)["bytes"] != 0:
+        if (set(expected) != {guard} or expected[guard] != guard_stamp or
+                _read_blob(folder, guard, 0)["bytes"] != 0):
             raise LocalAuditError("Unexpected initial publication layout")
         for filename, doc in documents:
             if not re.fullmatch(r"[a-z0-9_-]{1,120}\.json", filename):
