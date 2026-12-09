@@ -296,15 +296,21 @@ class LocalFinalContracts(unittest.TestCase):
         parent.mkdir(mode=0o700)
         for name, value in (('cgroup.procs', ''), ('cgroup.type', 'domain'), ('cgroup.subtree_control', 'cpu memory')):
             (parent / name).write_text(value)
-        with patch.object(a, 'CGROUP_PARENT', parent), patch.object(a, '_control_write') as write:
-            with self.assertRaises(a.LocalAuditError):
+        real_read_text = Path.read_text
+        def mountinfo(path, *args, **kwargs):
+            if path == Path('/proc/self/mountinfo'):
+                return '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 none rw\n'
+            return real_read_text(path, *args, **kwargs)
+        with patch.object(Path, 'read_text', new=mountinfo), \
+                patch.object(a, 'CGROUP_PARENT', parent), patch.object(a, '_control_write') as write:
+            with self.assertRaisesRegex(a.LocalAuditError, 'controllers not delegated'):
                 with a._cgroup_session():
                     self.fail('undelegated fixture entered')
             write.assert_not_called()
             (parent / 'cgroup.subtree_control').write_text('cpu memory pids')
             stale = parent / 'unknown-child'
             stale.mkdir(mode=0o700)
-            with self.assertRaises(a.LocalAuditError):
+            with self.assertRaisesRegex(a.LocalAuditError, 'Existing cgroup child requires operator reconciliation'):
                 with a._cgroup_session():
                     self.fail('stale fixture entered')
             write.assert_not_called()

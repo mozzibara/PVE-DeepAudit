@@ -15,6 +15,7 @@ import threading
 import hashlib
 from itertools import chain
 import json
+import math
 import os
 from pathlib import Path
 import selectors
@@ -625,19 +626,27 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
         _check_lock()
         attach = boundary.spawn_kwargs() if boundary is not None else None
         try:
-            try:
-                proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, shell=False, cwd="/", close_fds=True,
-                                        start_new_session=True, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
-                                        "LC_ALL": "C", "SYSTEMD_PAGER": "cat", "SYSTEMD_COLORS": "0"},
-                                        **({"pass_fds": (attach,), "preexec_fn": lambda: _join_before_exec(attach)}
-                                           if attach is not None else {}))
-            except FileNotFoundError:
-                status, uncertain = "TOOL_MISSING", False
-            except PermissionError:
-                status, uncertain = "ACCESS_UNAVAILABLE", False
-            except OSError:
-                pass
+            # File preparation, checkpoint and boundary attach can consume the
+            # remaining time. Do not start a host command after its deadline,
+            # or a synchronous QGA command without its existing minimum budget.
+            minimum = _guest_min_timeout(argv)
+            left = deadline - time.monotonic()
+            if left <= 0 or left < minimum:
+                status, uncertain = "DEADLINE_NOT_STARTED", False
+            else:
+                try:
+                    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, shell=False, cwd="/", close_fds=True,
+                                            start_new_session=True, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                                            "LC_ALL": "C", "SYSTEMD_PAGER": "cat", "SYSTEMD_COLORS": "0"},
+                                            **({"pass_fds": (attach,), "preexec_fn": lambda: _join_before_exec(attach)}
+                                               if attach is not None else {}))
+                except FileNotFoundError:
+                    status, uncertain = "TOOL_MISSING", False
+                except PermissionError:
+                    status, uncertain = "ACCESS_UNAVAILABLE", False
+                except OSError:
+                    pass
         finally:
             if attach is not None:
                 os.close(attach)
@@ -821,11 +830,13 @@ def _operation_allocation(operations, index, per, remaining, available, guest):
 
 
 def _guest_min_timeout(argv):
-    from .admin_readonly_runtime import COMMAND_SECONDS
     # Never deliberately start synchronous QGA with a shorter host budget
     # than the reviewed agent timeout and a small transport grace period.
-    return COMMAND_SECONDS + 1 if tuple(argv[len(RESOURCE_WRAPPER):len(RESOURCE_WRAPPER)+3]) == (
-        "/usr/sbin/qm", "guest", "exec") else 0
+    if tuple(argv[len(RESOURCE_WRAPPER):len(RESOURCE_WRAPPER)+3]) != (
+            "/usr/sbin/qm", "guest", "exec"):
+        return 0
+    from .admin_readonly_runtime import COMMAND_SECONDS
+    return COMMAND_SECONDS + 1
 
 
 def _local_node():
@@ -960,12 +971,13 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                     stop_reason = ("TOTAL_RAW_LIMIT" if _operation_allocation(operations, index, per_command_bytes,
                                    total_bytes - used, total_bytes - used, guest) == 0 else "STORAGE_RESERVE")
                     break
-                remaining_ns = max(0, int((end - time.monotonic()) * 1e9))
+                allocation_sample = time.monotonic()
+                remaining_ns = max(0, int((end - allocation_sample) * 1e9))
                 allotted_ns = min(timeout * 10**9, _weighted_share(operations, index, remaining_ns, guest))
                 if not allotted_ns:
                     stop_reason = "RUN_TIMEOUT"
                     break
-                operation_end = min(end, time.monotonic() + allotted_ns / 1e9)
+                operation_end = min(end, allocation_sample + allotted_ns / 1e9)
                 allocation = {"allocated_bytes": remaining, "available_bytes_observed": available,
                               "allocated_ns": allotted_ns, "remaining_ns_observed": remaining_ns}
             started = time.monotonic_ns()
@@ -1171,6 +1183,15 @@ def _invalid_constant(value):
     raise LocalAuditError("Nonfinite metadata")
 
 
+def _finite_float(value):
+    # JSON permits large exponents; the bounded local numeric representation
+    # must not silently turn them into infinity and later fail serialization.
+    number = float(value)
+    if not math.isfinite(number):
+        raise LocalAuditError("JSON number exceeds finite analysis range")
+    return number
+
+
 def _metadata_pending(folder, name):
     for suffix in (".pending", _CHECKPOINT_SUFFIX):
         try:
@@ -1184,8 +1205,8 @@ def _metadata_pending(folder, name):
 def _meta(folder, name):
     if _metadata_pending(folder, name):
         raise FileNotFoundError("Uncommitted metadata")
-    doc = json.loads(_read_blob(folder, name, META_CAP, metadata=True),
-                     object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+    doc = json.loads(_read_blob(folder, name, META_CAP, metadata=True).decode("utf-8", errors="strict"),
+                     object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
     if _metadata_pending(folder, name):
         raise FileNotFoundError("Uncommitted metadata")
     return doc
@@ -1423,6 +1444,8 @@ def verify_local(path):
                               "DEADLINE_NOT_STARTED"}
                     and subdiscarded != 0):
                 raise LocalAuditError("Discard count contradicts state")
+            if state == "DEADLINE_NOT_STARTED" and subtotal:
+                raise LocalAuditError("Unstarted operation contradicts retained bytes")
             if subtotal > cap:
                 raise LocalAuditError("Operation cap exceeded")
             raw_bytes += subtotal
@@ -1517,7 +1540,7 @@ JSON_ROWS = MappingProxyType({"cpu": "lscpu", "block-devices": "blockdevices",
 
 def _observed_rows(raw, key):
     value = json.loads(raw.decode("utf-8", errors="strict"),
-                       object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+                       object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
     if key is not None:
         if type(value) is not dict or key not in value:
             raise LocalAuditError("Unexpected JSON envelope")
@@ -1534,7 +1557,7 @@ class _RowParseLimit(ValueError):
 def _array_count(chunks):
     """Strict incremental top-level object array; no retained row inventory."""
     utf8 = codecs.getincrementaldecoder("utf-8")("strict")
-    decoder = json.JSONDecoder(object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
     buffer, pos, count, state = "", 0, 0, "OPEN"
     for chunk in chain(chunks, (None,)):
         buffer = buffer[pos:] + utf8.decode(chunk if chunk is not None else b"", final=chunk is None)
@@ -1594,7 +1617,7 @@ def _assess_pages(pages, window):
             counts.append(None)
             continue
         try:
-            rows = json.loads(pages[op], object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+            rows = json.loads(pages[op].decode("utf-8", errors="strict"), object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
             if type(rows) is not list or len(rows) > PAGE_SIZE or any(
                     type(row) is not dict or type(row.get("upid")) is not str or not 0 < len(row["upid"]) <= 1024 or
                     row.get("node") != window["node"] or window["node"] is None or row.get("type") != "vzdump" or
@@ -1769,7 +1792,7 @@ def _safe_guest_inventory(raw, verdict, secret):
         raise LocalAuditError("Guest evidence changed before export")
     try:
         text = payload.decode("utf-8", errors="strict")
-        json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+        json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
         projected = project_cluster_resources(text, secret)
         if projected is None:
             raise LocalAuditError("Guest safe projection failed")
@@ -1847,7 +1870,7 @@ def qga_transport_state(raw, *, encoding="pve-text"):
         return "UNKNOWN"
     try:
         text = raw.decode("utf-8", errors="strict")
-        doc = json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+        doc = json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
     except (ValueError, UnicodeError, RecursionError):
         return "UNKNOWN"
     if type(doc) is not dict or type(doc.get("exited")) not in (bool, int) or doc["exited"] != 1:
@@ -1976,7 +1999,7 @@ def _guest_source_plan(path, node, *, fixture=False, partition=False):
         raise LocalAuditError("Host inventory changed")
     # Shape validation only here. A real nodes GET is persisted in the new run
     # and both fresh observations must agree before any target route is used.
-    resources = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+    resources = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
     plan = {"node": node, "inventory": _guest_inventory([{"node": node, "status": "online"}], resources, node),
             "origin_run": Path(path).name, "origin_inventory_sha256": info["sha256"],
             **({"partition_profile": PARTITION_PROFILE} if partition else {})}
@@ -2021,7 +2044,7 @@ def _guest_json(fd, op, size):
     if state != "SUCCESS":
         return None
     try:
-        return json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+        return json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
     except (ValueError, UnicodeError, RecursionError):
         return None
 
@@ -2147,7 +2170,7 @@ def _empty_deb_partition(raw, page):
     # and exact C-locale no-match diagnostic for this single selector qualify.
     if qga_transport_state(raw) != "COMMAND_FAILED":
         return False
-    doc = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+    doc = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
     return (doc["exitcode"] == 1 and doc.get("out-data") == "" and
             doc.get("err-data") == "dpkg-query: no packages found matching " + _deb_pattern(page) + "\n")
 
@@ -2726,7 +2749,7 @@ def _host_json(fd, verdict, op):
     if len(raw) != info["bytes"] or hashlib.sha256(raw).hexdigest() != info["sha256"]:
         raise LocalAuditError("Host evidence changed before analysis")
     try:
-        return json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+        return json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
     except (ValueError, UnicodeError, RecursionError):
         return None
 

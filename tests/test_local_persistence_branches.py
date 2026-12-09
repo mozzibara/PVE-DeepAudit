@@ -354,7 +354,15 @@ class ExactPersistenceSiteTests(unittest.TestCase):
                             return a.CGROUP_LIMITS.get(name,{'cgroup.procs':'','cgroup.type':'domain',
                                 'cgroup.subtree_control':'cpu memory pids','cgroup.events':'populated 0',
                                 'cpu.stat':'usage_usec 100'}.get(name,''))
-                        with patch.object(a,'CGROUP_PARENT',controls), patch.object(a,'_control_read',new=read), \
+                        # Supply the exact prerequisite only to this regular-file fixture.
+                        # The Worker rootfs intentionally has no cgroup2 mount.
+                        real_read_text = Path.read_text
+                        def mountinfo(path, *args, **kwargs):
+                            if path == Path('/proc/self/mountinfo'):
+                                return '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 none rw\n'
+                            return real_read_text(path, *args, **kwargs)
+                        with patch.object(Path,'read_text',new=mountinfo), \
+                             patch.object(a,'CGROUP_PARENT',controls), patch.object(a,'_control_read',new=read), \
                              patch.object(a,'_control_write'), patch.object(a.os,'open',new=opening), \
                              fail_sites(ident) as hits, self.assertRaises(OSError):
                             with a._cgroup_session(): self.fail('failed leaf entered')
