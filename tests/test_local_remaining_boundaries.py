@@ -1111,3 +1111,149 @@ class RemainingBoundaryTests(unittest.TestCase):
                 result, = doc['guest_inventory']['rows']
                 self.assertEqual((result['type'], result['state']), ('qemu', 'running'))
                 self.assertEqual(set(result), {'guest_ref', 'type', 'state'})
+
+    def test_raw_result_states_cannot_contradict_capture_bytes(self):
+        # Use actual synthetic captures, then change only the result/summary
+        # state together (hashes and original stream bytes remain valid).
+        # No-launch outcomes cannot have captured data, and a cap outcome
+        # requires the exact allocated prefix (storage limit is below it).
+        cases = (
+            ('TOOL_MISSING', 3, 0), ('ACCESS_UNAVAILABLE', 3, 0),
+            ('LAUNCH_UNCERTAIN', 3, 0), ('DEADLINE_NOT_STARTED', 3, 0),
+            ('OUTPUT_TRUNCATED', 3, 1), ('STORAGE_LIMIT', 4096, 1),
+        )
+        for segment in (None, 4096):
+            for state, retained, discarded in cases:
+                with self.subTest(segment=segment, state=state):
+                    raw = self.run_fixture(programs={'kernel': 'import os; os.write(1, b"x"*'+str(retained)+')'},
+                                           per_command_bytes=4096, total_bytes=4096, segment_bytes=segment)
+                    self.assertTrue(a.verify_local(raw)['complete'])
+                    doc = json.loads((raw/'kernel.result.json').read_bytes())
+                    summary = json.loads((raw/'summary.json').read_bytes())
+                    doc['state'] = state
+                    doc['returncode'] = 0 if discarded else None
+                    doc['execution_uncertain'] = state == 'LAUNCH_UNCERTAIN'
+                    doc['streams']['stdout']['discarded_bytes'] = discarded
+                    summary['outcomes'] = [['kernel', state]]
+                    summary['complete'] = False
+                    summary['discarded_bytes_observed'] = discarded
+                    if state == 'LAUNCH_UNCERTAIN':
+                        summary['stop_reason'] = 'UNCERTAIN_EXECUTION'
+                    (raw/'kernel.result.json').write_text(json.dumps(doc))
+                    (raw/'summary.json').write_text(json.dumps(summary))
+                    sealed = {p.name: p.read_bytes() for p in raw.iterdir()}
+                    with self.assertRaises(a.LocalAuditError):
+                        a.verify_local(raw)
+                    self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, sealed)
+            # Genuine cap and known pre-spawn denial are positive controls.
+            raw = self.run_fixture(programs={'kernel': 'import os; os.write(1,b"x"*4097)'},
+                                   per_command_bytes=4096, total_bytes=4096, segment_bytes=segment)
+            verdict = a.verify_local(raw)
+            self.assertEqual(verdict['outcomes'], [['kernel','OUTPUT_TRUNCATED']])
+            self.assertEqual(verdict['discarded_bytes_observed'], 1)
+            with patch.object(a.subprocess, 'Popen', side_effect=PermissionError('fixture')):
+                raw = self.run_fixture(segment_bytes=segment, per_command_bytes=4096, total_bytes=4096)
+            self.assertEqual(a.verify_local(raw)['outcomes'], [['kernel','ACCESS_UNAVAILABLE']])
+            self.assertEqual(a.verify_local(raw)['raw_bytes_sealed'], 0)
+
+    def test_v1_no_started_operation_after_total_cap_exhaustion(self):
+        raw = self.run_fixture(('kernel', 'cpu'),
+                               {'kernel': 'import os; os.write(1,b"x"*4096)', 'cpu': 'pass'},
+                               per_command_bytes=4096, total_bytes=4097)
+        self.assertTrue(a.verify_local(raw)['complete'])
+        path = raw/'manifest.json'
+        doc = json.loads(path.read_bytes())
+        doc['total_bytes'] = 4096
+        path.write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError):
+            a.verify_local(raw)
+        positive = self.run_fixture(('kernel', 'cpu'),
+                                    {'kernel': 'import os; os.write(1,b"x"*4096)', 'cpu': 'pass'},
+                                    per_command_bytes=4096, total_bytes=4096)
+        verdict = a.verify_local(positive)
+        self.assertEqual(verdict['outcomes'], [['kernel','SUCCESS'],['cpu','NOT_ATTEMPTED']])
+        self.assertEqual(verdict['stop_reason'], 'TOTAL_RAW_LIMIT')
+
+    def test_deadline_and_discard_observation_order_without_wall_clock_race(self):
+        # The observation clock, not child scheduling or fsync duration,
+        # decides which bytes have actually been read before the deadline.
+        # Read actual synthetic bytes through a file descriptor; simulate
+        # only readiness, process lifecycle, and monotonic time.
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        for observed in (False, True):
+            for segment in (None, 4096):
+                with self.subTest(observed=observed, segment=segment):
+                    now = [100.0]
+                    stdout, stderr = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+                    self.addCleanup(stdout.close)
+                    self.addCleanup(stderr.close)
+                    stdout.write(b'x'*8192); stdout.seek(0)
+                    process = Mock(stdout=stdout, stderr=stderr, pid=123)
+                    selector = Mock()
+                    selector.__enter__ = Mock(return_value=selector)
+                    selector.__exit__ = Mock(return_value=False)
+                    selector.get_map.return_value = {1: True}
+                    event = [(SimpleNamespace(fileobj=stdout, data='stdout'), 1)]
+                    reads = []
+                    def select(timeout):
+                        if observed and not reads:
+                            reads.append(True)
+                        else:
+                            now[0] = 102.0
+                        return event
+                    selector.select.side_effect = select
+                    with patch.object(a.time, 'monotonic', side_effect=lambda: now[0]), \
+                         patch.object(a.subprocess, 'Popen', return_value=process) as spawn, \
+                         patch.object(a.selectors, 'DefaultSelector', return_value=selector), \
+                         patch.object(a, '_stop_contained', return_value=-9) as stop:
+                        raw = self.run_fixture(('kernel','cpu'), {'kernel':'pass','cpu':'pass'}, timeout=1,
+                                               per_command_bytes=1024, total_bytes=16384, segment_bytes=segment)
+                    spawn.assert_called_once()
+                    stop.assert_called_once_with(process, None)
+                    verdict = a.verify_local(raw)
+                    self.assertEqual(verdict['outcomes'], [['kernel','TIMEOUT'],['cpu','NOT_ATTEMPTED']])
+                    self.assertEqual(verdict['raw_bytes_sealed'], 1024 if observed else 0)
+                    self.assertEqual(verdict['discarded_bytes_observed'], 7168 if observed else 0)
+                    self.assertEqual(verdict['stop_reason'], 'UNCERTAIN_EXECUTION')
+
+    def test_shared_projection_selector_and_token_independent_oracle(self):
+        # Historical pure-helper reuse: independently compute expected HMACs
+        # and require Local discovery to reject ambiguous selectors before
+        # selecting a fixed command. Never invoke actual PVE/guest transport.
+        import hashlib
+        import hmac
+        from pve_deepaudit.admin_readonly_projection import (
+            plan_admin_routes, project_process_labels, project_ha_addons,
+            project_pbs_relation, project_pbs_local,
+        )
+        from pve_deepaudit.admin_readonly_runtime import Operation
+        from test_admin_readonly_runtime import AdminPBSRelationAcceptanceTests
+        secret = b'x'*32
+        def expected(domain, text):
+            return hmac.new(secret, (domain+'\0'+text).encode(), hashlib.sha256).hexdigest()[:32]
+        process = project_process_labels('daemon\n[kernel-worker]\n/private/path\n', secret=secret)
+        self.assertEqual(process['status'], 'partial')
+        self.assertEqual(process['labels'], [expected('admin-process-label', 'daemon'), expected('admin-process-label', '[kernel-worker]')])
+        self.assertEqual(process['rejected'], 1)
+        addons = project_ha_addons([{'slug':'example','version':'1.0','version_latest':'1.0','state':'started','update_available':False}], secret=secret)
+        self.assertEqual(addons['addons'][0]['ref'], expected('admin-ha-addon', 'example'))
+        kw = AdminPBSRelationAcceptanceTests().inputs()
+        relation = project_pbs_relation(**kw)
+        self.assertEqual(relation, {'status':'LOCAL_RELATION_CORROBORATED', 'links':[{'storage_ref':expected('pve-storage-id','fixture-storage'), 'datastore_ref':expected('admin-pbs-datastore','fixture-store')}]})
+        pbs = project_pbs_local('4.0.20-1', None, None, kw['datastores'], None, None, None, None, None, secret=secret)
+        self.assertEqual(pbs['datastores']['refs'], [expected('admin-pbs-datastore','fixture-store')])
+        self.assertFalse(pbs['restore_verified'])
+        self.assertFalse(pbs['remote_tls_acl_verified'])
+        nodes = [{'node':'fixture','status':'online'}]
+        resource = {'type':'lxc','vmid':101,'node':'fixture','status':'running','id':'lxc/101'}
+        with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no transport')) as spawn:
+            good = a.guest_route_candidate(nodes, [resource], 'fixture', '101', Operation.KERNEL)
+            self.assertEqual(good, {'state':'CANDIDATE_ONLY','argv':('/usr/sbin/pct','exec','101','--','/usr/bin/uname','-srm')})
+            for invalid in ('101;ls', '0101', 101, True):
+                with self.subTest(selector=invalid), self.assertRaises(ValueError):
+                    plan_admin_routes([{'type':'lxc','vmid':invalid,'status':'running'}])
+            for bad in ([resource,resource], [{**resource,'id':'qemu/101'}]):
+                with self.assertRaises(ValueError):
+                    a.guest_route_candidate(nodes, bad, 'fixture', '101', Operation.KERNEL)
+            spawn.assert_not_called()

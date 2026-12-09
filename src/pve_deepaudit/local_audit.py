@@ -1372,7 +1372,9 @@ def verify_local(path):
                     start_doc["started_unix_ns"] <= 0):
                 raise LocalAuditError("Invalid operation sequence")
             expected.add(start)
-            cap = per
+            cap = min(per, total - raw_bytes)
+            if cap <= 0:
+                raise LocalAuditError("Started operation after raw budget exhaustion")
             if v2:
                 available = start_doc["available_bytes_observed"]
                 cap = start_doc["allocated_bytes"]
@@ -1459,8 +1461,16 @@ def verify_local(path):
                               "DEADLINE_NOT_STARTED"}
                     and subdiscarded != 0):
                 raise LocalAuditError("Discard count contradicts state")
-            if state == "DEADLINE_NOT_STARTED" and subtotal:
+            # Hash consistency alone does not qualify a reported outcome.
+            # The capture opens empty streams before spawn, and freezes both
+            # retained prefixes at the first limit. Reconstruct these state
+            # constraints from independently verified byte counts.
+            if state in {"TOOL_MISSING", "ACCESS_UNAVAILABLE", "LAUNCH_UNCERTAIN",
+                         "DEADLINE_NOT_STARTED"} and subtotal:
                 raise LocalAuditError("Unstarted operation contradicts retained bytes")
+            if (state == "OUTPUT_TRUNCATED" and subtotal != cap or
+                    state == "STORAGE_LIMIT" and subtotal >= cap):
+                raise LocalAuditError("Retained bytes contradict capture limit")
             if subtotal > cap:
                 raise LocalAuditError("Operation cap exceeded")
             raw_bytes += subtotal
