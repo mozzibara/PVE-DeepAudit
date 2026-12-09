@@ -6,6 +6,8 @@ Negative fixtures cover selected high-risk paths, not all branch outcomes.
 from __future__ import annotations
 
 import ast
+import hashlib
+import hmac
 import json
 from pathlib import Path
 import unittest
@@ -75,6 +77,12 @@ class PrivacyProjectorMatrix(unittest.TestCase):
     def test_real_empty_and_explicit_zero_preserved_without_default_success(self):
         self.assertEqual(json.loads(project_network_metadata(
             "[]", "ip-address"))["items_observed"], 0)
+        route = json.loads(project_network_metadata(
+            '[{"dst":"default","gateway":"192.0.2.1"},{"dst":"198.51.100.0/24"}]',
+            "ip-route"))
+        self.assertEqual(route, {"items_observed": 2, "default_routes_observed": 1,
+                         "scope": "bounded-network-structural-metadata-no-addresses-or-names"})
+        self.assertIsNone(project_network_metadata('[null]', "ip-route"))
         self.assertEqual(json.loads(project_guest_snapshot_list(
             "[]", KEY)), [])
         data = '[{"storage":"local","type":"dir","active":0,"used":0,"total":100}]'
@@ -93,6 +101,12 @@ class PrivacyProjectorMatrix(unittest.TestCase):
         c = project_cluster_resources(resources, OTHER)
         self.assertEqual(a, b)
         self.assertNotEqual(a, c)
+        for key, projected in ((KEY, a), (KEY, b), (OTHER, c)):
+            expected = hmac.new(key, b"guest-inventory-name\0opaque-guest",
+                                hashlib.sha256).hexdigest()[:32]
+            self.assertEqual(json.loads(projected), [{"type": "qemu", "vmid": 101,
+                             "status": "unknown", "name_hmac": expected}])
+            self.assertNotIn("opaque-guest", projected)
         s = '[{"storage":"opaque-store","type":"dir"}]'
         self.assertNotEqual(
             project_storage_inventory(s, "node-storage", KEY),

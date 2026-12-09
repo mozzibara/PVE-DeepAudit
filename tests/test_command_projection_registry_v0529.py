@@ -6,6 +6,8 @@ storage, VM, LXC or hardware command is executed.
 from __future__ import annotations
 
 import re
+import hashlib
+import hmac
 import unittest
 
 from pve_deepaudit.command import (
@@ -16,7 +18,6 @@ from pve_deepaudit.evidence_routes import (
     STATIC_ROUTES, PVE_FIXED_ROUTES, PVE_DYNAMIC_ROUTES,
     projection_route,
 )
-from pve_deepaudit.privacy_projection import token
 
 
 UPID = "UPID:pve:00000111:00000122:00000133:vzdump:101:root@pam:"
@@ -103,15 +104,17 @@ def witness_name(runner: SafeRunner, argv: tuple[str, ...]) -> str:
             runner._volume_join_key, path.rsplit("/", 1)[1])
     if re.fullmatch(r"/nodes/pve/storage/[^/]+/status", path):
         storage = path.split("/")[4]
-        return "storage-status-" + token(runner._volume_join_key,
-                                          "pve-storage-selector", storage, length=24)
+        return "storage-status-" + hmac.new(runner._volume_join_key,
+                                          ("pve-storage-selector\0" + storage).encode("utf-8"),
+                                          hashlib.sha256).hexdigest()[:24]
     if path.endswith("/content"):
         return "volume-content-images-" + path.split("/")[4]
     if path.endswith("/config") and "/snapshot/" in path:
         segments = path.split("/")
         kind, vmid, snap = segments[3], segments[4], segments[6]
-        return f"{kind}-{vmid}-snapshot-config-" + token(
-            runner._volume_join_key, "pve-snapshot-name", snap, length=24)
+        return f"{kind}-{vmid}-snapshot-config-" + hmac.new(
+            runner._volume_join_key, ("pve-snapshot-name\0" + snap).encode("utf-8"),
+            hashlib.sha256).hexdigest()[:24]
     raise AssertionError("Missing dynamic witness for " + path)
 
 

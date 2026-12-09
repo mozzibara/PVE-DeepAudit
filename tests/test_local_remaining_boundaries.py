@@ -209,3 +209,145 @@ class RemainingBoundaryTests(unittest.TestCase):
                         count += 1
         self.assertGreaterEqual(count, 16)
         print('R10_PAGINATED_COMPOUND_CASES', count, flush=True)
+
+    def test_local_cli_error_boundary_does_not_publish_private_paths(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from pve_deepaudit.cli import main
+
+        def invoke(argv):
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                status = main(argv)
+            self.assertEqual(status, 2)
+            self.assertEqual(stdout.getvalue(), "")
+            return stderr.getvalue()
+
+        out = self.base / 'out'
+        out.mkdir(mode=0o700)
+        markers = ('private-path-alpha-719', 'private-path-beta-928')
+        commands = {
+            'local-safe-verify': lambda path: [path],
+            'local-combined-safe-verify': lambda path: [path],
+            'local-verify': lambda path: [path],
+            'local-report': lambda path: [path, '--output', str(out)],
+            'local-report-verify': lambda path: [path, path],
+            'local-guest-report-verify': lambda path: [path, path],
+            'local-safe-bundle': lambda path: [path, '--output', str(out)],
+            'local-combined-report-verify': lambda path: [path, path, path],
+            'local-compare-verify': lambda path: [path, path, path],
+        }
+        for command, arguments in commands.items():
+            with self.subTest(command=command):
+                errors = [invoke([command, *arguments(str(self.base / m))]) for m in markers]
+                self.assertEqual(errors, ['ERROR: Local audit I/O failed (ENOENT)\n'] * 2)
+        self.assertEqual(list(out.iterdir()), [])
+        # Domain errors are intentionally fixed messages; external parser or
+        # runtime exception arguments are not part of the Local log allowlist.
+        self.assertEqual(invoke(['local-safe-verify', 'relative']),
+                         'ERROR: Explicit absolute output directory required\n')
+        for error in (ValueError(markers[0]), RuntimeError(markers[1])):
+            with self.subTest(error=type(error).__name__), patch.object(a, 'verify_local_safe_bundle', side_effect=error):
+                self.assertEqual(invoke(['local-safe-verify', str(out)]),
+                                 'ERROR: Local audit input or execution failed\n')
+        # Legacy behavior is unchanged, not silently reclassified as Local.
+        with patch('pve_deepaudit.cli.verify_run', side_effect=ValueError('legacy-fixture-error')):
+            self.assertEqual(invoke(['verify', str(out)]), 'ERROR: legacy-fixture-error\n')
+
+    def test_local_cli_argument_errors_do_not_publish_private_values(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from pve_deepaudit.cli import main
+
+        markers = ('private-argument-alpha-719', 'private-argument-beta-928')
+        for marker in markers:
+            cases = (
+                ['local-audit', '--output', str(self.base), '--total-mib', marker],
+                ['local-guest-audit', marker, '--output', str(self.base), '--reserve-mib=' + marker],
+                ['local-safe-verify', str(self.base), '--' + marker],
+                ['local-verify', str(self.base), marker],
+                ['local-' + marker],
+                ['local-report', '--' + marker],
+            )
+            for argv in cases:
+                with self.subTest(argv=argv), patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')):
+                    stdout, stderr = StringIO(), StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                        main(argv)
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertEqual(stdout.getvalue(), '')
+                    self.assertEqual(stderr.getvalue(), 'ERROR: Invalid local audit arguments\n')
+        stderr = StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+            main(['verify', str(self.base), '--legacy-fixture-argument'])
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn('--legacy-fixture-argument', stderr.getvalue())
+        self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_guest_safe_private_content_noninterference_with_independent_hmac(self):
+        import hashlib
+        import hmac
+        import socket
+
+        secret = b'fixture-independent-key-32-bytes!'
+        def expected(domain, value):
+            return hmac.new(secret, (domain + '\0' + value).encode('utf-8'), hashlib.sha256).hexdigest()[:32]
+
+        out = self.base / 'out'
+        out.mkdir(mode=0o700)
+        def export(marker, count):
+            resources = [
+                {'vmid': 101, 'type': 'lxc', 'node': 'fixture', 'status': 'running',
+                 'name': marker, 'tags': marker, 'notes': marker, marker: {'secret': marker}},
+                {'vmid': 102, 'type': 'qemu', 'node': 'fixture', 'status': 'stopped'},
+            ]
+            def alter(op, payload):
+                if op.endswith('-kernel-read'):
+                    return f'Linux {marker} amd64\n'
+                if op.endswith('-os-read'):
+                    return f'ID=debian\nVERSION_ID="12"\nPRETTY_NAME="{marker}"\n'
+                if op.endswith('-packages-read'):
+                    return ''.join(f'{marker}{i}\t1-{marker}\tamd64\tii \tdep-{marker}\n' for i in range(count))
+                if op.endswith('-service-files-read'):
+                    return f'{marker}.service enabled\n'
+                if op.endswith('-service-units-read'):
+                    return f'{marker}.service loaded active running\n'
+                if op.endswith('-timer-files-read'):
+                    return f'{marker}.timer enabled\n'
+                if op.endswith('-timer-units-read'):
+                    return f'{marker}.timer loaded active waiting\n'
+                return payload
+            host, guest, _ = self.guest_fixture(resources=resources, alter=alter)
+            urandom = a.os.urandom
+            with patch.object(a.os, 'urandom', side_effect=lambda size: secret if size == 32 else urandom(size)), \
+                 patch.object(a.subprocess, 'Popen', side_effect=AssertionError('offline export only')), \
+                 patch.object(socket, 'socket', side_effect=AssertionError('offline export only')):
+                h = a.verify_local_safe_bundle(a.write_local_safe_bundle(host, out))
+                g = a.verify_local_safe_bundle(a.write_local_safe_bundle(guest, out))
+                combined = a.write_local_combined_safe(host, guest, out)
+                self.assertTrue(a.verify_local_combined_safe(combined)['structure_verified'])
+                ch = json.loads((combined / 'host-safe.json').read_bytes())
+                cg = json.loads((combined / 'guest-safe.json').read_bytes())
+                idx = json.loads((combined / 'safe-index.json').read_bytes())
+            self.assertEqual(h, ch)
+            self.assertEqual(g, cg)
+            self.assertEqual(h.pop('run_ref'), expected('local-run', host.name))
+            self.assertEqual(g.pop('run_ref'), expected('local-guest-run', guest.name))
+            refs = {expected('local-guest-id', '101'), expected('local-guest-id', '102')}
+            self.assertEqual({r['guest_ref'] for r in h['guest_inventory']['rows']}, refs)
+            self.assertEqual({r['guest_ref'] for r in g['guests']}, refs)
+            self.assertNotIn(marker, json.dumps([h, g, idx], ensure_ascii=False))
+            row = next(r for r in g['guests'] if r['guest_ref'] == expected('local-guest-id', '101'))
+            self.assertEqual(row['packages_observed'], count)
+            self.assertEqual(row['services_observed'], 1)
+            self.assertTrue(row['platform_observed'])
+            return h, g, idx
+
+        first = export('synthetic-alpha', 1)
+        second = export('synthetic-beta', 1)
+        self.assertEqual(first, second)
+        third = export('synthetic-gamma', 2)
+        expected_changed = copy.deepcopy(first)
+        row = next(r for r in expected_changed[1]['guests'] if r['guest_ref'] == expected('local-guest-id', '101'))
+        row['packages_observed'] = 2
+        self.assertEqual(third, expected_changed)

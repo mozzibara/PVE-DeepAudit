@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import hmac
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,7 +11,6 @@ from unittest.mock import patch
 
 from pve_deepaudit.command import SafeRunner, allowed
 from pve_deepaudit.evidence import EvidenceStore
-from pve_deepaudit.privacy_projection import token
 from pve_deepaudit.runtime_api_assurance import (
     project_guest_pending, project_guest_current, project_storage_status,
     evaluate_guest_runtime, evaluate_storage_status,
@@ -67,7 +68,8 @@ class P0RuntimeStorageTests(unittest.TestCase):
             store = EvidenceStore(Path(tmp))
             runner = SafeRunner(store)
             runner._volume_join_key = b"z" * 32
-            h = token(b"z" * 32, "pve-storage-selector", "PRIVATE-STORE", length=24)
+            h = hmac.new(b"z" * 32, b"pve-storage-selector\0PRIVATE-STORE",
+                         hashlib.sha256).hexdigest()[:24]
             probes = [
                 ("storage-status-" + h,
                  "/nodes/pve/storage/PRIVATE-STORE/status",

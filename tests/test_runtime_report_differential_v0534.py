@@ -22,7 +22,7 @@ from unittest.mock import patch
 from pve_deepaudit import cli, privacy_projection
 from pve_deepaudit.command import SafeRunner
 from pve_deepaudit.portable_persistence import (
-    HMAC_TOKEN, ID_FIELDS, project_report,
+    ID_FIELDS, project_report,
 )
 from pve_deepaudit.report_contract_v0534 import (
     ENVELOPES, envelope_inventory, envelope_type_violations,
@@ -124,6 +124,21 @@ def _fake_source(scenario: str):
     return run
 
 
+def _independent_hmac_shape(value):
+    # Independent oracle for the existing bounded portable token grammar.
+    # Do not use the producer's HMAC_TOKEN matcher in the test comparator.
+    if type(value) is not str:
+        return False
+    prefix, sep, digest = value.partition(":")
+    if sep != ":" or not prefix.endswith("-hmac"):
+        return False
+    domain = prefix[:-5]
+    return (1 <= len(domain) <= 49 and domain[0] in "abcdefghijklmnopqrstuvwxyz"
+            and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in domain)
+            and 16 <= len(digest) <= 64
+            and all(c in "0123456789abcdef" for c in digest))
+
+
 def _compare_tree(before, after, field="", path="$", out=None):
     """A path-level semantic oracle, not a new set of diagnostic status codes."""
     if out is None:
@@ -157,7 +172,7 @@ def _compare_tree(before, after, field="", path="$", out=None):
             _compare_tree(old, new, field, path + "[" + str(i) + "]", out)
         return out
     if field in ID_FIELDS and before is not None:
-        if not isinstance(after, str) or not HMAC_TOKEN.fullmatch(after):
+        if not isinstance(after, str) or not _independent_hmac_shape(after):
             raise AssertionError("PRIVACY_REGRESSION at " + path + ": identifier")
         out["PSEUDONYMIZED"] += 1
         return out
@@ -171,7 +186,7 @@ def _compare_tree(before, after, field="", path="$", out=None):
             raise AssertionError("SEMANTIC_REGRESSION at " + path + ": text type")
         if before == after:
             out["PRESERVED"] += 1
-        elif HMAC_TOKEN.fullmatch(after):
+        elif _independent_hmac_shape(after):
             out["PSEUDONYMIZED"] += 1
         elif after == "unknown" or (
                 field == "source" and after.startswith("external:")):
@@ -334,6 +349,18 @@ class EnvelopeSourceContractTests(unittest.TestCase):
         self.assertEqual(inv["domains"], 5)
         self.assertGreater(inv["field_contracts"], 40)
         self.assertFalse(inv["runtime_branches_proven"])
+
+    def test_hmac_comparator_is_independent_of_product_matcher(self):
+        import re
+        with patch("pve_deepaudit.portable_persistence.HMAC_TOKEN", re.compile(".*")):
+            for value in ("raw-private-marker", "id-hmac:" + "a" * 15,
+                          "id-hmac:" + "A" * 32, "id-hmac:" + "a" * 65,
+                          "-hmac:" + "a" * 32, "A-hmac:" + "a" * 32):
+                with self.subTest(value=value), self.assertRaises(AssertionError):
+                    _compare_tree("101", value, "vmid")
+            for size in (16, 32, 64):
+                self.assertEqual(_compare_tree("101", "id-hmac:" + "a" * size, "vmid"),
+                                 {"PSEUDONYMIZED": 1})
 
     def test_contract_rejects_invalid_synthetic_types(self):
         from pve_deepaudit.report_contract_v0534 import type_violation

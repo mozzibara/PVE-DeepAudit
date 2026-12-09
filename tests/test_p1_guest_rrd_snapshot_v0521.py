@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import hmac
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,7 +11,6 @@ from unittest.mock import patch
 
 from pve_deepaudit.command import SafeRunner, allowed
 from pve_deepaudit.evidence import EvidenceStore
-from pve_deepaudit.privacy_projection import token
 from pve_deepaudit.p1_api_assurance import (
     project_rrd, project_lxc_interfaces, project_qga_disk,
     project_snapshot_summary, evaluate_p1_sources,
@@ -97,8 +98,8 @@ class P1ReadOnlyAPITests(unittest.TestCase):
             store = EvidenceStore(Path(temp))
             runner = SafeRunner(store)
             runner._volume_join_key = b"x" * 32
-            digest = token(b"x" * 32, "pve-snapshot-name",
-                           "SecretSnapshot", length=24)
+            digest = hmac.new(b"x" * 32, b"pve-snapshot-name\0SecretSnapshot",
+                              hashlib.sha256).hexdigest()[:24]
             probes = [
                 ("node-rrd-day", "/nodes/pve/rrddata",
                  ("--timeframe", "day", "--cf", "AVERAGE", *PVE_FORMAT),

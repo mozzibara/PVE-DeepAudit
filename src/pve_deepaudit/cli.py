@@ -666,7 +666,18 @@ def doctor(_: argparse.Namespace) -> int:
     return 0
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
+    raw_argv = sys.argv[1:] if argv is None else argv
+    local_invocation = bool(raw_argv and raw_argv[0].startswith("local-"))
+
+    class AuditArgumentParser(argparse.ArgumentParser):
+        def error(self, message):
+            # Both the top-level parser and its subparsers can expose raw
+            # argument values before any Local command handler is entered.
+            if local_invocation:
+                self.exit(2, "ERROR: Invalid local audit arguments\n")
+            super().error(message)
+
+    parser = AuditArgumentParser(
         prog="pve-deepaudit",
         description="Evidence-first Proxmox read-only audit; no start/stop/modify actions")
     parser.add_argument("--version", action="version", version=__version__)
@@ -1237,7 +1248,22 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args)
     except (OSError, ValueError, RuntimeError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        if args.command.startswith("local-"):
+            # Local raw paths and external exception arguments are private.
+            # LocalAuditError messages are fixed product diagnostics, not raw
+            # text; preserve those and the bounded OS error category only.
+            from .local_audit import LocalAuditError
+            import errno
+            if isinstance(exc, LocalAuditError):
+                message = str(exc)
+            elif isinstance(exc, OSError):
+                category = errno.errorcode.get(exc.errno, "UNKNOWN") if type(exc.errno) is int else "UNKNOWN"
+                message = f"Local audit I/O failed ({category})"
+            else:
+                message = "Local audit input or execution failed"
+            print(f"ERROR: {message}", file=sys.stderr)
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
 if __name__ == "__main__":
