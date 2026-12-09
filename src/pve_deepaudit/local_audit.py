@@ -282,6 +282,7 @@ CONTAINMENT = {"schema": "local-host-cgroup-v2-v1", "scope": "host-launch-descen
 _BOUNDARY = ContextVar("local_audit_boundary", default=None)
 _LOCK_CHECK = ContextVar("local_audit_lock_check", default=None)
 _SESSION_RUNS = ContextVar("local_audit_session_runs", default=None)
+_DEADLINE = ContextVar("local_audit_deadline", default=math.inf)
 _SESSION_CLOSURE = "session-closure.json"
 
 
@@ -545,12 +546,18 @@ def _guarded_local(func):
                 _validate_plan(request["operations"])
             if func.__name__ == "run_local_with_guests" and min(request["total_bytes"], request["whole_timeout"]) < 2:
                 raise LocalAuditError("Insufficient two-stage budget")
-        if _BOUNDARY.get() is not None:
-            return func(*args, **kwargs)
-        if threading.active_count() != 1:
-            raise LocalAuditError("Standalone single-threaded local runner required")
-        with _local_execution_session():
-            return func(*args, **kwargs)
+        # Nested stages cannot extend the outer launch budget. Preparation
+        # and owned session setup consume time before the first probe.
+        token = _DEADLINE.set(min(_DEADLINE.get(), time.monotonic() + request.get("whole_timeout", math.inf)))
+        try:
+            if _BOUNDARY.get() is not None:
+                return func(*args, **kwargs)
+            if threading.active_count() != 1:
+                raise LocalAuditError("Standalone single-threaded local runner required")
+            with _local_execution_session():
+                return func(*args, **kwargs)
+        finally:
+            _DEADLINE.reset(token)
     return guarded
 
 
@@ -613,7 +620,7 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
     boundary = _BOUNDARY.get()
     completed = False
     status, rc, uncertain = "LAUNCH_UNCERTAIN", None, True
-    deadline = time.monotonic() + timeout
+    deadline = min(time.monotonic() + timeout, _DEADLINE.get())
     try:
         for name in streams:
             if segment_bytes is None:
@@ -906,6 +913,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
         raise LocalAuditError("Invalid execution mode")
     if type(host_argv_contract) is not bool or (host_argv_contract and (guest or execution_mode != "LOCAL_HOST")):
         raise LocalAuditError("Invalid host argv contract")
+    end = min(time.monotonic() + whole_timeout, _DEADLINE.get())
     boundary = _BOUNDARY.get()
     parent = _private_dir(base)
     folder = None
@@ -942,7 +950,6 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                  **({"host_argv_contract": "fixed-canonical-v1"} if host_argv_contract else {}),
                  **({"session_cleanup_required": True} if closure_required else {}),
                  **({"containment": CONTAINMENT, "cpu_start_usec": boundary.usage()} if boundary is not None else {})})
-        end = time.monotonic() + whole_timeout
         used = discarded = 0
         stop_reason = "PLAN_EXHAUSTED"
         outcomes = []
@@ -992,15 +999,21 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
             else:
                 if host_argv_contract and tuple(argv) not in _fixed_host_vectors(op, v2=v2, window=page_window):
                     raise LocalAuditError("Host command outside fixed canonical vector")
-                left = min(timeout, operation_end - time.monotonic())
+                check_run()
+                capture_sample = time.monotonic()
+                capture_end = min(operation_end, capture_sample + timeout)
+                left = capture_end - capture_sample
                 if left <= 0 or (guest and left < _guest_min_timeout(argv)):
                     result = {"state": "DEADLINE_NOT_STARTED", "returncode": None,
                               "execution_uncertain": False, "streams": {}}
                 else:
-                    check_run()
                     argv_digest = _argv_digest(argv)
-                    result = _capture(folder, op, argv, timeout=left, cap=remaining, reserve=metadata_reserve,
-                                      **({"segment_bytes": segment_bytes} if v2 else {}))
+                    capture_deadline = _DEADLINE.set(capture_end)
+                    try:
+                        result = _capture(folder, op, argv, timeout=left, cap=remaining, reserve=metadata_reserve,
+                                          **({"segment_bytes": segment_bytes} if v2 else {}))
+                    finally:
+                        _DEADLINE.reset(capture_deadline)
             used += sum(v["bytes"] for v in result["streams"].values())
             discarded += sum(v["discarded_bytes"] for v in result["streams"].values())
             check_run()
@@ -1981,30 +1994,32 @@ def _guest_inventory(nodes, resources, node):
 
 
 def _guest_source_plan(path, node, *, fixture=False, partition=False):
-    verdict = verify_local(path)
-    if (verdict["schema"] not in (SCHEMA, SCHEMA_V2) or not verdict["integrity_verified"] or
-            verdict["stop_reason"] in {"UNCERTAIN_EXECUTION", "CPU_BUDGET"} or
-            (not fixture and verdict["execution_mode"] != "LOCAL_HOST") or
-            dict(verdict["outcomes"]).get("pve-guests") != "SUCCESS"):
-        raise LocalAuditError("Sealed host inventory required")
-    info = verdict["sealed_evidence"]["pve-guests"]["stdout"]
-    if info["bytes"] > PARSE_CAP:
-        raise LocalAuditError("Host inventory exceeds guest planning bound")
-    fd = _private_dir(path)
-    try:
-        raw = _verified_stdout(fd, "pve-guests", info, verdict)
-    finally:
-        os.close(fd)
-    if hashlib.sha256(raw).hexdigest() != info["sha256"] or verify_local(path) != verdict:
-        raise LocalAuditError("Host inventory changed")
-    # Shape validation only here. A real nodes GET is persisted in the new run
-    # and both fresh observations must agree before any target route is used.
-    resources = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
-    plan = {"node": node, "inventory": _guest_inventory([{"node": node, "status": "online"}], resources, node),
-            "origin_run": Path(path).name, "origin_inventory_sha256": info["sha256"],
-            **({"partition_profile": PARTITION_PROFILE} if partition else {})}
-    _guest_routes(plan)
-    return plan
+    with _raw_inputs(path, allow_active=True) as check:
+        verdict = verify_local(path)
+        if (verdict["schema"] not in (SCHEMA, SCHEMA_V2) or not verdict["integrity_verified"] or
+                verdict["stop_reason"] in {"UNCERTAIN_EXECUTION", "CPU_BUDGET"} or
+                (not fixture and verdict["execution_mode"] != "LOCAL_HOST") or
+                dict(verdict["outcomes"]).get("pve-guests") != "SUCCESS"):
+            raise LocalAuditError("Sealed host inventory required")
+        info = verdict["sealed_evidence"]["pve-guests"]["stdout"]
+        if info["bytes"] > PARSE_CAP:
+            raise LocalAuditError("Host inventory exceeds guest planning bound")
+        fd = _private_dir(path)
+        try:
+            raw = _verified_stdout(fd, "pve-guests", info, verdict)
+        finally:
+            os.close(fd)
+        if hashlib.sha256(raw).hexdigest() != info["sha256"] or verify_local(path) != verdict:
+            raise LocalAuditError("Host inventory changed")
+        # Shape validation only here. A real nodes GET is persisted in the new run
+        # and both fresh observations must agree before any target route is used.
+        resources = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
+        plan = {"node": node, "inventory": _guest_inventory([{"node": node, "status": "online"}], resources, node),
+                "origin_run": Path(path).name, "origin_inventory_sha256": info["sha256"],
+                **({"partition_profile": PARTITION_PROFILE} if partition else {})}
+        _guest_routes(plan)
+        check()
+        return plan
 
 
 def _guest_saved(fd, op, size):
@@ -2390,7 +2405,10 @@ def _analyze_guest_local(path, *, verdict=None):
                 if manager == "deb" and plan.get("partition_profile") == PARTITION_PROFILE and target["type"] == "qemu":
                     obs["packages"], row["package_partitions"] = _merge_deb_partitions(values)
                     row["package_partitions"]["page_observation_states"] = {page: row["operations"][page] for page in DEB_PAGES}
-                    row["operations"]["packages"] = "OBSERVED" if obs["packages"]["status"] == "observed" else "PARTIAL"
+                    # Retain an identity contradiction when individual page
+                    # probe states are collapsed into the package observation.
+                    row["operations"]["packages"] = ("TARGET_CHANGED" if any(row["operations"][page] == "TARGET_CHANGED" for page in DEB_PAGES)
+                                                     else "OBSERVED" if obs["packages"]["status"] == "observed" else "PARTIAL")
                 else:
                     obs["packages"] = project_os_packages(manager, *values["packages"])
                 if manager in ("deb", "rpm"):
@@ -2598,7 +2616,9 @@ def _validate_guest_safe(doc):
                 row["services_observed"] is not None and any(probes.get(p) != "OBSERVED" for p in GUEST_PROBES[3:]) or
                 row["state"] == "GUEST_STOPPED" and (probes or not row["bounded_stage_complete"]) or
                 row["state"] == "PARTIAL" and "OBSERVED" not in probes.values() or
-                row["state"] == "UNKNOWN" and "OBSERVED" in probes.values()):
+                row["state"] == "UNKNOWN" and "OBSERVED" in probes.values() or
+                row["state"] in ("PARTIAL", "UNKNOWN") and "TARGET_CHANGED" in probes.values() or
+                row["state"] == "TARGET_CHANGED" and "TARGET_CHANGED" not in probes.values()):
             raise LocalAuditError("Guest observation contradicts probe states")
         if row["bounded_stage_complete"] and row["state"] == "PARTIAL":
             # The only bounded complete platform profiles are Debian/RPM with
@@ -2648,7 +2668,7 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
     _segment_policy(segment_bytes, per_command_bytes)
     if total_bytes < 2 or whole_timeout < 2:
         raise LocalAuditError("Insufficient two-stage budget")
-    deadline = time.monotonic() + whole_timeout
+    deadline = min(time.monotonic() + whole_timeout, _DEADLINE.get())
     host = run_segmented_local(base, timeout=timeout, whole_timeout=whole_timeout // 2,
                                per_command_bytes=per_command_bytes, total_bytes=total_bytes // 2,
                                reserve=reserve, segment_bytes=segment_bytes)

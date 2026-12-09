@@ -28,7 +28,9 @@ from test_local_audit import LocalAuditTests
 
 PHASES = ('manifest-rename', 'start-guard', 'segment-fsync', 'result-rename',
           'summary-guard', 'closure-guard', 'derived-first-document',
-          'derived-directory-rename', 'derived-guard', 'committed-positive')
+          'derived-directory-rename', 'derived-guard', 'committed-positive',
+          'segment-second-fsync', 'derived-second-document', 'derived-index-document',
+          'report-second-page', 'report-index-guard')
 IMAGE_BYTES = 96 * 1024 * 1024
 
 
@@ -41,12 +43,16 @@ def snapshot(path):
     return {p.name: (p.stat().st_ino, p.read_bytes()) for p in path.iterdir()}
 
 
-def prepare(base):
+def prepare(base, phase=None):
     """Genuine private host/guest fixtures and a previously valid Safe export."""
     raw = base / 'raw'; raw.mkdir(mode=0o700)
     out = base / 'out'; out.mkdir(mode=0o700)
     fixture = LocalAuditTests(); fixture.base = raw
-    host, guest, _ = fixture.guest_fixture()
+    def large_packages(op, payload):
+        if op.endswith("packages-read"):
+            return "".join(f"pkg{i}\t1.0\tamd64\tii \tlibc6\n" for i in range(1000))
+        return payload
+    host, guest, _ = fixture.guest_fixture(alter=large_packages if phase and phase.startswith("report-") else None)
     good = audit.write_local_combined_safe(host, guest, out)
     require(audit.verify_local_combined_safe(good)['structure_verified'], 'baseline Safe invalid')
     for path in (host, guest, good, raw, out, base):
@@ -79,18 +85,25 @@ def cut_child(base, host, guest, phase):
         if ((phase == 'start-guard' and name == 'kernel.start.json' + audit._CHECKPOINT_SUFFIX) or
             (phase == 'summary-guard' and name == 'summary.json' + audit._CHECKPOINT_SUFFIX) or
             (phase == 'closure-guard' and name == 'session-closure.json' + audit._CHECKPOINT_SUFFIX) or
-            (phase == 'derived-guard' and name == 'publication.pending')):
+            (phase == 'derived-guard' and name == 'publication.pending') or
+            (phase == 'report-index-guard' and name == 'report.json' + audit._CHECKPOINT_SUFFIX)):
             ready()
         return original_unlink(name, *args, **kwargs)
     def sync(fd):
         original_sync(fd)
-        if phase == 'segment-fsync' and os.readlink(f'/proc/self/fd/{fd}').endswith('kernel.stdout.part-0000.bin'):
+        segment = {'segment-fsync': '0000', 'segment-second-fsync': '0001'}.get(phase)
+        if segment is not None and os.readlink(f'/proc/self/fd/{fd}').endswith('kernel.stdout.part-' + segment + '.bin'):
             ready()
     def publish(fd, name, doc):
         original_publish(fd, name, doc)
-        if phase == 'derived-first-document' and name == 'host-safe.json': ready()
+        if (phase, name) in (('derived-first-document', 'host-safe.json'),
+                              ('derived-second-document', 'guest-safe.json'),
+                              ('derived-index-document', 'safe-index.json'),
+                              ('report-second-page', 'guest-000-packages-packages-0001.json')): ready()
     with patch.object(audit, '_rename_noreplace', new=rename), patch.object(audit.os, 'unlink', new=unlink), patch.object(audit.os, 'fsync', new=sync), patch.object(audit, '_publish', new=publish):
-        if phase.startswith('derived-') or phase == 'committed-positive':
+        if phase.startswith('report-'):
+            audit.write_local_report(guest, base / 'out')
+        elif phase.startswith('derived-') or phase == 'committed-positive':
             result = audit.write_local_combined_safe(host, guest, base / 'out')
             if phase == 'committed-positive':
                 fd = audit._private_dir(result)
@@ -130,7 +143,7 @@ def inspect(base, phase, originals):
         if rel.parts[0]=='raw': require(audit.verify_local(base/rel)['integrity_verified'],'prior Raw invalid')
         else: require(audit.verify_local_combined_safe(base/rel)['structure_verified'],'prior Safe invalid')
     known={base/rel for rel in originals}
-    derived=phase.startswith('derived-') or phase=='committed-positive'
+    derived=phase.startswith(('derived-', 'report-')) or phase=='committed-positive'
     fresh=set((base/('out' if derived else 'raw')).iterdir())-known
     require(len(fresh)==1,'unexpected recovered layout')
     target,=fresh
@@ -138,14 +151,29 @@ def inspect(base, phase, originals):
         if phase=='committed-positive':
             require(audit.verify_local_combined_safe(target)['structure_verified'],'durable positive lost')
         else:
-            try: audit.verify_local_combined_safe(target)
-            except audit.LocalAuditError: pass
-            else: raise RuntimeError('interrupted Safe accepted')
+            if phase.startswith('report-'):
+                guest, = (base/rel for rel in originals if rel.parts[0]=='raw' and
+                          audit.verify_local(base/rel)['schema']==audit.SCHEMA_GUEST)
+                # Verify against the correct Raw-derived report oracle, not a
+                # different document format that would always be rejected.
+                good = target/'guest-000-packages-packages-0000.json'
+                require(good.is_file(), 'prior paginated document lost')
+                expected=dict(audit._guest_report_documents(audit.analyze_guest_local(guest)))
+                require(good.read_bytes()==audit._metadata_bytes(expected[good.name]), 'prior page changed')
+                try: audit.verify_local_guest_report(target,guest)
+                except audit.LocalAuditError: pass
+                else: raise RuntimeError('interrupted guest report accepted')
+            else:
+                try: audit.verify_local_combined_safe(target)
+                except audit.LocalAuditError: pass
+                else: raise RuntimeError('interrupted Safe accepted')
     else:
         verdict=audit.verify_local(target)
         require(not verdict['integrity_verified'] and not verdict['complete'],'interrupted Raw accepted')
-        if phase=='segment-fsync':
+        if phase in ('segment-fsync','segment-second-fsync'):
             require((target/'kernel.stdout.part-0000.bin').read_bytes()==b'A'*4096,'checkpointed segment lost')
+        if phase=='segment-second-fsync':
+            require((target/'kernel.stdout.part-0001.bin').read_bytes()==b'A'*904,'checkpointed second segment lost')
         if phase in ('summary-guard','closure-guard'):
             require(verdict['raw_bytes_sealed']==10000,'sealed stream bytes lost')
     return {'phase':phase,'sigkill':True,'prior_preserved':True,'committed_positive':phase=='committed-positive'}
@@ -242,7 +270,7 @@ def image_case(root, phase):
             check_map()
             with mounted(mapped,target):
                 base=target/'fixture'; base.mkdir(mode=0o700)
-                host,guest,good,originals=prepare(base)
+                host,guest,good,originals=prepare(base,phase)
                 cut(base,host,guest,phase)
                 # Stop new block writes without filesystem freeze/clean unmount.
                 # Clone only the exclusive backing regular file, not a host disk.
@@ -269,6 +297,43 @@ def image_case(root, phase):
     return {**result,'unclean_image_sha256':before,'journal_replayed':True,'journal_output':replay_log[-500:]}
 
 
+def error_device_case(root):
+    """Actual completed kernel EIO on a synthetic error-only block mapping."""
+    hosted_gate()
+    dm = tool('dmsetup')
+    name = 'pve-ci-error-' + uuid.uuid4().hex
+    table = '0 2048 error'
+    mapped = '/dev/mapper/' + name
+    require(not os.path.lexists(mapped), 'error fixture collision')
+    command(dm, 'create', name, '--readonly', '--table', table)
+    def check():
+        require(command(dm, 'table', name) == table and stat.S_ISBLK(os.stat(mapped).st_mode),
+                'error-only mapping identity changed')
+    try:
+        check()
+        base = root/'error-device'; base.mkdir(mode=0o700)
+        program = ("import errno,os,sys\n"
+                   "os.write(1,b'before-io')\n"
+                   "fd=os.open(sys.argv[1],os.O_RDONLY|os.O_CLOEXEC)\n"
+                   "try:\n try: os.read(fd,4096)\n except OSError as e:\n  assert e.errno==errno.EIO\n  os.write(2,b'kernel-eio')\n  raise SystemExit(23)\n else: raise AssertionError('expected EIO')\nfinally: os.close(fd)\n")
+        raw = audit._run(base, ('kernel','cpu'), lambda op: (sys.executable,'-I','-B','-c',program,mapped)
+                         if op=='kernel' else (sys.executable,'-I','-B','-c',"print('independent')"),
+                         timeout=4, whole_timeout=20, per_command_bytes=8192,total_bytes=16384,reserve=0,segment_bytes=4096)
+        v = audit.verify_local(raw)
+        require(v['integrity_verified'] and not v['complete'] and
+                v['outcomes']==[['kernel','COMMAND_FAILED'],['cpu','SUCCESS']], 'completed EIO classification incorrect')
+        require((raw/'kernel.stdout.part-0000.bin').read_bytes()==b'before-io' and
+                (raw/'kernel.stderr.part-0000.bin').read_bytes()==b'kernel-eio' and
+                (raw/'cpu.stdout.part-0000.bin').read_bytes()==b'independent\n', 'EIO retained evidence incorrect')
+        doc = json.loads((raw/'kernel.result.json').read_bytes())
+        require(doc['returncode']==23 and doc['execution_uncertain'] is False, 'completed failure confused with uncertainty')
+        return {'status':'ACTUAL_SYNTHETIC_ERROR_DEVICE_VERIFIED', 'kernel_eio':True,
+                'ordinary_failure_continued':True, 'uninterruptible_io_proven':False,
+                'physical_device':False, 'actual_pve':False}
+    finally:
+        check(); command(dm, 'remove', name)
+
+
 def main():
     hosted_gate()
     for name in ('losetup','dmsetup','mkfs.ext4','e2fsck','mount','umount'): tool(name)
@@ -276,6 +341,7 @@ def main():
     # Preserve scratch on any exception; do not recursively delete a path if
     # unmount/detach could not be proven. Hosted runner disposal is the fallback.
     results=[image_case(root,phase) for phase in PHASES]
+    print(json.dumps(error_device_case(root),sort_keys=True))
     shutil.rmtree(root)
     print(json.dumps({'status':'ACTUAL_EXT4_CRASH_IMAGE_REPLAY_VERIFIED','cases':results,
                       'physical_power_loss':False,'actual_pve':False,'installation_authorized':False},sort_keys=True))

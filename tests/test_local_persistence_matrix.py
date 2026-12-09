@@ -309,7 +309,7 @@ class PersistenceMatrixTests(unittest.TestCase):
         helper=importlib.util.module_from_spec(spec); spec.loader.exec_module(helper)
         for phase in helper.PHASES:
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
-                base=Path(temp); host,guest,good,originals=helper.prepare(base)
+                base=Path(temp); host,guest,good,originals=helper.prepare(base,phase)
                 helper.cut(base,host,guest,phase)
                 self.assertEqual(helper.inspect(base,phase,originals)['phase'],phase)
         print('R11_PROCESS_CUTS',len(helper.PHASES),flush=True)
