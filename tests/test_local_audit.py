@@ -29,6 +29,126 @@ class LocalAuditTests(unittest.TestCase):
             **dict(timeout=4, whole_timeout=20, per_command_bytes=8*1024*1024,
                    total_bytes=16*1024*1024, reserve=0), **limits})
 
+    def test_fair_guest_admission_independent_order_and_bound(self):
+        def plan(rows, seconds=3600, total=1024*1024*1024, timeout=30):
+            return {'node':'fixture','inventory':rows,'origin_run':'run-'+'a'*32,
+                    'origin_inventory_sha256':'a'*64,'metadata_profile':a.GUEST_METADATA_PROFILE,
+                    'schedule':{'profile':'budget-probe-round-v1','timeout':timeout,
+                                'whole_timeout':seconds,'total_bytes':total}}
+        def target(i, kind='lxc', status='running', lock=None):
+            return {'vmid':str(i),'type':kind,'status':status,'lock':lock}
+        small = plan([target(101),target(102),target(103,'qemu'),target(104,'qemu'),target(105,status='stopped')],seconds=600)
+        selected, reasons = a._fair_guest_admission(small,a._guest_routes(small))
+        self.assertEqual([x['vmid'] for x in selected],['101','102'])
+        self.assertEqual(reasons,{'101':'ADMITTED','103':'TIME_ADMISSION_BUDGET','102':'ADMITTED','104':'TIME_ADMISSION_BUDGET'})
+        mixed = plan(small['inventory'],seconds=1000)
+        self.assertEqual([x['vmid'] for x in a._guest_selected(mixed)],['101','103','102'])
+        ops = a._guest_operations(mixed)
+        self.assertEqual(ops[:4],('guest-nodes','guest-resources','e000-config','e001-config'))
+        self.assertEqual(ops[4:9],tuple('g000-kernel-'+p for p in a.GUEST_PHASES))
+        self.assertEqual(ops[9:15],('g001-kernel-pre-config','g001-kernel-pre-status','g001-capabilities','g001-kernel-read','g001-kernel-post-config','g001-kernel-post-status'))
+        self.assertLess(ops.index('g002-kernel-post-status'),ops.index('g000-os-pre-config'))
+        self.assertEqual(len(ops),len(set(ops)))
+        big = plan([target(i) for i in range(100,356)])
+        self.assertEqual(len(a._guest_selected(big)),11)
+        self.assertEqual(len(a._guest_operations(big)),852)
+        self.assertLess(len(a._metadata_bytes({'guest_plan':big,'operations':a._guest_operations(big)})),a.META_CAP)
+        self.assertEqual(len(a._guest_external_targets(big)),245)
+        tiny = plan([target(101,'qemu'),target(102)],seconds=1000,total=4096,timeout=8)
+        self.assertEqual(a._fair_guest_admission(tiny,a._guest_routes(tiny))[1],{'101':'QGA_TIMEOUT_FLOOR','102':'RAW_ADMISSION_BUDGET'})
+        self.assertEqual(a._guest_operations(tiny),('guest-nodes','guest-resources','e000-config','e001-config'))
+        with self.assertRaises(a.LocalAuditError):
+            a._guest_operations({**small,'schedule':{**small['schedule'],'total_bytes':True}})
+        with self.assertRaises(a.LocalAuditError):
+            a._guest_schedule_binding(small,30,601,small['schedule']['total_bytes'])
+
+    def test_fair_guest_actual_rounds_and_private_coverage(self):
+        resources = [{'vmid':101,'type':'lxc','node':'fixture','status':'running'},
+                     {'vmid':102,'type':'qemu','node':'fixture','status':'running'},
+                     {'vmid':103,'type':'qemu','node':'fixture','status':'stopped'},
+                     {'vmid':104,'type':'lxc','node':'fixture','status':'running'}]
+        schedule = {'profile':'budget-probe-round-v1','timeout':10,'whole_timeout':600,'total_bytes':16*1024*1024}
+        host, guest, calls = self.guest_fixture(resources,metadata=True,schedule=schedule,local_mode=False)
+        verdict = a.verify_local(guest)
+        self.assertTrue(verdict['integrity_verified'])
+        self.assertTrue(a.verify_guest_origin(guest,host))
+        self.assertEqual(verdict['guest_plan']['schedule'],schedule)
+        self.assertEqual([t['vmid'] for t in a._guest_selected(verdict['guest_plan'])],['101','104'])
+        self.assertEqual(calls['e000-config'][2],'/nodes/fixture/qemu/102/config')
+        self.assertLess(list(calls).index('g001-kernel-post-status'),list(calls).index('g000-os-pre-config'))
+        out = self.base/'out';out.mkdir(mode=0o700)
+        with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline only')):
+            detail = a.analyze_guest_local(guest)
+            coverage = detail['schedule_coverage']
+            self.assertEqual((coverage['discovered'],coverage['eligible'],coverage['admitted'],coverage['deferred_by_admission']),(4,3,2,1))
+            self.assertEqual([row['budget_admission_reason'] for row in detail['guests']],['ADMITTED','TIME_ADMISSION_BUDGET','GUEST_STOPPED','ADMITTED'])
+            self.assertFalse(detail['full_inventory_verified'])
+            self.assertEqual(detail['guests'][1]['state'],'DEFERRED_TARGET_LIMIT')
+            self.assertEqual(detail['guests'][1]['pve_configuration']['state'],'OBSERVED')
+            report = a.write_local_report(guest,out)
+            self.assertTrue(a.verify_local_guest_report(report,guest)['integrity_verified'])
+            safe = a.write_local_safe_bundle(guest,out)
+            self.assertTrue(a.verify_local_safe_bundle(safe))
+            for f in safe.iterdir():
+                self.assertNotIn('budget_admission_reason',f.read_text())
+                self.assertNotIn('schedule_coverage',f.read_text())
+        self.assertEqual(a.verify_local(guest),verdict)
+        manifest=guest/'manifest.json';doc=json.loads(manifest.read_text());doc['guest_plan']['schedule']['whole_timeout']=601;manifest.write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError):a.verify_local(guest)
+
+    def test_fair_guest_mixed_qga_guard_and_target_isolation(self):
+        resources = [{'vmid':101,'type':'lxc','node':'fixture','status':'running'},
+                     {'vmid':102,'type':'qemu','node':'fixture','status':'running'}]
+        schedule = {'profile':'budget-probe-round-v1','timeout':10,'whole_timeout':600,'total_bytes':16*1024*1024}
+        def changed(op,payload):
+            if op == 'g001-kernel-post-config':
+                return {'digest':'b'*40}
+            return payload
+        host, guest, calls = self.guest_fixture(resources,metadata=True,schedule=schedule,alter=changed,local_mode=False)
+        self.assertTrue(a.verify_guest_origin(guest,host))
+        self.assertEqual(calls['g001-capabilities'],('/usr/sbin/qm','guest','cmd','102','info'))
+        self.assertLess(list(calls).index('g000-kernel-post-status'),list(calls).index('g001-kernel-pre-config'))
+        self.assertLess(list(calls).index('g001-kernel-post-status'),list(calls).index('g000-os-pre-config'))
+        self.assertNotIn('g001-os-read',calls)
+        self.assertIn('g000-packages-read',calls)
+        detail=a.analyze_guest_local(guest)
+        self.assertEqual(detail['guests'][1]['state'],'TARGET_CHANGED')
+        self.assertEqual(detail['guests'][0]['operations']['packages'],'OBSERVED')
+        self.assertFalse(detail['bounded_stage_complete'])
+
+    def test_device_candidate_inventory_and_no_execution_authority(self):
+        rows = [{'name':'sda','type':'disk','tran':'sata','serial':'PRIVATE-A'},
+                {'name':'sdb','type':'disk','tran':'usb','serial':'PRIVATE-B'},
+                {'name':'nvme0n1','type':'disk','tran':'nvme','wwn':'0x1234567890abcdef'},
+                {'name':'sdc','type':'disk','tran':'usb','serial':'private-a'},
+                {'name':'sdd','type':'disk','tran':'usb'},
+                {'name':'mmcblk0','type':'disk','serial':'PRIVATE-C'},
+                {'name':'sda1','type':'part'}]
+        result=a._device_probe_candidates({'blockdevices':rows})
+        self.assertEqual([r['state'] for r in result],['AMBIGUOUS_REPORTED_IDENTITY','IDENTITY_GUARD_REQUIRED',
+            'IDENTITY_GUARD_REQUIRED','AMBIGUOUS_REPORTED_IDENTITY','REPORTED_IDENTITY_UNAVAILABLE','UNSUPPORTED_DEVICE_ROUTE'])
+        self.assertEqual([r['candidate_family'] for r in result],['ATA_SCSI_SMART','USB_BRIDGE','NVME_HEALTH','USB_BRIDGE','USB_BRIDGE',None])
+        self.assertFalse(any(r['execution_authorized'] or r['physical_identity_verified'] for r in result))
+        self.assertNotIn('PRIVATE-',json.dumps(result))
+        self.assertIsNone(a._device_probe_candidates({'blockdevices':[{'name':'../sda','type':'disk'}]}))
+        self.assertIsNone(a._device_probe_candidates(None))
+        self.assertEqual(a._device_probe_candidates({'blockdevices':[]}),[])
+        duplicate=a._device_probe_candidates({'blockdevices':[rows[0],rows[0]]})
+        self.assertTrue(all(r['state']=='AMBIGUOUS_REPORTED_IDENTITY' for r in duplicate))
+
+    def test_backup_page_coverage_explicit_missing_and_bounded(self):
+        window={'node':'fixture','since':1780000000-90*86400,'until':1780000000}
+        pages={a.PAGE_IDS[0]:b'[]',a.PAGE_IDS[1]:b'not-json'}
+        states=['SUCCESS','SUCCESS','SUCCESS','TOOL_MISSING','NOT_ATTEMPTED']
+        verdict={'page_window':window,'outcomes':list(zip(a.PAGE_IDS,states)),
+                 'allocations':{op:{} for op in a.PAGE_IDS[:4]},'stop_reason':'RUN_TIMEOUT'}
+        ledger=a._backup_page_coverage(pages,verdict)
+        self.assertEqual((ledger['planned_pages'],ledger['started_pages'],ledger['qualified_pages'],ledger['planned_row_capacity']),(5,4,1,1000))
+        self.assertEqual([r['observation_state'] for r in ledger['pages']],['VALIDATED_INDEX_ROWS','PARSE_FAILED','DEFERRED_SIZE_LIMIT','TOOL_MISSING','NOT_ATTEMPTED'])
+        self.assertEqual([r['qualified_rows'] for r in ledger['pages']],[0,None,None,None,None])
+        self.assertTrue(ledger['additional_matching_tasks_unknown'])
+        self.assertFalse(ledger['snapshot_complete'])
+
     def test_host_domain_profile_reuses_readers_and_private_diagnostics(self):
         from pve_deepaudit.command import allowed
         expected = {
@@ -213,6 +333,8 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(control['storage'][0]['plugin'],'pbs')
         self.assertEqual([row['storage_config_reference_observed'] for row in control['backup_jobs']],[True,False])
         self.assertEqual(control['reported_disks'][0]['transport'],'usb')
+        self.assertEqual([r['state'] for r in control['device_probe_candidates']], ['IDENTITY_GUARD_REQUIRED','UNSUPPORTED_DEVICE_ROUTE'])
+        self.assertFalse(any(r['execution_authorized'] for r in control['device_probe_candidates']))
         self.assertEqual(control['reported_disks'][0]['smart_status'],'unknown')
         self.assertEqual(detail['unsupported_top_level_disk_rows'],1)
         self.assertEqual(detail['source_states']['host-block-transport'],'PARTIAL')
@@ -269,6 +391,7 @@ class LocalAuditTests(unittest.TestCase):
         before = a.verify_local(raw)
         detail = a.analyze_local(raw)["host_control_detail"]
         self.assertEqual(detail["backup_task_index"]["outcomes"], {"OK": 1, "WARNINGS": 1, "FAILED": 1, "RUNNING": 1, "UNKNOWN": 2})
+        self.assertEqual(detail["backup_task_index"]["page_coverage"]["qualified_pages"], 5)
         out = self.base / 'reports'; out.mkdir(mode=0o700)
         with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('offline only')):
             report = a.write_local_report(raw, out)
@@ -1264,7 +1387,7 @@ class LocalAuditTests(unittest.TestCase):
 
     # UC guest route fixtures: the production argv is derived and checked but
     # only a fixed synthetic Python child is ever launched on the test runner.
-    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False):
+    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None):
         if resources is None:
             resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
                          {"vmid": 102, "type": "qemu", "node": "fixture", "status": "stopped"}]
@@ -1277,7 +1400,7 @@ class LocalAuditTests(unittest.TestCase):
                                                  "until": 1780000000}, whole_timeout=90)
         else:
             host = self.run_fixture(tuple(programs), programs)
-        plan = a._guest_source_plan(host, "fixture", fixture=True, partition=partition, metadata=metadata)
+        plan = a._guest_source_plan(host, "fixture", fixture=True, partition=partition, metadata=metadata, schedule=schedule)
         launched = {}
         payloads = {}
         def resolver(op, fd):

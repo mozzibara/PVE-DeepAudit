@@ -85,6 +85,9 @@ HOST_CONTROL_REGISTRY = MappingProxyType({
 SCHEMA_V2 = "pve-deepaudit-local-raw-v2"
 SCHEMA_GUEST = "pve-deepaudit-local-guest-raw-v3"
 GUEST_LIMIT = 8
+GUEST_FAIR_PROFILE = "budget-probe-round-v1"
+GUEST_FAIR_MAX_OPERATIONS = 900
+GUEST_FAIR_MIN_BYTES_PER_WEIGHT = 4096
 GUEST_PROBES = ("kernel", "os", "packages", "service-files", "service-units", "timer-files", "timer-units")
 GUEST_METADATA_PROFILE = "linux-metadata-v1"
 GUEST_METADATA_PROBES = ("process-names", "interfaces", "listeners", "mountinfo")
@@ -600,6 +603,9 @@ def _guarded_local(func):
                 raise LocalAuditError("Invalid partition profile flag")
             if "guest_metadata" in request and type(request["guest_metadata"]) is not bool:
                 raise LocalAuditError("Invalid guest metadata profile flag")
+            if "fair_guest_schedule" in request and (type(request["fair_guest_schedule"]) is not bool or
+                    (request["fair_guest_schedule"] and not request.get("guest_metadata"))):
+                raise LocalAuditError("Fair guest schedule requires metadata profile")
             if request.get("operations") is not None:
                 _validate_plan(request["operations"])
             if func.__name__ == "run_local_with_guests" and min(request["total_bytes"], request["whole_timeout"]) < 2:
@@ -875,7 +881,7 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False):
     contract = dict(REGISTRY)
     if host_domains:
         contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
@@ -900,6 +906,10 @@ def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=Fal
         contract["guest-metadata-contract"] = [GUEST_METADATA_PROFILE, GUEST_METADATA_PROBES,
                                                dict(LINUX_METADATA_PACKAGES), "observed-debian-package-gate",
                                                "external-config-for-nonselected-v1"]
+    if guest_fair:
+        contract["guest-fair-contract"] = [GUEST_FAIR_PROFILE, GUEST_FAIR_MAX_OPERATIONS,
+            GUEST_FAIR_MIN_BYTES_PER_WEIGHT, "90-percent-time-headroom", "lxc-1-qga-3-second-weight",
+            "alternating-kind-by-vmid", "probe-round-guard-contiguous"]
     return hashlib.sha256(json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -1030,6 +1040,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
         raise LocalAuditError("Guest run requires segmented storage")
     operations = _validate_plan(operations, v2=v2, guest_plan=guest_plan)
     _limits(timeout, whole_timeout, per_command_bytes, total_bytes, reserve, v2=v2)
+    if guest:
+        _guest_schedule_binding(guest_plan, timeout, whole_timeout, total_bytes)
     if v2:
         _segment_policy(segment_bytes, per_command_bytes)
         _page_window(page_window, operations)
@@ -1073,7 +1085,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                  "execution_mode": execution_mode, "registry_sha256": _registry_digest(v2, guest, bool(guest_plan and guest_plan.get("partition_profile")),
                     host_domains=_host_domain_plan(operations), host_extra=_host_extra_plan(operations),
                     guest_metadata=bool(guest_plan and guest_plan.get("metadata_profile")),
-                    host_inventory=_host_inventory_plan(operations), host_control=_host_control_plan(operations)),
+                    host_inventory=_host_inventory_plan(operations), host_control=_host_control_plan(operations),
+                    guest_fair=bool(guest_plan and guest_plan.get("schedule"))),
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
@@ -1470,7 +1483,8 @@ def verify_local(path):
                     host_extra=_host_extra_plan(plan.get("operations")), guest_metadata=bool(guest and
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("metadata_profile")),
                     host_inventory=_host_inventory_plan(plan.get("operations")),
-                    host_control=_host_control_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
+                    host_control=_host_control_plan(plan.get("operations")), guest_fair=bool(guest and
+                    type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("schedule"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
         host_contract = "host_argv_contract" in plan
         if ((host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1")) or
@@ -1496,6 +1510,8 @@ def verify_local(path):
             raise LocalAuditError("Unexpected publication guard")
         per, total = plan.get("per_command_bytes"), plan.get("total_bytes")
         _limits(plan["timeout"], plan["whole_timeout"], per, total, plan["reserve"], v2=v2)
+        if guest:
+            _guest_schedule_binding(plan["guest_plan"], plan["timeout"], plan["whole_timeout"], total)
         if v2:
             _segment_policy(plan["segment_bytes"], per)
             _page_window(plan["page_window"], ops)
@@ -2209,6 +2225,67 @@ def _local_backup_observations(pages, window):
             "snapshot_complete": False, "guest_backup_verified": False, "restore_verified": False}, records
 
 
+def _device_probe_candidates(block):
+    """Inventory-only candidate qualification. No live device path authority."""
+    from .metrics import _canonical_wwn
+    if not _validated_block_tree(block):
+        return None
+    disks = [(index, row) for index, row in enumerate(block["blockdevices"]) if row["type"] == "disk"]
+    names, identifiers = {}, {}
+    keys = []
+    for _, row in disks:
+        name = row["name"]
+        names[name] = names.get(name, 0) + 1
+        serial = row.get("serial")
+        serial = serial.strip().casefold() if type(serial) is str and re.fullmatch(r"[ -~]{1,256}", serial) else None
+        if serial in ("", "unknown", "none", "n/a", "null", "not specified", "0", "0000000000000000"):
+            serial = None
+        wwn = _canonical_wwn(row.get("wwn"))
+        ids = [(kind, value) for kind, value in (("serial", serial), ("wwn", wwn)) if value is not None]
+        for key in ids:
+            identifiers[key] = identifiers.get(key, 0) + 1
+        keys.append(ids)
+    result = []
+    for (i, row), ids in zip(disks, keys):
+        name, transport = row["name"], row.get("tran")
+        transport = transport if type(transport) is str and transport in ("usb", "sata", "sas", "ata", "scsi", "nvme", "virtio") else "unknown"
+        sd = re.fullmatch(r"sd[a-z]+", name) is not None
+        nvme = re.fullmatch(r"nvme[0-9]+n[0-9]+", name) is not None
+        family = ("NVME_HEALTH" if nvme and transport == "nvme" else
+                  "USB_BRIDGE" if sd and transport == "usb" else
+                  "ATA_SCSI_SMART" if sd and transport in ("sata", "sas", "ata", "scsi") else None)
+        collision = names[name] != 1 or any(identifiers[key] > 1 for key in ids)
+        state = ("AMBIGUOUS_REPORTED_IDENTITY" if collision else "UNSUPPORTED_DEVICE_ROUTE" if family is None else
+                 "IDENTITY_GUARD_REQUIRED" if ids else "REPORTED_IDENTITY_UNAVAILABLE")
+        result.append({"disk_row_index": i, "reported_name": name, "transport": transport,
+            "candidate_family": family, "state": state, "reported_identifier_present": bool(ids),
+            "physical_identity_verified": False, "execution_authorized": False,
+            "evidence_id": "host-block-transport"})
+    return result
+
+
+def _backup_page_coverage(pages, verdict):
+    """Distinguish planned, started, sealed and semantically qualified pages."""
+    states = dict(verdict["outcomes"])
+    window = verdict["page_window"]
+    counts = _assess_pages(pages, window)["page_counts_observed"]
+    rows = []
+    for index, op in enumerate(PAGE_IDS):
+        state = states.get(op, "NOT_ATTEMPTED")
+        qualified = counts[index]
+        reason = ("VALIDATED_INDEX_ROWS" if qualified is not None else
+                  "DEFERRED_SIZE_LIMIT" if state == "SUCCESS" and op not in pages else
+                  "PARSE_FAILED" if state == "SUCCESS" else state)
+        rows.append({"operation": op, "offset": index * PAGE_SIZE, "limit": PAGE_SIZE,
+                     "capture_state": state, "observation_state": reason,
+                     "started": op in verdict["allocations"], "qualified_rows": qualified})
+    return {"planned_pages": len(rows), "started_pages": sum(row["started"] for row in rows),
+            "qualified_pages": sum(row["qualified_rows"] is not None for row in rows),
+            "planned_row_capacity": len(rows) * PAGE_SIZE, "pages": rows,
+            "stop_reason": verdict["stop_reason"], "additional_matching_tasks_unknown": True,
+            "snapshot_complete": False}
+
+
 def _host_control_detail(fd, verdict):
     """Private declaration/observed metadata; not activation or restore evidence."""
     from .admin_readonly_runtime import _platform
@@ -2277,6 +2354,7 @@ def _host_control_detail(fd, verdict):
                     "schedule": row["schedule"] if type(row.get("schedule")) is str and re.fullmatch(r"[A-Za-z0-9 :.,*/+~-]{1,128}", row["schedule"]) else None,
                     "inclusion_or_restore_verified": False} for row in jobs] if jobs is not None else []
     block = values.get("host-block-transport")
+    candidates = _device_probe_candidates(block)
     disks, omitted_disks = [], None
     if _validated_block_tree(block):
         try:
@@ -2298,7 +2376,8 @@ def _host_control_detail(fd, verdict):
     return {"scope": "private-observed-platform-device-and-pve-configuration-only", "source_states": coverage,
             "platform": platform, "node_status": status, "unsupported_top_level_disk_rows": omitted_disks,
             "observations": {"control": {"nodes": [{"node": row["node"], "state": row.get("status") if row.get("status") in ("online", "offline") else "unknown"} for row in nodes] if nodes is not None else [],
-                                         "storage": storage_rows, "backup_jobs": backup_rows, "reported_disks": disks}},
+                                         "storage": storage_rows, "backup_jobs": backup_rows, "reported_disks": disks,
+                                         "device_probe_candidates": candidates}},
             "physical_identity_verified": False, "storage_activation_verified": False,
             "backup_restore_verified": False, "full_inventory_verified": False}
 
@@ -2349,7 +2428,7 @@ def _analyze_local(path):
         control_detail = _host_control_detail(fd, verdict) if _host_control_plan([op for op, _ in verdict["outcomes"]]) else None
         if control_detail is not None:
             summary, task_rows = _local_backup_observations(pages, verdict["page_window"])
-            control_detail["backup_task_index"] = summary
+            control_detail["backup_task_index"] = {**summary, "page_coverage": _backup_page_coverage(pages, verdict)}
             control_detail["observations"]["control"]["backup_tasks"] = task_rows
     finally:
         os.close(fd)
@@ -2636,7 +2715,7 @@ GUEST_OBSERVATION_STATES = frozenset({"OBSERVED", "PARTIAL", "UNKNOWN", "NOT_ATT
 
 def _guest_routes(plan):
     from .admin_readonly_projection import plan_admin_routes
-    if (type(plan) is not dict or set(plan) - {"partition_profile", "metadata_profile"} !=
+    if (type(plan) is not dict or set(plan) - {"partition_profile", "metadata_profile", "schedule"} !=
             {"node", "inventory", "origin_run", "origin_inventory_sha256"} or
             ("metadata_profile" in plan and plan["metadata_profile"] != GUEST_METADATA_PROFILE) or
             ("partition_profile" in plan and plan["partition_profile"] != PARTITION_PROFILE) or
@@ -2645,6 +2724,8 @@ def _guest_routes(plan):
             not _is_sha(plan["origin_inventory_sha256"]) or type(plan["inventory"]) is not list or
             len(plan["inventory"]) > 256):
         raise LocalAuditError("Invalid guest inventory plan")
+    if "schedule" in plan:
+        _validate_guest_schedule(plan)
     for row in plan["inventory"]:
         if (type(row) is not dict or set(row) != {"type", "vmid", "status", "lock"} or
                 row["type"] not in ("lxc", "qemu") or type(row["vmid"]) is not str or
@@ -2657,8 +2738,68 @@ def _guest_routes(plan):
     return plan_admin_routes(plan["inventory"])
 
 
+def _validate_guest_schedule(plan):
+    schedule = plan.get("schedule")
+    if (type(schedule) is not dict or set(schedule) != {"profile", "timeout", "whole_timeout", "total_bytes"} or
+            schedule["profile"] != GUEST_FAIR_PROFILE or plan.get("metadata_profile") != GUEST_METADATA_PROFILE):
+        raise LocalAuditError("Invalid budget guest schedule")
+    _limits(schedule["timeout"], schedule["whole_timeout"], 1, schedule["total_bytes"], 0, v2=True)
+
+
+def _guest_schedule_binding(plan, timeout, whole_timeout, total_bytes):
+    if "schedule" in plan:
+        _validate_guest_schedule(plan)
+        if plan["schedule"] != {"profile": GUEST_FAIR_PROFILE, "timeout": timeout,
+                "whole_timeout": whole_timeout, "total_bytes": total_bytes}:
+            raise LocalAuditError("Guest schedule contradicts manifest budget")
+
+
+def _fair_guest_admission(plan, routes):
+    """Deterministic admission; estimates are not execution or completeness proof.
+
+    Reserve a nominal configuration slot for every discovered guest, then
+    admit interior probe bundles in alternating type order. Existing actual
+    byte/time/CPU/storage fences still dominate the estimate.
+    """
+    schedule = plan["schedule"]
+    groups = {kind: [row for row in routes if row["type"] == kind and row["reason"] == "candidate-only"]
+              for kind in ("lxc", "qemu")}
+    kinds = sorted(groups, key=lambda kind: int(groups[kind][0]["vmid"]) if groups[kind] else 10**9)
+    ordered = [groups[kind][i] for i in range(max(map(len, groups.values()), default=0))
+               for kind in kinds if i < len(groups[kind])]
+    selected, reasons = [], {}
+    # Every unselected discovered guest retains a configuration operation.
+    weight = operations = len(GUEST_DISCOVERY) + len(routes)
+    has_qga = False
+    for target in ordered:
+        qga = target["type"] == "qemu"
+        probes = len(_guest_probes(plan, target))
+        added_weight = probes * (len(GUEST_PHASES) + 3) + int(qga) - 1
+        added_operations = probes * len(GUEST_PHASES) + int(qga) - 1
+        next_weight = weight + added_weight
+        next_operations = operations + added_operations
+        if qga and schedule["timeout"] < _guest_min_timeout((*RESOURCE_WRAPPER, "/usr/sbin/qm", "guest", "exec")):
+            reason = "QGA_TIMEOUT_FLOOR"
+        elif next_operations > GUEST_FAIR_MAX_OPERATIONS:
+            reason = "PLAN_METADATA_BOUND"
+        elif next_weight * (3 if has_qga or qga else 1) > schedule["whole_timeout"] * 9 // 10:
+            reason = "TIME_ADMISSION_BUDGET"
+        elif next_weight * GUEST_FAIR_MIN_BYTES_PER_WEIGHT > schedule["total_bytes"]:
+            reason = "RAW_ADMISSION_BUDGET"
+        else:
+            selected.append(target)
+            weight, operations = next_weight, next_operations
+            has_qga = has_qga or qga
+            reason = "ADMITTED"
+        reasons[target["vmid"]] = reason
+    return selected, reasons
+
+
 def _guest_selected(plan):
-    return [r for r in _guest_routes(plan) if r["reason"] == "candidate-only"][:GUEST_LIMIT]
+    routes = _guest_routes(plan)
+    if "schedule" in plan:
+        return _fair_guest_admission(plan, routes)[0]
+    return [r for r in routes if r["reason"] == "candidate-only"][:GUEST_LIMIT]
 
 
 def _guest_probes(plan, target):
@@ -2678,13 +2819,25 @@ def _guest_external_targets(plan):
 def _guest_operations(plan):
     ops = list(GUEST_DISCOVERY)
     ops.extend(f"e{index:03d}-config" for index, _ in enumerate(_guest_external_targets(plan)))
-    for index, target in enumerate(_guest_selected(plan)):
+    selected = _guest_selected(plan)
+    targets = [(i, target, _guest_probes(plan, target)) for i, target in enumerate(selected)]
+    if "schedule" in plan:
+        # Each read and its pre/post guards remain contiguous. Align rounds
+        # by probe ordinal; never reorder dependencies within a target.
+        order = ((i, target, probes[j]) for j in range(max((len(p) for _, _, p in targets), default=0))
+                 for i, target, probes in targets if j < len(probes))
+    else:
+        order = ((i, target, probe) for i, target, probes in targets for probe in probes)
+    for index, target, probe in order:
         prefix = f"g{index:03d}-"
-        for probe in _guest_probes(plan, target):
-            for phase in GUEST_PHASES:
-                if probe == "kernel" and phase == "read" and target["type"] == "qemu":
-                    ops.append(prefix + "capabilities")
-                ops.append(prefix + probe + "-" + phase)
+        for phase in GUEST_PHASES:
+            if probe == "kernel" and phase == "read" and target["type"] == "qemu":
+                ops.append(prefix + "capabilities")
+            ops.append(prefix + probe + "-" + phase)
+    if "schedule" in plan and (len(ops) > GUEST_FAIR_MAX_OPERATIONS or
+            len(_metadata_bytes({"operations": ops, "guest_plan": plan})) > META_CAP - 8192 or
+            len(_metadata_bytes({"outcomes": [[op, "PROCESS_GROUP_UNCERTAIN"] for op in ops]})) > META_CAP - 4096):
+        raise LocalAuditError("Guest schedule exceeds metadata envelope")
     return tuple(ops)
 
 
@@ -2696,7 +2849,7 @@ def _guest_inventory(nodes, resources, node):
                   key=lambda r: int(r["vmid"]))
 
 
-def _guest_source_plan(path, node, *, fixture=False, partition=False, metadata=False):
+def _guest_source_plan(path, node, *, fixture=False, partition=False, metadata=False, schedule=None):
     if type(metadata) is not bool:
         raise LocalAuditError("Invalid guest metadata profile flag")
     with _raw_inputs(path, allow_active=True) as check:
@@ -2722,7 +2875,8 @@ def _guest_source_plan(path, node, *, fixture=False, partition=False, metadata=F
         plan = {"node": node, "inventory": _guest_inventory([{"node": node, "status": "online"}], resources, node),
                 "origin_run": Path(path).name, "origin_inventory_sha256": info["sha256"],
                 **({"partition_profile": PARTITION_PROFILE} if partition else {}),
-                **({"metadata_profile": GUEST_METADATA_PROFILE} if metadata else {})}
+                **({"metadata_profile": GUEST_METADATA_PROFILE} if metadata else {}),
+                **({"schedule": schedule} if schedule is not None else {})}
         _guest_routes(plan)
         check()
         return plan
@@ -3036,7 +3190,7 @@ def _guest_expected_argv(fd, plan, op, size):
 def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
                     per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                     reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
-                    guest_metadata=False):
+                    guest_metadata=False, fair_guest_schedule=False):
     """Fixed guarded guest stage derived from a sealed host run; no user argv."""
     if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
         raise LocalAuditError("PVE root environment required")
@@ -3046,7 +3200,11 @@ def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
         raise LocalAuditError("Local PVE node identity unavailable")
     if type(qga_package_pages) is not bool:
         raise LocalAuditError("Invalid partition profile flag")
-    plan = _guest_source_plan(host_run, node, partition=qga_package_pages, metadata=guest_metadata)
+    if type(fair_guest_schedule) is not bool or (fair_guest_schedule and not guest_metadata):
+        raise LocalAuditError("Fair guest schedule requires metadata profile")
+    schedule = {"profile": GUEST_FAIR_PROFILE, "timeout": timeout, "whole_timeout": whole_timeout,
+                "total_bytes": total_bytes} if fair_guest_schedule else None
+    plan = _guest_source_plan(host_run, node, partition=qga_package_pages, metadata=guest_metadata, schedule=schedule)
     source, output = Path(host_run), Path(base)
     if output.is_relative_to(source):
         raise LocalAuditError("Guest output must not modify host run")
@@ -3240,6 +3398,7 @@ def _analyze_guest_local(path, *, verdict=None):
         raise LocalAuditError("Guest raw schema required")
     plan, size = verdict["guest_plan"], verdict["segment_bytes"]
     selected = {t["vmid"]: i for i, t in enumerate(_guest_selected(plan))}
+    admission = _fair_guest_admission(plan, _guest_routes(plan))[1] if "schedule" in plan else None
     external = {t["vmid"]: i for i, t in enumerate(_guest_external_targets(plan))}
     expanded = plan.get("metadata_profile") == GUEST_METADATA_PROFILE
     rows = []
@@ -3252,6 +3411,9 @@ def _analyze_guest_local(path, *, verdict=None):
                    "state": "UNKNOWN", "observations": {}, "operations": {}, "capture_states": {},
                    "bounded_stage_complete": False, "independent_incarnation_verified": False}
             rows.append(row)
+            if admission is not None:
+                row["budget_admission_reason"] = admission.get(target["vmid"],
+                    "GUEST_STOPPED" if target["state"] == "stopped" else "TARGET_NOT_ELIGIBLE")
             if expanded:
                 row["pve_configuration"] = _guest_config_observation(fd, target,
                     [f"e{external[target['vmid']]:03d}-config"] if fresh and target["vmid"] in external else [], size)
@@ -3418,7 +3580,14 @@ def _analyze_guest_local(path, *, verdict=None):
             "origin_cross_run_verified": False,
             "origin_run": plan["origin_run"], "origin_inventory_sha256": plan["origin_inventory_sha256"],
             "source_observed_sha256": verdict["source_observed_sha256"], "analysis_source_sha256": _source_digest(),
-            "stop_reason": verdict["stop_reason"], "scope": "bounded-guarded-guest-observations"}
+            "stop_reason": verdict["stop_reason"], "scope": "bounded-guarded-guest-observations",
+            **({"schedule_coverage": {"profile": GUEST_FAIR_PROFILE, "discovered": len(rows),
+                "eligible": len(admission), "admitted": len(selected), "deferred_by_admission": len(admission) - len(selected),
+                "admission_reasons": {reason: sum(r == reason for r in admission.values()) for reason in sorted(set(admission.values()))},
+                "planned_operations": len(capture_states), "started_operations": len(verdict["allocations"]),
+                "not_attempted_operations": sum(state == "NOT_ATTEMPTED" for state in capture_states.values()),
+                "stop_reason": verdict["stop_reason"], "full_inventory_verified": False}}
+                if admission is not None else {})}
 
 
 def _guest_report_pages(row, index):
@@ -3620,7 +3789,8 @@ def verify_guest_origin(guest_run, host_run):
         expected = _guest_source_plan(host_run, verdict["guest_plan"]["node"],
                                       fixture=verdict["execution_mode"] == "SYNTHETIC_FIXTURE",
                                       partition=verdict["guest_plan"].get("partition_profile") == PARTITION_PROFILE,
-                                      metadata=verdict["guest_plan"].get("metadata_profile") == GUEST_METADATA_PROFILE)
+                                      metadata=verdict["guest_plan"].get("metadata_profile") == GUEST_METADATA_PROFILE,
+                                      schedule=verdict["guest_plan"].get("schedule"))
         if expected != verdict["guest_plan"]:
             raise LocalAuditError("Guest origin binding mismatch")
         if verify_local(guest_run) != verdict or verify_local(host_run) != host:
@@ -3633,7 +3803,7 @@ def verify_guest_origin(guest_run, host_run):
 def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                           per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                           reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
-                          host_domains=False, guest_metadata=False):
+                          host_domains=False, guest_metadata=False, fair_guest_schedule=False):
     """Single explicit launch, two sealed stages, one shared raw/time budget.
 
     The host stage receives at most half initially; unused raw/time budget is
@@ -3660,7 +3830,8 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
     guest = run_guest_local(host, base, timeout=timeout, whole_timeout=left,
                            per_command_bytes=per_command_bytes, total_bytes=remaining,
                            reserve=reserve, segment_bytes=segment_bytes, qga_package_pages=qga_package_pages,
-                           **({"guest_metadata": True} if guest_metadata else {}))
+                           **({"guest_metadata": True} if guest_metadata else {}),
+                           **({"fair_guest_schedule": True} if fair_guest_schedule else {}))
     report = analyze_guest_local(guest)
     if report["integrity_verified"]:
         verify_guest_origin(guest, host)
