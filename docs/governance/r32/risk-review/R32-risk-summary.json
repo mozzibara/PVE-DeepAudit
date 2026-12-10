@@ -46,5 +46,86 @@
     "No new semantic PASS or closure credit",
     "All existing evidence and canonical ledgers untouched"
   ],
-  "next": "Prove current active function/caller and public sink boundary; group existing independent oracles by actual contract, resolve plausible active safety relevance; domain rows only transferred with confirmed owner."
+  "next": "Prove current active function/caller and public sink boundary; group existing independent oracles by actual contract, resolve plausible active safety relevance; domain rows only transferred with confirmed owner.",
+  "current_review": {
+    "basis": "20d51f468d621291476887e7ceb501eef3038adc",
+    "tree": "909ae8dec15063f1112797a04c44ec271eb04336",
+    "product_source_legacy_disposition_accepted": 27,
+    "accepted_ids": [
+      "R32-D-a94c01c18f8ecda658a74180",
+      "R32-D-d01a6cae81ef4a8ad47dfc7a",
+      "R32-D-1216107d5e529dc9011d6161",
+      "R32-D-9ec137908555772c90a70b33",
+      "R32-D-08fd94ad57096c2740f490e2",
+      "R32-D-ce4271903c64bd6578decbaf",
+      "R32-D-c071d3c727b11bfc6cc17487",
+      "R32-D-7b5641e28e1986a6e4711be8",
+      "R32-D-cbeb7c205a4376f9dca01aad",
+      "R32-D-f45bdfb1342ab492aaa7fe11",
+      "R32-D-0295293bc2d6e35491caebc3",
+      "R32-D-ea947175f418357c5cba7519",
+      "R32-D-780bf89ef4d0695b6cffd6f4",
+      "R32-D-f1af70635c2b9f9bb0503f9e",
+      "R32-D-ffcbdf16bcc4092f0f19bb4f",
+      "R32-D-fff2d241962f804eb64c5eef",
+      "R32-D-e702395f1ce12363c66fde3a",
+      "R32-D-27ca0ec3ce7e9f55bd215e61",
+      "R32-D-5d74cedbff9f0c84214bd664",
+      "R32-D-c753b1397cda863166007475",
+      "R32-D-c5f5013ba3998c1ee4cb68fa",
+      "R32-D-5cf896f8611a761e2a6ab641",
+      "R32-D-112ce922038f2d7b97c0a8b9",
+      "R32-D-81a02e81aee58cccc00d01dc",
+      "R32-D-88f2690f27391d4001d2ccbd",
+      "R32-D-e69481ba0d9a86a0ebdece82",
+      "R32-D-7b4486392a0ab20a44f08102"
+    ],
+    "remaining_responsibility_unconfirmed": 5164,
+    "remaining_test_contexts": 1411,
+    "prior_bounded_evidence_unchanged": 262,
+    "semantic_closure_credit_added": 0,
+    "reference_scan": {
+      "local_roots": 192,
+      "total_symbols": 308,
+      "shared_symbols": 116,
+      "interpretation": "Conservative static names/attributes/assignment/class references, including branches not used by current Local; no claim of complete dynamic reachability"
+    },
+    "test_context_reference_leads": {
+      "current_shared": {
+        "contexts": 182,
+        "ids": 788
+      },
+      "outside_direct": {
+        "contexts": 989,
+        "ids": 3564
+      },
+      "no_product_symbol": {
+        "contexts": 188,
+        "ids": 677
+      },
+      "scope_unresolved": {
+        "contexts": 41,
+        "ids": 79
+      },
+      "outside_dynamic_unresolved": {
+        "contexts": 11,
+        "ids": 56
+      }
+    },
+    "bounded_runtime_trace": {
+      "uid": 65534,
+      "selected_contexts": 182,
+      "passed_methods": 177,
+      "passed_with_active_reference": 176,
+      "skipped": 2,
+      "process_denied_test_contexts": 2,
+      "non_test_helper_selected": 1,
+      "observed_candidate_line_in_passed_active_context": 752,
+      "other_pass_context_ids": 15,
+      "unqualified_ids": 21,
+      "source_sha256": "99c68eb0be5d115a128a512f7d0411094025201ca24f103891cebf1d5497094f",
+      "limitations": "Actual observed line plus active function in same successful test context does not prove an independent oracle or a direct edge from each assertion. Test-only guards deny Popen/network; excluded test contexts not product failures."
+    },
+    "next": "Resolve plausible active current obligations by contract/fixture group, not individual redundant assertion reruns; use observed shared call paths, independent current Local tests and exact legacy preservation. Outside-reference leads not automatically accepted."
+  }
 }
