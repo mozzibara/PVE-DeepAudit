@@ -246,11 +246,65 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(a._guest_declared_references({"rootfs":"volume=local:subvol-101-disk-0"},"lxc")["rows"][0]["reference"],"local")
         self.assertEqual(a._guest_declared_references({f"net{i}":"bridge=vmbr0" for i in range(129)},"lxc"),{"state":"DEFERRED_SIZE_LIMIT","rows":None})
 
+    def test_lxc_mount_relation_independent_oracle(self):
+        host = ('1 2 0:1 / / rw - ext4 PRIVATE-ROOT rw\n'
+                '3 1 8:1 /sub /PRIVATE-BIND rw - ext4 PRIVATE-DEVICE rw\n')
+        guest = ('4 2 8:2 / / rw - ext4 PRIVATE-GUEST rw\n'
+                 '5 4 8:1 /sub /mnt/PRIVATE-TARGET rw - ext4 PRIVATE-DEVICE rw\n')
+        config = {'rootfs':'local:subvol-101-disk-0','mp0':'/PRIVATE-BIND,mp=/mnt/PRIVATE-TARGET',
+                  'mp1':'/PRIVATE-BIND/sub,mp=/mnt/PRIVATE-TARGET/sub',
+                  'mp2':'/PRIVATE-BIND,mp=/mnt/PRIVATE-TARGET,mp=/other',
+                  'mp3':'local:subvol-101-disk-1,mp=/other'}
+        result = a._lxc_mount_relations(config, host, guest)
+        rows = {r['slot']:r for r in result['rows']}
+        self.assertEqual({k:v['state'] for k,v in rows.items()}, {
+            'rootfs':'GUEST_MOUNT_TARGET_ONLY','mp0':'BIND_MOUNT_OBSERVATIONS_AGREE',
+            'mp1':'BIND_RELATION_UNQUALIFIED','mp2':'UNQUALIFIED_SELECTOR','mp3':'GUEST_MOUNT_TARGET_ONLY'})
+        self.assertTrue(rows['mp0']['same_reported_mount_identity'])
+        duplicate = a._lxc_mount_relations({**config, 'mp3':'local:subvol-101-disk-1,mp=/mnt/PRIVATE-TARGET'}, host, guest)
+        self.assertEqual(duplicate['rows'][0]['state'],'AMBIGUOUS_CONFIGURED_TARGET')
+        self.assertIsNone(duplicate['rows'][0]['same_reported_mount_identity'])
+        self.assertEqual(rows['rootfs']['guest_mount_state'],'EXACT_MOUNT_OBSERVED')
+        self.assertFalse(result['effective_attachment_verified'])
+        self.assertNotIn('PRIVATE-',json.dumps(result))
+        def bind(h,g):return a._lxc_mount_relations(config,h,g)['rows'][0]
+        self.assertEqual(bind(host,guest.replace('8:1 /sub','8:3 /sub'))['state'],'BIND_MOUNT_OBSERVATIONS_DIFFER')
+        self.assertEqual(bind(host,guest.replace('/sub /mnt','/different /mnt'))['state'],'BIND_MOUNT_OBSERVATIONS_DIFFER')
+        self.assertEqual(bind(host,guest + '6 4 8:1 /sub /mnt/PRIVATE-TARGET rw - ext4 PRIVATE-DEVICE rw\n')['guest_mount_state'],'AMBIGUOUS_MOUNT_HIERARCHY')
+        for malformed in (None,'',guest+guest,guest.replace('/mnt/PRIVATE-TARGET',r'/mnt/PRIVATE\040TARGET')):
+            self.assertEqual(bind(host,malformed)['guest_mount_state'],'SOURCE_UNAVAILABLE')
+
+    def test_lxc_network_relation_independent_oracle(self):
+        host = [{'ifindex':2,'ifname':'vmbr0','linkinfo':{'info_kind':'bridge'}},
+                {'ifindex':3,'ifname':'veth101i0','link_index':8,'master':'vmbr0','linkinfo':{'info_kind':'veth'}}]
+        guest = [{'ifindex':8,'ifname':'PRIVATE-GUEST-IF','link_index':3}]
+        config = {'net0':'name=PRIVATE-GUEST-IF,bridge=vmbr0,hwaddr=PRIVATE-MAC'}
+        def one(h=host,g=guest,c=config):
+            result = a._lxc_network_relations(c,h,json.dumps(g),'101')
+            self.assertFalse(result['effective_attachment_verified']);self.assertFalse(result['reachability_verified'])
+            self.assertNotIn('PRIVATE-',json.dumps(result))
+            return result['rows'][0]
+        self.assertEqual(one(),{'slot':'net0','state':'DIRECT_VETH_BRIDGE_OBSERVATIONS_AGREE',
+                         'reciprocal_peer_indexes_observed':True,'direct_bridge_master_observed':True})
+        self.assertEqual(one(g=[{**guest[0],'link_index':4}])['state'],'PEER_INDEX_MISMATCH')
+        self.assertEqual(one(h=[host[0],{**host[1],'master':'fwbr101i0'}])['state'],'OTHER_MASTER_OBSERVED')
+        self.assertEqual(one(h=[host[0],{**host[1],'link_index':True}])['state'],'PEER_IDENTITY_UNQUALIFIED')
+        self.assertEqual(one(h=[host[0],host[0]])['state'],'LINK_SOURCE_UNAVAILABLE')
+        self.assertEqual(one(g=[])['state'],'EXPECTED_LINK_NOT_OBSERVED')
+        self.assertEqual(one(c={'net0':config['net0'],'net1':config['net0']})['state'],'AMBIGUOUS_CONFIGURED_INTERFACE')
+        self.assertEqual(one(c={'net0':config['net0']+',bridge=vmbr1'})['state'],'UNQUALIFIED_SELECTOR')
+
     def test_declared_attachment_correlation_sealed_combined_and_safe(self):
         resources = [{"vmid":101,"type":"lxc","node":"fixture","status":"running"},
                      {"vmid":102,"type":"qemu","node":"fixture","status":"stopped"},
                      {"vmid":103,"type":"qemu","node":"fixture","status":"running"}]
         def alter(op,payload):
+            if op == "g000-packages-read":
+                return "coreutils\t1\tamd64\tii \t\niproute2\t1\tamd64\tii \t\n"
+            if op == "g000-interfaces-read":
+                return [{"ifindex":8,"ifname":"eth0","link_index":3}]
+            if op == "g000-mountinfo-read":
+                return "4 2 8:2 / / rw - ext4 PRIVATE-GUEST rw\n5 4 8:1 /sub /mnt/private rw - ext4 PRIVATE-DEVICE rw\n"
             if op.endswith("-config") and op.startswith("g000-"):
                 return {**payload,"rootfs":"local:subvol-101-disk-0", "mp0":"/PRIVATE-BIND,mp=/mnt/private", "net0":"name=eth0,bridge=vmbr0,hwaddr=PRIVATE-MAC"}
             if op == "e000-config":
@@ -259,7 +313,8 @@ class LocalAuditTests(unittest.TestCase):
                 return {**payload,"digest":"b"*40,"scsi0":"local:vm-103-disk-0"}
             return payload
         programs = {"pve-storage-config":"print("+repr(json.dumps([{"storage":"local","type":"dir","content":"rootdir","disable":0},{"storage":"backup-store","type":"pbs","content":"backup","disable":1}]))+")",
-                    "ip-links":"print("+repr(json.dumps([{"ifindex":2,"ifname":"vmbr0","linkinfo":{"info_kind":"bridge"}},{"ifindex":3,"ifname":"eth0"}]))+")"}
+                    "host-mountinfo":"print("+repr("1 2 0:1 / / rw - ext4 PRIVATE-ROOT rw\n3 1 8:1 /sub /PRIVATE-BIND rw - ext4 PRIVATE-DEVICE rw\n")+",end='')",
+                    "ip-links":"print("+repr(json.dumps([{"ifindex":2,"ifname":"vmbr0","linkinfo":{"info_kind":"bridge"}},{"ifindex":3,"ifname":"veth101i0","link_index":8,"master":"vmbr0","linkinfo":{"info_kind":"veth"}}]))+")"}
         host,guest,_ = self.guest_fixture(resources,alter,metadata=True,host_programs=programs,control_host=True)
         before=(a.verify_local(host),a.verify_local(guest))
         out=self.base/'out';out.mkdir(mode=0o700)
@@ -270,6 +325,16 @@ class LocalAuditTests(unittest.TestCase):
             self.assertFalse(detail['effective_attachment_verified']);self.assertFalse(detail['reachability_verified'])
             rows={r['vmid']:r for r in detail['rows']}
             refs={r['slot']:r for r in rows['101']['references']}
+            mounts = rows['101']['lxc_mount_observation']
+            self.assertEqual({r['slot']:r['state'] for r in mounts['rows']},
+                             {'mp0':'BIND_MOUNT_OBSERVATIONS_AGREE','rootfs':'GUEST_MOUNT_TARGET_ONLY'})
+            self.assertFalse(mounts['effective_attachment_verified'])
+            network = rows['101']['lxc_network_observation']
+            self.assertEqual(network['rows'], [{'slot':'net0','state':'DIRECT_VETH_BRIDGE_OBSERVATIONS_AGREE',
+                'reciprocal_peer_indexes_observed':True,'direct_bridge_master_observed':True}])
+            self.assertFalse(network['reachability_verified']);self.assertFalse(network['effective_attachment_verified'])
+            self.assertNotIn('veth101i0',json.dumps(network));self.assertNotIn('eth0',json.dumps(network))
+            self.assertNotIn('PRIVATE-',json.dumps(mounts));self.assertNotIn('/mnt/private',json.dumps(mounts))
             self.assertTrue(refs['rootfs']['local_reference_observed']);self.assertEqual(refs['rootfs']['storage_plugin'],'dir')
             self.assertTrue(refs['net0']['bridge_kind_observed']);self.assertIsNone(refs['mp0']['local_reference_observed'])
             refs={r['slot']:r for r in rows['102']['references']}

@@ -4816,6 +4816,238 @@ def _host_technical(host, verdict, *, identity_only=False):
         os.close(fd)
 
 
+def _mount_relation_index(text):
+    """Bounded mountinfo comparison input; never expose raw paths or sources."""
+    def path_ok(path):
+        return (type(path) is str and 0 < len(path) <= 4096 and path.startswith("/") and
+                (path == "/" or all(p not in ("", ".", "..") for p in path[1:].split("/"))) and
+                all(32 <= ord(c) != 127 and c != "\\" for c in path))
+    if type(text) is not str or len(text) > PARSE_CAP:
+        return None
+    lines = text.splitlines()
+    if not 0 < len(lines) <= 8192:
+        return None
+    rows, ids = {}, set()
+    for line in lines:
+        left, sep, right = line.partition(" - ")
+        a, b = left.split(), right.split()
+        if (not sep or len(a) < 6 or len(b) != 3 or
+                not all(re.fullmatch(r"[1-9][0-9]{0,9}", x) for x in a[:2]) or a[0] in ids or
+                not re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}", a[2]) or
+                not path_ok(a[3]) or not path_ok(a[4]) or
+                not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", b[0]) or
+                not 0 < len(b[1]) <= 4096 or "\\" in b[1] or any(ord(c) < 32 or ord(c) == 127 for c in b[1])):
+            return None
+        ids.add(a[0])
+        rows.setdefault(a[4], []).append((a[2], a[3], b[0], b[1]))
+    return rows if "/" in rows else None
+
+
+def _lxc_mount_relations(config, host_text, guest_text):
+    """Exact namespace mount observations; not physical or effective attachment proof."""
+    from .storage_detail_preview import volume_target
+    host, guest = _mount_relation_index(host_text), _mount_relation_index(guest_text)
+    def canonical(path):
+        return (type(path) is str and 0 < len(path) <= 4096 and path.startswith("/") and
+                (path == "/" or all(p not in ("", ".", "..") for p in path[1:].split("/"))) and
+                all(33 <= ord(c) != 127 and c != "\\" for c in path))
+    def exact(index, path):
+        if index is None:
+            return "SOURCE_UNAVAILABLE", None
+        if any(len(v) != 1 for p, v in index.items() if p == "/" or p == path or path.startswith(p + "/")):
+            return "AMBIGUOUS_MOUNT_HIERARCHY", None
+        return ("EXACT_MOUNT_OBSERVED", index[path][0]) if path in index else ("EXACT_MOUNT_NOT_OBSERVED", None)
+    result = {"scope": "guarded-lxc-and-host-mount-namespace-correlation", "host_mount_inventory_qualified": host is not None,
+              "guest_mount_inventory_qualified": guest is not None, "effective_attachment_verified": False, "rows": []}
+    if type(config) is not dict or len(config) > 1024:
+        result["state"] = "CONFIGURATION_UNAVAILABLE"
+        return result
+    slots = sorted(k for k in config if k == "rootfs" or re.fullmatch(r"mp[0-9]{1,3}", k))
+    if len(slots) > 128:
+        result["state"] = "DEFERRED_SIZE_LIMIT"
+        return result
+    result["state"] = "OBSERVED" if guest is not None else "MOUNT_SOURCE_UNAVAILABLE"
+    targets = {}
+    for slot in slots:
+        value = config[slot]
+        row = {"slot": slot, "state": "UNQUALIFIED_SELECTOR", "guest_mount_state": None,
+               "host_mount_state": None, "same_reported_mount_identity": None}
+        result["rows"].append(row)
+        if type(value) is not str or not 0 < len(value) <= 4096:
+            continue
+        parts = value.split(",")
+        fields = [p.partition("=") for p in parts[1:]]
+        if any(not sep or not k or not v or k in ("volume", "file") for k, sep, v in fields) or len({k for k, _, _ in fields}) != len(fields):
+            continue
+        source = parts[0].removeprefix("volume=")
+        destinations = [v for k, _, v in fields if k == "mp"]
+        if slot == "rootfs":
+            if destinations:
+                continue
+            target = "/"
+        elif len(destinations) == 1 and canonical(destinations[0]) and destinations[0] != "/":
+            target = destinations[0]
+        else:
+            continue
+        bind = canonical(source) and source != "/" and slot != "rootfs"
+        if not bind and volume_target(source) is None:
+            continue
+        targets.setdefault(target, []).append(row)
+        row["guest_mount_state"], guest_identity = exact(guest, target)
+        if not bind:
+            row["state"] = "GUEST_MOUNT_TARGET_ONLY"
+            continue
+        row["host_mount_state"], host_identity = exact(host, source)
+        if host_identity is None or guest_identity is None:
+            row["state"] = "BIND_RELATION_UNQUALIFIED"
+        else:
+            row["same_reported_mount_identity"] = host_identity == guest_identity
+            row["state"] = "BIND_MOUNT_OBSERVATIONS_AGREE" if host_identity == guest_identity else "BIND_MOUNT_OBSERVATIONS_DIFFER"
+    for matches in targets.values():
+        if len(matches) > 1:
+            for row in matches:
+                row.update(state="AMBIGUOUS_CONFIGURED_TARGET", guest_mount_state=None,
+                           host_mount_state=None, same_reported_mount_identity=None)
+    return result
+
+
+def _sealed_lxc_mount_relations(host_fd, guest_fd, hv, gv, guest_report):
+    plan, size = gv["guest_plan"], gv["segment_bytes"]
+    host_text = None
+    if dict(hv["outcomes"]).get("host-mountinfo") == "SUCCESS":
+        info = hv["sealed_evidence"]["host-mountinfo"]["stdout"]
+        if info["bytes"] <= PARSE_CAP:
+            try:
+                host_text = _verified_stdout(host_fd, "host-mountinfo", info, hv).decode("utf-8", errors="strict")
+            except UnicodeError:
+                pass
+    selected = {t["vmid"]: (i, t) for i, t in enumerate(_guest_selected(plan))}
+    result = {}
+    for row in guest_report["guests"]:
+        if row["type"] != "lxc":
+            continue
+        entry = {"state": "GUARDED_MOUNT_EVIDENCE_UNAVAILABLE", "rows": [], "effective_attachment_verified": False}
+        result[row["vmid"]] = entry
+        if (row["vmid"] not in selected or row.get("pve_configuration", {}).get("state") != "OBSERVED" or
+                row.get("operations", {}).get("mountinfo") != "OBSERVED"):
+            continue
+        index, target = selected[row["vmid"]]
+        prefix = f"g{index:03d}-mountinfo"
+        state, text = _guest_observation(guest_fd, plan, target, prefix, size)
+        before = _guest_json(guest_fd, prefix + "-pre-config", size)
+        after = _guest_json(guest_fd, prefix + "-post-config", size)
+        if state != "OBSERVED" or type(before) is not dict or before != after:
+            continue
+        entry = _lxc_mount_relations(before, host_text, text)
+        entry["evidence_operations"] = (["host-mountinfo"] if host_text is not None else []) + [prefix + "-" + phase for phase in GUEST_PHASES]
+        result[row["vmid"]] = entry
+    return result
+
+
+def _lxc_network_relations(config, host_links, guest_text, vmid):
+    """Correlate observed reciprocal veth indexes and a direct bridge master."""
+    from .network_topology import _name
+    def index(rows):
+        if type(rows) is not list or len(rows) > 512:
+            return None
+        names, ids = {}, set()
+        for item in rows:
+            if (type(item) is not dict or _name(item.get("ifname")) is None or
+                    type(item.get("ifindex")) is not int or not 0 < item["ifindex"] < 2**31 or
+                    item["ifname"] in names or item["ifindex"] in ids):
+                return None
+            names[item["ifname"]] = item
+            ids.add(item["ifindex"])
+        return names
+    try:
+        guest_links = json.loads(guest_text, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant,
+                                 parse_float=_finite_float) if type(guest_text) is str and len(guest_text) <= PARSE_CAP else None
+    except (ValueError, RecursionError):
+        guest_links = None
+    host, guest = index(host_links), index(guest_links)
+    result = {"scope": "guarded-lxc-veth-and-direct-host-bridge-observations", "host_link_inventory_qualified": host is not None,
+              "guest_link_inventory_qualified": guest is not None, "effective_attachment_verified": False,
+              "reachability_verified": False, "rows": []}
+    if type(config) is not dict or len(config) > 1024 or type(vmid) is not str or not re.fullmatch(r"[1-9][0-9]{2,8}", vmid):
+        result["state"] = "CONFIGURATION_UNAVAILABLE"
+        return result
+    slots = sorted(k for k in config if re.fullmatch(r"net(?:0|[1-9][0-9]{0,2})", k))
+    if len(slots) > 128:
+        result["state"] = "DEFERRED_SIZE_LIMIT"
+        return result
+    result["state"] = "OBSERVED" if host is not None and guest is not None else "LINK_SOURCE_UNAVAILABLE"
+    declared = {}
+    def kind(item):
+        info = item.get("linkinfo")
+        return info.get("info_kind") if type(info) is dict else None
+    for slot in slots:
+        row = {"slot": slot, "state": "UNQUALIFIED_SELECTOR", "reciprocal_peer_indexes_observed": None,
+               "direct_bridge_master_observed": None}
+        result["rows"].append(row)
+        value = config[slot]
+        if type(value) is not str or not 0 < len(value) <= 4096:
+            continue
+        fields = [p.partition("=") for p in value.split(",")]
+        if any(not sep or not k or not v for k, sep, v in fields) or len({k for k, _, _ in fields}) != len(fields):
+            continue
+        opts = {k: v for k, _, v in fields}
+        name, bridge = _name(opts.get("name")), _name(opts.get("bridge"))
+        port = "veth" + vmid + "i" + slot[3:]
+        if name is None or bridge is None or len(port) > 15 or opts.get("type", "veth") != "veth":
+            continue
+        declared.setdefault(name, []).append(row)
+        if host is None or guest is None:
+            row["state"] = "LINK_SOURCE_UNAVAILABLE"
+            continue
+        h, g, b = host.get(port), guest.get(name), host.get(bridge)
+        if h is None or g is None:
+            row["state"] = "EXPECTED_LINK_NOT_OBSERVED"
+            continue
+        if kind(h) != "veth" or type(h.get("link_index")) is not int or type(g.get("link_index")) is not int:
+            row["state"] = "PEER_IDENTITY_UNQUALIFIED"
+            continue
+        row["reciprocal_peer_indexes_observed"] = h["link_index"] == g["ifindex"] and g["link_index"] == h["ifindex"]
+        if not row["reciprocal_peer_indexes_observed"]:
+            row["state"] = "PEER_INDEX_MISMATCH"
+            continue
+        if b is None or kind(b) != "bridge" or _name(h.get("master")) is None:
+            row["state"] = "BRIDGE_RELATION_UNQUALIFIED"
+            continue
+        row["direct_bridge_master_observed"] = h["master"] == bridge
+        row["state"] = "DIRECT_VETH_BRIDGE_OBSERVATIONS_AGREE" if h["master"] == bridge else "OTHER_MASTER_OBSERVED"
+    for matches in declared.values():
+        if len(matches) > 1:
+            for row in matches:
+                row.update(state="AMBIGUOUS_CONFIGURED_INTERFACE", reciprocal_peer_indexes_observed=None,
+                           direct_bridge_master_observed=None)
+    return result
+
+
+def _sealed_lxc_network_relations(guest_fd, gv, guest_report, host_links):
+    plan, size = gv["guest_plan"], gv["segment_bytes"]
+    selected = {t["vmid"]: (i, t) for i, t in enumerate(_guest_selected(plan))}
+    result = {}
+    for row in guest_report["guests"]:
+        if row["type"] != "lxc":
+            continue
+        result[row["vmid"]] = {"state": "GUARDED_LINK_EVIDENCE_UNAVAILABLE", "rows": [],
+                               "effective_attachment_verified": False, "reachability_verified": False}
+        if (row["vmid"] not in selected or row.get("pve_configuration", {}).get("state") != "OBSERVED" or
+                row.get("operations", {}).get("interfaces") != "OBSERVED"):
+            continue
+        index, target = selected[row["vmid"]]
+        prefix = f"g{index:03d}-interfaces"
+        state, text = _guest_observation(guest_fd, plan, target, prefix, size)
+        before = _guest_json(guest_fd, prefix + "-pre-config", size)
+        after = _guest_json(guest_fd, prefix + "-post-config", size)
+        if state != "OBSERVED" or type(before) is not dict or before != after:
+            continue
+        entry = _lxc_network_relations(before, host_links, text, row["vmid"])
+        entry["evidence_operations"] = (["ip-links"] if host_links is not None else []) + [prefix + "-" + phase for phase in GUEST_PHASES]
+        result[row["vmid"]] = entry
+    return result
+
+
 def _declared_attachment_correlation(host, guest, links):
     """Cross-stage declared references versus qualified local observations only."""
     from .network_topology import _name
@@ -4884,7 +5116,19 @@ def _analyze_local_combined(host_run, guest_run):
     if "host_control_detail" in host and gv["guest_plan"].get("metadata_profile") == GUEST_METADATA_PROFILE:
         fd = _private_dir(host_run)
         try:
-            detail["declared_attachment_correlation"] = _declared_attachment_correlation(host, guest, _host_json(fd, hv, "ip-links"))
+            links = _host_json(fd, hv, "ip-links")
+            detail["declared_attachment_correlation"] = _declared_attachment_correlation(host, guest, links)
+            guest_fd = _private_dir(guest_run)
+            try:
+                mounts = _sealed_lxc_mount_relations(fd, guest_fd, hv, gv, guest)
+                networks = _sealed_lxc_network_relations(guest_fd, gv, guest, links)
+            finally:
+                os.close(guest_fd)
+            for row in detail["declared_attachment_correlation"]["rows"]:
+                if row["vmid"] in mounts:
+                    row["lxc_mount_observation"] = mounts[row["vmid"]]
+                if row["vmid"] in networks:
+                    row["lxc_network_observation"] = networks[row["vmid"]]
         finally:
             os.close(fd)
     if verify_local(host_run) != hv or verify_local(guest_run) != gv:
