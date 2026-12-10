@@ -9,6 +9,7 @@ jobs:
   native-regression:
     name: Native Worker-free regression
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       matrix:
         python-version: ["3.11", "3.13"]

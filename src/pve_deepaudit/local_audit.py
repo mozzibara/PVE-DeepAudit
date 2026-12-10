@@ -2324,6 +2324,75 @@ def _control_rows(value, key, limit):
     return value
 
 
+def _storage_mount_observations(stores, text):
+    """Correlate explicit configured paths with sealed host mountinfo only.
+
+    Paths, device numbers and mount sources are not emitted. A covering mount
+    is not proof that a directory exists or that a backend is accessible.
+    """
+    fs_families = {"nfs": {"nfs", "nfs4"}, "cifs": {"cifs", "smb3"},
+                   "cephfs": {"ceph", "fuse.ceph"}, "glusterfs": {"fuse.glusterfs"},
+                   "btrfs": {"btrfs"}}
+    def canonical(path):
+        return (type(path) is str and 0 < len(path) <= 4096 and path.startswith("/") and
+                (path == "/" or all(p not in ("", ".", "..") for p in path[1:].split("/"))) and
+                all(ord(c) >= 32 and ord(c) != 127 for c in path) and "\\" not in path)
+    mounts = None
+    if type(text) is str and len(text) <= PARSE_CAP:
+        lines = text.splitlines()
+        if 0 < len(lines) <= 8192:
+            parsed, ids = {}, set()
+            for line in lines:
+                left, sep, right = line.partition(" - ")
+                a, b = left.split(), right.split()
+                if (not sep or len(a) < 6 or len(b) != 3 or
+                        not all(re.fullmatch(r"[1-9][0-9]{0,9}", x) for x in a[:2]) or
+                        a[0] in ids or not re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}", a[2]) or
+                        not a[3].startswith("/") or not a[4].startswith("/") or
+                        not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", b[0])):
+                    break
+                ids.add(a[0])
+                # Reject escaped mountpoints rather than confuse a literal
+                # backslash or a decoded slash with a different selector.
+                if not canonical(a[4]):
+                    break
+                parsed.setdefault(a[4], []).append(b[0])
+            else:
+                if "/" in parsed:
+                    mounts = parsed
+    rows = []
+    for store in stores or []:
+        plugin, path = store.get("type"), store.get("path")
+        state, exact = "UNSUPPORTED_BACKEND_ROUTE", None
+        if type(plugin) is str and (plugin == "dir" or plugin in fs_families):
+            if not canonical(path):
+                state = "UNQUALIFIED_CONFIGURED_PATH"
+            elif mounts is None:
+                state = "MOUNT_SOURCE_UNAVAILABLE"
+            else:
+                matches = [p for p in mounts if p == path or p == "/" or path.startswith(p + "/")]
+                selected = max(matches, key=len)
+                exact = selected == path
+                # Stacked mounts on any relevant ancestor make the visible
+                # hierarchy ambiguous; do not select an arbitrary row.
+                if any(len(mounts[p]) != 1 for p in matches):
+                    state = "AMBIGUOUS_MOUNT_HIERARCHY"
+                elif plugin == "dir":
+                    state = "EXACT_MOUNT_OBSERVED" if exact else "COVERING_MOUNT_OBSERVED"
+                elif not exact:
+                    state = "EXACT_MOUNT_NOT_OBSERVED"
+                elif mounts[selected][0] not in fs_families[plugin]:
+                    state = "FILESYSTEM_FAMILY_MISMATCH"
+                else:
+                    state = "EXPECTED_FILESYSTEM_MOUNT_OBSERVED"
+        rows.append({"storage": store["storage"], "state": state, "exact_mountpoint_observed": exact,
+                     "configured_path_exists_verified": False, "backend_access_verified": False,
+                     "artifact_verified": False, "evidence_ids": ["pve-storage-config", "host-mountinfo"]})
+    return {"mount_inventory_qualified": mounts is not None, "storage_inventory_qualified": stores is not None,
+            "scope": "sealed-host-mount-namespace-path-correlation-not-backend-access-or-artifact",
+            "rows": rows}
+
+
 def _task_detail_candidates(fd, window, size):
     """Reuse legacy finite sampling, only after strict sealed index qualification.
 
@@ -2755,6 +2824,16 @@ def _host_control_detail(fd, verdict):
                     "storage": job_storage(row), "storage_config_reference_observed": (job_storage(row) in store_names if store_names is not None and job_storage(row) is not None else None),
                     "schedule": row["schedule"] if type(row.get("schedule")) is str and re.fullmatch(r"[A-Za-z0-9 :.,*/+~-]{1,128}", row["schedule"]) else None,
                     "inclusion_or_restore_verified": False} for row in jobs] if jobs is not None else []
+    mount_text = None
+    if states.get("host-mountinfo") == "SUCCESS":
+        info = verdict["sealed_evidence"]["host-mountinfo"]["stdout"]
+        if info["bytes"] <= PARSE_CAP:
+            try:
+                mount_text = _verified_stdout(fd, "host-mountinfo", info, verdict).decode("utf-8", errors="strict")
+            except UnicodeError:
+                pass
+    mount_observation = _storage_mount_observations(stores, mount_text)
+    mount_rows = mount_observation.pop("rows")
     block = values.get("host-block-transport")
     candidates = _device_probe_candidates(block)
     disks, omitted_disks = [], None
@@ -2777,8 +2856,10 @@ def _host_control_detail(fd, verdict):
         coverage["host-block-transport"] = "PARSE_FAILED"
     return {"scope": "private-observed-platform-device-and-pve-configuration-only", "source_states": coverage,
             "platform": platform, "node_status": status, "unsupported_top_level_disk_rows": omitted_disks,
+            "storage_mount_observation": mount_observation,
             "observations": {"control": {"nodes": [{"node": row["node"], "state": row.get("status") if row.get("status") in ("online", "offline") else "unknown"} for row in nodes] if nodes is not None else [],
                                          "storage": storage_rows, "backup_jobs": backup_rows, "reported_disks": disks,
+                                         "storage_mount_rows": mount_rows,
                                          "device_probe_candidates": candidates}},
             "physical_identity_verified": False, "storage_activation_verified": False,
             "backup_restore_verified": False, "full_inventory_verified": False}

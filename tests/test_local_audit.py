@@ -802,6 +802,38 @@ class LocalAuditTests(unittest.TestCase):
         with self.assertRaises(a.LocalAuditError):
             a.verify_local(raw)
 
+    def test_storage_mount_observation_independent_oracle(self):
+        stores = [{'storage': 'local', 'type': 'dir', 'path': '/PRIVATE-DIR/sub'},
+                  {'storage': 'exact', 'type': 'dir', 'path': '/PRIVATE-DIR'},
+                  {'storage': 'nfs', 'type': 'nfs', 'path': '/PRIVATE-NFS'},
+                  {'storage': 'cifs', 'type': 'cifs', 'path': '/PRIVATE-NFS'},
+                  {'storage': 'missing', 'type': 'nfs', 'path': '/PRIVATE-NFS-other'},
+                  {'storage': 'unsafe', 'type': 'dir', 'path': '/PRIVATE-DIR/../bad'},
+                  {'storage': 'pbs', 'type': 'pbs', 'path': '/PRIVATE-NFS'}]
+        text = ('1 2 0:1 / / rw - ext4 PRIVATE-ROOT rw\n'
+                '3 1 8:1 / /PRIVATE-DIR rw - ext4 PRIVATE-DEVICE rw\n'
+                '4 1 0:2 / /PRIVATE-NFS rw - nfs4 PRIVATE-REMOTE rw\n')
+        detail = a._storage_mount_observations(stores, text)
+        self.assertTrue(detail['mount_inventory_qualified'])
+        self.assertEqual([r['state'] for r in detail['rows']], [
+            'COVERING_MOUNT_OBSERVED', 'EXACT_MOUNT_OBSERVED', 'EXPECTED_FILESYSTEM_MOUNT_OBSERVED',
+            'FILESYSTEM_FAMILY_MISMATCH', 'EXACT_MOUNT_NOT_OBSERVED', 'UNQUALIFIED_CONFIGURED_PATH',
+            'UNSUPPORTED_BACKEND_ROUTE'])
+        self.assertEqual([r['exact_mountpoint_observed'] for r in detail['rows']],
+                         [False, True, True, True, False, None, None])
+        self.assertTrue(all(not r['backend_access_verified'] and not r['artifact_verified'] and
+                            not r['configured_path_exists_verified'] for r in detail['rows']))
+        self.assertNotIn('PRIVATE-', json.dumps(detail))
+        stacked = a._storage_mount_observations(stores, text + '5 1 0:3 / /PRIVATE-NFS rw - tmpfs hidden rw\n')
+        self.assertEqual(stacked['rows'][2]['state'], 'AMBIGUOUS_MOUNT_HIERARCHY')
+        self.assertEqual(stacked['rows'][0]['state'], 'COVERING_MOUNT_OBSERVED')
+        for malformed in (None, '', 'bad', text + text, text.replace('/PRIVATE-DIR', r'/PRIVATE\040DIR'),
+                          text.replace(' / / rw', ' / /other rw')):
+            result = a._storage_mount_observations(stores, malformed)
+            self.assertFalse(result['mount_inventory_qualified'])
+            self.assertEqual(result['rows'][0]['state'], 'MOUNT_SOURCE_UNAVAILABLE')
+        self.assertFalse(a._storage_mount_observations(None, text)['storage_inventory_qualified'])
+
     def test_host_control_profile_declared_storage_backup_and_transport(self):
         old = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY, *a.HOST_INVENTORY_REGISTRY, *a.PAGE_IDS)
         ops = (*old[:-5], *a.HOST_CONTROL_REGISTRY, *a.PAGE_IDS)
@@ -817,7 +849,8 @@ class LocalAuditTests(unittest.TestCase):
         payload = {'host-platform':'Linux 6.8.0 x86_64','host-os-release':'ID=debian\nVERSION_ID="12"',
                    'host-block-transport':json.dumps({'blockdevices':[{'name':'sda','type':'disk','size':1000,'model':'fixture','serial':'PRIVATE-SERIAL','tran':'usb'}, {'name':'mmcblk0','type':'disk','size':1000}]}),
                    'pve-nodes':json.dumps([{'node':'fixture','status':'online','ip':'192.0.2.1'}]),
-                   'pve-node-status':json.dumps(node), 'pve-storage-config':json.dumps([{'storage':'private-store','type':'pbs','content':'backup','disable':0,'password':'PRIVATE-SECRET'}]),
+                   'pve-node-status':json.dumps(node), 'pve-storage-config':json.dumps([{'storage':'private-store','type':'pbs','content':'backup','disable':0,'password':'PRIVATE-SECRET'}, {'storage':'local-mount','type':'nfs','path':'/PRIVATE-MOUNT','content':'backup'}]),
+                   'host-mountinfo':'1 2 0:1 / / rw - ext4 PRIVATE-ROOT rw\n3 1 0:2 / /PRIVATE-MOUNT rw - nfs4 PRIVATE-SOURCE rw\n',
                    'pve-backup-jobs':json.dumps([{'id':'backup-one','storage':'private-store','enabled':1,'all':1,'schedule':'daily'},{'id':'backup-two','storage':'absent'}]),
                    'pve-guests':'[]','cpu':'{"lscpu":[]}','block-devices':'{"blockdevices":[]}','interfaces':'[]'}
         programs = {op:'import sys; sys.stdout.write('+repr(payload.get(op,'[]'))+')' for op in ops}
@@ -827,6 +860,9 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(detail['node_status']['logical_cpus'],8)
         control = detail['observations']['control']
         self.assertEqual(control['storage'][0]['plugin'],'pbs')
+        self.assertTrue(detail['storage_mount_observation']['mount_inventory_qualified'])
+        self.assertEqual([r['state'] for r in control['storage_mount_rows']], ['UNSUPPORTED_BACKEND_ROUTE','EXPECTED_FILESYSTEM_MOUNT_OBSERVED'])
+        self.assertNotIn('PRIVATE-MOUNT',json.dumps(detail)); self.assertNotIn('PRIVATE-SOURCE',json.dumps(detail))
         self.assertEqual([row['storage_config_reference_observed'] for row in control['backup_jobs']],[True,False])
         self.assertEqual(control['reported_disks'][0]['transport'],'usb')
         self.assertEqual([r['state'] for r in control['device_probe_candidates']], ['IDENTITY_GUARD_REQUIRED','UNSUPPORTED_DEVICE_ROUTE'])
@@ -843,7 +879,7 @@ class LocalAuditTests(unittest.TestCase):
             safe = a.write_local_safe_bundle(raw,out)
             self.assertTrue(a.verify_local_safe_bundle(safe))
         text = (safe/'safe-coverage.json').read_text()
-        for marker in ('private-store','backup-one','PRIVATE-SERIAL','192.0.2.1','host_control_detail'):
+        for marker in ('private-store','backup-one','PRIVATE-SERIAL','192.0.2.1','host_control_detail','local-mount','storage_mount_rows','PRIVATE-MOUNT','PRIVATE-SOURCE'):
             self.assertNotIn(marker,text)
         self.assertEqual(a.verify_local(raw),verdict)
         manifest=raw/'manifest.json'; doc=json.loads(manifest.read_text()); doc['registry_sha256']=prev; manifest.write_text(json.dumps(doc))
