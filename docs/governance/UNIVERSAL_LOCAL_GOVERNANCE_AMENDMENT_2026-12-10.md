@@ -18,3 +18,8 @@ Status: OPERATOR_APPROVED / SOURCE_DEVELOPMENT_ONLY. Approved by the operator's 
 
 ## Execution and stopping
 FIN-01 adopt this policy and crosswalk; FIN-02 derive risk ownership and prove active/changed boundaries; FIN-03 verify bounded execution/storage/failure gaps; FIN-04 trace every current public sink, allowlist and independent canaries; FIN-05 final common acceptance. Then and only then start STEP03–09 source integration. No new live PVE/PBS, keys, signing, installation, update, deploy, privilege change, main merge or automatic deployment. Production HOLD. This amendment does not declare FIN-02–05 complete. No new product source changes at policy adoption. Use one compact risk overlay, not new repeated research artifacts.
+
+
+## Risk ownership evidence
+
+The [R32 candidate overlay](r32/risk-review/R32-risk-candidates.csv) and [summary](r32/risk-review/R32-risk-summary.json) retain 5191 distinct outstanding IDs. Candidate classes are not accepted dispositions or PASS. See ../DEVELOPMENT_STATUS.md for bounded I39 CI log evidence and current blockers.

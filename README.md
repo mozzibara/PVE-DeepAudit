@@ -1162,3 +1162,6 @@ Volume metadata GETs can likewise call storage-specific backends. These are
 enabling on production/storage hardware. See
 `docs/P1-STORAGE-VOLUME-PRUNE-V0522.md` for official source, permissions,
 exact whitelist, HMAC privacy boundaries and limitations.
+
+
+**2026-12-10 current verification governance:** [UC-R1-2026-12-10](docs/governance/UNIVERSAL_LOCAL_GOVERNANCE_AMENDMENT_2026-12-10.md) applies to new Local source-development sequencing and acceptance. Existing UC safety, prior Legacy contracts and operational HOLD remain unchanged. STEP01-D/02 are still PARTIAL; STEP03 remains BLOCKED pending actual common acceptance.

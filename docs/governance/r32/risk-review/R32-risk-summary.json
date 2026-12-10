@@ -1,0 +1,50 @@
+{
+  "schema": "R32_RISK_SCREEN_V1",
+  "basis": "2c7f351949bd30c5bcebb45bf494b32731cd507d",
+  "product_pin": "312b129e006a34d8e83f3e23b39048ab801007df",
+  "historical_ids": 5453,
+  "bounded_evidence": 262,
+  "remaining": 5191,
+  "counts": {
+    "A": {
+      "dependency": 2,
+      "assertion": 0
+    },
+    "F": {
+      "dependency": 108,
+      "assertion": 2727
+    },
+    "B": {
+      "dependency": 46,
+      "assertion": 449
+    },
+    "C": {
+      "dependency": 181,
+      "assertion": 1043
+    },
+    "D": {
+      "dependency": 0,
+      "assertion": 635
+    }
+  },
+  "reasons": {
+    "EXACT_DIRECT_LOCAL_IMPORTED_SYMBOL": 2,
+    "UNRESOLVED_CALL_OR_FIXTURE": 2835,
+    "HISTORICAL_BLOB_CHANGED": 490,
+    "MIXED_ACTIVE_MODULE": 5,
+    "SEPARATE_AND_CURRENT_BLOB_UNCHANGED": 1224,
+    "DOMAIN_PATH_LEAD_ONLY": 635
+  },
+  "scope_status": "CANDIDATE_ONLY_NO_CLOSURE",
+  "oracle_equivalence_count": 0,
+  "limitations": [
+    "A exact imported symbol is a review lead, not executed historical path proof",
+    "B changed or mixed module is a conservative lead, not established shared dependency",
+    "C same historical blob and SEPARATE is not proof of actual call separation",
+    "D path lead is not an accepted deferral",
+    "F remains unresolved; no plausible current safety boundary waived",
+    "No new semantic PASS or closure credit",
+    "All existing evidence and canonical ledgers untouched"
+  ],
+  "next": "Prove current active function/caller and public sink boundary; group existing independent oracles by actual contract, resolve plausible active safety relevance; domain rows only transferred with confirmed owner."
+}
