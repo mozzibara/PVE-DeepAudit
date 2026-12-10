@@ -849,7 +849,7 @@ def main(argv: list[str] | None = None) -> int:
     p_local_run.add_argument("--per-command-mib", type=int, default=256)
     p_local_run.add_argument("--reserve-mib", type=int, default=64)
     p_local_run.add_argument("--include-guests", action="store_true", help="Bounded guarded guest stage with shared raw/time budget")
-    p_local_run.add_argument("--host-domains", action="store_true", help="Optional reviewed host memory, PSI, RAID, cluster, network and kernel warning reads")
+    p_local_run.add_argument("--host-domains", action="store_true", help="Optional reviewed host resources, storage, network, package, service and runtime reads")
     p_local_run.add_argument("--qga-package-pages", action="store_true", help="Optional fixed Debian QGA source partitions")
     def do_local_run(a: argparse.Namespace) -> int:
         if a.qga_package_pages and not a.include_guests:
@@ -858,7 +858,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.include_guests:
             result = run_local_with_guests(a.output, total_bytes=a.total_mib * 1024**2,
                        per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2,
-                       qga_package_pages=a.qga_package_pages,
+                       qga_package_pages=a.qga_package_pages, guest_metadata=True,
                        **({"host_domains": True} if a.host_domains else {}))
             print(json.dumps(result, sort_keys=True))
             return 0 if result["state"] == "BOUNDED_STAGE_COMPLETE" else 1
@@ -879,7 +879,7 @@ def main(argv: list[str] | None = None) -> int:
         from .local_audit import run_guest_local, analyze_guest_local
         path = run_guest_local(a.host_run, a.output, total_bytes=a.total_mib * 1024**2,
                                per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2,
-                               qga_package_pages=a.qga_package_pages)
+                               qga_package_pages=a.qga_package_pages, guest_metadata=True)
         print(path)
         report = analyze_guest_local(path)
         # This stage never attests full guest coverage, even on successful reads.

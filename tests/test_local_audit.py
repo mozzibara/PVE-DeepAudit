@@ -186,6 +186,77 @@ class LocalAuditTests(unittest.TestCase):
         with self.assertRaises(a.LocalAuditError):
             a.verify_local(raw)
 
+    def test_host_inventory_profile_private_pages_and_old_contract(self):
+        old = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY, *a.PAGE_IDS)
+        ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY, *a.HOST_INVENTORY_REGISTRY, *a.PAGE_IDS)
+        self.assertEqual(a._validate_plan(old, v2=True), old)
+        self.assertEqual(a._validate_plan(ops, v2=True), ops)
+        for invalid in ((*old, *a.HOST_INVENTORY_REGISTRY), (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_INVENTORY_REGISTRY, *a.PAGE_IDS)):
+            with self.assertRaises(a.LocalAuditError): a._validate_plan(invalid, v2=True)
+        old_digest = a._registry_digest(True, host_domains=True, host_extra=True)
+        self.assertNotEqual(old_digest, a._registry_digest(True, host_domains=True, host_extra=True, host_inventory=True))
+        payload = {'cpu': '{"lscpu":[]}', 'block-devices': '{"blockdevices":[]}', 'interfaces': '[]', 'pve-guests': '[]',
+                   'host-packages': ''.join(f'pkg{i}\t1.0\tamd64\tii \tlibc6\n' for i in range(1000)),
+                   'host-service-files': 'private-inventory-canary.service enabled\n',
+                   'host-service-units': 'private-inventory-canary.service loaded failed failed\n',
+                   'host-timer-files': 'apt-daily.timer enabled\n',
+                   'host-timer-units': 'apt-daily.timer loaded active waiting\n',
+                   'host-process-names': 'systemd\nsshd\nsshd\n',
+                   'host-listeners': '',
+                   'host-mountinfo': '24 1 8:1 / /private-host-path rw - ext4 /dev/sda1 rw\n'}
+        programs = {op: 'import sys; sys.stdout.write('+repr(payload.get(op, '[]'))+')' for op in ops}
+        raw = self.run_fixture(ops, programs, segment_bytes=4096, per_command_bytes=65536,
+                               page_window={'node':'fixture','since':1780000000-90*86400,'until':1780000000}, whole_timeout=120)
+        before = a.verify_local(raw)
+        self.assertTrue(before['integrity_verified'])
+        report = a.analyze_local(raw); detail = report['host_inventory_detail']
+        self.assertEqual(len(detail['observations']['packages']['packages']), 1000)
+        self.assertEqual(detail['observations']['systemd']['failed'], ['private-inventory-canary.service'])
+        self.assertEqual({k:v['items_observed'] for k,v in detail['namespace_metadata'].items()},
+                         {'host-process-names':3, 'host-listeners':0, 'host-mountinfo':1})
+        self.assertFalse(detail['full_inventory_verified'])
+        self.assertFalse(detail['effective_permissions_verified'])
+        out = self.base/'out'; out.mkdir(mode=0o700)
+        with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline only')):
+            result = a.write_local_report(raw,out)
+            self.assertTrue(a.verify_local_report(result,raw)['projection_verified'])
+            safe = a.write_local_safe_bundle(raw,out)
+            self.assertTrue(a.verify_local_safe_bundle(safe))
+        index = json.loads((result/'report.json').read_text())['host_inventory_detail']['observation_indexes']['packages']['packages']
+        self.assertEqual(index['count'],1000)
+        page_index = json.loads((result/index['file']).read_text())
+        self.assertGreater(len(page_index['pages']),1)
+        rows = []
+        for page in page_index['pages']:
+            rows.extend(json.loads((result/page['file']).read_text())['rows'])
+        self.assertEqual(rows,detail['observations']['packages']['packages'])
+        self.assertNotIn('private-inventory-canary', (safe/'safe-coverage.json').read_text())
+        self.assertNotIn('host_inventory_detail', (safe/'safe-coverage.json').read_text())
+        self.assertEqual(a.verify_local(raw),before)
+        (result/page_index['pages'][0]['file']).write_text('{}')
+        with self.assertRaises(a.LocalAuditError): a.verify_local_report(result,raw)
+        manifest = raw/'manifest.json'; doc = json.loads(manifest.read_text()); doc['registry_sha256'] = old_digest
+        manifest.write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError): a.verify_local(raw)
+
+    def test_host_inventory_missing_and_malformed_keep_independent_observations(self):
+        ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY, *a.HOST_INVENTORY_REGISTRY, *a.PAGE_IDS)
+        programs = {op: 'print("[]")' for op in ops}
+        programs.update({'host-packages': 'print("",end="")', 'host-service-files': FileNotFoundError(),
+                         'host-service-units': 'print("ssh.service loaded active running")',
+                         'host-listeners': 'print("bad")', 'host-process-names': 'print("systemd")',
+                         'host-mountinfo': 'print("24 1 8:1 / / rw - ext4 /dev/sda rw")'})
+        raw = self.run_fixture(ops, programs, segment_bytes=4096, per_command_bytes=65536,
+                               page_window={'node':'fixture','since':1780000000-90*86400,'until':1780000000}, whole_timeout=120)
+        detail = a.analyze_local(raw)['host_inventory_detail']
+        self.assertEqual(detail['source_states']['host-packages'],'PARTIAL')
+        self.assertEqual(detail['source_states']['host-service-files'],'TOOL_MISSING')
+        self.assertEqual(detail['source_states']['host-listeners'],'PARSE_FAILED')
+        self.assertIsNone(detail['namespace_metadata']['host-listeners']['items_observed'])
+        self.assertEqual(detail['namespace_metadata']['host-process-names']['items_observed'],1)
+        self.assertEqual(detail['observations']['systemd']['runtime'][0]['unit'],'ssh.service')
+        self.assertFalse(detail['full_inventory_verified'])
+
     def test_extended_host_semantic_negative_controls(self):
         for text in ('', 'total used free shared buff/cache available\nMem: 100 10 20 0 70 101\nSwap: 0 0 0',
                      'total used free shared buff/cache available\nMem: 100 10 20 0 70 90\nSwap: 10 8 8',
@@ -226,8 +297,19 @@ class LocalAuditTests(unittest.TestCase):
         def inspect_plan(base, operations, resolver, **options):
             self.assertEqual(options['execution_mode'], 'LOCAL_HOST')
             self.assertIs(options['host_argv_contract'], True)
-            self.assertEqual(len(operations), 23)
-            for op, argv in expected.items():
+            self.assertEqual(len(operations), 31)
+            inventory = {
+                'host-packages': ('/usr/bin/dpkg-query', '-W', '-f=${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${Depends}\n'),
+                'host-service-files': ('/usr/bin/systemctl', 'list-unit-files', '--type=service', '--all', '--no-legend', '--no-pager', '--plain'),
+                'host-service-units': ('/usr/bin/systemctl', 'list-units', '--type=service', '--all', '--no-legend', '--no-pager', '--plain'),
+                'host-timer-files': ('/usr/bin/systemctl', 'list-unit-files', '--type=timer', '--all', '--no-legend', '--no-pager', '--plain'),
+                'host-timer-units': ('/usr/bin/systemctl', 'list-units', '--type=timer', '--all', '--no-legend', '--no-pager', '--plain'),
+                'host-process-names': ('/usr/bin/ps', '-e', '-o', 'comm='),
+                'host-listeners': ('/usr/bin/ss', '-H', '-lntu'),
+                'host-mountinfo': ('/usr/bin/cat', '/proc/self/mountinfo'),
+            }
+            self.assertEqual(dict(a.HOST_INVENTORY_REGISTRY), inventory)
+            for op, argv in {**expected, **inventory}.items():
                 self.assertEqual(resolver(op), (*wrapper, *argv))
             for op in operations:
                 self.assertIsInstance(resolver(op), tuple)
@@ -1053,7 +1135,7 @@ class LocalAuditTests(unittest.TestCase):
 
     # UC guest route fixtures: the production argv is derived and checked but
     # only a fixed synthetic Python child is ever launched on the test runner.
-    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False):
+    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False):
         if resources is None:
             resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
                          {"vmid": 102, "type": "qemu", "node": "fixture", "status": "stopped"}]
@@ -1066,7 +1148,7 @@ class LocalAuditTests(unittest.TestCase):
                                                  "until": 1780000000}, whole_timeout=90)
         else:
             host = self.run_fixture(tuple(programs), programs)
-        plan = a._guest_source_plan(host, "fixture", fixture=True, partition=partition)
+        plan = a._guest_source_plan(host, "fixture", fixture=True, partition=partition, metadata=metadata)
         launched = {}
         payloads = {}
         def resolver(op, fd):
@@ -1088,11 +1170,15 @@ class LocalAuditTests(unittest.TestCase):
                 payload = {"supported_commands": [{"name": name, "enabled": True} for name in
                            ("guest-exec", "guest-exec-status")]}
             else:
-                probe = next(p for p in (*a.GUEST_PROBES, *a.DEB_PAGES) if op.endswith("-" + p + "-read"))
+                probe = next(p for p in (*a.GUEST_PROBES, *a.DEB_PAGES, *a.GUEST_METADATA_PROBES) if op.endswith("-" + p + "-read"))
                 payload = {"kernel": "Linux 6.8.0 amd64\n", "os": 'ID=debian\nVERSION_ID="12"\n',
                            "packages": "bash\t5.2\tamd64\tii \tlibc6\n",
                            "service-files": "ssh.service enabled\n", "service-units": "ssh.service loaded active running\n",
                            "timer-files": "apt-daily.timer enabled\n", "timer-units": "apt-daily.timer loaded active waiting\n",
+                           "process-names": "systemd\nsshd\nsshd\n",
+                           "interfaces": '[{"ifindex":1,"ifname":"PRIVATE-META"}]',
+                           "listeners": "tcp LISTEN 0 128 192.0.2.5:22 0.0.0.0:*\n",
+                           "mountinfo": "24 1 8:1 / /private-mount rw - ext4 /dev/sda1 rw\n",
                            **{page: a.DEB_GROUPS[i][0] + "fixture\t1\tamd64\tii \t\n" for i, page in enumerate(a.DEB_PAGES)}}[probe]
                 if argv[0] == "/usr/sbin/qm":
                     payload = {"exited": 1, "exitcode": 0, "out-data": payload,
@@ -1135,6 +1221,135 @@ class LocalAuditTests(unittest.TestCase):
             with patch.object(a, "_capture", side_effect=synthetic_capture), patch.object(a.subprocess,"Popen",side_effect=AssertionError("live command prohibited")):
                 path = run()
         return host, path, launched
+
+    def test_guest_metadata_profile_real_routes_and_private_safe(self):
+        resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
+                     {"vmid": 102, "type": "qemu", "node": "fixture", "status": "running"},
+                     {"vmid": 103, "type": "qemu", "node": "fixture", "status": "stopped"}]
+        def alter(op, payload):
+            names = ("procps", "iproute2", "coreutils")
+            if op == "g000-packages-read":
+                return "".join(name+"\t1\tamd64\tii \t\n" for name in names)
+            if op.startswith("g001-package-page-") and op.endswith("-read"):
+                page = int(op.split("-")[-2])
+                return {**payload, "out-data": "".join(name+"\t1\tamd64\tii \t\n" for name in names if name[0] in a.DEB_GROUPS[page])}
+            return payload
+        host, guest, calls = self.guest_fixture(resources, alter, partition=True, metadata=True, local_mode=True)
+        verdict = a.verify_local(guest)
+        self.assertTrue(verdict["integrity_verified"])
+        self.assertEqual(verdict["guest_plan"]["metadata_profile"], "linux-metadata-v1")
+        # Exact Local argv replay verified above. A synthetic host must not
+        # be linked to a LOCAL_HOST guest; use a same-mode fixture for reports.
+        with self.assertRaises(a.LocalAuditError): a.verify_guest_origin(guest, host)
+        host, guest, calls = self.guest_fixture(resources, alter, partition=True, metadata=True)
+        verdict = a.verify_local(guest)
+        self.assertTrue(a.verify_guest_origin(guest, host))
+        literal = {"process-names": ("/usr/bin/ps", "-e", "-o", "comm="),
+                   "interfaces": ("/usr/sbin/ip", "-j", "link", "show"),
+                   "listeners": ("/usr/bin/ss", "-H", "-lntu"),
+                   "mountinfo": ("/bin/cat", "/proc/self/mountinfo")}
+        from pve_deepaudit.admin_readonly_runtime import COMMAND_SECONDS
+        for probe, argv in literal.items():
+            self.assertEqual(calls["g000-"+probe+"-read"], ("/usr/sbin/pct", "exec", "101", "--", *argv))
+            self.assertEqual(calls["g001-"+probe+"-read"], ("/usr/sbin/qm", "guest", "exec", "102", "--synchronous", "1", "--timeout", str(COMMAND_SECONDS), "--", *argv))
+        report = a.analyze_local(guest)
+        for row in report["guests"][:2]:
+            self.assertEqual(row["metadata_eligibility"], dict.fromkeys(literal, "ELIGIBLE"))
+            expected = {"process-names": 3, "interfaces": 1, "listeners": 1, "mountinfo": 1}
+            self.assertEqual(row["observations"]["linux_metadata"], {"linux-"+p: {"status": "observed", "items_observed": count} for p,count in expected.items()})
+            self.assertTrue(row["bounded_stage_complete"])
+        self.assertEqual(report["guests"][2]["state"], "GUEST_STOPPED")
+        self.assertTrue(report["bounded_stage_complete"])
+        out = self.base/"out"; out.mkdir(mode=0o700)
+        with patch.object(a.subprocess, "Popen", side_effect=AssertionError("offline only")):
+            private = a.write_local_combined_report(host, guest, out)
+            self.assertTrue(a.verify_local_combined_report(private, host, guest)["integrity_verified"])
+            safe = a.write_local_combined_safe(host, guest, out)
+            self.assertTrue(a.verify_local_combined_safe(safe)["structure_verified"])
+        text = "".join(f.read_text() for f in safe.iterdir())
+        for marker in ("PRIVATE-META", "192.0.2.5", "/private-mount", "linux_metadata", "metadata_eligibility"):
+            self.assertNotIn(marker, text)
+        self.assertEqual(a.verify_local(guest), verdict)
+        path = guest/"manifest.json"; doc = json.loads(path.read_text()); del doc["guest_plan"]["metadata_profile"]
+        path.write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError): a.verify_local(guest)
+
+    def test_expanded_guest_configuration_external_and_guarded(self):
+        resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
+                     {"vmid": 102, "type": "qemu", "node": "fixture", "status": "stopped"},
+                     {"vmid": 103, "type": "lxc", "node": "fixture", "status": "running", "lock": "backup"}]
+        def alter(op, payload):
+            if op.startswith("g000-") and op.endswith("-config"):
+                return {"digest": "a"*40, "unprivileged": 1, "mp0": "/SECRET-HOST-PATH,mp=/private,ro=1",
+                        "lxc.idmap": "u 0 100000 65536\ng 0 100000 65536"}
+            if op == "e000-config":
+                return {"digest": "b"*40, "vmid": 102, "scsi0": "private-store:secret-volume", "hostpci0": "private-device"}
+            if op == "e001-config":
+                return {"digest": "c"*40, "vmid": 999}
+            return payload
+        host, guest, calls = self.guest_fixture(resources, alter, metadata=True, local_mode=True)
+        self.assertTrue(a.verify_local(guest)["integrity_verified"])
+        self.assertEqual(calls["e000-config"], ("/usr/bin/pvesh", "get", "/nodes/fixture/qemu/102/config", "--output-format", "json"))
+        self.assertEqual(calls["e001-config"], ("/usr/bin/pvesh", "get", "/nodes/fixture/lxc/103/config", "--output-format", "json"))
+        self.assertTrue(all(not op.startswith("g001-") for op in calls))
+        report = a.analyze_local(guest)
+        first, stopped, locked = report["guests"]
+        self.assertEqual(first["pve_configuration"]["detail"]["mounts"], [{"key":"mp0", "kind":"bind", "readonly_configured":True, "effective_readonly":None, "readonly_proven":False}])
+        self.assertEqual(first["pve_configuration"]["evidence_operations"], ["g000-kernel-pre-config", "g000-kernel-post-config"])
+        self.assertEqual(stopped["pve_configuration"]["detail"]["disk_slots_declared"], 1)
+        self.assertEqual(stopped["pve_configuration"]["detail"]["passthrough_slots_declared"], 1)
+        self.assertEqual(locked["pve_configuration"]["state"], "PARSE_FAILED")
+        self.assertEqual(locked["state"], "ACCESS_UNAVAILABLE")
+        text = json.dumps(report)
+        for marker in ("SECRET-HOST-PATH", "secret-volume", "private-device"):
+            self.assertNotIn(marker, text)
+        out = self.base/"out"; out.mkdir(mode=0o700)
+        safe = a.verify_local_safe_bundle(a.write_local_safe_bundle(guest, out))
+        self.assertEqual(safe["schema"], a.GUEST_SAFE_SCHEMA_V2)
+        self.assertEqual([row["configuration_state"] for row in safe["guests"]], ["OBSERVED", "OBSERVED", "PARSE_FAILED"])
+        self.assertNotIn("disk_slots_declared", json.dumps(safe))
+        # A failed stopped config cannot certify bounded completion.
+        safe["guests"][1]["configuration_state"] = "PARSE_FAILED"
+        with self.assertRaises(a.LocalAuditError): a._validate_guest_safe(safe)
+
+    def test_guest_metadata_missing_package_and_malformed_are_not_zero(self):
+        def alter(op, payload):
+            if op == "g000-packages-read":
+                return "procps\t1\tamd64\tii \t\ncoreutils\t1\tamd64\tii \t\n"
+            if op == "g000-mountinfo-read": return "malformed private path"
+            return payload
+        host, guest, calls = self.guest_fixture(alter=alter, metadata=True)
+        row = a.analyze_local(guest)["guests"][0]
+        self.assertEqual(row["operations"]["process-names"], "OBSERVED")
+        self.assertEqual(row["operations"]["mountinfo"], "PARSE_FAILED")
+        for probe in ("listeners", "interfaces"):
+            self.assertNotIn("g000-"+probe+"-read", calls)
+            self.assertEqual(row["metadata_eligibility"][probe], "REQUIRED_PACKAGE_NOT_OBSERVED")
+            self.assertEqual(row["operations"][probe], "ACCESS_UNAVAILABLE")
+        for probe in ("mountinfo", "listeners", "interfaces"):
+            self.assertEqual(row["observations"]["linux_metadata"]["linux-"+probe], {"status": "unknown", "items_observed": None})
+        self.assertFalse(row["bounded_stage_complete"])
+        out = self.base/"out"; out.mkdir(mode=0o700)
+        safe = a.verify_local_safe_bundle(a.write_local_safe_bundle(guest, out))
+        self.assertFalse(safe["bounded_stage_complete"])
+        safe["guests"][0]["bounded_stage_complete"] = True
+        safe["bounded_stage_complete"] = True
+        with self.assertRaises(a.LocalAuditError): a._validate_guest_safe(safe)
+
+    def test_guest_metadata_target_change_denies_later_reads(self):
+        def alter(op, payload):
+            if op == "g000-packages-read":
+                return "".join(name+"\t1\tamd64\tii \t\n" for name in ("procps", "iproute2", "coreutils"))
+            if op == "g000-process-names-post-config": return {"digest": "b"*40}
+            return payload
+        _, guest, calls = self.guest_fixture(alter=alter, metadata=True)
+        row = a.analyze_local(guest)["guests"][0]
+        self.assertEqual(row["state"], "TARGET_CHANGED")
+        self.assertEqual(row["observations"], {})
+        self.assertIn("g000-process-names-read", calls)
+        self.assertNotIn("g000-interfaces-read", calls)
+        out = self.base/"out"; out.mkdir(mode=0o700)
+        self.assertEqual(a.verify_local_safe_bundle(a.write_local_safe_bundle(guest, out))["guests"][0]["state"], "TARGET_CHANGED")
 
     def test_guest_v3_lxc_raw_guarded_technical_and_safe(self):
         def alter(op, payload):

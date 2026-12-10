@@ -59,10 +59,25 @@ HOST_EXTRA_REGISTRY = MappingProxyType({
     "bridge-vlan-runtime": ("/usr/sbin/bridge", "-j", "vlan", "show"),
     "kernel-warnings": ("/usr/bin/journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200"),
 })
+# Reviewed local equivalents of the existing passive Linux probes. The
+# registry is separate from legacy authorization and old Raw profiles.
+HOST_INVENTORY_REGISTRY = MappingProxyType({
+    "host-packages": ("/usr/bin/dpkg-query", "-W",
+        "-f=${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${Depends}\n"),
+    "host-service-files": ("/usr/bin/systemctl", "list-unit-files", "--type=service", "--all", "--no-legend", "--no-pager", "--plain"),
+    "host-service-units": ("/usr/bin/systemctl", "list-units", "--type=service", "--all", "--no-legend", "--no-pager", "--plain"),
+    "host-timer-files": ("/usr/bin/systemctl", "list-unit-files", "--type=timer", "--all", "--no-legend", "--no-pager", "--plain"),
+    "host-timer-units": ("/usr/bin/systemctl", "list-units", "--type=timer", "--all", "--no-legend", "--no-pager", "--plain"),
+    "host-process-names": ("/usr/bin/ps", "-e", "-o", "comm="),
+    "host-listeners": ("/usr/bin/ss", "-H", "-lntu"),
+    "host-mountinfo": ("/usr/bin/cat", "/proc/self/mountinfo"),
+})
 SCHEMA_V2 = "pve-deepaudit-local-raw-v2"
 SCHEMA_GUEST = "pve-deepaudit-local-guest-raw-v3"
 GUEST_LIMIT = 8
 GUEST_PROBES = ("kernel", "os", "packages", "service-files", "service-units", "timer-files", "timer-units")
+GUEST_METADATA_PROFILE = "linux-metadata-v1"
+GUEST_METADATA_PROBES = ("process-names", "interfaces", "listeners", "mountinfo")
 GUEST_PHASES = ("pre-config", "pre-status", "read", "post-config", "post-status")
 GUEST_DISCOVERY = ("guest-nodes", "guest-resources")
 # Optional fixed disjoint source selectors; no shell expansion or guest files.
@@ -573,6 +588,8 @@ def _guarded_local(func):
                 raise LocalAuditError("Invalid host domain profile flag")
             if "qga_package_pages" in request and type(request["qga_package_pages"]) is not bool:
                 raise LocalAuditError("Invalid partition profile flag")
+            if "guest_metadata" in request and type(request["guest_metadata"]) is not bool:
+                raise LocalAuditError("Invalid guest metadata profile flag")
             if request.get("operations") is not None:
                 _validate_plan(request["operations"])
             if func.__name__ == "run_local_with_guests" and min(request["total_bytes"], request["whole_timeout"]) < 2:
@@ -790,12 +807,18 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
 
 def _host_domain_plan(operations):
     return type(operations) in (list, tuple) and any(
-        type(op) is str and (op in HOST_DOMAIN_REGISTRY or op in HOST_EXTRA_REGISTRY) for op in operations)
+        type(op) is str and (op in HOST_DOMAIN_REGISTRY or op in HOST_EXTRA_REGISTRY or
+                            op in HOST_INVENTORY_REGISTRY) for op in operations)
 
 
 def _host_extra_plan(operations):
     return type(operations) in (list, tuple) and any(
         type(op) is str and op in HOST_EXTRA_REGISTRY for op in operations)
+
+
+def _host_inventory_plan(operations):
+    return type(operations) in (list, tuple) and any(
+        type(op) is str and op in HOST_INVENTORY_REGISTRY for op in operations)
 
 
 def _validate_plan(operations, *, v2=False, guest_plan=None):
@@ -805,8 +828,10 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
             raise LocalAuditError("Invalid guest operation plan")
         return expected
     if _host_domain_plan(operations):
+        inventory = _host_inventory_plan(operations)
         expected = (*REGISTRY, *HOST_DOMAIN_REGISTRY,
-                    *(HOST_EXTRA_REGISTRY if _host_extra_plan(operations) else ()), *PAGE_IDS)
+                    *(HOST_EXTRA_REGISTRY if _host_extra_plan(operations) or inventory else ()),
+                    *(HOST_INVENTORY_REGISTRY if inventory else ()), *PAGE_IDS)
         if not v2 or tuple(operations) != expected:
             raise LocalAuditError("Invalid fixed host domain plan")
         return tuple(operations)
@@ -833,12 +858,14 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False):
     contract = dict(REGISTRY)
     if host_domains:
         contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
     if host_extra:
         contract["host-domain-extra-v2"] = dict(HOST_EXTRA_REGISTRY)
+    if host_inventory:
+        contract["host-inventory-v3"] = dict(HOST_INVENTORY_REGISTRY)
     if v2:
         contract["page-contract"] = [*PAGE_IDS, PAGE_SIZE, "vzdump-all-90d-pinned-end-v1"]
         contract["resource-contract"] = ["prlimit", "as=1073741824", "nofile=256", "core=0", "cpu=300"]
@@ -849,6 +876,11 @@ def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=Fal
                                      {op.value: argv for op, argv in _FIXED.items()}]
     if partition:
         contract["guest-partition-contract"] = [PARTITION_PROFILE, DEB_GROUPS, DEB_ENV, DEB_PAGES]
+    if guest_metadata:
+        from .admin_readonly_projection import LINUX_METADATA_PACKAGES
+        contract["guest-metadata-contract"] = [GUEST_METADATA_PROFILE, GUEST_METADATA_PROBES,
+                                               dict(LINUX_METADATA_PACKAGES), "observed-debian-package-gate",
+                                               "external-config-for-nonselected-v1"]
     return hashlib.sha256(json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -928,6 +960,8 @@ def _fixed_host_vectors(op, *, v2, window):
     """Pure fixed host vectors, including the reviewed Debian ip alias."""
     if op in PAGE_IDS:
         argv = _page_argv(op, window)
+    elif op in HOST_INVENTORY_REGISTRY:
+        argv = HOST_INVENTORY_REGISTRY[op]
     elif op in HOST_EXTRA_REGISTRY:
         argv = HOST_EXTRA_REGISTRY[op]
     else:
@@ -1003,7 +1037,9 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                  "per_command_bytes": per_command_bytes, "total_bytes": total_bytes,
                  "timeout": timeout, "whole_timeout": whole_timeout, "reserve": reserve,
                  "execution_mode": execution_mode, "registry_sha256": _registry_digest(v2, guest, bool(guest_plan and guest_plan.get("partition_profile")),
-                    host_domains=_host_domain_plan(operations), host_extra=_host_extra_plan(operations)),
+                    host_domains=_host_domain_plan(operations), host_extra=_host_extra_plan(operations),
+                    guest_metadata=bool(guest_plan and guest_plan.get("metadata_profile")),
+                    host_inventory=_host_inventory_plan(operations)),
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
@@ -1133,7 +1169,9 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
     def resolver(op):
         if op in PAGE_IDS and (window["node"] is None or _local_node() != window["node"]):
             raise PermissionError("Local node route changed or unavailable")
-        if op in HOST_EXTRA_REGISTRY:
+        if op in HOST_INVENTORY_REGISTRY:
+            argv = _trusted_vector(HOST_INVENTORY_REGISTRY[op])
+        elif op in HOST_EXTRA_REGISTRY:
             argv = _trusted_vector(HOST_EXTRA_REGISTRY[op])
         elif op in HOST_DOMAIN_REGISTRY:
             argv = _trusted_vector(HOST_DOMAIN_REGISTRY[op])
@@ -1143,7 +1181,7 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
         if trusted not in _fixed_host_vectors(op, v2=True, window=window):
             raise PermissionError("Noncanonical host executable path")
         return trusted
-    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *PAGE_IDS) if host_domains else (*REGISTRY, *PAGE_IDS)
+    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *PAGE_IDS) if host_domains else (*REGISTRY, *PAGE_IDS)
     return _run(base, operations, resolver, timeout=timeout, whole_timeout=whole_timeout,
                 per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window, host_argv_contract=True)
@@ -1393,7 +1431,9 @@ def verify_local(path):
                 plan.get("registry_sha256") != _registry_digest(v2, guest, bool(guest and
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("partition_profile")),
                     host_domains=_host_domain_plan(plan.get("operations")),
-                    host_extra=_host_extra_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
+                    host_extra=_host_extra_plan(plan.get("operations")), guest_metadata=bool(guest and
+                    type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("metadata_profile")),
+                    host_inventory=_host_inventory_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
         host_contract = "host_argv_contract" in plan
         if ((host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1")) or
@@ -2002,6 +2042,65 @@ def _host_domain_detail(fd, verdict):
             "full_inventory_verified": False}
 
 
+def _host_inventory_detail(fd, verdict):
+    """Normalize sealed host package/service and namespace metadata only."""
+    from .guest_readonly_collector import project_systemd_services
+    from .admin_readonly_projection import project_admin_linux_metadata
+    from .technical_reports import _admin_linux_detail
+    states, values = dict(verdict["outcomes"]), {}
+    coverage = {}
+    for op in HOST_INVENTORY_REGISTRY:
+        state = states.get(op, "NOT_ATTEMPTED")
+        value = None
+        if state == "SUCCESS":
+            info = verdict["sealed_evidence"][op]["stdout"]
+            if info["bytes"] > PARSE_CAP:
+                state = "DEFERRED_SIZE_LIMIT"
+            else:
+                raw = _verified_stdout(fd, op, info, verdict)
+                try:
+                    value = raw.decode("utf-8", errors="strict")
+                    state = "OBSERVED"
+                except UnicodeError:
+                    state = "PARSE_FAILED"
+        coverage[op] = state
+        values[op] = (value, {"OBSERVED": "observed", "TIMEOUT": "timeout",
+                            "OUTPUT_TRUNCATED": "truncated"}.get(state, "unavailable"))
+    detail = {}
+    packages = _qualify_local_packages(_project_local_packages("deb", *values["host-packages"]))
+    # A successful empty package query is not a supported PVE host inventory.
+    if packages["status"] == "observed" and not packages["packages"]:
+        packages["status"] = "partial"
+        packages["dependency_constraints_partial"] = True
+    services = _qualify_local_systemd(project_systemd_services({
+        "service": (values["host-service-files"], values["host-service-units"]),
+        "timer": (values["host-timer-files"], values["host-timer-units"])}))
+    for section, projection, ops in (("packages", packages, ("host-packages",)),
+            ("systemd", services, ("host-service-files", "host-service-units", "host-timer-files", "host-timer-units"))):
+        try:
+            detail.update(_admin_linux_detail({section: projection}))
+        except ValueError:
+            for op in ops:
+                if coverage[op] == "OBSERVED":
+                    coverage[op] = "PROJECTION_REJECTED"
+        else:
+            if projection["status"] != "observed":
+                for op in ops:
+                    if coverage[op] == "OBSERVED":
+                        coverage[op] = "PARTIAL"
+    meta = {}
+    for op in ("host-process-names", "host-listeners", "host-mountinfo"):
+        value, state = values[op]
+        item = project_admin_linux_metadata("linux-" + op.removeprefix("host-"),
+                                            value if state == "observed" else None)
+        meta[op] = {**item, "evidence_id": op if op in verdict["sealed_evidence"] else None}
+        if coverage[op] == "OBSERVED" and item["status"] != "observed":
+            coverage[op] = "PARSE_FAILED"
+    return {"scope": "observed-host-packages-services-and-namespace-metadata",
+            "source_states": coverage, "observations": detail, "namespace_metadata": meta,
+            "effective_permissions_verified": False, "full_inventory_verified": False}
+
+
 def _analyze_local(path):
     verdict = verify_local(path)
     if verdict["schema"] == SCHEMA_GUEST:
@@ -2044,6 +2143,7 @@ def _analyze_local(path):
                         row["normalization_state"] = "OBSERVED"
             rows.append(row)
         domain_detail = _host_domain_detail(fd, verdict) if _host_domain_plan([op for op, _ in verdict["outcomes"]]) else None
+        inventory_detail = _host_inventory_detail(fd, verdict) if _host_inventory_plan([op for op, _ in verdict["outcomes"]]) else None
     finally:
         os.close(fd)
     if verify_local(path) != verdict:
@@ -2056,6 +2156,7 @@ def _analyze_local(path):
             "operations": rows, "scope": "initial-coverage-not-health-or-full-inventory",
             "full_inventory_verified": False,
             **({"host_domain_detail": domain_detail} if domain_detail is not None else {}),
+            **({"host_inventory_detail": inventory_detail} if inventory_detail is not None else {}),
             **({"allocations": verdict["allocations"]} if verdict["schema"] == SCHEMA_V2 else {}),
             **({"pagination": _assess_pages(pages, verdict["page_window"])} if verdict.get("page_window") is not None else {})}
 
@@ -2069,7 +2170,7 @@ def write_local_report(path, output):
         report = analyze_local(raw)
         if report["schema"] == GUEST_REPORT_SCHEMA:
             return _write_guest_report(raw, base, report, check=check)
-        return _write_local_documents(base, "report", (("report.json", report),), check_inputs=check)
+        return _write_local_documents(base, "report", _host_report_documents(report), check_inputs=check)
 
 
 def verify_local_report(path, raw):
@@ -2084,9 +2185,13 @@ def verify_local_report(path, raw):
         fd = _private_dir(path)
         try:
             snapshot = _file_snapshot(fd)
-            if (set(snapshot) != {"report.json"} or Path(path).name.startswith("pending-") or
-                    _read_blob(fd, "report.json", META_CAP, metadata=True) != _metadata_bytes(report)):
-                raise LocalAuditError("Host report differs from raw-derived projection")
+            expected = set()
+            for name, doc in _host_report_documents(report):
+                expected.add(name)
+                if name not in snapshot or _read_blob(fd, name, META_CAP, metadata=True) != _metadata_bytes(doc):
+                    raise LocalAuditError("Host report differs from raw-derived projection")
+            if set(snapshot) != expected or Path(path).name.startswith("pending-"):
+                raise LocalAuditError("Host report layout changed")
             if verify_local(raw) != before:
                 raise LocalAuditError("Raw changed during report verification")
             check()
@@ -2227,7 +2332,7 @@ def verify_local_safe_bundle(path):
         if set(snapshot) != {"safe-coverage.json"} or Path(path).name.startswith("pending-"):
             raise LocalAuditError("Unexpected safe export layout")
         doc = _meta(fd, "safe-coverage.json")
-        if type(doc) is dict and doc.get("schema") == GUEST_SAFE_SCHEMA:
+        if type(doc) is dict and doc.get("schema") in (GUEST_SAFE_SCHEMA, GUEST_SAFE_SCHEMA_V2):
             _validate_guest_safe(doc)
         else:
             _validate_safe_coverage(doc)
@@ -2314,6 +2419,7 @@ def guest_route_candidate(nodes, resources, node, vmid, operation, capabilities=
 # segmented capture and durable start/result contract. No guest-side files.
 GUEST_REPORT_SCHEMA = "pve-deepaudit-local-guest-report-v1"
 GUEST_SAFE_SCHEMA = "pve-deepaudit-local-guest-safe-v1"
+GUEST_SAFE_SCHEMA_V2 = "pve-deepaudit-local-guest-safe-v2"
 GUEST_OBSERVATION_STATES = frozenset({"OBSERVED", "PARTIAL", "UNKNOWN", "NOT_ATTEMPTED",
     "GUEST_STOPPED", "ACCESS_UNAVAILABLE", "DEFERRED_TARGET_LIMIT", "TARGET_CHANGED", "NOT_APPLICABLE",
     "GUEST_OUTPUT_TRUNCATED", "OUTPUT_TRUNCATED", "DEFERRED_SIZE_LIMIT", "COMMAND_FAILED",
@@ -2322,8 +2428,9 @@ GUEST_OBSERVATION_STATES = frozenset({"OBSERVED", "PARTIAL", "UNKNOWN", "NOT_ATT
 
 def _guest_routes(plan):
     from .admin_readonly_projection import plan_admin_routes
-    if (type(plan) is not dict or set(plan) not in ({"node", "inventory", "origin_run", "origin_inventory_sha256"},
-            {"node", "inventory", "origin_run", "origin_inventory_sha256", "partition_profile"}) or
+    if (type(plan) is not dict or set(plan) - {"partition_profile", "metadata_profile"} !=
+            {"node", "inventory", "origin_run", "origin_inventory_sha256"} or
+            ("metadata_profile" in plan and plan["metadata_profile"] != GUEST_METADATA_PROFILE) or
             ("partition_profile" in plan and plan["partition_profile"] != PARTITION_PROFILE) or
             type(plan["node"]) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", plan["node"]) or
             type(plan["origin_run"]) is not str or not re.fullmatch(r"run-[0-9a-f]{32}", plan["origin_run"]) or
@@ -2347,13 +2454,22 @@ def _guest_selected(plan):
 
 
 def _guest_probes(plan, target):
-    return ((*GUEST_PROBES[:3], *DEB_PAGES, *GUEST_PROBES[3:])
+    base = ((*GUEST_PROBES[:3], *DEB_PAGES, *GUEST_PROBES[3:])
             if plan.get("partition_profile") == PARTITION_PROFILE and target["type"] == "qemu"
             else GUEST_PROBES)
+    return (*base, *GUEST_METADATA_PROBES) if plan.get("metadata_profile") == GUEST_METADATA_PROFILE else base
+
+
+def _guest_external_targets(plan):
+    if plan.get("metadata_profile") != GUEST_METADATA_PROFILE:
+        return []
+    selected = {target["vmid"] for target in _guest_selected(plan)}
+    return [target for target in _guest_routes(plan) if target["vmid"] not in selected]
 
 
 def _guest_operations(plan):
     ops = list(GUEST_DISCOVERY)
+    ops.extend(f"e{index:03d}-config" for index, _ in enumerate(_guest_external_targets(plan)))
     for index, target in enumerate(_guest_selected(plan)):
         prefix = f"g{index:03d}-"
         for probe in _guest_probes(plan, target):
@@ -2372,7 +2488,9 @@ def _guest_inventory(nodes, resources, node):
                   key=lambda r: int(r["vmid"]))
 
 
-def _guest_source_plan(path, node, *, fixture=False, partition=False):
+def _guest_source_plan(path, node, *, fixture=False, partition=False, metadata=False):
+    if type(metadata) is not bool:
+        raise LocalAuditError("Invalid guest metadata profile flag")
     with _raw_inputs(path, allow_active=True) as check:
         verdict = verify_local(path)
         if (verdict["schema"] not in (SCHEMA, SCHEMA_V2) or not verdict["integrity_verified"] or
@@ -2395,7 +2513,8 @@ def _guest_source_plan(path, node, *, fixture=False, partition=False):
         resources = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
         plan = {"node": node, "inventory": _guest_inventory([{"node": node, "status": "online"}], resources, node),
                 "origin_run": Path(path).name, "origin_inventory_sha256": info["sha256"],
-                **({"partition_profile": PARTITION_PROFILE} if partition else {})}
+                **({"partition_profile": PARTITION_PROFILE} if partition else {}),
+                **({"metadata_profile": GUEST_METADATA_PROFILE} if metadata else {})}
         _guest_routes(plan)
         check()
         return plan
@@ -2541,6 +2660,27 @@ def _guest_platform(fd, plan, target, prefix, size):
     return _platform(os_text, kernel)
 
 
+def _guest_metadata_eligibility(packages, probe):
+    from .admin_readonly_projection import LINUX_METADATA_PACKAGES
+    if (type(packages) is not dict or packages.get("manager") != "deb" or
+            packages.get("status") != "observed"):
+        return "PACKAGE_INVENTORY_UNVERIFIED"
+    required = LINUX_METADATA_PACKAGES["linux-" + probe]
+    return ("ELIGIBLE" if any(row["name"].split(":", 1)[0] == required
+                              for row in packages["packages"]) else "REQUIRED_PACKAGE_NOT_OBSERVED")
+
+
+def _guest_metadata_packages(fd, plan, target, prefix, size, partition):
+    probes = DEB_PAGES if partition else ("packages",)
+    values = {}
+    for probe in probes:
+        state, value = _guest_observation(fd, plan, target, prefix + probe, size)
+        values[probe] = (value, "observed" if state == "OBSERVED" else "unavailable")
+    if partition:
+        return _merge_deb_partitions(values)[0]
+    return _qualify_local_packages(_project_local_packages("deb", *values["packages"]))
+
+
 def _guest_operation(fd, plan, target, prefix, probe, size):
     from .admin_readonly_runtime import Operation, LINUX_DISTRIBUTION_MANAGERS
     if probe == "kernel":
@@ -2555,6 +2695,11 @@ def _guest_operation(fd, plan, target, prefix, probe, size):
         return Operation.DEB if partition else None
     if probe == "packages":
         return Operation("linux-" + manager) if manager and not partition else None
+    if probe in GUEST_METADATA_PROBES:
+        if manager != "deb" or plan.get("metadata_profile") != GUEST_METADATA_PROFILE:
+            return None
+        packages = _guest_metadata_packages(fd, plan, target, prefix, size, partition)
+        return Operation("linux-" + probe) if _guest_metadata_eligibility(packages, probe) == "ELIGIBLE" else None
     if manager in ("deb", "rpm"):
         return Operation("linux-" + probe)
     return None
@@ -2604,6 +2749,12 @@ def _guest_expected_argv(fd, plan, op, size):
         return (_NODES, _RESOURCES)[GUEST_DISCOVERY.index(op)]
     if not _guest_fresh(fd, plan, size):
         return None
+    external = re.fullmatch(r"e(\d{3})-config", op)
+    if external:
+        targets = _guest_external_targets(plan)
+        if int(external[1]) >= len(targets):
+            raise LocalAuditError("Unregistered external config slot")
+        return _target_path(plan["node"], targets[int(external[1])], "config")
     match = re.fullmatch(r"g(\d{3})-(.+)", op)
     if match is None or int(match[1]) >= len(_guest_selected(plan)):
         raise LocalAuditError("Unregistered guest slot")
@@ -2676,7 +2827,8 @@ def _guest_expected_argv(fd, plan, op, size):
 @_guarded_local
 def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
                     per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
-                    reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False):
+                    reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
+                    guest_metadata=False):
     """Fixed guarded guest stage derived from a sealed host run; no user argv."""
     if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
         raise LocalAuditError("PVE root environment required")
@@ -2686,7 +2838,7 @@ def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
         raise LocalAuditError("Local PVE node identity unavailable")
     if type(qga_package_pages) is not bool:
         raise LocalAuditError("Invalid partition profile flag")
-    plan = _guest_source_plan(host_run, node, partition=qga_package_pages)
+    plan = _guest_source_plan(host_run, node, partition=qga_package_pages, metadata=guest_metadata)
     source, output = Path(host_run), Path(base)
     if output.is_relative_to(source):
         raise LocalAuditError("Guest output must not modify host run")
@@ -2833,6 +2985,44 @@ def _qualify_local_systemd(projection):
     return projection
 
 
+def _guest_config_observation(fd, target, operations, size):
+    """Bounded PVE declaration only. Never render source paths, names or secrets."""
+    from .lxc_mount_assurance import inspect_lxc_config
+    result = {"state": "NOT_ATTEMPTED", "evidence_operations": [],
+              "effective_configuration_verified": False, "detail": None}
+    configs = []
+    for op in operations:
+        state, raw = _guest_saved(fd, op, size)
+        if state != "NOT_ATTEMPTED":
+            result["evidence_operations"].append(op)
+        if state != "SUCCESS":
+            result["state"] = state if state in GUEST_OBSERVATION_STATES else "UNKNOWN"
+            return result
+        config = _guest_json(fd, op, size)
+        if (type(config) is not dict or len(config) > 1024 or
+                type(config.get("digest")) is not str or not re.fullmatch(r"[0-9a-f]{40}", config["digest"]) or
+                ("vmid" in config and (type(config["vmid"]) is not int or config["vmid"] != int(target["vmid"])))):
+            result["state"] = "PARSE_FAILED"
+            return result
+        configs.append(config)
+    if not configs:
+        return result
+    if any(config != configs[0] for config in configs[1:]):
+        result["state"] = "TARGET_CHANGED"
+        return result
+    config = configs[0]
+    if target["type"] == "lxc":
+        result["detail"] = inspect_lxc_config({"type": "lxc", "vmid": target["vmid"], "config": config})
+    else:
+        # Known slot keys only. No arbitrary options, disk paths or device identifiers.
+        disk_keys = [key for key in config if re.fullmatch(r"(?:ide|sata|scsi|virtio)[0-9]{1,2}", key)]
+        passthrough_keys = [key for key in config if re.fullmatch(r"(?:hostpci|usb)[0-9]{1,2}", key)]
+        result["detail"] = {"disk_slots_declared": len(disk_keys), "passthrough_slots_declared": len(passthrough_keys),
+                            "scope": "declared-slot-keys-only-not-effective-attachments"}
+    result["state"] = "OBSERVED"
+    return result
+
+
 def _analyze_guest_local(path, *, verdict=None):
     from .guest_readonly_collector import project_systemd_services
     from .admin_readonly_runtime import LINUX_DISTRIBUTION_MANAGERS
@@ -2842,6 +3032,8 @@ def _analyze_guest_local(path, *, verdict=None):
         raise LocalAuditError("Guest raw schema required")
     plan, size = verdict["guest_plan"], verdict["segment_bytes"]
     selected = {t["vmid"]: i for i, t in enumerate(_guest_selected(plan))}
+    external = {t["vmid"]: i for i, t in enumerate(_guest_external_targets(plan))}
+    expanded = plan.get("metadata_profile") == GUEST_METADATA_PROFILE
     rows = []
     capture_states = dict(verdict["outcomes"])
     fd = _private_dir(path)
@@ -2852,10 +3044,13 @@ def _analyze_guest_local(path, *, verdict=None):
                    "state": "UNKNOWN", "observations": {}, "operations": {}, "capture_states": {},
                    "bounded_stage_complete": False, "independent_incarnation_verified": False}
             rows.append(row)
+            if expanded:
+                row["pve_configuration"] = _guest_config_observation(fd, target,
+                    [f"e{external[target['vmid']]:03d}-config"] if fresh and target["vmid"] in external else [], size)
             if not fresh:
                 continue
             if target["state"] == "stopped":
-                row["bounded_stage_complete"] = True
+                row["bounded_stage_complete"] = not expanded or row["pve_configuration"]["state"] == "OBSERVED"
                 row["state"] = "GUEST_STOPPED"
                 continue
             if target["reason"] != "candidate-only":
@@ -2937,6 +3132,33 @@ def _analyze_guest_local(path, *, verdict=None):
                     if (row["operations"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "UNKNOWN", "DEADLINE_NOT_STARTED") and
                             row["capture_states"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "DEADLINE_NOT_STARTED")):
                         row["operations"][probe] = "NOT_APPLICABLE"
+            if plan.get("metadata_profile") == GUEST_METADATA_PROFILE:
+                from .admin_readonly_projection import project_admin_linux_metadata
+                metadata, reasons = {}, {}
+                for probe in GUEST_METADATA_PROBES:
+                    eligibility = (_guest_metadata_eligibility(obs.get("packages"), probe)
+                                   if manager == "deb" else "PLATFORM_NOT_REVIEWED")
+                    reasons[probe] = eligibility
+                    # Never normalize unqualified or failed reads, even if a
+                    # synthetic/old capture returned bytes for an ineligible route.
+                    value, state = values[probe]
+                    metadata["linux-" + probe] = project_admin_linux_metadata(
+                        "linux-" + probe, value if eligibility == "ELIGIBLE" and state == "observed" else None)
+                    if row["operations"][probe] == "OBSERVED" and metadata["linux-" + probe]["status"] != "observed":
+                        row["operations"][probe] = "PARSE_FAILED"
+                    elif eligibility == "PLATFORM_NOT_REVIEWED" and row["operations"][probe] in (
+                            "ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "DEADLINE_NOT_STARTED"):
+                        row["operations"][probe] = "UNSUPPORTED"
+                row["metadata_eligibility"] = reasons
+                obs["linux_metadata"] = metadata
+            if expanded:
+                config = _guest_config_observation(fd, target,
+                    [prefix + "kernel-pre-config", prefix + "kernel-post-config"], size)
+                if changed or config["state"] == "TARGET_CHANGED":
+                    config.update(state="TARGET_CHANGED", detail=None)
+                    changed = True
+                    row["operations"]["kernel"] = "TARGET_CHANGED"
+                row["pve_configuration"] = config
             if changed:
                 # An incarnation contradiction takes precedence over detail
                 # validation. Never let a private label hide target change.
@@ -2950,7 +3172,7 @@ def _analyze_guest_local(path, *, verdict=None):
             # Keep the legacy validator unchanged; never publish rejected data.
             section_probes = {"platform": GUEST_PROBES[:2],
                               "packages": GUEST_PROBES[2:3],
-                              "systemd": GUEST_PROBES[3:]}
+                              "systemd": GUEST_PROBES[3:], "linux_metadata": GUEST_METADATA_PROBES}
             failures = {}
             for section, detail in obs.items():
                 if section not in section_probes:
@@ -2972,7 +3194,9 @@ def _analyze_guest_local(path, *, verdict=None):
                     accepted.get("platform", {}).get("status") == "observed" and
                     accepted.get("packages", {}).get("status") == "observed" and
                     (manager == "apk" or accepted.get("systemd", {}).get("status") == "observed") and
-                    all(row["operations"][probe] == "OBSERVED" for probe in required))
+                    all(row["operations"][probe] == "OBSERVED" for probe in required) and
+                    (not expanded or (row["pve_configuration"]["state"] == "OBSERVED" and all(
+                        row["operations"][probe] == "OBSERVED" for probe in GUEST_METADATA_PROBES))))
             else:
                 row["state"] = "PARSE_FAILED" if failures else "UNKNOWN"
             row["evidence_operations"] = [op for op in verdict["sealed_evidence"] if op.startswith(prefix)]
@@ -3101,6 +3325,7 @@ def _write_guest_safe(raw, base, verdict, *, check):
 def _guest_safe_document(raw, verdict, secret):
     from .privacy_projection import token
     report = analyze_guest_local(raw, verdict=verdict)
+    expanded = verdict["guest_plan"].get("metadata_profile") == GUEST_METADATA_PROFILE
     rows = []
     for row in report["guests"]:
         obs = row["observations"]
@@ -3108,8 +3333,9 @@ def _guest_safe_document(raw, verdict, secret):
                      "state": row["state"], "platform_observed": obs.get("platform", {}).get("status") == "observed",
                      "probe_states": row["operations"], "bounded_stage_complete": row["bounded_stage_complete"],
                      "packages_observed": _guest_safe_count(obs, "packages", "packages"),
-                     "services_observed": _guest_safe_count(obs, "systemd", "installed", "unit_files_status")})
-    doc = {"schema": GUEST_SAFE_SCHEMA, "run_ref": token(secret, "local-guest-run", Path(raw).name),
+                     "services_observed": _guest_safe_count(obs, "systemd", "installed", "unit_files_status"),
+                     **({"configuration_state": row["pve_configuration"]["state"]} if expanded else {})})
+    doc = {"schema": GUEST_SAFE_SCHEMA_V2 if expanded else GUEST_SAFE_SCHEMA, "run_ref": token(secret, "local-guest-run", Path(raw).name),
            "raw_included": False, "full_inventory_verified": False, "fresh_inventory_matched": report["fresh_inventory_matched"],
            "bounded_stage_complete": report["bounded_stage_complete"], "guests": rows}
     _validate_guest_safe(doc)
@@ -3120,20 +3346,25 @@ def _guest_safe_document(raw, verdict, secret):
 
 def _validate_guest_safe(doc):
     if (type(doc) is not dict or set(doc) != {"schema", "run_ref", "raw_included", "full_inventory_verified", "fresh_inventory_matched", "bounded_stage_complete", "guests"} or
-            doc["schema"] != GUEST_SAFE_SCHEMA or doc["raw_included"] is not False or doc["full_inventory_verified"] is not False or
+            doc["schema"] not in (GUEST_SAFE_SCHEMA, GUEST_SAFE_SCHEMA_V2) or doc["raw_included"] is not False or doc["full_inventory_verified"] is not False or
             type(doc["fresh_inventory_matched"]) is not bool or type(doc["bounded_stage_complete"]) is not bool or
             (doc["bounded_stage_complete"] and not doc["fresh_inventory_matched"]) or
             type(doc["run_ref"]) is not str or not re.fullmatch(r"[0-9a-f]{32}", doc["run_ref"]) or
             type(doc["guests"]) is not list or len(doc["guests"]) > 256):
         raise LocalAuditError("Unsafe guest bundle")
     seen = set()
+    expanded = doc["schema"] == GUEST_SAFE_SCHEMA_V2
     for row in doc["guests"]:
-        if (type(row) is not dict or set(row) != {"guest_ref", "type", "state", "platform_observed", "packages_observed", "services_observed", "probe_states", "bounded_stage_complete"} or
+        if (type(row) is not dict or set(row) != ({"guest_ref", "type", "state", "platform_observed", "packages_observed", "services_observed", "probe_states", "bounded_stage_complete"} |
+                ({"configuration_state"} if expanded else set())) or
+                (expanded and (type(row["configuration_state"]) is not str or row["configuration_state"] not in GUEST_OBSERVATION_STATES or
+                 (row["bounded_stage_complete"] and row["configuration_state"] != "OBSERVED") or
+                 (not doc["fresh_inventory_matched"] and row["configuration_state"] != "NOT_ATTEMPTED"))) or
                 type(row["guest_ref"]) is not str or not re.fullmatch(r"[0-9a-f]{32}", row["guest_ref"]) or row["guest_ref"] in seen or
                 row["type"] not in ("lxc", "qemu") or type(row["state"]) is not str or row["state"] not in {"PARTIAL", "UNKNOWN", "GUEST_STOPPED", "ACCESS_UNAVAILABLE",
                                      "DEFERRED_TARGET_LIMIT", "TARGET_CHANGED", "PARSE_FAILED"} or
                 type(row["platform_observed"]) is not bool or type(row["bounded_stage_complete"]) is not bool or
-                type(row["probe_states"]) is not dict or set(row["probe_states"]) not in (set(), set(GUEST_PROBES)) or
+                type(row["probe_states"]) is not dict or set(row["probe_states"]) not in (set(), set(GUEST_PROBES + GUEST_METADATA_PROBES) if expanded else set(GUEST_PROBES)) or
                 any(type(state) is not str or state not in GUEST_OBSERVATION_STATES for state in row["probe_states"].values()) or
                 (row["bounded_stage_complete"] and row["state"] not in ("PARTIAL", "GUEST_STOPPED")) or
                 (row["bounded_stage_complete"] and row["state"] == "PARTIAL" and (not row["platform_observed"] or row["packages_observed"] is None)) or
@@ -3147,7 +3378,7 @@ def _validate_guest_safe(doc):
                 row["platform_observed"] and any(probes.get(p) != "OBSERVED" for p in ("kernel", "os")) or
                 row["packages_observed"] is not None and probes.get("packages") != "OBSERVED" or
                 row["services_observed"] is not None and any(probes.get(p) != "OBSERVED" for p in GUEST_PROBES[3:]) or
-                row["state"] == "GUEST_STOPPED" and (probes or not row["bounded_stage_complete"]) or
+                row["state"] == "GUEST_STOPPED" and (probes or row["bounded_stage_complete"] != (not expanded or row["configuration_state"] == "OBSERVED")) or
                 row["state"] == "PARTIAL" and "OBSERVED" not in probes.values() or
                 row["state"] == "UNKNOWN" and "OBSERVED" in probes.values() or
                 (row["state"] == "TARGET_CHANGED") != ("TARGET_CHANGED" in probes.values())):
@@ -3157,6 +3388,8 @@ def _validate_guest_safe(doc):
             # all systemd probes observed, or APK with those probes inapplicable.
             service_states = {probes.get(p) for p in GUEST_PROBES[3:]}
             if (any(probes.get(p) != "OBSERVED" for p in GUEST_PROBES[:3]) or
+                    (set(probes) == set(GUEST_PROBES + GUEST_METADATA_PROBES) and
+                     any(probes[p] != "OBSERVED" for p in GUEST_METADATA_PROBES)) or
                     not ((service_states == {"OBSERVED"} and row["services_observed"] is not None) or
                          (service_states == {"NOT_APPLICABLE"} and row["services_observed"] is None))):
                 raise LocalAuditError("Guest bounded completion contradicts probe states")
@@ -3178,7 +3411,8 @@ def verify_guest_origin(guest_run, host_run):
             raise LocalAuditError("Guest/host execution mode mismatch")
         expected = _guest_source_plan(host_run, verdict["guest_plan"]["node"],
                                       fixture=verdict["execution_mode"] == "SYNTHETIC_FIXTURE",
-                                      partition=verdict["guest_plan"].get("partition_profile") == PARTITION_PROFILE)
+                                      partition=verdict["guest_plan"].get("partition_profile") == PARTITION_PROFILE,
+                                      metadata=verdict["guest_plan"].get("metadata_profile") == GUEST_METADATA_PROFILE)
         if expected != verdict["guest_plan"]:
             raise LocalAuditError("Guest origin binding mismatch")
         if verify_local(guest_run) != verdict or verify_local(host_run) != host:
@@ -3191,7 +3425,7 @@ def verify_guest_origin(guest_run, host_run):
 def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                           per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                           reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
-                          host_domains=False):
+                          host_domains=False, guest_metadata=False):
     """Single explicit launch, two sealed stages, one shared raw/time budget.
 
     The host stage receives at most half initially; unused raw/time budget is
@@ -3217,7 +3451,8 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
         return {**result, "state": "BUDGET_EXHAUSTED"}
     guest = run_guest_local(host, base, timeout=timeout, whole_timeout=left,
                            per_command_bytes=per_command_bytes, total_bytes=remaining,
-                           reserve=reserve, segment_bytes=segment_bytes, qga_package_pages=qga_package_pages)
+                           reserve=reserve, segment_bytes=segment_bytes, qga_package_pages=qga_package_pages,
+                           **({"guest_metadata": True} if guest_metadata else {}))
     report = analyze_guest_local(guest)
     if report["integrity_verified"]:
         verify_guest_origin(guest, host)
@@ -3481,9 +3716,32 @@ def _section_pages(section, rows):
     yield section + "-index.json", {"section": section, "rows": offset, "pages": refs}
 
 
+def _host_report_documents(report, filename="report.json"):
+    # The old 12/19/23-vector report remains a single document. The new
+    # inventory uses the existing deterministic private-page publication.
+    if "host_inventory_detail" not in report:
+        yield filename, report
+        return
+    inventory = report["host_inventory_detail"]
+    observations, indexes = {}, {}
+    for section, projection in inventory["observations"].items():
+        observations[section] = {}
+        indexes[section] = {}
+        for field, value in projection.items():
+            if type(value) is not list:
+                observations[section][field] = value
+                continue
+            name = "host-inventory-" + section + "-" + field
+            rows = [{"unit": unit} for unit in value] if field == "failed" else value
+            yield from _section_pages(name, rows)
+            indexes[section][field] = {"file": name + "-index.json", "count": len(rows)}
+    yield filename, {**report, "host_inventory_detail": {**inventory,
+                       "observations": observations, "observation_indexes": indexes}}
+
+
 def _combined_documents(report):
     host, guest, detail = report["host"], report["guest"], report["host_technical"]
-    yield "host-report.json", host
+    yield from _host_report_documents(host, "host-report.json")
     for filename, doc in _guest_report_documents(guest):
         yield "guest-report.json" if filename == "report.json" else filename, doc
     graph = detail["storage_topology"]
