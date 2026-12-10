@@ -154,7 +154,7 @@ class LocalAuditTests(unittest.TestCase):
                 return {"supported_commands":[{"name":name,"enabled":True} for name in
                     ("guest-get-osinfo","guest-network-get-interfaces","guest-get-fsinfo","guest-get-vcpus")]}
             return payload
-        schedule = {"profile":a.GUEST_FAIR_PROFILE,"timeout":10,"whole_timeout":1800,"total_bytes":16*1024*1024}
+        schedule = {"profile":a.GUEST_DYNAMIC_PROFILE,"timeout":10,"whole_timeout":1800,"total_bytes":16*1024*1024}
         host, guest, calls = self.guest_fixture(resources, alter=alter, metadata=True, partition=True,
             qga_metadata=True, schedule=schedule, maximum_host=True)
         self.assertIn("g000-qga-get-osinfo-read", calls)
@@ -168,7 +168,7 @@ class LocalAuditTests(unittest.TestCase):
              patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline only")):
             result = a.run_maximum_available_preview(raw, report)
             self.assertEqual(collect.call_count,1)
-            for flag in ("host_domains","adaptive_backup_pages","guest_metadata","fair_guest_schedule","qga_package_pages","qga_metadata","backup_task_details"):
+            for flag in ("host_domains","adaptive_backup_pages","guest_metadata","fair_guest_schedule","qga_package_pages","qga_metadata","backup_task_details","dynamic_guest_schedule"):
                 self.assertIs(collect.call_args.kwargs[flag],True)
             self.assertEqual(result["safe_export_state"],"NOT_REQUESTED")
             self.assertIsNone(result["safe_bundle"])
@@ -557,6 +557,58 @@ class LocalAuditTests(unittest.TestCase):
             a._guest_operations({**small,'schedule':{**small['schedule'],'total_bytes':True}})
         with self.assertRaises(a.LocalAuditError):
             a._guest_schedule_binding(small,30,601,small['schedule']['total_bytes'])
+
+    def test_dynamic_guest_reentry_actual_raw_and_offline_report(self):
+        resources = [{"vmid": i, "type": "lxc", "node": "fixture", "status": "running"}
+                     for i in (101, 102)]
+        schedule = {"profile": "budget-reentry-v2", "timeout": 10, "whole_timeout": 140,
+                    "total_bytes": 16*1024*1024}
+        host, guest, calls = self.guest_fixture(resources, metadata=True, schedule=schedule,
+            real_ops=("g001-kernel-pre-config", "g001-kernel-read"))
+        verdict = a.verify_local(guest)
+        self.assertTrue(verdict["integrity_verified"])
+        self.assertTrue(a.verify_guest_origin(guest, host))
+        plan = verdict["guest_plan"]
+        initial, reserve = a._guest_candidate_groups(plan)
+        self.assertEqual([t["vmid"] for t in initial], ["101"])
+        self.assertEqual([t["vmid"] for t in reserve], ["102"])
+        self.assertEqual(a._guest_allocation_boundaries(plan, a._guest_operations(plan)), (58,))
+        self.assertIn("g001-kernel-read", calls)
+        self.assertLess(list(calls).index("g000-timer-units-post-status"), list(calls).index("g001-kernel-pre-config"))
+        out = self.base / "out"; out.mkdir(mode=0o700)
+        with patch.object(a.subprocess, "Popen", side_effect=AssertionError("offline only")):
+            detail = a.analyze_guest_local(guest)
+            self.assertEqual([r["budget_admission_reason"] for r in detail["guests"]], ["ADMITTED", "READMITTED"])
+            self.assertEqual(detail["schedule_coverage"]["admitted"], 2)
+            self.assertEqual(detail["guests"][1]["operations"]["packages"], "OBSERVED")
+            report = a.write_local_report(guest, out)
+            self.assertTrue(a.verify_local_guest_report(report, guest)["integrity_verified"])
+            safe = a.write_local_safe_bundle(guest, out)
+            self.assertTrue(a.verify_local_safe_bundle(safe))
+            self.assertNotIn("READMITTED", "".join(f.read_text() for f in safe.iterdir()))
+        self.assertEqual(a.verify_local(guest), verdict)
+
+    def test_dynamic_guest_reentry_denial_and_forged_execution(self):
+        resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"}]
+        schedule = {"profile": "budget-reentry-v2", "timeout": 10, "whole_timeout": 600,
+                    "total_bytes": 350000}
+        host, guest, calls = self.guest_fixture(resources, metadata=True, schedule=schedule, total=350000)
+        verdict = a.verify_local(guest)
+        self.assertTrue(verdict["integrity_verified"])
+        self.assertEqual(list(calls), ["guest-nodes", "guest-resources", "e000-config"])
+        self.assertEqual(a.analyze_guest_local(guest)["guests"][0]["budget_admission_reason"], "REENTRY_RAW_OR_STORAGE_BUDGET")
+        self.assertEqual(a.analyze_guest_local(guest)["schedule_coverage"]["admitted"], 0)
+        result = guest / "g000-kernel-pre-config.result.json"
+        original = result.read_bytes(); doc = json.loads(original)
+        doc["state"] = "TOOL_MISSING"; result.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(a.LocalAuditError, "dynamic guest budget admission"):
+            a.verify_local(guest)
+        result.write_bytes(original)
+        self.assertEqual(a.verify_local(guest), verdict)
+        short = {**schedule, "whole_timeout": 60, "total_bytes": 16*1024*1024}
+        _, guest, calls = self.guest_fixture(resources, metadata=True, schedule=short)
+        self.assertNotIn("g000-kernel-pre-config", calls)
+        self.assertEqual(a.analyze_guest_local(guest)["guests"][0]["budget_admission_reason"], "REENTRY_TIME_BUDGET")
 
     def test_fair_guest_actual_rounds_and_private_coverage(self):
         resources = [{'vmid':101,'type':'lxc','node':'fixture','status':'running'},
@@ -1925,7 +1977,9 @@ class LocalAuditTests(unittest.TestCase):
 
     # UC guest route fixtures: the production argv is derived and checked but
     # only a fixed synthetic Python child is ever launched on the test runner.
-    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False, control_host=False, maximum_host=False):
+    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False, control_host=False, maximum_host=False, real_ops=()):
+        if real_ops:
+            self.assertFalse(local_mode or real)
         if resources is None:
             resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
                          {"vmid": 102, "type": "qemu", "node": "fixture", "status": "stopped"}]
@@ -1992,7 +2046,14 @@ class LocalAuditTests(unittest.TestCase):
             if local_mode:
                 return (*a.RESOURCE_WRAPPER, *argv)
             return (sys.executable, "-I", "-B", "-c", "import os; os.write(1," + repr(raw) + ")")
+        original_capture = a._capture
+        real_calls = []
         def synthetic_capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes):
+            if prefix in real_ops:
+                self.assertEqual(argv[:4], (sys.executable, "-I", "-B", "-c"))
+                real_calls.append(prefix)
+                return original_capture(folder, prefix, argv, timeout=timeout, cap=cap,
+                                        reserve=reserve, segment_bytes=segment_bytes)
             # Reuse actual segmented sink for fast orchestration/fault fixtures.
             # No PVE/QGA/pct subprocess is started; positive real fixtures use
             # the genuine capture engine with a fixed Python child.
@@ -2018,6 +2079,10 @@ class LocalAuditTests(unittest.TestCase):
         if real:
             self.assertFalse(local_mode)
             path = run()
+        elif real_ops:
+            with patch.object(a, "_capture", side_effect=synthetic_capture):
+                path = run()
+            self.assertEqual(real_calls, list(real_ops))
         else:
             with patch.object(a, "_capture", side_effect=synthetic_capture), patch.object(a.subprocess,"Popen",side_effect=AssertionError("live command prohibited")):
                 path = run()

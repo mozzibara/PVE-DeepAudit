@@ -97,6 +97,7 @@ SCHEMA_V2 = "pve-deepaudit-local-raw-v2"
 SCHEMA_GUEST = "pve-deepaudit-local-guest-raw-v3"
 GUEST_LIMIT = 8
 GUEST_FAIR_PROFILE = "budget-probe-round-v1"
+GUEST_DYNAMIC_PROFILE = "budget-reentry-v2"
 GUEST_FAIR_MAX_OPERATIONS = 900
 GUEST_FAIR_MIN_BYTES_PER_WEIGHT = 4096
 GUEST_PROBES = ("kernel", "os", "packages", "service-files", "service-units", "timer-files", "timer-units")
@@ -629,6 +630,9 @@ def _guarded_local(func):
             if "qga_metadata" in request and (type(request["qga_metadata"]) is not bool or
                     (request["qga_metadata"] and not request.get("guest_metadata"))):
                 raise LocalAuditError("QGA metadata requires guest metadata profile")
+            if "dynamic_guest_schedule" in request and (type(request["dynamic_guest_schedule"]) is not bool or
+                    (request["dynamic_guest_schedule"] and not request.get("fair_guest_schedule"))):
+                raise LocalAuditError("Dynamic guest schedule requires fair schedule")
             if "fair_guest_schedule" in request and (type(request["fair_guest_schedule"]) is not bool or
                     (request["fair_guest_schedule"] and not request.get("guest_metadata"))):
                 raise LocalAuditError("Fair guest schedule requires metadata profile")
@@ -940,7 +944,7 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, host_identity=False, qga_metadata=False, adaptive_pages=False, task_details=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, guest_dynamic=False, host_identity=False, qga_metadata=False, adaptive_pages=False, task_details=False):
     contract = dict(REGISTRY)
     if host_domains:
         contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
@@ -980,6 +984,10 @@ def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=Fal
         contract["guest-fair-contract"] = [GUEST_FAIR_PROFILE, GUEST_FAIR_MAX_OPERATIONS,
             GUEST_FAIR_MIN_BYTES_PER_WEIGHT, "90-percent-time-headroom", "lxc-1-qga-3-second-weight",
             "alternating-kind-by-vmid", "probe-round-guard-contiguous"]
+    if guest_dynamic:
+        contract["guest-reentry-contract"] = [GUEST_DYNAMIC_PROFILE, "fixed-reserve-bundles",
+            "initial-rounds-then-reserve-groups", "actual-first-slot-time-and-byte-share",
+            "no-retry-on-denial", "allocation-window-per-bundle"]
     return hashlib.sha256(json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -1162,6 +1170,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                     guest_metadata=bool(guest_plan and guest_plan.get("metadata_profile")),
                     host_inventory=_host_inventory_plan(operations), host_control=_host_control_plan(operations),
                     guest_fair=bool(guest_plan and guest_plan.get("schedule")),
+                    guest_dynamic=_dynamic_schedule(guest_plan),
                     host_identity=_host_identity_plan(operations),
                     qga_metadata=bool(guest_plan and guest_plan.get("qga_metadata_profile")),
                     adaptive_pages=_backup_page_ids(operations) == ADAPTIVE_PAGE_IDS,
@@ -1175,7 +1184,9 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
         used = discarded = 0
         stop_reason = "PLAN_EXHAUSTED"
         outcomes = []
+        windows = _guest_allocation_boundaries(guest_plan, operations)
         for index, op in enumerate(operations):
+            window = _allocation_window(operations, index, windows)
             check_run()
             if boundary is not None and boundary.exhausted():
                 stop_reason = "CPU_BUDGET"
@@ -1199,14 +1210,14 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
             operation_end = end
             if v2:
                 available = max(0, _free(folder) - metadata_reserve)
-                remaining = _operation_allocation(operations, index, per_command_bytes, total_bytes - used, available, guest)
+                remaining = _operation_allocation(window, 0, per_command_bytes, total_bytes - used, available, guest)
                 if remaining <= 0:
-                    stop_reason = ("TOTAL_RAW_LIMIT" if _operation_allocation(operations, index, per_command_bytes,
+                    stop_reason = ("TOTAL_RAW_LIMIT" if _operation_allocation(window, 0, per_command_bytes,
                                    total_bytes - used, total_bytes - used, guest) == 0 else "STORAGE_RESERVE")
                     break
                 allocation_sample = time.monotonic()
                 remaining_ns = max(0, int((end - allocation_sample) * 1e9))
-                allotted_ns = min(timeout * 10**9, _weighted_share(operations, index, remaining_ns, guest))
+                allotted_ns = min(timeout * 10**9, _weighted_share(window, 0, remaining_ns, guest))
                 if not allotted_ns:
                     stop_reason = "RUN_TIMEOUT"
                     break
@@ -1218,6 +1229,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                      **(allocation or {})})
             argv_digest = None
             try:
+                if guest and _dynamic_route_reason(folder, guest_plan, op) not in (None, "READMITTED"):
+                    raise PermissionError("Dynamic guest budget admission denied")
                 argv = resolver(op, folder) if guest or op in TASK_DETAIL_IDS else resolver(op)
             except (FileNotFoundError, PermissionError) as exc:
                 result = {"state": "TOOL_MISSING" if isinstance(exc, FileNotFoundError) else "ACCESS_UNAVAILABLE",
@@ -1584,6 +1597,7 @@ def verify_local(path):
                     host_inventory=_host_inventory_plan(plan.get("operations")),
                     host_control=_host_control_plan(plan.get("operations")), guest_fair=bool(guest and
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("schedule")),
+                    guest_dynamic=guest and _dynamic_schedule(plan.get("guest_plan")),
                     host_identity=_host_identity_plan(plan.get("operations")), qga_metadata=bool(guest and
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("qga_metadata_profile")),
                     adaptive_pages=_backup_page_ids(plan.get("operations")) == ADAPTIVE_PAGE_IDS,
@@ -1624,7 +1638,9 @@ def verify_local(path):
         unsealed = False
         gap = False
         prior_remaining_ns = plan["whole_timeout"] * 10**9
+        windows = _guest_allocation_boundaries(plan.get("guest_plan"), ops)
         for index, op in enumerate(ops):
+            window = _allocation_window(ops, index, windows)
             start, result = op + ".start.json", op + ".result.json"
             streams = {s: op + "." + s + ".bin" for s in ("stdout", "stderr")}
             if start not in files:
@@ -1653,10 +1669,10 @@ def verify_local(path):
                 cap = start_doc["allocated_bytes"]
                 allotted_ns, remaining_ns = start_doc["allocated_ns"], start_doc["remaining_ns_observed"]
                 if (type(available) is not int or available < 0 or type(cap) is not int or cap <= 0 or
-                        cap != _operation_allocation(ops, index, per, total - raw_bytes, available, guest) or
+                        cap != _operation_allocation(window, 0, per, total - raw_bytes, available, guest) or
                         type(remaining_ns) is not int or not 0 < remaining_ns <= prior_remaining_ns or
                         type(allotted_ns) is not int or not 0 < allotted_ns == min(
-                            plan["timeout"] * 10**9, _weighted_share(ops, index, remaining_ns, guest))):
+                            plan["timeout"] * 10**9, _weighted_share(window, 0, remaining_ns, guest))):
                     raise LocalAuditError("Invalid dynamic allocation")
                 prior_remaining_ns = remaining_ns
                 allocations[op] = {k: start_doc[k] for k in ("allocated_bytes", "available_bytes_observed", "allocated_ns", "remaining_ns_observed")}
@@ -1715,6 +1731,9 @@ def verify_local(path):
                     raise LocalAuditError("Unavailable host route contradicts execution") from exc
                 if doc["argv_sha256"] not in {_argv_digest(argv) for argv in vectors}:
                     raise LocalAuditError("Host argv digest contradicts fixed command")
+            if guest and _dynamic_route_reason(fd, plan["guest_plan"], op) not in (None, "READMITTED") and (
+                    state != "ACCESS_UNAVAILABLE" or doc["argv_sha256"] is not None or saved):
+                raise LocalAuditError("Execution contradicts dynamic guest budget admission")
             if guest and doc["argv_sha256"] is not None:
                 argv = _guest_expected_argv(fd, plan["guest_plan"], op, plan["segment_bytes"])
                 if argv is None or (plan["execution_mode"] == "LOCAL_HOST" and
@@ -1792,7 +1811,7 @@ def verify_local(path):
                     (len(sealed) < len(ops) and raw_bytes == total and not last_uncertain and
                      stop_reason not in {"TOTAL_RAW_LIMIT", "CPU_BUDGET"}) or
                     (stop_reason == "TOTAL_RAW_LIMIT" and (
-                        (len(sealed) >= len(ops) or _operation_allocation(ops, len(sealed), per, total - raw_bytes,
+                        (len(sealed) >= len(ops) or _operation_allocation(_allocation_window(ops, len(sealed), windows), 0, per, total - raw_bytes,
                          total - raw_bytes, guest) > 0) if v2 else raw_bytes != total)) or
                     type(summary.get("complete")) is not bool or type(summary.get("raw_bytes")) is not int or
                     type(summary.get("discarded_bytes_observed")) is not int or unsealed or
@@ -3237,7 +3256,7 @@ def _guest_routes(plan):
 def _validate_guest_schedule(plan):
     schedule = plan.get("schedule")
     if (type(schedule) is not dict or set(schedule) != {"profile", "timeout", "whole_timeout", "total_bytes"} or
-            schedule["profile"] != GUEST_FAIR_PROFILE or plan.get("metadata_profile") != GUEST_METADATA_PROFILE):
+            schedule["profile"] not in (GUEST_FAIR_PROFILE, GUEST_DYNAMIC_PROFILE) or plan.get("metadata_profile") != GUEST_METADATA_PROFILE):
         raise LocalAuditError("Invalid budget guest schedule")
     _limits(schedule["timeout"], schedule["whole_timeout"], 1, schedule["total_bytes"], 0, v2=True)
 
@@ -3245,7 +3264,7 @@ def _validate_guest_schedule(plan):
 def _guest_schedule_binding(plan, timeout, whole_timeout, total_bytes):
     if "schedule" in plan:
         _validate_guest_schedule(plan)
-        if plan["schedule"] != {"profile": GUEST_FAIR_PROFILE, "timeout": timeout,
+        if plan["schedule"] != {"profile": plan["schedule"]["profile"], "timeout": timeout,
                 "whole_timeout": whole_timeout, "total_bytes": total_bytes}:
             raise LocalAuditError("Guest schedule contradicts manifest budget")
 
@@ -3291,11 +3310,78 @@ def _fair_guest_admission(plan, routes):
     return selected, reasons
 
 
-def _guest_selected(plan):
+def _dynamic_schedule(plan):
+    return (type(plan) is dict and type(plan.get("schedule")) is dict and
+            plan["schedule"].get("profile") == GUEST_DYNAMIC_PROFILE)
+
+
+def _guest_candidate_groups(plan):
     routes = _guest_routes(plan)
-    if "schedule" in plan:
-        return _fair_guest_admission(plan, routes)[0]
-    return [r for r in routes if r["reason"] == "candidate-only"][:GUEST_LIMIT]
+    if "schedule" not in plan:
+        return [r for r in routes if r["reason"] == "candidate-only"][:GUEST_LIMIT], []
+    initial, reasons = _fair_guest_admission(plan, routes)
+    if not _dynamic_schedule(plan):
+        return initial, []
+    # Preserve initial admission and external configuration slots. Only
+    # estimates rejected for time/raw may be reconsidered, in the same
+    # alternating kind order, without growing the sealed manifest at runtime.
+    by_id = {r["vmid"]: r for r in routes}
+    count = len(GUEST_DISCOVERY) + len(routes) - len(initial) + sum(
+        len(_guest_probes(plan, t)) * len(GUEST_PHASES) + int(t["type"] == "qemu") for t in initial)
+    reserve = []
+    for vmid, reason in reasons.items():
+        if reason not in ("TIME_ADMISSION_BUDGET", "RAW_ADMISSION_BUDGET"):
+            continue
+        target = by_id[vmid]
+        extra = len(_guest_probes(plan, target)) * len(GUEST_PHASES) + int(target["type"] == "qemu")
+        if count + extra <= GUEST_FAIR_MAX_OPERATIONS:
+            reserve.append(target)
+            count += extra
+    return initial, reserve
+
+
+def _guest_selected(plan):
+    initial, reserve = _guest_candidate_groups(plan)
+    return initial + reserve
+
+
+def _guest_allocation_boundaries(plan, operations):
+    if not _dynamic_schedule(plan):
+        return ()
+    initial, reserve = _guest_candidate_groups(plan)
+    prefixes = {f"g{i:03d}-" for i in range(len(initial), len(initial) + len(reserve))}
+    return tuple(i for i, op in enumerate(operations) if op[:5] in prefixes and
+                 (i == 0 or operations[i-1][:5] != op[:5]))
+
+
+def _allocation_window(operations, index, boundaries):
+    end = next((i for i in boundaries if i > index), len(operations))
+    return operations[index:end]
+
+
+def _dynamic_route_reason(fd, plan, op):
+    if not _dynamic_schedule(plan) or not op.startswith("g") or not re.fullmatch(r"g[0-9]{3}-.+", op):
+        return None
+    initial, reserve = _guest_candidate_groups(plan)
+    index = int(op[1:4]) - len(initial)
+    if not 0 <= index < len(reserve):
+        return None
+    target = reserve[index]
+    probes = _guest_probes(plan, target)
+    first = f"g{index + len(initial):03d}-{probes[0]}-pre-config"
+    try:
+        start = _meta(fd, first + ".start.json")
+    except FileNotFoundError:
+        return "REENTRY_NOT_ATTEMPTED"
+    # First pre-config has weight one. Its replay-verified byte share
+    # accounts for actual remaining raw, free space and the per-command cap.
+    weight = len(probes) * (len(GUEST_PHASES) + 3) + int(target["type"] == "qemu")
+    seconds = weight * (3 if target["type"] == "qemu" else 1)
+    if start["remaining_ns_observed"] < seconds * 10**9:
+        return "REENTRY_TIME_BUDGET"
+    if start["allocated_bytes"] < GUEST_FAIR_MIN_BYTES_PER_WEIGHT:
+        return "REENTRY_RAW_OR_STORAGE_BUDGET"
+    return "READMITTED"
 
 
 def _guest_probes(plan, target):
@@ -3309,15 +3395,17 @@ def _guest_probes(plan, target):
 def _guest_external_targets(plan):
     if plan.get("metadata_profile") != GUEST_METADATA_PROFILE:
         return []
-    selected = {target["vmid"] for target in _guest_selected(plan)}
+    selected = {target["vmid"] for target in _guest_candidate_groups(plan)[0]}
     return [target for target in _guest_routes(plan) if target["vmid"] not in selected]
 
 
 def _guest_operations(plan):
     ops = list(GUEST_DISCOVERY)
     ops.extend(f"e{index:03d}-config" for index, _ in enumerate(_guest_external_targets(plan)))
-    selected = _guest_selected(plan)
-    targets = [(i, target, _guest_probes(plan, target)) for i, target in enumerate(selected)]
+    initial, reserve = _guest_candidate_groups(plan)
+    targets = [(i, target, _guest_probes(plan, target)) for i, target in enumerate(initial)]
+    tail = [(i, target, probe) for i, target in enumerate(reserve, len(initial))
+            for probe in _guest_probes(plan, target)]
     if "schedule" in plan:
         # Each read and its pre/post guards remain contiguous. Align rounds
         # by probe ordinal; never reorder dependencies within a target.
@@ -3325,7 +3413,8 @@ def _guest_operations(plan):
                  for i, target, probes in targets if j < len(probes))
     else:
         order = ((i, target, probe) for i, target, probes in targets for probe in probes)
-    for index, target, probe in order:
+    from itertools import chain
+    for index, target, probe in chain(order, tail):
         prefix = f"g{index:03d}-"
         for phase in GUEST_PHASES:
             if probe == _guest_probes(plan, target)[0] and phase == "read" and target["type"] == "qemu":
@@ -3620,7 +3709,7 @@ def _guest_expected_argv(fd, plan, op, size):
         fixed_lxc_argv, fixed_qga_argv, project_qga_capabilities)
     if op in GUEST_DISCOVERY:
         return (_NODES, _RESOURCES)[GUEST_DISCOVERY.index(op)]
-    if not _guest_fresh(fd, plan, size):
+    if not _guest_fresh(fd, plan, size) or _dynamic_route_reason(fd, plan, op) not in (None, "READMITTED"):
         return None
     external = re.fullmatch(r"e(\d{3})-config", op)
     if external:
@@ -3705,7 +3794,7 @@ def _guest_expected_argv(fd, plan, op, size):
 def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
                     per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                     reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
-                    guest_metadata=False, fair_guest_schedule=False, qga_metadata=False):
+                    guest_metadata=False, fair_guest_schedule=False, qga_metadata=False, dynamic_guest_schedule=False):
     """Fixed guarded guest stage derived from a sealed host run; no user argv."""
     if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
         raise LocalAuditError("PVE root environment required")
@@ -3717,7 +3806,9 @@ def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
         raise LocalAuditError("Invalid partition profile flag")
     if type(fair_guest_schedule) is not bool or (fair_guest_schedule and not guest_metadata):
         raise LocalAuditError("Fair guest schedule requires metadata profile")
-    schedule = {"profile": GUEST_FAIR_PROFILE, "timeout": timeout, "whole_timeout": whole_timeout,
+    if type(dynamic_guest_schedule) is not bool or (dynamic_guest_schedule and not fair_guest_schedule):
+        raise LocalAuditError("Dynamic guest schedule requires fair schedule")
+    schedule = {"profile": GUEST_DYNAMIC_PROFILE if dynamic_guest_schedule else GUEST_FAIR_PROFILE, "timeout": timeout, "whole_timeout": whole_timeout,
                 "total_bytes": total_bytes} if fair_guest_schedule else None
     plan = _guest_source_plan(host_run, node, partition=qga_package_pages, metadata=guest_metadata,
                               schedule=schedule, qga_metadata=qga_metadata)
@@ -4014,6 +4105,12 @@ def _analyze_guest_local(path, *, verdict=None):
                 row["state"] = "DEFERRED_TARGET_LIMIT"
                 continue
             prefix = f"g{selected[target['vmid']]:03d}-"
+            reentry = _dynamic_route_reason(fd, plan, prefix + _guest_probes(plan, target)[0] + "-pre-config")
+            if reentry is not None:
+                row["budget_admission_reason"] = admission[target["vmid"]] = reentry
+                if reentry != "READMITTED":
+                    row["state"] = "DEFERRED_TARGET_LIMIT"
+                    continue
             allocation = [v for op, v in verdict["allocations"].items() if op.startswith(prefix)]
             streams = [stream for op, evidence in verdict["sealed_evidence"].items() if op.startswith(prefix)
                        for stream in evidence.values()]
@@ -4190,8 +4287,9 @@ def _analyze_guest_local(path, *, verdict=None):
             "origin_run": plan["origin_run"], "origin_inventory_sha256": plan["origin_inventory_sha256"],
             "source_observed_sha256": verdict["source_observed_sha256"], "analysis_source_sha256": _source_digest(),
             "stop_reason": verdict["stop_reason"], "scope": "bounded-guarded-guest-observations",
-            **({"schedule_coverage": {"profile": GUEST_FAIR_PROFILE, "discovered": len(rows),
-                "eligible": len(admission), "admitted": len(selected), "deferred_by_admission": len(admission) - len(selected),
+            **({"schedule_coverage": {"profile": plan["schedule"]["profile"], "discovered": len(rows),
+                "eligible": len(admission), "admitted": sum(r in ("ADMITTED", "READMITTED") for r in admission.values()),
+                "deferred_by_admission": sum(r not in ("ADMITTED", "READMITTED") for r in admission.values()),
                 "admission_reasons": {reason: sum(r == reason for r in admission.values()) for reason in sorted(set(admission.values()))},
                 "planned_operations": len(capture_states), "started_operations": len(verdict["allocations"]),
                 "not_attempted_operations": sum(state == "NOT_ATTEMPTED" for state in capture_states.values()),
@@ -4417,7 +4515,7 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                           per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                           reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
                           host_domains=False, guest_metadata=False, fair_guest_schedule=False, qga_metadata=False, adaptive_backup_pages=False,
-                          backup_task_details=False):
+                          backup_task_details=False, dynamic_guest_schedule=False):
     """Single explicit launch, two sealed stages, one shared raw/time budget.
 
     The host stage receives at most half initially; unused raw/time budget is
@@ -4448,6 +4546,7 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                            reserve=reserve, segment_bytes=segment_bytes, qga_package_pages=qga_package_pages,
                            **({"guest_metadata": True} if guest_metadata else {}),
                            **({"fair_guest_schedule": True} if fair_guest_schedule else {}),
+                            **({"dynamic_guest_schedule": True} if dynamic_guest_schedule else {}),
                            **({"qga_metadata": True} if qga_metadata else {}))
     report = analyze_guest_local(guest)
     if report["integrity_verified"]:
@@ -4473,7 +4572,8 @@ def run_maximum_available_preview(base, report_output, *, safe_output=None, time
     result = run_local_with_guests(base, timeout=timeout, whole_timeout=whole_timeout,
         per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve, segment_bytes=segment_bytes,
         host_domains=True, adaptive_backup_pages=True, guest_metadata=True,
-        fair_guest_schedule=True, qga_package_pages=True, qga_metadata=True, backup_task_details=True)
+        fair_guest_schedule=True, qga_package_pages=True, qga_metadata=True, backup_task_details=True,
+        dynamic_guest_schedule=True)
     host, guest = Path(result["host_run"]), result["guest_run"]
     hv = verify_local(host)
     expected = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY,
@@ -4487,7 +4587,7 @@ def run_maximum_available_preview(base, report_output, *, safe_output=None, time
         if (plan.get("metadata_profile") != GUEST_METADATA_PROFILE or
                 plan.get("partition_profile") != PARTITION_PROFILE or
                 plan.get("qga_metadata_profile") != QGA_DIRECT_PROFILE or
-                plan.get("schedule", {}).get("profile") != GUEST_FAIR_PROFILE):
+                plan.get("schedule", {}).get("profile") != GUEST_DYNAMIC_PROFILE):
             raise LocalAuditError("Preview guest profile mismatch")
         report = write_local_combined_report(host, guest, report_output)
         verify_local_combined_report(report, host, guest)
@@ -4502,7 +4602,7 @@ def run_maximum_available_preview(base, report_output, *, safe_output=None, time
         else:
             safe = write_local_combined_safe(host, guest, safe_output)
             verify_local_combined_safe(safe)
-    return {**result, "profile": "maximum-available-preview-v2", "private_report": str(report),
+    return {**result, "profile": "maximum-available-preview-v3", "private_report": str(report),
             "safe_bundle": str(safe) if safe is not None else None,
             "safe_export_state": ("VERIFIED_LOCAL" if safe is not None else
                                   "NOT_REQUESTED" if safe_output is None else "UNSEALED_RAW"),
