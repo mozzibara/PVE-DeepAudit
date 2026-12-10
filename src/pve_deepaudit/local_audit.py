@@ -116,6 +116,8 @@ RESOURCE_WRAPPER = ("/usr/bin/prlimit", "--as=1073741824:1073741824",
 SEGMENT_BYTES = 4 * 1024 * 1024
 PAGE_IDS = tuple(f"backup-task-page-{i}" for i in range(5))
 ADAPTIVE_PAGE_IDS = tuple(f"backup-task-page-{i}" for i in range(20))
+TASK_DETAIL_IDS = tuple(f"backup-detail-{i}-{phase}" for i in range(8) for phase in ("pre", "log", "post"))
+TASK_DETAIL_LOG_LIMIT = 3000
 PAGE_WINDOW_END = "PAGE_WINDOW_END_OBSERVED"
 PAGE_SIZE = 200
 CHUNK = 65536
@@ -615,6 +617,9 @@ def _guarded_local(func):
             if "adaptive_backup_pages" in request and (type(request["adaptive_backup_pages"]) is not bool or
                     (request["adaptive_backup_pages"] and not request.get("host_domains"))):
                 raise LocalAuditError("Adaptive pages require host domains")
+            if "backup_task_details" in request and (type(request["backup_task_details"]) is not bool or
+                    (request["backup_task_details"] and not request.get("adaptive_backup_pages"))):
+                raise LocalAuditError("Task details require adaptive pages")
             if "host_domains" in request and type(request["host_domains"]) is not bool:
                 raise LocalAuditError("Invalid host domain profile flag")
             if "qga_package_pages" in request and type(request["qga_package_pages"]) is not bool:
@@ -869,6 +874,19 @@ def _host_identity_plan(operations):
         type(op) is str and op in HOST_IDENTITY_REGISTRY for op in operations)
 
 
+def _task_detail_plan(operations):
+    return type(operations) in (list, tuple) and any(type(op) is str and op in TASK_DETAIL_IDS for op in operations)
+
+
+def _host_page_operations(pages, details):
+    return (*PAGE_IDS, *TASK_DETAIL_IDS, *pages[len(PAGE_IDS):]) if details else pages
+
+
+def _page_early_stop_allowed(operations, op):
+    return (_backup_page_ids(operations) == ADAPTIVE_PAGE_IDS and op in ADAPTIVE_PAGE_IDS and
+            (not _task_detail_plan(operations) or op not in PAGE_IDS))
+
+
 def _backup_page_ids(operations):
     if type(operations) in (list, tuple) and any(type(op) is str and op in ADAPTIVE_PAGE_IDS[len(PAGE_IDS):] for op in operations):
         return ADAPTIVE_PAGE_IDS
@@ -884,6 +902,9 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
     if _host_domain_plan(operations):
         identity = _host_identity_plan(operations)
         pages = _backup_page_ids(operations)
+        details = _task_detail_plan(operations)
+        if details and (not identity or pages != ADAPTIVE_PAGE_IDS):
+            raise LocalAuditError("Task detail plan requires adaptive current host profile")
         if pages == ADAPTIVE_PAGE_IDS and not identity:
             raise LocalAuditError("Adaptive page plan requires current host profile")
         control = _host_control_plan(operations) or identity
@@ -892,7 +913,7 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
                     *(HOST_EXTRA_REGISTRY if _host_extra_plan(operations) or inventory else ()),
                     *(HOST_INVENTORY_REGISTRY if inventory else ()),
                     *(HOST_CONTROL_REGISTRY if control else ()),
-                    *(HOST_IDENTITY_REGISTRY if identity else ()), *pages)
+                    *(HOST_IDENTITY_REGISTRY if identity else ()), *_host_page_operations(pages, details))
         if not v2 or tuple(operations) != expected:
             raise LocalAuditError("Invalid fixed host domain plan")
         return tuple(operations)
@@ -919,7 +940,7 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, host_identity=False, qga_metadata=False, adaptive_pages=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, host_identity=False, qga_metadata=False, adaptive_pages=False, task_details=False):
     contract = dict(REGISTRY)
     if host_domains:
         contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
@@ -934,6 +955,9 @@ def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=Fal
     if adaptive_pages:
         contract["adaptive-page-contract"] = [*ADAPTIVE_PAGE_IDS, PAGE_SIZE,
             "sealed-prefix-two-short-terminal-empty-no-duplicate-no-order-inversion-v1"]
+    if task_details:
+        contract["backup-detail-contract"] = [*TASK_DETAIL_IDS, TASK_DETAIL_LOG_LIMIT,
+            "first-five-sealed-pages-unique-ordered-legacy-sample-pre-log-post-v1"]
     if v2:
         contract["page-contract"] = [*PAGE_IDS, PAGE_SIZE, "vzdump-all-90d-pinned-end-v1"]
         contract["resource-contract"] = ["prlimit", "as=1073741824", "nofile=256", "core=0", "cpu=300"]
@@ -1140,7 +1164,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                     guest_fair=bool(guest_plan and guest_plan.get("schedule")),
                     host_identity=_host_identity_plan(operations),
                     qga_metadata=bool(guest_plan and guest_plan.get("qga_metadata_profile")),
-                    adaptive_pages=_backup_page_ids(operations) == ADAPTIVE_PAGE_IDS),
+                    adaptive_pages=_backup_page_ids(operations) == ADAPTIVE_PAGE_IDS,
+                    task_details=_task_detail_plan(operations)),
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
@@ -1166,7 +1191,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
             if _free(folder) <= metadata_reserve:
                 stop_reason = "STORAGE_RESERVE"
                 break
-            if (_backup_page_ids(operations) == ADAPTIVE_PAGE_IDS and op in ADAPTIVE_PAGE_IDS and
+            if (_page_early_stop_allowed(operations, op) and
                     _adaptive_page_end(folder, outcomes, page_window, segment_bytes)):
                 stop_reason = PAGE_WINDOW_END
                 break
@@ -1193,12 +1218,19 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                      **(allocation or {})})
             argv_digest = None
             try:
-                argv = resolver(op, folder) if guest else resolver(op)
+                argv = resolver(op, folder) if guest or op in TASK_DETAIL_IDS else resolver(op)
             except (FileNotFoundError, PermissionError) as exc:
                 result = {"state": "TOOL_MISSING" if isinstance(exc, FileNotFoundError) else "ACCESS_UNAVAILABLE",
                           "returncode": None, "execution_uncertain": False, "streams": {}}
             else:
-                if host_argv_contract and tuple(argv) not in _fixed_host_vectors(op, v2=v2, window=page_window):
+                if op in TASK_DETAIL_IDS:
+                    try:
+                        detail_argv = _task_detail_argv(folder, op, page_window, segment_bytes)
+                    except PermissionError as exc:
+                        raise LocalAuditError("Task detail execution without qualified source") from exc
+                    if host_argv_contract and tuple(argv) != (*RESOURCE_WRAPPER, *detail_argv):
+                        raise LocalAuditError("Task detail command contradicts source")
+                elif host_argv_contract and tuple(argv) not in _fixed_host_vectors(op, v2=v2, window=page_window):
                     raise LocalAuditError("Host command outside fixed canonical vector")
                 check_run()
                 capture_sample = time.monotonic()
@@ -1262,18 +1294,25 @@ def run_local(base, operations=None, *, timeout=30, whole_timeout=900,
 @_guarded_local
 def run_segmented_local(base, *, timeout=30, whole_timeout=900,
                         per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
-                        reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, host_domains=False, adaptive_backup_pages=False):
+                        reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, host_domains=False, adaptive_backup_pages=False,
+                        backup_task_details=False):
     """Fixed host and bounded local backup-task window, not full inventory."""
-    if type(host_domains) is not bool or type(adaptive_backup_pages) is not bool or (adaptive_backup_pages and not host_domains):
+    if (type(host_domains) is not bool or type(adaptive_backup_pages) is not bool or
+            type(backup_task_details) is not bool or (adaptive_backup_pages and not host_domains) or
+            (backup_task_details and not adaptive_backup_pages)):
         raise LocalAuditError("Invalid host domain profile flag")
     if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
         raise LocalAuditError("PVE root environment required")
     _trusted_argv("pve-version")
     until = int(time.time())
     window = {"node": _local_node(), "since": until - 90 * 86400, "until": until}
-    def resolver(op):
-        if (op in ADAPTIVE_PAGE_IDS or op == "pve-node-status") and (window["node"] is None or _local_node() != window["node"]):
+    def resolver(op, folder=None):
+        if (op in ADAPTIVE_PAGE_IDS or op in TASK_DETAIL_IDS or op == "pve-node-status") and (window["node"] is None or _local_node() != window["node"]):
             raise PermissionError("Local node route changed or unavailable")
+        if op in TASK_DETAIL_IDS:
+            if folder is None:
+                raise PermissionError("Missing sealed task index")
+            return _resource_argv(_trusted_vector(_task_detail_argv(folder, op, window, segment_bytes)))
         if op in HOST_IDENTITY_REGISTRY:
             argv = _trusted_vector(HOST_IDENTITY_REGISTRY[op])
         elif op in HOST_CONTROL_REGISTRY:
@@ -1290,7 +1329,7 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
         if trusted not in _fixed_host_vectors(op, v2=True, window=window):
             raise PermissionError("Noncanonical host executable path")
         return trusted
-    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *(ADAPTIVE_PAGE_IDS if adaptive_backup_pages else PAGE_IDS)) if host_domains else (*REGISTRY, *PAGE_IDS)
+    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *_host_page_operations(ADAPTIVE_PAGE_IDS if adaptive_backup_pages else PAGE_IDS, backup_task_details)) if host_domains else (*REGISTRY, *PAGE_IDS)
     return _run(base, operations, resolver, timeout=timeout, whole_timeout=whole_timeout,
                 per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window, host_argv_contract=True)
@@ -1547,7 +1586,8 @@ def verify_local(path):
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("schedule")),
                     host_identity=_host_identity_plan(plan.get("operations")), qga_metadata=bool(guest and
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("qga_metadata_profile")),
-                    adaptive_pages=_backup_page_ids(plan.get("operations")) == ADAPTIVE_PAGE_IDS) or not _is_sha(plan.get("source_observed_sha256"))):
+                    adaptive_pages=_backup_page_ids(plan.get("operations")) == ADAPTIVE_PAGE_IDS,
+                    task_details=_task_detail_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
         host_contract = "host_argv_contract" in plan
         if ((host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1")) or
@@ -1591,7 +1631,7 @@ def verify_local(path):
                 gap = True
                 rows.append([op, "NOT_ATTEMPTED"])
                 continue
-            if (_backup_page_ids(ops) == ADAPTIVE_PAGE_IDS and op in ADAPTIVE_PAGE_IDS and
+            if (_page_early_stop_allowed(ops, op) and
                     _adaptive_page_end(fd, sealed, plan["page_window"], plan["segment_bytes"])):
                 raise LocalAuditError("Started page after qualified window end")
             # The owned cgroup counter is monotonic. An exhausted manifest
@@ -1661,7 +1701,14 @@ def verify_local(path):
                 # two remaining-budget samples. Allow 1us for historical
                 # float-monotonic to integer-nanosecond rounding only.
                 prior_remaining_ns = max(0, prior_remaining_ns - max(0, doc["elapsed_ns"] - 1000))
-            if host_contract and doc["argv_sha256"] is not None:
+            if op in TASK_DETAIL_IDS and doc["argv_sha256"] is not None:
+                try:
+                    argv = _task_detail_argv(fd, op, plan["page_window"], plan["segment_bytes"])
+                except PermissionError as exc:
+                    raise LocalAuditError("Task detail execution without qualified source") from exc
+                if host_contract and doc["argv_sha256"] != _argv_digest((*RESOURCE_WRAPPER, *argv)):
+                    raise LocalAuditError("Task detail argv contradicts sealed index or guard")
+            elif host_contract and doc["argv_sha256"] is not None:
                 try:
                     vectors = _fixed_host_vectors(op, v2=v2, window=plan.get("page_window"))
                 except PermissionError as exc:
@@ -1735,8 +1782,8 @@ def verify_local(path):
             if (type(stop_reason) is not str or stop_reason not in STOP_REASONS or
                     (stop_reason == "PLAN_EXHAUSTED") != (len(sealed) == len(ops) and not last_uncertain) or
                     (stop_reason == "UNCERTAIN_EXECUTION") != last_uncertain or
-                    (stop_reason == PAGE_WINDOW_END and (_backup_page_ids(ops) != ADAPTIVE_PAGE_IDS or
-                        len(sealed) >= len(ops) or ops[len(sealed)] not in ADAPTIVE_PAGE_IDS or
+                    (stop_reason == PAGE_WINDOW_END and (
+                        len(sealed) >= len(ops) or not _page_early_stop_allowed(ops, ops[len(sealed)]) or
                         not _adaptive_page_end(fd, sealed, plan["page_window"], plan["segment_bytes"]))) or
                     (contained and plan["cpu_start_usec"] >= CPU_BUDGET_USEC and stop_reason != "CPU_BUDGET") or
                     # The runner checks CPU, then exhausted raw bytes, before
@@ -2277,6 +2324,143 @@ def _control_rows(value, key, limit):
     return value
 
 
+def _task_detail_candidates(fd, window, size):
+    """Reuse legacy finite sampling, only after strict sealed index qualification.
+
+    All first five pages must be qualified, ordered, unique; no selection from
+    a contradictory or incomplete prefix. This is a sample, not all tasks.
+    """
+    from .collect import select_backup_task_sample_upids
+    from .command import allowed
+    records, sources, seen, previous, short = {}, {}, set(), None, False
+    for page, op in enumerate(PAGE_IDS):
+        state, raw = _guest_saved(fd, op, size)
+        if state != "SUCCESS":
+            return None
+        try:
+            rows = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_local_task_pairs,
+                              parse_constant=_invalid_constant, parse_float=_finite_float)
+            keys = _local_task_keys(rows, window)
+        except (ValueError, UnicodeError, RecursionError):
+            return None
+        if keys is None or (short and rows):
+            return None
+        for index, (row, key) in enumerate(zip(rows, keys)):
+            if key in seen or (previous is not None and row["starttime"] > previous):
+                return None
+            seen.add(key)
+            previous = row["starttime"]
+            upid = row["upid"]
+            if allowed(("pvesh", "get", "/nodes/" + window["node"] + "/tasks/" + upid + "/status", "--output-format", "json")):
+                sources[upid] = (op, index, key)
+        records["backup-tasks" if page == 0 else op] = {"status": "ok", "truncated": False,
+            "_private_task_index": rows}
+        short = short or len(rows) < PAGE_SIZE
+    return [(upid, *sources[upid]) for upid in select_backup_task_sample_upids(records) if upid in sources]
+
+
+def _task_detail_status(fd, op, candidate, window, size):
+    state, raw = _guest_saved(fd, op, size)
+    if state != "SUCCESS":
+        return state, None
+    try:
+        row = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_local_task_pairs,
+                         parse_constant=_invalid_constant, parse_float=_finite_float)
+        keys = _local_task_keys([row], window)
+    except (ValueError, UnicodeError, RecursionError):
+        return "PARSE_FAILED", None
+    if keys != [candidate[3]] or row.get("upid") != candidate[0]:
+        return "TARGET_UNVERIFIED_OR_CHANGED", None
+    status, exitstatus = (row.get(k, "").strip().upper() for k in ("status", "exitstatus"))
+    if status == "RUNNING" and not exitstatus:
+        outcome = "RUNNING"
+    elif status == "STOPPED" and exitstatus == "OK":
+        outcome = "OK"
+    elif status == "STOPPED" and re.fullmatch(r"WARNINGS:[ ]*[1-9][0-9]{0,8}", exitstatus):
+        outcome = "WARNINGS"
+    elif status == "STOPPED" and exitstatus.startswith(("ERROR", "FAIL", "ABORT", "TASK ERROR")):
+        outcome = "FAILED"
+    else:
+        outcome = "UNKNOWN"
+    return "OBSERVED", outcome
+
+
+def _task_detail_argv(fd, op, window, size):
+    from .command import allowed
+    if op not in TASK_DETAIL_IDS:
+        raise PermissionError("Unknown task detail slot")
+    slot, phase = divmod(TASK_DETAIL_IDS.index(op), 3)
+    candidates = _task_detail_candidates(fd, window, size)
+    if candidates is None or slot >= len(candidates):
+        raise PermissionError("No qualified task detail candidate")
+    candidate = candidates[slot]
+    if phase and _task_detail_status(fd, TASK_DETAIL_IDS[slot * 3], candidate, window, size)[0] != "OBSERVED":
+        raise PermissionError("Task detail status guard unavailable")
+    suffix = "log" if phase == 1 else "status"
+    argv = ("pvesh", "get", "/nodes/" + window["node"] + "/tasks/" + candidate[0] + "/" + suffix,
+            *(("--start", "0", "--limit", str(TASK_DETAIL_LOG_LIMIT)) if phase == 1 else ()), "--output-format", "json")
+    if not allowed(argv):
+        raise PermissionError("Task detail outside reviewed GET contract")
+    return ("/usr/bin/pvesh", *argv[1:])
+
+
+def _task_detail_log(fd, op, size):
+    state, raw = _guest_saved(fd, op, size)
+    if state != "SUCCESS":
+        return state, None
+    try:
+        rows = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_local_task_pairs,
+                          parse_constant=_invalid_constant, parse_float=_finite_float)
+        if type(rows) is not list or len(rows) > TASK_DETAIL_LOG_LIMIT:
+            raise ValueError("Log row bound")
+        previous = None
+        for row in rows:
+            if (type(row) is not dict or type(row.get("n")) is not int or not 0 <= row["n"] < 2**31 or
+                    (previous is not None and row["n"] != previous + 1) or
+                    type(row.get("t")) is not str or len(row["t"]) > 65536):
+                raise ValueError("Unqualified task log line")
+            if previous is None and row["n"] not in (0, 1):
+                raise ValueError("Unqualified task log beginning")
+            previous = row["n"]
+    except (ValueError, UnicodeError, RecursionError):
+        return "PARSE_FAILED", None
+    # Count only anchored PVE progress markers; no raw text or guest ID
+    # copied into derived documents. These are observations, not backup proof.
+    finished = sum(bool(re.match(r"(?:INFO: )?Finished Backup of (?:VM|CT) [1-9][0-9]{0,9}(?: |$)", row["t"])) for row in rows)
+    failed = sum(bool(re.match(r"(?:ERROR: )?Backup of (?:VM|CT) [1-9][0-9]{0,9} failed(?: |:|$)", row["t"])) for row in rows)
+    return "OBSERVED", {"lines_observed": len(rows), "finished_markers": finished, "failed_markers": failed,
+                        "log_limit_reached": len(rows) == TASK_DETAIL_LOG_LIMIT, "log_complete_verified": False}
+
+
+def _task_detail_observations(fd, verdict):
+    window, size = verdict["page_window"], verdict["segment_bytes"]
+    candidates = _task_detail_candidates(fd, window, size)
+    states = dict(verdict["outcomes"])
+    rows = []
+    for slot in range(8):
+        ops = TASK_DETAIL_IDS[slot * 3:slot * 3 + 3]
+        candidate = candidates[slot] if candidates is not None and slot < len(candidates) else None
+        row = {"slot": slot, "selection_state": "SELECTED" if candidate else
+               "INDEX_UNQUALIFIED" if candidates is None else "NO_SAMPLE_CANDIDATE",
+               "source": {"operation": candidate[1], "row_index": candidate[2]} if candidate else None,
+               "operations": [{"operation": op, "capture_state": states[op]} for op in ops],
+               "pre_state": None, "post_state": None, "task_outcome": None, "log_state": None,
+               "log": None, "task_binding_verified": False, "artifact_verified": False, "restore_verified": False}
+        if candidate:
+            pre, pre_outcome = _task_detail_status(fd, ops[0], candidate, window, size)
+            post, post_outcome = _task_detail_status(fd, ops[2], candidate, window, size)
+            log_state, log = _task_detail_log(fd, ops[1], size)
+            bound = pre == post == "OBSERVED"
+            row.update(pre_state=pre, post_state=post, task_binding_verified=bound,
+                       task_outcome=post_outcome if bound and (pre_outcome == post_outcome or pre_outcome == "RUNNING") else None,
+                       log_state=log_state if bound else "TARGET_UNVERIFIED_OR_CHANGED",
+                       log=log if bound else None)
+        rows.append(row)
+    return {"scope": "eight-sampled-local-UPID-bound-task-status-log-not-artifact-proof",
+            "selected_count": len(candidates) if candidates is not None else None,
+            "all_tasks_covered": False, "snapshot_complete": False, "artifact_verified": False, "restore_verified": False}, rows
+
+
 def _local_backup_observations(pages, window, page_ids=PAGE_IDS, stop_reason=None):
     """Qualified index observations only; no job/VM outcome or artifact proof."""
     observed, duplicates, refs = {}, set(), []
@@ -2649,6 +2833,10 @@ def _analyze_local(path):
                 _backup_page_ids([op for op, _ in verdict["outcomes"]]), verdict["stop_reason"])
             control_detail["backup_task_index"] = {**summary, "page_coverage": _backup_page_coverage(pages, verdict)}
             control_detail["observations"]["control"]["backup_tasks"] = task_rows
+            if _task_detail_plan([op for op, _ in verdict["outcomes"]]):
+                sample, detail_rows = _task_detail_observations(fd, verdict)
+                control_detail["backup_task_detail"] = sample
+                control_detail["observations"]["control"]["backup_task_details"] = detail_rows
             if _host_identity_plan([op for op, _ in verdict["outcomes"]]):
                 identity = _host_identity_detail(fd, verdict, control_detail["observations"]["control"]["device_probe_candidates"])
                 control_detail["observations"]["control"]["kernel_identity_rows"] = identity.pop("instance_rows")
@@ -4147,7 +4335,8 @@ def verify_guest_origin(guest_run, host_run):
 def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                           per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                           reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
-                          host_domains=False, guest_metadata=False, fair_guest_schedule=False, qga_metadata=False, adaptive_backup_pages=False):
+                          host_domains=False, guest_metadata=False, fair_guest_schedule=False, qga_metadata=False, adaptive_backup_pages=False,
+                          backup_task_details=False):
     """Single explicit launch, two sealed stages, one shared raw/time budget.
 
     The host stage receives at most half initially; unused raw/time budget is
@@ -4162,7 +4351,8 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                                per_command_bytes=per_command_bytes, total_bytes=total_bytes // 2,
                                reserve=reserve, segment_bytes=segment_bytes,
                                **({"host_domains": True} if host_domains else {}),
-                               **({"adaptive_backup_pages": True} if adaptive_backup_pages else {}))
+                               **({"adaptive_backup_pages": True} if adaptive_backup_pages else {}),
+                               **({"backup_task_details": True} if backup_task_details else {}))
     result = {"host_run": str(host), "guest_run": None, "state": "HOST_INVENTORY_UNAVAILABLE"}
     verdict = verify_local(host)
     if (not verdict["integrity_verified"] or verdict["stop_reason"] in {"UNCERTAIN_EXECUTION", "CPU_BUDGET"} or
@@ -4202,11 +4392,11 @@ def run_maximum_available_preview(base, report_output, *, safe_output=None, time
     result = run_local_with_guests(base, timeout=timeout, whole_timeout=whole_timeout,
         per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve, segment_bytes=segment_bytes,
         host_domains=True, adaptive_backup_pages=True, guest_metadata=True,
-        fair_guest_schedule=True, qga_package_pages=True, qga_metadata=True)
+        fair_guest_schedule=True, qga_package_pages=True, qga_metadata=True, backup_task_details=True)
     host, guest = Path(result["host_run"]), result["guest_run"]
     hv = verify_local(host)
     expected = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY,
-                *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *ADAPTIVE_PAGE_IDS)
+                *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *_host_page_operations(ADAPTIVE_PAGE_IDS, True))
     if tuple(op for op, _ in hv["outcomes"]) != expected:
         raise LocalAuditError("Preview host profile mismatch")
     if guest is not None:
@@ -4231,7 +4421,7 @@ def run_maximum_available_preview(base, report_output, *, safe_output=None, time
         else:
             safe = write_local_combined_safe(host, guest, safe_output)
             verify_local_combined_safe(safe)
-    return {**result, "profile": "maximum-available-preview-v1", "private_report": str(report),
+    return {**result, "profile": "maximum-available-preview-v2", "private_report": str(report),
             "safe_bundle": str(safe) if safe is not None else None,
             "safe_export_state": ("VERIFIED_LOCAL" if safe is not None else
                                   "NOT_REQUESTED" if safe_output is None else "UNSEALED_RAW"),

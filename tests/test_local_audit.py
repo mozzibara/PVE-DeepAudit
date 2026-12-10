@@ -20,7 +20,9 @@ class LocalAuditTests(unittest.TestCase):
 
     def run_fixture(self, operations=("kernel",), programs=None, **limits):
         programs = programs or {"kernel": "import os; os.write(1,b'fixture')"}
-        def resolver(op):
+        def resolver(op, fd=None):
+            if op in a.TASK_DETAIL_IDS:
+                a._task_detail_argv(fd, op, limits["page_window"], limits["segment_bytes"])
             program = programs[op]
             if isinstance(program, Exception):
                 raise program
@@ -28,6 +30,115 @@ class LocalAuditTests(unittest.TestCase):
         return a._run(self.base, operations, resolver, **{
             **dict(timeout=4, whole_timeout=20, per_command_bytes=8*1024*1024,
                    total_bytes=16*1024*1024, reserve=0), **limits})
+
+    def test_task_detail_local_bound_status_log_and_replay(self):
+        until=1780000000
+        window={'node':'fixture','since':until-90*86400,'until':until}
+        def row(i):
+            stamp=until-i
+            return {'upid':f'UPID:fixture:{i:08X}:00000002:{stamp:08X}:vzdump:101:PRIVATE-USER@pam:',
+                    'node':'fixture','type':'vzdump','starttime':stamp,'pid':i,'pstart':2}
+        one,two,three=map(row,(1,2,3))
+        ops=(*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,
+             *a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.PAGE_IDS,*a.TASK_DETAIL_IDS,*a.ADAPTIVE_PAGE_IDS[5:])
+        self.assertEqual(len(ops),82)
+        self.assertEqual(a._validate_plan(ops,v2=True),ops)
+        with self.assertRaises(a.LocalAuditError):a._validate_plan(ops[:-1],v2=True)
+        programs={op:'print("[]")' for op in ops}
+        def program(value):return 'print('+repr(json.dumps(value))+')'
+        programs[a.PAGE_IDS[0]]=program([one,two,three])
+        programs['backup-detail-0-pre']=program({**one,'status':'running'})
+        programs['backup-detail-0-log']=program([{'n':1,'t':'INFO: Finished Backup of VM 101 (PRIVATE-PATH)'},{'n':2,'t':'PRIVATE-TOKEN'},{'n':3,'t':'ERROR: Backup of CT 102 failed: PRIVATE-ERROR'}])
+        programs['backup-detail-0-post']=program({**one,'status':'stopped','exitstatus':'OK'})
+        programs['backup-detail-1-pre']=program({**one,'status':'stopped','exitstatus':'OK'})
+        programs['backup-detail-2-pre']=program({**three,'status':'running'})
+        programs['backup-detail-2-log']=program([{'n':1,'t':'INFO: Finished Backup of VM 101'}])
+        programs['backup-detail-2-post']=program({**two,'status':'stopped','exitstatus':'OK'})
+        expected_details={'backup-detail-0-pre','backup-detail-0-log','backup-detail-0-post','backup-detail-1-pre',
+                          'backup-detail-2-pre','backup-detail-2-log','backup-detail-2-post'}
+        calls={}
+        def resolve(op,fd=None):
+            if op in a.TASK_DETAIL_IDS:
+                return (*a.RESOURCE_WRAPPER,*a._task_detail_argv(fd,op,window,4096))
+            return a._fixed_host_vectors(op,v2=True,window=window)[0]
+        capture=a._capture
+        def fixture_capture(fd,op,argv,**kwargs):
+            if op in a.TASK_DETAIL_IDS:self.assertIn(op,expected_details)
+            self.assertNotIn(op,a.ADAPTIVE_PAGE_IDS[5:])
+            calls[op]=argv
+            return capture(fd,op,(sys.executable,'-I','-B','-c',programs[op]),**kwargs)
+        with patch.object(a,'_capture',side_effect=fixture_capture):
+            raw=a._run(self.base,ops,resolve,timeout=4,whole_timeout=180,per_command_bytes=65536,total_bytes=16*1024*1024,
+                       reserve=0,segment_bytes=4096,page_window=window,execution_mode='LOCAL_HOST',host_argv_contract=True)
+        self.assertEqual(set(calls)&set(a.TASK_DETAIL_IDS),expected_details)
+        self.assertEqual(calls['backup-detail-0-log'][len(a.RESOURCE_WRAPPER):],('/usr/bin/pvesh','get',f'/nodes/fixture/tasks/{one["upid"]}/log','--start','0','--limit','3000','--output-format','json'))
+        verdict=a.verify_local(raw)
+        self.assertTrue(verdict['integrity_verified'])
+        self.assertEqual(verdict['stop_reason'],a.PAGE_WINDOW_END)
+        detail=a.analyze_local(raw)['host_control_detail']
+        self.assertEqual(detail['backup_task_detail']['selected_count'],3)
+        rows=detail['observations']['control']['backup_task_details']
+        self.assertEqual(rows[0]['task_outcome'],'OK');self.assertTrue(rows[0]['task_binding_verified'])
+        self.assertEqual(rows[0]['log'],{'lines_observed':3,'finished_markers':1,'failed_markers':1,'log_limit_reached':False,'log_complete_verified':False})
+        self.assertFalse(rows[1]['task_binding_verified']);self.assertIsNone(rows[1]['log'])
+        self.assertEqual(rows[1]['operations'][1]['capture_state'],'ACCESS_UNAVAILABLE')
+        self.assertFalse(rows[2]['task_binding_verified']);self.assertIsNone(rows[2]['log'])
+        self.assertEqual(rows[3]['selection_state'],'NO_SAMPLE_CANDIDATE')
+        self.assertFalse(detail['backup_task_detail']['artifact_verified'])
+        self.assertFalse(detail['backup_task_detail']['restore_verified'])
+        out=self.base/'out';out.mkdir(mode=0o700)
+        with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline only')):
+            report=a.write_local_report(raw,out)
+            self.assertTrue(a.verify_local_report(report,raw)['projection_verified'])
+            safe=a.write_local_safe_bundle(raw,out)
+            self.assertTrue(a.verify_local_safe_bundle(safe))
+        for file in (*report.iterdir(),*safe.iterdir()):self.assertNotIn('PRIVATE-',file.read_text())
+        self.assertNotIn('backup_task_details',(safe/'safe-coverage.json').read_text())
+        self.assertEqual(a.verify_local(raw),verdict)
+        metadata=raw/'backup-detail-0-log.result.json'; original=metadata.read_bytes()
+        altered=json.loads(original);altered['argv_sha256']=a._argv_digest((*a.RESOURCE_WRAPPER,'/usr/bin/pvesh','get',f'/nodes/fixture/tasks/{two["upid"]}/log','--start','0','--limit','3000','--output-format','json'))
+        metadata.write_text(json.dumps(altered))
+        with self.assertRaisesRegex(a.LocalAuditError,'Task detail argv contradicts'):a.verify_local(raw)
+        metadata.write_bytes(original)
+        self.assertEqual(a.verify_local(raw),verdict)
+
+    def test_task_detail_selection_guards_and_log_negative_controls(self):
+        until=1780000000;window={'node':'fixture','since':until-90*86400,'until':until}
+        row={'upid':f'UPID:fixture:00000001:00000002:{until-1:08X}:vzdump:101:PRIVATE-USER@pam:',
+             'node':'fixture','type':'vzdump','starttime':until-1}
+        def saved(pages):
+            return lambda fd,op,size: ('SUCCESS',json.dumps(pages[a.PAGE_IDS.index(op)]).encode())
+        for pages in ([[row],[row],[],[],[]],[[row, row],[],[],[],[]],[[{**row,'pid':2}],[],[],[],[]]):
+            with patch.object(a,'_guest_saved',side_effect=saved(pages)):
+                self.assertIsNone(a._task_detail_candidates(None,window,4096))
+                with self.assertRaises(PermissionError):a._task_detail_argv(None,a.TASK_DETAIL_IDS[0],window,4096)
+        with patch.object(a,'_guest_saved',return_value=('NOT_ATTEMPTED',None)):
+            self.assertIsNone(a._task_detail_candidates(None,window,4096))
+        with patch.object(a,'_guest_saved',side_effect=saved([[row],[],[],[],[]])):
+            self.assertEqual(a._task_detail_candidates(None,window,4096)[0][:3],(row['upid'],a.PAGE_IDS[0],0))
+        for rows in ([{'n':2,'t':'x'}],[{'n':True,'t':'x'}],[{'n':1,'t':'x'},{'n':3,'t':'x'}],[{'n':1,'t':1}],[{'n':1,'t':'x'*65537}]):
+            with patch.object(a,'_guest_saved',return_value=('SUCCESS',json.dumps(rows).encode())):
+                self.assertEqual(a._task_detail_log(None,'ignored',4096),('PARSE_FAILED',None))
+        with patch.object(a,'_guest_saved',return_value=('SUCCESS',b'[{"n":1,"t":"prefix Finished Backup of VM 101"}]')):
+            self.assertEqual(a._task_detail_log(None,'ignored',4096)[1]['finished_markers'],0)
+
+    def test_task_detail_profile_resolver_and_node_preflight(self):
+        def inspect_plan(base,operations,resolver,**kwargs):
+            self.assertEqual(len(operations),82)
+            self.assertEqual(operations[43:67],a.TASK_DETAIL_IDS)
+            with self.assertRaises(PermissionError):resolver(a.TASK_DETAIL_IDS[0])
+            with patch.object(a,'_local_node',return_value='other'):
+                with self.assertRaises(PermissionError):resolver(a.TASK_DETAIL_IDS[0],123)
+            expected=('/usr/bin/pvesh','get','/nodes/fixture/tasks/UPID:fixture:00000001:00000002:6A18AFFF:vzdump:101:root@pam:/status','--output-format','json')
+            with patch.object(a,'_task_detail_argv',return_value=expected) as binding:
+                self.assertEqual(resolver(a.TASK_DETAIL_IDS[0],123),(*a.RESOURCE_WRAPPER,*expected))
+                self.assertEqual(binding.call_args.args[0],123)
+            return self.base
+        with patch.object(a.os,'geteuid',return_value=0),patch.object(a.Path,'is_dir',return_value=True), \
+                patch.object(a,'_trusted_vector',side_effect=lambda argv:argv),patch.object(a,'_local_node',return_value='fixture'), \
+                patch.object(a,'_run',side_effect=inspect_plan):
+            self.assertEqual(a.run_segmented_local.__wrapped__(self.base,host_domains=True,adaptive_backup_pages=True,backup_task_details=True),self.base)
+        with self.assertRaises(a.LocalAuditError):a.run_segmented_local.__wrapped__(self.base,backup_task_details=True)
 
     def test_maximum_available_preview_combined_raw_and_explicit_safe(self):
         root = self.base
@@ -49,7 +160,7 @@ class LocalAuditTests(unittest.TestCase):
         self.assertIn("g000-qga-get-osinfo-read", calls)
         self.assertIn("g001-packages-read", calls)
         before = a.verify_local(host), a.verify_local(guest)
-        self.assertEqual(len(before[0]["outcomes"]),58)
+        self.assertEqual(len(before[0]["outcomes"]),82)
         self.assertEqual(before[0]["stop_reason"],a.PAGE_WINDOW_END)
         self.assertEqual(dict(before[0]["outcomes"])["backup-task-page-19"],"NOT_ATTEMPTED")
         outcome = {"host_run":str(host),"guest_run":str(guest),"state":"PARTIAL"}
@@ -57,7 +168,7 @@ class LocalAuditTests(unittest.TestCase):
              patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline only")):
             result = a.run_maximum_available_preview(raw, report)
             self.assertEqual(collect.call_count,1)
-            for flag in ("host_domains","adaptive_backup_pages","guest_metadata","fair_guest_schedule","qga_package_pages","qga_metadata"):
+            for flag in ("host_domains","adaptive_backup_pages","guest_metadata","fair_guest_schedule","qga_package_pages","qga_metadata","backup_task_details"):
                 self.assertIs(collect.call_args.kwargs[flag],True)
             self.assertEqual(result["safe_export_state"],"NOT_REQUESTED")
             self.assertIsNone(result["safe_bundle"])
@@ -86,7 +197,7 @@ class LocalAuditTests(unittest.TestCase):
                 a.run_maximum_available_preview(raw,report)
         self.assertEqual(list(report.iterdir()),[])
         ops=(*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,
-             *a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.ADAPTIVE_PAGE_IDS)
+             *a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.PAGE_IDS,*a.TASK_DETAIL_IDS,*a.ADAPTIVE_PAGE_IDS[5:])
         programs={op:'print("[]")' for op in ops}
         programs['pve-guests']=FileNotFoundError()
         host=self.run_fixture(ops,programs,segment_bytes=4096,per_command_bytes=65536,
@@ -1788,7 +1899,8 @@ class LocalAuditTests(unittest.TestCase):
                    *(a.HOST_INVENTORY_REGISTRY if control_host or maximum_host else ()),
                    *(a.HOST_CONTROL_REGISTRY if control_host or maximum_host else ()),
                    *(a.HOST_IDENTITY_REGISTRY if maximum_host else ()),
-                   *(a.ADAPTIVE_PAGE_IDS if maximum_host else a.PAGE_IDS))
+                   *a.PAGE_IDS, *a.TASK_DETAIL_IDS, *a.ADAPTIVE_PAGE_IDS[5:]) if maximum_host else (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,
+                   *(a.HOST_INVENTORY_REGISTRY if control_host else ()), *(a.HOST_CONTROL_REGISTRY if control_host else ()),*a.PAGE_IDS)
             programs = {op: programs.get(op, 'print("[]")') for op in ops}
             host = self.run_fixture(ops, programs, segment_bytes=4096, per_command_bytes=65536,
                                     page_window={"node": "fixture", "since": 1780000000-90*86400,
