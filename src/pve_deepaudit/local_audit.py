@@ -3598,11 +3598,60 @@ def _qualify_local_systemd(projection):
     return projection
 
 
+def _guest_declared_references(config, kind):
+    """Private configuration references, never actual attachment or route authority."""
+    from .storage_plugin_assurance import SLOT
+    from .storage_detail_preview import volume_target
+    from .network_topology import _name
+    slots = []
+    for key, value in sorted(config.items()):
+        if SLOT.fullmatch(key):
+            family = "storage"
+            if kind == "lxc" and not (key == "rootfs" or key.startswith(("mp", "unused"))):
+                continue
+            if kind == "qemu" and (key == "rootfs" or key.startswith("mp")):
+                continue
+        elif re.fullmatch(r"net[0-9]{1,3}", key):
+            family = "network"
+        else:
+            continue
+        if len(slots) == 128:
+            return {"state": "DEFERRED_SIZE_LIMIT", "rows": None}
+        ref, state = None, "UNQUALIFIED_SELECTOR"
+        if type(value) is str and 0 < len(value) <= 4096:
+            parts = value.split(",")
+            fields = [part.partition("=") for part in parts]
+            keys = [k for k, sep, _ in fields if sep]
+            if len(keys) == len(set(keys)):
+                if family == "storage":
+                    selector = parts[0]
+                    prop = "volume" if kind == "lxc" else "file"
+                    if selector.startswith(prop + "="):
+                        selector = selector[len(prop)+1:]
+                    if not any(k in ("file", "volume") for k, sep, _ in fields[1:] if sep):
+                        parsed = volume_target(selector)
+                        if parsed is not None:
+                            ref, state = parsed[0], "DECLARED_REFERENCE"
+                        elif selector == "none" or selector == "cdrom":
+                            state = "NO_STORAGE_SELECTOR"
+                        elif selector.startswith("/"):
+                            state = "NON_STORAGE_PATH"
+                else:
+                    bridges = [v for k, sep, v in fields if sep and k == "bridge"]
+                    if len(bridges) == 1 and _name(bridges[0]) is not None:
+                        ref, state = bridges[0], "DECLARED_REFERENCE"
+                    elif not bridges:
+                        state = "NO_BRIDGE_SELECTOR"
+        slots.append({"slot": key, "family": family, "reference": ref, "state": state,
+                      "unused_slot": family == "storage" and key.startswith("unused")})
+    return {"state": "OBSERVED", "rows": slots}
+
+
 def _guest_config_observation(fd, target, operations, size):
     """Bounded PVE declaration only. Never render source paths, names or secrets."""
     from .lxc_mount_assurance import inspect_lxc_config
     result = {"state": "NOT_ATTEMPTED", "evidence_operations": [],
-              "effective_configuration_verified": False, "detail": None}
+              "effective_configuration_verified": False, "detail": None, "declared_references": None}
     configs = []
     for op in operations:
         state, raw = _guest_saved(fd, op, size)
@@ -3632,6 +3681,7 @@ def _guest_config_observation(fd, target, operations, size):
         passthrough_keys = [key for key in config if re.fullmatch(r"(?:hostpci|usb)[0-9]{1,2}", key)]
         result["detail"] = {"disk_slots_declared": len(disk_keys), "passthrough_slots_declared": len(passthrough_keys),
                             "scope": "declared-slot-keys-only-not-effective-attachments"}
+    result["declared_references"] = _guest_declared_references(config, target["type"])
     result["state"] = "OBSERVED"
     return result
 
@@ -3809,7 +3859,7 @@ def _analyze_guest_local(path, *, verdict=None):
                 config = _guest_config_observation(fd, target,
                     [prefix + config_probe + "-pre-config", prefix + config_probe + "-post-config"], size)
                 if changed or config["state"] == "TARGET_CHANGED":
-                    config.update(state="TARGET_CHANGED", detail=None)
+                    config.update(state="TARGET_CHANGED", detail=None, declared_references=None)
                     changed = True
                     row["operations"]["kernel"] = "TARGET_CHANGED"
                 row["pve_configuration"] = config
@@ -4341,6 +4391,54 @@ def _host_technical(host, verdict, *, identity_only=False):
         os.close(fd)
 
 
+def _declared_attachment_correlation(host, guest, links):
+    """Cross-stage declared references versus qualified local observations only."""
+    from .network_topology import _name
+    control = host.get("host_control_detail", {})
+    stores = None
+    if control.get("source_states", {}).get("pve-storage-config") == "OBSERVED":
+        stores = {row["storage"]: row for row in control["observations"]["control"]["storage"]}
+    interfaces = None
+    if type(links) is list and len(links) <= 512:
+        names, indexes = {}, set()
+        for item in links:
+            if (type(item) is not dict or _name(item.get("ifname")) is None or
+                    type(item.get("ifindex")) is not int or not 0 < item["ifindex"] < 2**31 or
+                    item["ifname"] in names or item["ifindex"] in indexes):
+                break
+            info = item.get("linkinfo")
+            names[item["ifname"]] = info.get("info_kind") == "bridge" if type(info) is dict and type(info.get("info_kind")) is str else None
+            indexes.add(item["ifindex"])
+        else:
+            interfaces = names
+    rows = []
+    for target in guest["guests"]:
+        config = target.get("pve_configuration", {})
+        refs = config.get("declared_references")
+        observed = config.get("state") == "OBSERVED" and type(refs) is dict and refs["state"] == "OBSERVED"
+        row = {"vmid": target["vmid"], "type": target["type"],
+               "configuration_state": config.get("state", "NOT_ATTEMPTED"),
+               "reference_state": refs["state"] if type(refs) is dict else "UNAVAILABLE",
+               "configuration_evidence": config.get("evidence_operations", []), "references": None,
+               "effective_attachment_verified": False}
+        if observed:
+            row["references"] = []
+            for ref in refs["rows"]:
+                name, family = ref["reference"], ref["family"]
+                source = stores if family == "storage" else interfaces
+                match = name in source if name is not None and source is not None else None
+                store = stores[name] if family == "storage" and match is True else None
+                row["references"].append({**ref, "local_reference_observed": match,
+                    "storage_plugin": store["plugin"] if store is not None else None,
+                    "storage_disabled_declared": store["disabled"] if store is not None else None,
+                    "bridge_kind_observed": interfaces[name] if family == "network" and match is True else None,
+                    "host_evidence_id": "pve-storage-config" if family == "storage" else "ip-links"})
+        rows.append(row)
+    return {"scope": "guest-declarations-versus-local-store-and-link-observations-not-effective-attachments",
+            "storage_config_observed": stores is not None, "link_inventory_observed": interfaces is not None,
+            "rows": rows, "effective_attachment_verified": False, "reachability_verified": False}
+
+
 def analyze_local_combined(host_run, guest_run):
     """Cross-link sealed stages while pinning both private input read sets."""
     with _raw_inputs(host_run, guest_run) as check:
@@ -4358,6 +4456,12 @@ def _analyze_local_combined(host_run, guest_run):
         raise LocalAuditError("Sealed linked host and guest runs required")
     host, guest = analyze_local(host_run), analyze_guest_local(guest_run, verdict=gv)
     detail = _host_technical(host_run, hv)
+    if "host_control_detail" in host and gv["guest_plan"].get("metadata_profile") == GUEST_METADATA_PROFILE:
+        fd = _private_dir(host_run)
+        try:
+            detail["declared_attachment_correlation"] = _declared_attachment_correlation(host, guest, _host_json(fd, hv, "ip-links"))
+        finally:
+            os.close(fd)
     if verify_local(host_run) != hv or verify_local(guest_run) != gv:
         raise LocalAuditError("Linked raw run changed during analysis")
     return {"schema": COMBINED_REPORT_SCHEMA, "private_only": True, "integrity_verified": True,
@@ -4426,9 +4530,13 @@ def _combined_documents(report):
     graph = detail["storage_topology"]
     sections = {"host-disks": detail["disk_metrics"], "host-findings": detail["findings"],
                 "host-topology-nodes": graph["nodes"], "host-topology-edges": graph["edges"], "host-topology-arrays": graph["arrays"]}
+    correlation = detail.get("declared_attachment_correlation")
+    if correlation is not None:
+        sections["guest-declared-attachments"] = correlation["rows"]
     for name, rows in sections.items():
         yield from _section_pages(name, rows)
-    yield "host-technical.json", {**{k: v for k, v in detail.items() if k not in ("disk_metrics", "findings", "storage_topology")},
+    yield "host-technical.json", {**{k: v for k, v in detail.items() if k not in ("disk_metrics", "findings", "storage_topology", "declared_attachment_correlation")},
+                                   **({"declared_attachment_correlation": {k: v for k, v in correlation.items() if k != "rows"}} if correlation is not None else {}),
                                    "storage_topology": {k: v for k, v in graph.items() if k not in ("nodes", "edges", "arrays")},
                                    "section_indexes": [name + "-index.json" for name in sections]}
     yield "combined-report.json", {**{k: v for k, v in report.items() if k not in ("host", "guest", "host_technical")},

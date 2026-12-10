@@ -29,6 +29,72 @@ class LocalAuditTests(unittest.TestCase):
             **dict(timeout=4, whole_timeout=20, per_command_bytes=8*1024*1024,
                    total_bytes=16*1024*1024, reserve=0), **limits})
 
+    def test_declared_references_qualified_no_paths(self):
+        config = {"scsi0":"file=store-one:vm-101-disk-0,size=10G", "ide2":"none,media=cdrom",
+                  "unused0":"store-two:vm-101-disk-1", "virtio0":"store-one:../PRIVATE-PATH",
+                  "sata0":"/dev/PRIVATE-DEVICE", "net0":"virtio=PRIVATE-MAC,bridge=vmbr0",
+                  "net1":"virtio=PRIVATE-MAC,bridge=vmbr0,bridge=vmbr1", "net2":"virtio=PRIVATE-MAC",
+                  "description":"PRIVATE-NOTE", "rootfs":"ignore:foo"}
+        refs = a._guest_declared_references(config, "qemu")
+        rows = {r["slot"]:r for r in refs["rows"]}
+        self.assertEqual(set(rows), {"scsi0","ide2","unused0","virtio0","sata0","net0","net1","net2"})
+        self.assertEqual({k:(r["state"],r["reference"]) for k,r in rows.items()}, {
+            "scsi0":("DECLARED_REFERENCE","store-one"),"ide2":("NO_STORAGE_SELECTOR",None),
+            "unused0":("DECLARED_REFERENCE","store-two"),"virtio0":("UNQUALIFIED_SELECTOR",None),
+            "sata0":("NON_STORAGE_PATH",None),"net0":("DECLARED_REFERENCE","vmbr0"),
+            "net1":("UNQUALIFIED_SELECTOR",None),"net2":("NO_BRIDGE_SELECTOR",None)})
+        self.assertTrue(rows["unused0"]["unused_slot"])
+        self.assertNotIn("PRIVATE-",json.dumps(refs))
+        self.assertEqual(a._guest_declared_references({"rootfs":"volume=local:subvol-101-disk-0"},"lxc")["rows"][0]["reference"],"local")
+        self.assertEqual(a._guest_declared_references({f"net{i}":"bridge=vmbr0" for i in range(129)},"lxc"),{"state":"DEFERRED_SIZE_LIMIT","rows":None})
+
+    def test_declared_attachment_correlation_sealed_combined_and_safe(self):
+        resources = [{"vmid":101,"type":"lxc","node":"fixture","status":"running"},
+                     {"vmid":102,"type":"qemu","node":"fixture","status":"stopped"},
+                     {"vmid":103,"type":"qemu","node":"fixture","status":"running"}]
+        def alter(op,payload):
+            if op.endswith("-config") and op.startswith("g000-"):
+                return {**payload,"rootfs":"local:subvol-101-disk-0", "mp0":"/PRIVATE-BIND,mp=/mnt/private", "net0":"name=eth0,bridge=vmbr0,hwaddr=PRIVATE-MAC"}
+            if op == "e000-config":
+                return {**payload,"scsi0":"backup-store:vm-102-disk-0", "net0":"virtio=PRIVATE-MAC,bridge=missing-bridge", "unused0":"unknown-store:vm-102-disk-1"}
+            if op == "g001-kernel-post-config":
+                return {**payload,"digest":"b"*40,"scsi0":"local:vm-103-disk-0"}
+            return payload
+        programs = {"pve-storage-config":"print("+repr(json.dumps([{"storage":"local","type":"dir","content":"rootdir","disable":0},{"storage":"backup-store","type":"pbs","content":"backup","disable":1}]))+")",
+                    "ip-links":"print("+repr(json.dumps([{"ifindex":2,"ifname":"vmbr0","linkinfo":{"info_kind":"bridge"}},{"ifindex":3,"ifname":"eth0"}]))+")"}
+        host,guest,_ = self.guest_fixture(resources,alter,metadata=True,host_programs=programs,control_host=True)
+        before=(a.verify_local(host),a.verify_local(guest))
+        out=self.base/'out';out.mkdir(mode=0o700)
+        with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline only')):
+            combined=a.analyze_local_combined(host,guest)
+            detail=combined['host_technical']['declared_attachment_correlation']
+            self.assertTrue(detail['storage_config_observed']);self.assertTrue(detail['link_inventory_observed'])
+            self.assertFalse(detail['effective_attachment_verified']);self.assertFalse(detail['reachability_verified'])
+            rows={r['vmid']:r for r in detail['rows']}
+            refs={r['slot']:r for r in rows['101']['references']}
+            self.assertTrue(refs['rootfs']['local_reference_observed']);self.assertEqual(refs['rootfs']['storage_plugin'],'dir')
+            self.assertTrue(refs['net0']['bridge_kind_observed']);self.assertIsNone(refs['mp0']['local_reference_observed'])
+            refs={r['slot']:r for r in rows['102']['references']}
+            self.assertEqual(refs['scsi0']['storage_plugin'],'pbs');self.assertTrue(refs['scsi0']['storage_disabled_declared'])
+            self.assertFalse(refs['net0']['local_reference_observed']);self.assertFalse(refs['unused0']['local_reference_observed'])
+            self.assertEqual(rows['103']['configuration_state'],'TARGET_CHANGED');self.assertIsNone(rows['103']['references'])
+            unavailable=a._declared_attachment_correlation({},combined['guest'],[{"ifindex":2,"ifname":"vmbr0"},{"ifindex":2,"ifname":"other"}])
+            self.assertFalse(unavailable['link_inventory_observed']);self.assertFalse(unavailable['storage_config_observed'])
+            self.assertTrue(all(r['local_reference_observed'] is None for row in unavailable['rows'] for r in row['references'] or []))
+            report=a.write_local_combined_report(host,guest,out)
+            self.assertTrue(a.verify_local_combined_report(report,host,guest)['integrity_verified'])
+            self.assertTrue((report/'guest-declared-attachments-index.json').is_file())
+            safe=a.write_local_combined_safe(host,guest,out)
+            self.assertTrue(a.verify_local_combined_safe(safe)['structure_verified'])
+            for file in report.iterdir():
+                self.assertNotIn('PRIVATE-BIND',file.read_text());self.assertNotIn('PRIVATE-MAC',file.read_text())
+            for file in safe.iterdir():
+                for marker in ('backup-store','vmbr0','declared_references','declared_attachment_correlation','PRIVATE-'):
+                    self.assertNotIn(marker,file.read_text())
+            (report/'guest-declared-attachments-index.json').write_text('{}')
+            with self.assertRaises(a.LocalAuditError):a.verify_local_combined_report(report,host,guest)
+        self.assertEqual((a.verify_local(host),a.verify_local(guest)),before)
+
     def test_adaptive_backup_page_policy_negative_controls(self):
         from pve_deepaudit.command import allowed
         until=1796688000
@@ -1625,13 +1691,14 @@ class LocalAuditTests(unittest.TestCase):
 
     # UC guest route fixtures: the production argv is derived and checked but
     # only a fixed synthetic Python child is ever launched on the test runner.
-    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False):
+    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False, control_host=False):
         if resources is None:
             resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
                          {"vmid": 102, "type": "qemu", "node": "fixture", "status": "stopped"}]
         programs = {**(host_programs or {}), "pve-guests": "print(" + repr(json.dumps(resources)) + ")"}
-        if extended_host:
-            ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY, *a.PAGE_IDS)
+        if extended_host or control_host:
+            ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY,
+                   *(a.HOST_INVENTORY_REGISTRY if control_host else ()), *(a.HOST_CONTROL_REGISTRY if control_host else ()), *a.PAGE_IDS)
             programs = {op: programs.get(op, 'print("[]")') for op in ops}
             host = self.run_fixture(ops, programs, segment_bytes=4096, per_command_bytes=65536,
                                     page_window={"node": "fixture", "since": 1780000000-90*86400,
