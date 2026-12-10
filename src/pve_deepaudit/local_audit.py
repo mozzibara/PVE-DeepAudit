@@ -2697,20 +2697,37 @@ def _analyze_guest_local(path, *, verdict=None):
                 row["state"] = "TARGET_CHANGED"
                 row["evidence_operations"] = [op for op in verdict["sealed_evidence"] if op.startswith(prefix)]
                 continue
-            try:
-                row["observations"] = _admin_linux_detail(obs)
-            except ValueError:
-                row["state"] = "PARSE_FAILED"
-                continue
-            if any(state == "OBSERVED" for state in row["operations"].values()):
+            # The current Local Linux sections have independent sources and
+            # validation contracts. A rejected private label in one section
+            # must not erase other validated observations or their evidence.
+            # Keep the legacy validator unchanged; never publish rejected data.
+            section_probes = {"platform": GUEST_PROBES[:2],
+                              "packages": GUEST_PROBES[2:3],
+                              "systemd": GUEST_PROBES[3:]}
+            failures = {}
+            for section, detail in obs.items():
+                if section not in section_probes:
+                    raise LocalAuditError("Unregistered local guest detail section")
+                try:
+                    row["observations"].update(_admin_linux_detail({section: detail}))
+                except ValueError:
+                    failures[section] = "PROJECTION_REJECTED"
+            if failures:
+                row["normalization_failures"] = failures
+            # Probe states still describe guarded capture, not normalization.
+            # Only accepted sections can qualify a positive summary/count.
+            accepted = row["observations"]
+            if any(row["operations"][probe] == "OBSERVED"
+                   for section in accepted for probe in section_probes[section]):
                 row["state"] = "PARTIAL"  # bounded stage, not complete guest inventory
                 required = GUEST_PROBES if manager in ("deb", "rpm") else GUEST_PROBES[:3]
-                row["bounded_stage_complete"] = bool(manager and obs["platform"]["status"] == "observed" and
-                    obs.get("packages", {}).get("status") == "observed" and
-                    (manager == "apk" or obs.get("systemd", {}).get("status") == "observed") and
+                row["bounded_stage_complete"] = bool(not failures and manager and
+                    accepted.get("platform", {}).get("status") == "observed" and
+                    accepted.get("packages", {}).get("status") == "observed" and
+                    (manager == "apk" or accepted.get("systemd", {}).get("status") == "observed") and
                     all(row["operations"][probe] == "OBSERVED" for probe in required))
             else:
-                row["state"] = "UNKNOWN"
+                row["state"] = "PARSE_FAILED" if failures else "UNKNOWN"
             row["evidence_operations"] = [op for op in verdict["sealed_evidence"] if op.startswith(prefix)]
     finally:
         os.close(fd)

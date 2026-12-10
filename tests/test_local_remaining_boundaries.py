@@ -621,6 +621,40 @@ class RemainingBoundaryTests(unittest.TestCase):
                 results.append(projected)
         self.assertEqual(results[0], results[1])
 
+    def test_guest_private_section_rejection_preserves_independent_evidence(self):
+        import socket
+        def alter(op, payload):
+            if op.endswith('-service-files-read'):
+                return 'secret-agent.service enabled\n'
+            if op.endswith('-service-units-read'):
+                return 'secret-agent.service loaded active running\n'
+            return payload
+        host, guest, calls = self.guest_fixture(alter=alter)
+        out = self.base / 'out'; out.mkdir(mode=0o700)
+        with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('no collection')), \
+             patch.object(socket, 'socket', side_effect=AssertionError('no network')):
+            verdict = a.verify_local(guest)
+            row = a.analyze_guest_local(guest)['guests'][0]
+            self.assertEqual(row['state'], 'PARTIAL')
+            self.assertFalse(row['bounded_stage_complete'])
+            self.assertEqual(row['observations']['platform']['distribution_id'], 'debian')
+            self.assertEqual([p['name'] for p in row['observations']['packages']['packages']], ['bash'])
+            self.assertNotIn('systemd', row['observations'])
+            self.assertEqual(row['normalization_failures'], {'systemd': 'PROJECTION_REJECTED'})
+            self.assertIn('g000-service-files-read', row['evidence_operations'])
+            self.assertIn('g000-packages-read', row['evidence_operations'])
+            report = a.write_local_report(guest, out)
+            self.assertTrue(a.verify_local_guest_report(report, guest)['integrity_verified'])
+            safe = a.verify_local_safe_bundle(a.write_local_safe_bundle(guest, out))['guests'][0]
+            self.assertTrue(safe['platform_observed'])
+            self.assertEqual(safe['packages_observed'], 1)
+            self.assertIsNone(safe['services_observed'])
+            self.assertFalse(safe['bounded_stage_complete'])
+            self.assertNotIn('secret-agent', json.dumps(safe))
+            combined = a.write_local_combined_safe(host, guest, out)
+            self.assertTrue(a.verify_local_combined_safe(combined)['structure_verified'])
+            self.assertEqual(a.verify_local(guest), verdict)
+
     def test_public_safe_verifiers_reject_changed_identity_disguised_as_parse_failure(self):
         from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
