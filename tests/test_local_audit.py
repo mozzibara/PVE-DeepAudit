@@ -29,6 +29,73 @@ class LocalAuditTests(unittest.TestCase):
             **dict(timeout=4, whole_timeout=20, per_command_bytes=8*1024*1024,
                    total_bytes=16*1024*1024, reserve=0), **limits})
 
+    def test_host_domain_profile_reuses_readers_and_private_diagnostics(self):
+        from pve_deepaudit.command import allowed
+        expected = {
+            'pressure-cpu': ('/usr/bin/cat', '/proc/pressure/cpu'),
+            'pressure-memory': ('/usr/bin/cat', '/proc/pressure/memory'),
+            'pressure-io': ('/usr/bin/cat', '/proc/pressure/io'),
+            'mdstat': ('/usr/bin/cat', '/proc/mdstat'),
+            'cluster-status': ('/usr/bin/pvesh', 'get', '/cluster/status', '--output-format', 'json'),
+            'ip-route': ('/usr/sbin/ip', '-j', 'route'),
+            'ip-links': ('/usr/sbin/ip', '-j', '-d', 'link', 'show'),
+        }
+        self.assertEqual(dict(a.HOST_DOMAIN_REGISTRY), expected)
+        for op, argv in expected.items():
+            self.assertTrue(allowed((Path(argv[0]).name, *argv[1:])))
+            self.assertIn((*a.RESOURCE_WRAPPER, *argv), a._fixed_host_vectors(op, v2=True, window=None))
+        ops = (*a.REGISTRY, *expected, *a.PAGE_IDS)
+        for bad in (('pressure-cpu',), (*ops[:-1], 'kernel'), (*ops, 'ip-route')):
+            with self.assertRaises(a.LocalAuditError):
+                a._validate_plan(bad, v2=True)
+        with self.assertRaises(a.LocalAuditError):
+            a._validate_plan(ops)
+        self.assertNotEqual(a._registry_digest(True), a._registry_digest(True, host_domains=True))
+        payload = {'cpu': '{"lscpu":[]}', 'block-devices': '{"blockdevices":[]}',
+                   'interfaces': '[]', 'pve-guests': '[]',
+                   'pressure-cpu': 'some avg10=55.25 avg60=10.00 avg300=1.00 total=123\n',
+                   'pressure-memory': 'some avg10=1 avg10=99 total=7\n',
+                   'mdstat': 'Personalities : [raid1]\nmd0 : inactive sda1[0]\nunused devices: <none>\n',
+                   'cluster-status': '[{"type":"cluster","quorate":0,"nodes":2,"name":"PRIVATE-CANARY"}]',
+                   'ip-route': '[{"dst":"default","gateway":"192.0.2.123"},{"dst":"198.51.100.0/24"}]',
+                   'ip-links': '[{"ifname":"PRIVATE-CANARY","address":"00:11:22:33:44:55"}]'}
+        programs = {op: 'print(' + repr(payload.get(op, '[]')) + ')' for op in ops}
+        programs['pressure-io'] = FileNotFoundError()
+        now = 1780000000
+        raw = self.run_fixture(ops, programs, segment_bytes=4096,
+                               page_window={'node': 'fixture', 'since': now-90*86400, 'until': now},
+                               per_command_bytes=65536, whole_timeout=90)
+        verdict = a.verify_local(raw)
+        self.assertTrue(verdict['integrity_verified'])
+        self.assertFalse(verdict['complete'])
+        detail = a.analyze_local(raw)['host_domain_detail']
+        self.assertEqual(detail['pressure'][0]['avg10'], {'some': 55.25})
+        self.assertEqual(detail['pressure'][1]['status'], 'unknown')
+        self.assertEqual(detail['source_states']['pressure-memory'], 'PARSE_FAILED')
+        self.assertEqual(detail['source_states']['pressure-io'], 'TOOL_MISSING')
+        self.assertEqual(detail['cluster']['quorate'], False)
+        self.assertEqual(detail['cluster']['members'], 2)
+        self.assertEqual(detail['mdraid']['arrays'][0]['device'], '/dev/md0')
+        self.assertEqual(detail['network_structural']['ip-route']['default_routes_observed'], 1)
+        self.assertEqual(detail['network_structural']['ip-links']['items_observed'], 1)
+        self.assertEqual({x['rule_id'] for x in detail['findings']},
+                         {'PSI_PRESSURE_HIGH', 'PSI_UNAVAILABLE', 'PVE_CLUSTER_QUORUM_LOST', 'MD_ARRAY_INACTIVE'})
+        self.assertFalse(detail['full_inventory_verified'])
+        self.assertNotIn('PRIVATE-CANARY', json.dumps(detail))
+        out = self.base / 'reports'; out.mkdir(mode=0o700)
+        report = a.write_local_report(raw, out)
+        self.assertTrue(a.verify_local_report(report, raw))
+        safe = a.write_local_safe_bundle(raw, out)
+        self.assertTrue(a.verify_local_safe_bundle(safe))
+        self.assertNotIn('PRIVATE-CANARY', (safe/'safe-coverage.json').read_text())
+        self.assertNotIn('host_domain_detail', (safe/'safe-coverage.json').read_text())
+        self.assertEqual(a.verify_local(raw), verdict)
+        manifest = raw/'manifest.json'
+        doc = json.loads(manifest.read_text()); doc['registry_sha256'] = a._registry_digest(True)
+        manifest.write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError):
+            a.verify_local(raw)
+
     def test_large_binary_stdout_and_stderr(self):
         path = self.run_fixture(programs={"kernel": "import os; os.write(1,b'\\xff'*300000); os.write(2,b'x'*200000)"})
         self.assertEqual((path/"kernel.stdout.bin").read_bytes(), b"\xff"*300000)

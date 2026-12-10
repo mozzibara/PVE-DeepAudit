@@ -42,6 +42,16 @@ REGISTRY = MappingProxyType({
     "pve-guests": ("/usr/bin/pvesh", "get", "/cluster/resources", "--type", "vm",
                    "--output-format", "json"),
 })
+# Optional reviewed host domain profile. Old plans and digests remain unchanged.
+HOST_DOMAIN_REGISTRY = MappingProxyType({
+    "pressure-cpu": ("/usr/bin/cat", "/proc/pressure/cpu"),
+    "pressure-memory": ("/usr/bin/cat", "/proc/pressure/memory"),
+    "pressure-io": ("/usr/bin/cat", "/proc/pressure/io"),
+    "mdstat": ("/usr/bin/cat", "/proc/mdstat"),
+    "cluster-status": ("/usr/bin/pvesh", "get", "/cluster/status", "--output-format", "json"),
+    "ip-route": ("/usr/sbin/ip", "-j", "route"),
+    "ip-links": ("/usr/sbin/ip", "-j", "-d", "link", "show"),
+})
 SCHEMA_V2 = "pve-deepaudit-local-raw-v2"
 SCHEMA_GUEST = "pve-deepaudit-local-guest-raw-v3"
 GUEST_LIMIT = 8
@@ -552,6 +562,8 @@ def _guarded_local(func):
                     request["total_bytes"], request["reserve"], v2=v2)
             if v2:
                 _segment_policy(request["segment_bytes"], request["per_command_bytes"])
+            if "host_domains" in request and type(request["host_domains"]) is not bool:
+                raise LocalAuditError("Invalid host domain profile flag")
             if "qga_package_pages" in request and type(request["qga_package_pages"]) is not bool:
                 raise LocalAuditError("Invalid partition profile flag")
             if request.get("operations") is not None:
@@ -769,12 +781,21 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
                     raise LocalAuditError("Contained descendants remain; no further capture")
 
 
+def _host_domain_plan(operations):
+    return type(operations) in (list, tuple) and any(
+        type(op) is str and op in HOST_DOMAIN_REGISTRY for op in operations)
+
+
 def _validate_plan(operations, *, v2=False, guest_plan=None):
     if guest_plan is not None:
         expected = _guest_operations(guest_plan)
         if type(operations) not in (tuple, list) or tuple(operations) != expected:
             raise LocalAuditError("Invalid guest operation plan")
         return expected
+    if _host_domain_plan(operations):
+        if not v2 or tuple(operations) != (*REGISTRY, *HOST_DOMAIN_REGISTRY, *PAGE_IDS):
+            raise LocalAuditError("Invalid fixed host domain plan")
+        return tuple(operations)
     if type(operations) not in (list, tuple) or not operations or any(
             type(x) is not str or (x not in REGISTRY and not (v2 and x in PAGE_IDS)) for x in operations):
         raise LocalAuditError("Unknown operation")
@@ -798,8 +819,10 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False):
     contract = dict(REGISTRY)
+    if host_domains:
+        contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
     if v2:
         contract["page-contract"] = [*PAGE_IDS, PAGE_SIZE, "vzdump-all-90d-pinned-end-v1"]
         contract["resource-contract"] = ["prlimit", "as=1073741824", "nofile=256", "core=0", "cpu=300"]
@@ -887,8 +910,8 @@ def _page_argv(op, window):
 
 def _fixed_host_vectors(op, *, v2, window):
     """Pure fixed host vectors, including the reviewed Debian ip alias."""
-    argv = _page_argv(op, window) if op in PAGE_IDS else REGISTRY[op]
-    variants = (argv, ("/usr/bin/ip", *argv[1:])) if op == "interfaces" else (argv,)
+    argv = _page_argv(op, window) if op in PAGE_IDS else (HOST_DOMAIN_REGISTRY[op] if op in HOST_DOMAIN_REGISTRY else REGISTRY[op])
+    variants = (argv, ("/usr/bin/ip", *argv[1:])) if op in ("interfaces", "ip-route", "ip-links") else (argv,)
     return tuple((*RESOURCE_WRAPPER, *item) if v2 else item for item in variants)
 
 
@@ -923,7 +946,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
         raise LocalAuditError("Page window requires segmented schema")
     if execution_mode not in {"SYNTHETIC_FIXTURE", "LOCAL_HOST"}:
         raise LocalAuditError("Invalid execution mode")
-    if type(host_argv_contract) is not bool or (host_argv_contract and (guest or execution_mode != "LOCAL_HOST")):
+    if (type(host_argv_contract) is not bool or (host_argv_contract and (guest or execution_mode != "LOCAL_HOST")) or
+            (_host_domain_plan(operations) and execution_mode == "LOCAL_HOST" and not host_argv_contract)):
         raise LocalAuditError("Invalid host argv contract")
     end = min(time.monotonic() + whole_timeout, _DEADLINE.get())
     boundary = _BOUNDARY.get()
@@ -955,7 +979,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
         _publish(folder, "manifest.json", {"schema": SCHEMA_GUEST if guest else SCHEMA_V2 if v2 else SCHEMA, "operations": list(operations),
                  "per_command_bytes": per_command_bytes, "total_bytes": total_bytes,
                  "timeout": timeout, "whole_timeout": whole_timeout, "reserve": reserve,
-                 "execution_mode": execution_mode, "registry_sha256": _registry_digest(v2, guest, bool(guest_plan and guest_plan.get("partition_profile"))),
+                 "execution_mode": execution_mode, "registry_sha256": _registry_digest(v2, guest, bool(guest_plan and guest_plan.get("partition_profile")),
+                    host_domains=_host_domain_plan(operations)),
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
@@ -1073,8 +1098,10 @@ def run_local(base, operations=None, *, timeout=30, whole_timeout=900,
 @_guarded_local
 def run_segmented_local(base, *, timeout=30, whole_timeout=900,
                         per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
-                        reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES):
+                        reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, host_domains=False):
     """Fixed host and bounded local backup-task window, not full inventory."""
+    if type(host_domains) is not bool:
+        raise LocalAuditError("Invalid host domain profile flag")
     if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
         raise LocalAuditError("PVE root environment required")
     _trusted_argv("pve-version")
@@ -1083,12 +1110,16 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
     def resolver(op):
         if op in PAGE_IDS and (window["node"] is None or _local_node() != window["node"]):
             raise PermissionError("Local node route changed or unavailable")
-        argv = _trusted_vector(_page_argv(op, window)) if op in PAGE_IDS else _trusted_argv(op)
+        if op in HOST_DOMAIN_REGISTRY:
+            argv = _trusted_vector(HOST_DOMAIN_REGISTRY[op])
+        else:
+            argv = _trusted_vector(_page_argv(op, window)) if op in PAGE_IDS else _trusted_argv(op)
         trusted = _resource_argv(argv)
         if trusted not in _fixed_host_vectors(op, v2=True, window=window):
             raise PermissionError("Noncanonical host executable path")
         return trusted
-    return _run(base, (*REGISTRY, *PAGE_IDS), resolver, timeout=timeout, whole_timeout=whole_timeout,
+    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *PAGE_IDS) if host_domains else (*REGISTRY, *PAGE_IDS)
+    return _run(base, operations, resolver, timeout=timeout, whole_timeout=whole_timeout,
                 per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window, host_argv_contract=True)
 
@@ -1335,10 +1366,12 @@ def verify_local(path):
                 type(plan.get("started_unix_ns")) is not int or plan["started_unix_ns"] <= 0 or
                 type(plan.get("execution_mode")) is not str or plan["execution_mode"] not in {"SYNTHETIC_FIXTURE", "LOCAL_HOST"} or
                 plan.get("registry_sha256") != _registry_digest(v2, guest, bool(guest and
-                    type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("partition_profile"))) or not _is_sha(plan.get("source_observed_sha256"))):
+                    type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("partition_profile")),
+                    host_domains=_host_domain_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
         host_contract = "host_argv_contract" in plan
-        if host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1"):
+        if ((host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1")) or
+                (_host_domain_plan(plan.get("operations")) and plan["execution_mode"] == "LOCAL_HOST" and not host_contract)):
             raise LocalAuditError("Unknown host argv contract")
         closure_required = "session_cleanup_required" in plan
         if closure_required and (plan["session_cleanup_required"] is not True or plan["execution_mode"] != "LOCAL_HOST"):
@@ -1581,7 +1614,8 @@ REPORT_SCHEMA = "pve-deepaudit-local-coverage-v1"
 PARSE_CAP = 4 * 1024 * 1024
 ROW_PARSE_CAP = 1024 * 1024
 JSON_ROWS = MappingProxyType({"cpu": "lscpu", "block-devices": "blockdevices",
-                              "interfaces": None, "pve-guests": None})
+                              "interfaces": None, "pve-guests": None,
+                              "cluster-status": None, "ip-route": None, "ip-links": None})
 
 
 def _observed_rows(raw, key):
@@ -1757,6 +1791,69 @@ def analyze_local(path):
         return report
 
 
+def _host_domain_detail(fd, verdict):
+    from .pressure import pressure_metrics, pressure_checks
+    from .mdraid_state import mdraid_metrics, mdraid_checks
+    from .pve_status import cluster_status, cluster_checks
+    from .privacy_projection import project_network_metadata
+    records, coverage = {}, {}
+    states = dict(verdict["outcomes"])
+    for op in HOST_DOMAIN_REGISTRY:
+        state = states.get(op, "NOT_ATTEMPTED")
+        coverage[op] = state
+        if state != "SUCCESS":
+            continue
+        info = verdict["sealed_evidence"][op]["stdout"]
+        if info["bytes"] > 65536:
+            coverage[op] = "DEFERRED_SIZE_LIMIT"
+            continue
+        raw = _verified_stdout(fd, op, info, verdict)
+        try:
+            value = raw.decode("utf-8", errors="strict")
+            if op in ("cluster-status", "ip-route", "ip-links"):
+                obj = json.loads(value, object_pairs_hook=_unique_pairs,
+                                 parse_constant=_invalid_constant, parse_float=_finite_float)
+                if type(obj) is not list or any(type(row) is not dict for row in obj):
+                    raise ValueError("Unexpected domain rows")
+                if op == "cluster-status" and any(row.get("type") == "cluster" and
+                        type(row.get("quorate")) not in (bool, int, str) for row in obj):
+                    raise ValueError("Unexpected quorum type")
+            if op.startswith("pressure-"):
+                kinds = set()
+                for line in value.splitlines():
+                    words = line.split()
+                    if not words:
+                        continue
+                    keys = [word.split("=", 1)[0] for word in words[1:]]
+                    if words[0] in kinds or len(keys) != len(set(keys)):
+                        raise ValueError("Duplicate pressure fields")
+                    kinds.add(words[0])
+        except (ValueError, UnicodeError, RecursionError):
+            coverage[op] = "PARSE_FAILED"
+            continue
+        records[op] = {"id": op, "status": "ok", "truncated": False, "_stdout": value}
+        coverage[op] = "VALIDATED_INPUT"
+    pressure = pressure_metrics(records)
+    cluster = cluster_status(records)
+    try:
+        raid = mdraid_metrics(records)
+        if len(raid["arrays"]) > 32 or len(_metadata_bytes(raid)) > 12000:
+            raise ValueError("RAID detail exceeds bounded report")
+        raid_findings = mdraid_checks(raid)
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        raid = {"status": "unknown", "arrays": [], "evidence_id": "mdstat", "source": "kernel:/proc/mdstat"}
+        raid_findings = []
+        coverage["mdstat"] = "DEFERRED_OR_PARSE_FAILED"
+    network = {}
+    for op in ("ip-route", "ip-links"):
+        projected = project_network_metadata(records[op]["_stdout"], op) if op in records else None
+        network[op] = json.loads(projected) if projected is not None else None
+    return {"scope": "bounded-host-domain-observations-not-full-health",
+            "source_states": coverage, "pressure": pressure, "cluster": cluster, "mdraid": raid,
+            "network_structural": network, "findings": pressure_checks(pressure) + cluster_checks(cluster) + raid_findings,
+            "full_inventory_verified": False}
+
+
 def _analyze_local(path):
     verdict = verify_local(path)
     if verdict["schema"] == SCHEMA_GUEST:
@@ -1798,6 +1895,7 @@ def _analyze_local(path):
                     else:
                         row["normalization_state"] = "OBSERVED"
             rows.append(row)
+        domain_detail = _host_domain_detail(fd, verdict) if _host_domain_plan([op for op, _ in verdict["outcomes"]]) else None
     finally:
         os.close(fd)
     if verify_local(path) != verdict:
@@ -1809,6 +1907,7 @@ def _analyze_local(path):
             "analysis_source_sha256": _source_digest(), "parse_cap_bytes": PARSE_CAP,
             "operations": rows, "scope": "initial-coverage-not-health-or-full-inventory",
             "full_inventory_verified": False,
+            **({"host_domain_detail": domain_detail} if domain_detail is not None else {}),
             **({"allocations": verdict["allocations"]} if verdict["schema"] == SCHEMA_V2 else {}),
             **({"pagination": _assess_pages(pages, verdict["page_window"])} if verdict.get("page_window") is not None else {})}
 
@@ -2943,7 +3042,8 @@ def verify_guest_origin(guest_run, host_run):
 @_guarded_local
 def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                           per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
-                          reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False):
+                          reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
+                          host_domains=False):
     """Single explicit launch, two sealed stages, one shared raw/time budget.
 
     The host stage receives at most half initially; unused raw/time budget is
@@ -2956,7 +3056,8 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
     deadline = min(time.monotonic() + whole_timeout, _DEADLINE.get())
     host = run_segmented_local(base, timeout=timeout, whole_timeout=whole_timeout // 2,
                                per_command_bytes=per_command_bytes, total_bytes=total_bytes // 2,
-                               reserve=reserve, segment_bytes=segment_bytes)
+                               reserve=reserve, segment_bytes=segment_bytes,
+                               **({"host_domains": True} if host_domains else {}))
     result = {"host_run": str(host), "guest_run": None, "state": "HOST_INVENTORY_UNAVAILABLE"}
     verdict = verify_local(host)
     if (not verdict["integrity_verified"] or verdict["stop_reason"] in {"UNCERTAIN_EXECUTION", "CPU_BUDGET"} or

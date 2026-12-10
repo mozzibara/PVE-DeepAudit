@@ -849,6 +849,7 @@ def main(argv: list[str] | None = None) -> int:
     p_local_run.add_argument("--per-command-mib", type=int, default=256)
     p_local_run.add_argument("--reserve-mib", type=int, default=64)
     p_local_run.add_argument("--include-guests", action="store_true", help="Bounded guarded guest stage with shared raw/time budget")
+    p_local_run.add_argument("--host-domains", action="store_true", help="Optional reviewed PSI, mdraid, PVE cluster and network structural reads")
     p_local_run.add_argument("--qga-package-pages", action="store_true", help="Optional fixed Debian QGA source partitions")
     def do_local_run(a: argparse.Namespace) -> int:
         if a.qga_package_pages and not a.include_guests:
@@ -857,11 +858,13 @@ def main(argv: list[str] | None = None) -> int:
         if a.include_guests:
             result = run_local_with_guests(a.output, total_bytes=a.total_mib * 1024**2,
                        per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2,
-                       qga_package_pages=a.qga_package_pages)
+                       qga_package_pages=a.qga_package_pages,
+                       **({"host_domains": True} if a.host_domains else {}))
             print(json.dumps(result, sort_keys=True))
             return 0 if result["state"] == "BOUNDED_STAGE_COMPLETE" else 1
         path = run_segmented_local(a.output, total_bytes=a.total_mib * 1024**2,
-                                   per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2)
+                                   per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2,
+                                   **({"host_domains": True} if a.host_domains else {}))
         print(path)
         return 0 if verify_local(path)["complete"] else 1
     p_local_run.set_defaults(func=do_local_run)
