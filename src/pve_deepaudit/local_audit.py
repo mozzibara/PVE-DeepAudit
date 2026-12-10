@@ -52,6 +52,13 @@ HOST_DOMAIN_REGISTRY = MappingProxyType({
     "ip-route": ("/usr/sbin/ip", "-j", "route"),
     "ip-links": ("/usr/sbin/ip", "-j", "-d", "link", "show"),
 })
+# Additive v2 profile; the v1 domain plan/digest remain verifiable.
+HOST_EXTRA_REGISTRY = MappingProxyType({
+    "host-memory": ("/usr/bin/free", "-b"),
+    "host-netdev": ("/usr/bin/cat", "/proc/net/dev"),
+    "bridge-vlan-runtime": ("/usr/sbin/bridge", "-j", "vlan", "show"),
+    "kernel-warnings": ("/usr/bin/journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200"),
+})
 SCHEMA_V2 = "pve-deepaudit-local-raw-v2"
 SCHEMA_GUEST = "pve-deepaudit-local-guest-raw-v3"
 GUEST_LIMIT = 8
@@ -783,7 +790,12 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
 
 def _host_domain_plan(operations):
     return type(operations) in (list, tuple) and any(
-        type(op) is str and op in HOST_DOMAIN_REGISTRY for op in operations)
+        type(op) is str and (op in HOST_DOMAIN_REGISTRY or op in HOST_EXTRA_REGISTRY) for op in operations)
+
+
+def _host_extra_plan(operations):
+    return type(operations) in (list, tuple) and any(
+        type(op) is str and op in HOST_EXTRA_REGISTRY for op in operations)
 
 
 def _validate_plan(operations, *, v2=False, guest_plan=None):
@@ -793,7 +805,9 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
             raise LocalAuditError("Invalid guest operation plan")
         return expected
     if _host_domain_plan(operations):
-        if not v2 or tuple(operations) != (*REGISTRY, *HOST_DOMAIN_REGISTRY, *PAGE_IDS):
+        expected = (*REGISTRY, *HOST_DOMAIN_REGISTRY,
+                    *(HOST_EXTRA_REGISTRY if _host_extra_plan(operations) else ()), *PAGE_IDS)
+        if not v2 or tuple(operations) != expected:
             raise LocalAuditError("Invalid fixed host domain plan")
         return tuple(operations)
     if type(operations) not in (list, tuple) or not operations or any(
@@ -819,10 +833,12 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False):
     contract = dict(REGISTRY)
     if host_domains:
         contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
+    if host_extra:
+        contract["host-domain-extra-v2"] = dict(HOST_EXTRA_REGISTRY)
     if v2:
         contract["page-contract"] = [*PAGE_IDS, PAGE_SIZE, "vzdump-all-90d-pinned-end-v1"]
         contract["resource-contract"] = ["prlimit", "as=1073741824", "nofile=256", "core=0", "cpu=300"]
@@ -910,8 +926,15 @@ def _page_argv(op, window):
 
 def _fixed_host_vectors(op, *, v2, window):
     """Pure fixed host vectors, including the reviewed Debian ip alias."""
-    argv = _page_argv(op, window) if op in PAGE_IDS else (HOST_DOMAIN_REGISTRY[op] if op in HOST_DOMAIN_REGISTRY else REGISTRY[op])
+    if op in PAGE_IDS:
+        argv = _page_argv(op, window)
+    elif op in HOST_EXTRA_REGISTRY:
+        argv = HOST_EXTRA_REGISTRY[op]
+    else:
+        argv = HOST_DOMAIN_REGISTRY[op] if op in HOST_DOMAIN_REGISTRY else REGISTRY[op]
     variants = (argv, ("/usr/bin/ip", *argv[1:])) if op in ("interfaces", "ip-route", "ip-links") else (argv,)
+    if op == "bridge-vlan-runtime":
+        variants = (argv, ("/usr/bin/bridge", *argv[1:]))
     return tuple((*RESOURCE_WRAPPER, *item) if v2 else item for item in variants)
 
 
@@ -980,7 +1003,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                  "per_command_bytes": per_command_bytes, "total_bytes": total_bytes,
                  "timeout": timeout, "whole_timeout": whole_timeout, "reserve": reserve,
                  "execution_mode": execution_mode, "registry_sha256": _registry_digest(v2, guest, bool(guest_plan and guest_plan.get("partition_profile")),
-                    host_domains=_host_domain_plan(operations)),
+                    host_domains=_host_domain_plan(operations), host_extra=_host_extra_plan(operations)),
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
@@ -1110,7 +1133,9 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
     def resolver(op):
         if op in PAGE_IDS and (window["node"] is None or _local_node() != window["node"]):
             raise PermissionError("Local node route changed or unavailable")
-        if op in HOST_DOMAIN_REGISTRY:
+        if op in HOST_EXTRA_REGISTRY:
+            argv = _trusted_vector(HOST_EXTRA_REGISTRY[op])
+        elif op in HOST_DOMAIN_REGISTRY:
             argv = _trusted_vector(HOST_DOMAIN_REGISTRY[op])
         else:
             argv = _trusted_vector(_page_argv(op, window)) if op in PAGE_IDS else _trusted_argv(op)
@@ -1118,7 +1143,7 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
         if trusted not in _fixed_host_vectors(op, v2=True, window=window):
             raise PermissionError("Noncanonical host executable path")
         return trusted
-    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *PAGE_IDS) if host_domains else (*REGISTRY, *PAGE_IDS)
+    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *PAGE_IDS) if host_domains else (*REGISTRY, *PAGE_IDS)
     return _run(base, operations, resolver, timeout=timeout, whole_timeout=whole_timeout,
                 per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window, host_argv_contract=True)
@@ -1367,7 +1392,8 @@ def verify_local(path):
                 type(plan.get("execution_mode")) is not str or plan["execution_mode"] not in {"SYNTHETIC_FIXTURE", "LOCAL_HOST"} or
                 plan.get("registry_sha256") != _registry_digest(v2, guest, bool(guest and
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("partition_profile")),
-                    host_domains=_host_domain_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
+                    host_domains=_host_domain_plan(plan.get("operations")),
+                    host_extra=_host_extra_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
         host_contract = "host_argv_contract" in plan
         if ((host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1")) or
@@ -1791,6 +1817,111 @@ def analyze_local(path):
         return report
 
 
+def _local_memory(text):
+    """Fixed C-locale free -b shape; no inferred health or reconstructed values."""
+    lines = [line.split() for line in text.splitlines() if line.strip()]
+    labels = ("total", "used", "free", "shared", "buff/cache", "available")
+    if (len(lines) != 3 or tuple(lines[0]) != labels or len(lines[1]) != 7 or
+            len(lines[2]) != 4 or lines[1][0] != "Mem:" or lines[2][0] != "Swap:"):
+        return None
+    cells = lines[1][1:] + lines[2][1:]
+    if any(not re.fullmatch(r"[0-9]{1,20}", cell) or int(cell) >= 2**64 for cell in cells):
+        return None
+    mem = dict(zip(labels, map(int, lines[1][1:])))
+    swap = dict(zip(labels[:3], map(int, lines[2][1:])))
+    if (mem["total"] == 0 or any(value > mem["total"] for value in mem.values()) or
+            swap["used"] + swap["free"] != swap["total"]):
+        return None
+    return {"memory_bytes": mem, "swap_bytes": swap, "evidence_id": "host-memory",
+            "scope": "single-observed-free-snapshot-not-memory-health"}
+
+
+def _local_network_counters(records):
+    """Qualify the complete bounded netdev input before using the shared parser."""
+    from .system_counters import counter_snapshot
+    rec = records.get("host-netdev")
+    if not rec or rec.get("status") != "ok" or rec.get("truncated"):
+        return None
+    lines = rec["_stdout"].splitlines()
+    if (not 3 <= len(lines) <= 514 or lines[0].replace(" ", "") != "Inter-|Receive|Transmit" or
+            tuple(lines[1].replace("|", " ").split()) != (
+                "face", "bytes", "packets", "errs", "drop", "fifo", "frame", "compressed", "multicast",
+                "bytes", "packets", "errs", "drop", "fifo", "colls", "carrier", "compressed")):
+        return None
+    seen = set()
+    for line in lines[2:]:
+        name, sep, data = line.partition(":")
+        name, cells = name.strip(), data.split()
+        if (not sep or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}", name) or
+                name in seen or len(cells) != 16 or any(not re.fullmatch(r"[0-9]{1,20}", cell) or
+                    int(cell) >= 2**64 for cell in cells)):
+            return None
+        seen.add(name)
+    rows = counter_snapshot(records, [])["interfaces"]
+    if set(rows) != seen:
+        return None
+    return {"interfaces_observed": len(rows),
+            **{key + "_sum": sum(row[key] for row in rows.values())
+               for key in ("rx_bytes", "rx_errors", "tx_bytes", "tx_errors")},
+            "evidence_id": "host-netdev", "rate_verified": False,
+            "scope": "sum-of-observed-interface-counters-may-double-count-traffic"}
+
+
+def _local_mdraid_qualify(raid, text):
+    """Do not turn contradictory or overwritten member counts into a healthy result."""
+    from .mdraid_state import HEADER
+    sections, counts = {}, {}
+    current = None
+    for line in text.splitlines():
+        header = HEADER.match(line)
+        if header:
+            current = "/dev/" + header.group(1)
+            sections[current] = sections.get(current, 0) + 1
+        elif not line.startswith((" ", "\t")):
+            current = None
+        elif current is not None and re.search(r"\[\d+/\d+\]", line):
+            counts[current] = counts.get(current, 0) + 1
+    for row in raid["arrays"]:
+        required, sync, bitmap = (row[key] for key in ("required", "in_sync", "member_bitmap"))
+        redundant = row["state"] == "active" and row["level"] in ("raid1", "raid4", "raid5", "raid6", "raid10")
+        if (all(value is None for value in (required, sync, bitmap)) and not redundant and
+                sections.get(row["device"]) == 1 and not counts.get(row["device"])):
+            continue
+        if (sections.get(row["device"]) != 1 or counts.get(row["device"]) != 1 or
+                type(required) is not int or type(sync) is not int or type(bitmap) is not str or
+                not 0 < required <= 128 or not 0 <= sync <= required or len(bitmap) != required or
+                bitmap.count("U") != sync or row["degraded"] != required - sync):
+            for key in ("required", "in_sync", "member_bitmap", "degraded"):
+                row[key] = None
+            raid["status"] = "partial"
+    return raid
+
+
+def _host_extra_detail(records, coverage):
+    from .bridge_vlan_runtime import project_bridge_vlans
+    from .health import runtime_checks
+    memory = _local_memory(records["host-memory"]["_stdout"]) if "host-memory" in records else None
+    counters = _local_network_counters(records)
+    bridge = None
+    if "bridge-vlan-runtime" in records:
+        projected = project_bridge_vlans(records["bridge-vlan-runtime"]["_stdout"])
+        if projected is not None:
+            data = json.loads(projected)
+            bridge = {"interface_count": data["interface_count"],
+                      "vlan_ranges_observed": sum(len(row["vlan_ranges"]) for row in data["interfaces"]),
+                      "packet_reachability_verified": False, "evidence_id": "bridge-vlan-runtime"}
+    for op, observation in (("host-memory", memory), ("host-netdev", counters), ("bridge-vlan-runtime", bridge)):
+        if op in records:
+            coverage[op] = "VALIDATED_INPUT" if observation is not None else "PARSE_FAILED"
+    log = records.get("kernel-warnings")
+    if log is not None:
+        coverage["kernel-warnings"] = "TEXT_OBSERVED"
+    return {"memory": memory, "network_counters": counters, "bridge_vlans": bridge,
+            "kernel_warning_window": {"evidence_id": "kernel-warnings", "maximum_entries_requested": 200,
+                                      "complete_history_verified": False} if log is not None else None}, runtime_checks(
+                                          {"kernel-warnings": log} if log is not None else {})
+
+
 def _host_domain_detail(fd, verdict):
     from .pressure import pressure_metrics, pressure_checks
     from .mdraid_state import mdraid_metrics, mdraid_checks
@@ -1798,7 +1929,8 @@ def _host_domain_detail(fd, verdict):
     from .privacy_projection import project_network_metadata
     records, coverage = {}, {}
     states = dict(verdict["outcomes"])
-    for op in HOST_DOMAIN_REGISTRY:
+    extra_profile = _host_extra_plan(list(states))
+    for op in (*HOST_DOMAIN_REGISTRY, *(HOST_EXTRA_REGISTRY if extra_profile else ())):
         state = states.get(op, "NOT_ATTEMPTED")
         coverage[op] = state
         if state != "SUCCESS":
@@ -1810,7 +1942,7 @@ def _host_domain_detail(fd, verdict):
         raw = _verified_stdout(fd, op, info, verdict)
         try:
             value = raw.decode("utf-8", errors="strict")
-            if op in ("cluster-status", "ip-route", "ip-links"):
+            if op in ("cluster-status", "ip-route", "ip-links", "bridge-vlan-runtime"):
                 obj = json.loads(value, object_pairs_hook=_unique_pairs,
                                  parse_constant=_invalid_constant, parse_float=_finite_float)
                 if type(obj) is not list or any(type(row) is not dict for row in obj):
@@ -1834,9 +1966,21 @@ def _host_domain_detail(fd, verdict):
         records[op] = {"id": op, "status": "ok", "truncated": False, "_stdout": value}
         coverage[op] = "VALIDATED_INPUT"
     pressure = pressure_metrics(records)
+    for entry in pressure:
+        op = "pressure-" + entry["resource"]
+        if op in verdict["sealed_evidence"]:
+            entry["evidence_id"] = op
+        if op in records and entry["status"] != "observed":
+            coverage[op] = "PARTIAL" if entry["status"] == "partial" else "PARSE_FAILED"
     cluster = cluster_status(records)
+    if "cluster-status" in records and cluster["status"] == "unknown":
+        coverage["cluster-status"] = "PARSE_FAILED"
     try:
-        raid = mdraid_metrics(records)
+        raid = _local_mdraid_qualify(mdraid_metrics(records), records.get("mdstat", {}).get("_stdout", ""))
+        if raid["status"] == "partial":
+            coverage["mdstat"] = "PARTIAL"
+        elif "mdstat" in records and raid["status"] == "unknown":
+            coverage["mdstat"] = "PARSE_FAILED"
         if len(raid["arrays"]) > 32 or len(_metadata_bytes(raid)) > 12000:
             raise ValueError("RAID detail exceeds bounded report")
         raid_findings = mdraid_checks(raid)
@@ -1848,9 +1992,13 @@ def _host_domain_detail(fd, verdict):
     for op in ("ip-route", "ip-links"):
         projected = project_network_metadata(records[op]["_stdout"], op) if op in records else None
         network[op] = json.loads(projected) if projected is not None else None
+        if op in records and projected is None:
+            coverage[op] = "PARSE_FAILED"
+    extra, runtime_findings = _host_extra_detail(records, coverage) if extra_profile else (None, [])
     return {"scope": "bounded-host-domain-observations-not-full-health",
             "source_states": coverage, "pressure": pressure, "cluster": cluster, "mdraid": raid,
-            "network_structural": network, "findings": pressure_checks(pressure) + cluster_checks(cluster) + raid_findings,
+            "network_structural": network, "findings": pressure_checks(pressure) + cluster_checks(cluster) + raid_findings + runtime_findings,
+            **({"extended_observations": extra} if extra_profile else {}),
             "full_inventory_verified": False}
 
 

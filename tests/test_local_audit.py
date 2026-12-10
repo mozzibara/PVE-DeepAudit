@@ -96,6 +96,160 @@ class LocalAuditTests(unittest.TestCase):
         with self.assertRaises(a.LocalAuditError):
             a.verify_local(raw)
 
+    def test_host_domain_raid_rejects_inconsistent_member_counts(self):
+        ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.PAGE_IDS)
+        payload = {'cpu': '{"lscpu":[]}', 'block-devices': '{"blockdevices":[]}',
+                   'interfaces': '[]', 'pve-guests': '[]',
+                   'mdstat': 'md0 : active raid1 sda1[0] sdb1[1]\n'
+                             '  1000 blocks [2/2] [U_]\n'
+                             'md1 : active raid1 sdc1[0] sdd1[1]\n'
+                             '  1000 blocks [2/1] [U_]\n'}
+        programs = {op: 'print(' + repr(payload.get(op, '[]')) + ')' for op in ops}
+        raw = self.run_fixture(ops, programs, segment_bytes=4096,
+                               page_window={'node': 'fixture', 'since': 1780000000-90*86400,
+                                            'until': 1780000000}, per_command_bytes=65536, whole_timeout=90)
+        detail = a.analyze_local(raw)['host_domain_detail']
+        self.assertEqual(detail['mdraid']['status'], 'partial')
+        self.assertEqual(detail['source_states']['mdstat'], 'PARTIAL')
+        first, second = detail['mdraid']['arrays']
+        self.assertEqual(first['device'], '/dev/md0')
+        for key in ('required', 'in_sync', 'degraded', 'member_bitmap'):
+            self.assertIsNone(first[key])
+        self.assertEqual(second['degraded'], 1)
+        self.assertEqual(second['evidence_id'], 'mdstat')
+        self.assertTrue(a.verify_local(raw)['integrity_verified'])
+
+    def test_extended_host_domain_profile_and_legacy_digest(self):
+        from pve_deepaudit.command import allowed
+        expected = {
+            'host-memory': ('/usr/bin/free', '-b'),
+            'host-netdev': ('/usr/bin/cat', '/proc/net/dev'),
+            'bridge-vlan-runtime': ('/usr/sbin/bridge', '-j', 'vlan', 'show'),
+            'kernel-warnings': ('/usr/bin/journalctl', '-k', '--no-pager', '-p', 'warning', '-n', '200'),
+        }
+        self.assertEqual(dict(a.HOST_EXTRA_REGISTRY), expected)
+        old = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.PAGE_IDS)
+        ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *expected, *a.PAGE_IDS)
+        for op, argv in expected.items():
+            self.assertTrue(allowed((Path(argv[0]).name, *argv[1:])))
+            self.assertIn((*a.RESOURCE_WRAPPER, *argv), a._fixed_host_vectors(op, v2=True, window=None))
+        for invalid in ((*old, *expected), (*a.REGISTRY, *expected, *a.PAGE_IDS), (*ops, 'host-memory')):
+            with self.assertRaises(a.LocalAuditError):
+                a._validate_plan(invalid, v2=True)
+        self.assertEqual(a._validate_plan(old, v2=True), old)
+        self.assertEqual(a._validate_plan(ops, v2=True), ops)
+        self.assertEqual(a._registry_digest(False), 'f09b734bda9e38bb4c44b3e2151cdecf61f6f977b8d36cb5c21320444fee8940')
+        self.assertEqual(a._registry_digest(True), '374806b9bfef7dd8a3773e3aab42bfbb3a614cd996e0e1cd27e65f54d85a6bf1')
+        self.assertEqual(a._registry_digest(True, host_domains=True), 'fdbc8917563f7abf8203be4f94a3f320adee1e8b82aebf1556004c3d609127af')
+        self.assertNotEqual(a._registry_digest(True, host_domains=True),
+                            a._registry_digest(True, host_domains=True, host_extra=True))
+        payload = {'cpu': '{"lscpu":[]}', 'block-devices': '{"blockdevices":[]}',
+                   'interfaces': '[]', 'pve-guests': '[]',
+                   'host-memory': 'total used free shared buff/cache available\n'
+                                  'Mem: 1000 300 200 100 500 600\nSwap: 100 25 75\n',
+                   'host-netdev': 'Inter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n'
+                                  ' PRIVATE-CANARY: 100 1 2 0 0 0 0 0 200 3 4 0 0 0 0 0\n',
+                   'bridge-vlan-runtime': '[{"ifname":"PRIVATE-CANARY","vlans":[{"vlan":10,"vlanEnd":12}]}]',
+                   'kernel-warnings': 'fixture PRIVATE-CANARY Buffer I/O error on device\n'
+                                      'fixture reset SuperSpeed USB device\n'}
+        programs = {op: 'import sys; sys.stdout.write(' + repr(payload.get(op, '[]')) + ')' for op in ops}
+        raw = self.run_fixture(ops, programs, segment_bytes=4096,
+                               page_window={'node': 'fixture', 'since': 1780000000-90*86400,
+                                            'until': 1780000000}, per_command_bytes=65536, whole_timeout=90)
+        verdict = a.verify_local(raw)
+        self.assertTrue(verdict['integrity_verified'])
+        detail = a.analyze_local(raw)['host_domain_detail']
+        extra = detail['extended_observations']
+        self.assertEqual(extra['memory']['memory_bytes']['available'], 600)
+        self.assertEqual(extra['memory']['swap_bytes']['used'], 25)
+        self.assertEqual(extra['memory']['evidence_id'], 'host-memory')
+        self.assertEqual(extra['network_counters']['interfaces_observed'], 1)
+        self.assertEqual(extra['network_counters']['rx_bytes_sum'], 100)
+        self.assertEqual(extra['network_counters']['tx_errors_sum'], 4)
+        self.assertFalse(extra['network_counters']['rate_verified'])
+        self.assertEqual(extra['bridge_vlans']['interface_count'], 1)
+        self.assertEqual(extra['bridge_vlans']['vlan_ranges_observed'], 1)
+        self.assertFalse(extra['bridge_vlans']['packet_reachability_verified'])
+        self.assertEqual({x['rule_id'] for x in detail['findings'] if 'kernel-warnings' in x['evidence_ids']},
+                         {'KERNEL_IO_ERROR', 'USB_LINK_RESET'})
+        self.assertNotIn('PRIVATE-CANARY', json.dumps(detail))
+        out = self.base / 'reports'; out.mkdir(mode=0o700)
+        self.assertTrue(a.verify_local_report(a.write_local_report(raw, out), raw))
+        safe = a.write_local_safe_bundle(raw, out)
+        self.assertTrue(a.verify_local_safe_bundle(safe))
+        self.assertNotIn('PRIVATE-CANARY', (safe/'safe-coverage.json').read_text())
+        self.assertNotIn('extended_observations', (safe/'safe-coverage.json').read_text())
+        self.assertEqual(a.verify_local(raw), verdict)
+        manifest = raw/'manifest.json'
+        doc = json.loads(manifest.read_text()); doc['registry_sha256'] = a._registry_digest(True, host_domains=True)
+        manifest.write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError):
+            a.verify_local(raw)
+
+    def test_extended_host_semantic_negative_controls(self):
+        for text in ('', 'total used free shared buff/cache available\nMem: 100 10 20 0 70 101\nSwap: 0 0 0',
+                     'total used free shared buff/cache available\nMem: 100 10 20 0 70 90\nSwap: 10 8 8',
+                     'total used free shared buff/cache available\nMem: 100 10 20 0 70 90\nSwap: 0 0 0\nSwap: 0 0 0'):
+            with self.subTest(memory=text):
+                self.assertIsNone(a._local_memory(text))
+        head = 'Inter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n'
+        row = ' eth0: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n'
+        for text in ('', head, head+row+row, head+row.replace('16', '-1'), head+row.replace('16', str(2**64)), 'bad\n'+head+row):
+            with self.subTest(counter=text):
+                self.assertIsNone(a._local_network_counters({'host-netdev': {'id': 'host-netdev', 'status': 'ok', 'truncated': False, '_stdout': text}}))
+
+    def test_local_mdraid_qualification_rejects_overwrite_and_missing_counts(self):
+        from pve_deepaudit.mdraid_state import mdraid_metrics
+        base = 'md0 : active raid1 sda1[0] sdb1[1]\n'
+        for body in ('  100 blocks [2/2] [U_]\n', '  100 blocks [2/3] [UU]\n',
+                     '  100 blocks [0/0] [U]\n', '  100 blocks [2/2] [UU]\n  100 blocks [2/2] [UU]\n',
+                     '  100 blocks\n', '  100 blocks [128/128] [' + 'U'*129 + ']\n',
+                     '  100 blocks [2/2] [UU]\n' + base + '  100 blocks [2/2] [UU]\n'):
+            with self.subTest(body=body):
+                raw = base + body
+                parsed = mdraid_metrics({'mdstat': {'id': 'mdstat', 'status': 'ok', '_stdout': raw}})
+                self.assertEqual(a._local_mdraid_qualify(parsed, raw)['status'], 'partial')
+                self.assertTrue(all(row['degraded'] is None for row in parsed['arrays']))
+        raw = base + '  100 blocks [2/2] [UU]\n'
+        parsed = mdraid_metrics({'mdstat': {'id': 'mdstat', 'status': 'ok', '_stdout': raw}})
+        self.assertEqual(a._local_mdraid_qualify(parsed, raw)['status'], 'observed')
+        self.assertEqual(parsed['arrays'][0]['degraded'], 0)
+
+    def test_extended_profile_actual_resolver_and_old_default(self):
+        expected = {
+            'host-memory': ('/usr/bin/free', '-b'),
+            'host-netdev': ('/usr/bin/cat', '/proc/net/dev'),
+            'bridge-vlan-runtime': ('/usr/sbin/bridge', '-j', 'vlan', 'show'),
+            'kernel-warnings': ('/usr/bin/journalctl', '-k', '--no-pager', '-p', 'warning', '-n', '200'),
+        }
+        wrapper = ('/usr/bin/prlimit', '--as=1073741824:1073741824', '--nofile=256:256', '--core=0:0', '--cpu=300:300', '--')
+        def inspect_plan(base, operations, resolver, **options):
+            self.assertEqual(options['execution_mode'], 'LOCAL_HOST')
+            self.assertIs(options['host_argv_contract'], True)
+            self.assertEqual(len(operations), 23)
+            for op, argv in expected.items():
+                self.assertEqual(resolver(op), (*wrapper, *argv))
+            for op in operations:
+                self.assertIsInstance(resolver(op), tuple)
+            with patch.object(a, '_trusted_vector', side_effect=lambda argv: ('/unexpected/free', *argv[1:]) if argv[0] == '/usr/bin/free' else argv):
+                with self.assertRaises(PermissionError):
+                    resolver('host-memory')
+            with patch.object(a, '_local_node', return_value='other'):
+                with self.assertRaises(PermissionError):
+                    resolver('backup-task-page-0')
+            return self.base / 'synthetic'
+        # Bypass only root/pve preflight, executable resolution and actual capture.
+        with patch.object(a.os, 'geteuid', return_value=0), patch.object(a.Path, 'is_dir', return_value=True), \
+                patch.object(a, '_trusted_vector', side_effect=lambda argv: argv), patch.object(a, '_local_node', return_value='fixture'), \
+                patch.object(a, '_run', side_effect=inspect_plan):
+            self.assertEqual(a.run_segmented_local.__wrapped__(self.base, host_domains=True), self.base / 'synthetic')
+        with patch.object(a.os, 'geteuid', return_value=0), patch.object(a.Path, 'is_dir', return_value=True), \
+                patch.object(a, '_trusted_vector', side_effect=lambda argv: argv), patch.object(a, '_local_node', return_value='fixture'), \
+                patch.object(a, '_run', return_value=self.base) as run:
+            a.run_segmented_local.__wrapped__(self.base)
+            self.assertEqual(len(run.call_args.args[1]), 12)
+            self.assertTrue(all(op not in run.call_args.args[1] for op in expected))
+
     def test_large_binary_stdout_and_stderr(self):
         path = self.run_fixture(programs={"kernel": "import os; os.write(1,b'\\xff'*300000); os.write(2,b'x'*200000)"})
         self.assertEqual((path/"kernel.stdout.bin").read_bytes(), b"\xff"*300000)
@@ -899,12 +1053,19 @@ class LocalAuditTests(unittest.TestCase):
 
     # UC guest route fixtures: the production argv is derived and checked but
     # only a fixed synthetic Python child is ever launched on the test runner.
-    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None):
+    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False):
         if resources is None:
             resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
                          {"vmid": 102, "type": "qemu", "node": "fixture", "status": "stopped"}]
         programs = {**(host_programs or {}), "pve-guests": "print(" + repr(json.dumps(resources)) + ")"}
-        host = self.run_fixture(tuple(programs), programs)
+        if extended_host:
+            ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY, *a.PAGE_IDS)
+            programs = {op: programs.get(op, 'print("[]")') for op in ops}
+            host = self.run_fixture(ops, programs, segment_bytes=4096, per_command_bytes=65536,
+                                    page_window={"node": "fixture", "since": 1780000000-90*86400,
+                                                 "until": 1780000000}, whole_timeout=90)
+        else:
+            host = self.run_fixture(tuple(programs), programs)
         plan = a._guest_source_plan(host, "fixture", fixture=True, partition=partition)
         launched = {}
         payloads = {}
@@ -1372,6 +1533,39 @@ with patch.object(a,'_publish',side_effect=checkpoint):
         output=self.base/"out";output.mkdir(mode=0o700)
         safe=a.verify_local_safe_bundle(a.write_local_safe_bundle(path,output))
         self.assertIsNone(safe["guests"][0]["packages_observed"])
+
+    def test_extended_combined_host_lxc_qga_and_safe(self):
+        resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
+                     {"vmid": 102, "type": "qemu", "node": "fixture", "status": "running"},
+                     {"vmid": 103, "type": "qemu", "node": "fixture", "status": "stopped"}]
+        memory = 'total used free shared buff/cache available\nMem: 1000 300 200 100 500 600\nSwap: 0 0 0\n'
+        programs = {"host-memory": 'print(' + repr(memory) + ')',
+                    "block-devices": 'print(\'{"blockdevices":[]}\')',
+                    "bridge-vlan-runtime": 'print(\'[{"ifname":"PRIVATE-EXTENDED-CANARY","vlans":[{"vlan":17}]}]\')',
+                    "kernel-warnings": 'print("PRIVATE-EXTENDED-CANARY Buffer I/O error")',
+                    "host-netdev": FileNotFoundError()}
+        host, guest, calls = self.guest_fixture(resources, partition=True, host_programs=programs, extended_host=True)
+        self.assertTrue(any(argv[0] == "/usr/sbin/pct" for argv in calls.values()))
+        self.assertTrue(any(argv[0] == "/usr/sbin/qm" for argv in calls.values()))
+        before = (a.verify_local(host), a.verify_local(guest))
+        out = self.base / 'out'; out.mkdir(mode=0o700)
+        with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('offline analysis')):
+            combined = a.analyze_local_combined(host, guest)
+            detail = combined['host']['host_domain_detail']
+            self.assertEqual(detail['extended_observations']['memory']['memory_bytes']['available'], 600)
+            self.assertEqual(detail['extended_observations']['bridge_vlans']['interface_count'], 1)
+            self.assertIsNone(detail['extended_observations']['network_counters'])
+            self.assertEqual(detail['source_states']['host-netdev'], 'TOOL_MISSING')
+            self.assertEqual(combined['guest']['guests'][-1]['state'], 'GUEST_STOPPED')
+            self.assertFalse(combined['full_inventory_verified'])
+            report = a.write_local_combined_report(host, guest, out)
+            self.assertTrue(a.verify_local_combined_report(report, host, guest)['integrity_verified'])
+            bundle = a.write_local_combined_safe(host, guest, out)
+            self.assertTrue(a.verify_local_combined_safe(bundle)['structure_verified'])
+            contents = ''.join(f.read_text() for f in bundle.iterdir())
+            for private in ('PRIVATE-EXTENDED-CANARY', 'extended_observations', 'memory_bytes', 'sha256'):
+                self.assertNotIn(private, contents)
+        self.assertEqual((a.verify_local(host), a.verify_local(guest)), before)
 
     def test_combined_private_technical_and_safe_origin(self):
         disks={"blockdevices":[{"name":"sda","type":"disk","size":100,"model":"fixture","serial":"private-device"},{"name":"sdb","type":"disk","size":200,"model":"fixture","serial":"private-device"}]}

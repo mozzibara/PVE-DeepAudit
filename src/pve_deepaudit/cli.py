@@ -849,7 +849,7 @@ def main(argv: list[str] | None = None) -> int:
     p_local_run.add_argument("--per-command-mib", type=int, default=256)
     p_local_run.add_argument("--reserve-mib", type=int, default=64)
     p_local_run.add_argument("--include-guests", action="store_true", help="Bounded guarded guest stage with shared raw/time budget")
-    p_local_run.add_argument("--host-domains", action="store_true", help="Optional reviewed PSI, mdraid, PVE cluster and network structural reads")
+    p_local_run.add_argument("--host-domains", action="store_true", help="Optional reviewed host memory, PSI, RAID, cluster, network and kernel warning reads")
     p_local_run.add_argument("--qga-package-pages", action="store_true", help="Optional fixed Debian QGA source partitions")
     def do_local_run(a: argparse.Namespace) -> int:
         if a.qga_package_pages and not a.include_guests:
