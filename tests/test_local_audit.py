@@ -152,13 +152,26 @@ class LocalAuditTests(unittest.TestCase):
         def alter(op, payload):
             if op == "g000-capabilities":
                 return {"supported_commands":[{"name":name,"enabled":True} for name in
-                    ("guest-get-osinfo","guest-network-get-interfaces","guest-get-fsinfo","guest-get-vcpus")]}
+                    ("guest-get-osinfo","guest-network-get-interfaces","guest-get-fsinfo","guest-get-vcpus",
+                     "guest-exec","guest-exec-status")]}
+            if op == "g000-package-page-3-read":
+                return {**payload, "out-data": "procps\t1\tamd64\tii \t\n"}
+            if op == "g001-packages-read":
+                return "procps\t1\tamd64\tii \t\n"
             return payload
         schedule = {"profile":a.GUEST_DYNAMIC_PROFILE,"timeout":10,"whole_timeout":1800,"total_bytes":16*1024*1024}
         host, guest, calls = self.guest_fixture(resources, alter=alter, metadata=True, partition=True,
-            qga_metadata=True, schedule=schedule, maximum_host=True)
+            qga_metadata=True, schedule=schedule, maximum_host=True, guest_runtime_paths=True)
         self.assertIn("g000-qga-get-osinfo-read", calls)
         self.assertIn("g001-packages-read", calls)
+        self.assertIn("g000-process-executables-read", calls)
+        self.assertIn("g001-process-executables-read", calls)
+        rows = a.analyze_guest_local(guest)["guests"]
+        for row in rows[:2]:
+            self.assertEqual(row["operations"]["process-executables"], "OBSERVED")
+            self.assertEqual(row["observations"]["runtime_executables"]["qualified_paths"], 2)
+        self.assertEqual(rows[2]["state"], "GUEST_STOPPED")
+        self.assertNotIn("g002-process-executables-read", calls)
         before = a.verify_local(host), a.verify_local(guest)
         self.assertEqual(len(before[0]["outcomes"]),83)
         self.assertEqual(before[0]["stop_reason"],a.PAGE_WINDOW_END)
@@ -168,7 +181,7 @@ class LocalAuditTests(unittest.TestCase):
              patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline only")):
             result = a.run_maximum_available_preview(raw, report)
             self.assertEqual(collect.call_count,1)
-            for flag in ("host_domains","adaptive_backup_pages","guest_metadata","fair_guest_schedule","qga_package_pages","qga_metadata","backup_task_details","dynamic_guest_schedule","host_runtime_paths"):
+            for flag in ("host_domains","adaptive_backup_pages","guest_metadata","fair_guest_schedule","qga_package_pages","qga_metadata","backup_task_details","dynamic_guest_schedule","host_runtime_paths","guest_runtime_paths"):
                 self.assertIs(collect.call_args.kwargs[flag],True)
             self.assertEqual(result["safe_export_state"],"NOT_REQUESTED")
             self.assertIsNone(result["safe_bundle"])
@@ -2136,7 +2149,7 @@ class LocalAuditTests(unittest.TestCase):
 
     # UC guest route fixtures: the production argv is derived and checked but
     # only a fixed synthetic Python child is ever launched on the test runner.
-    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False, control_host=False, maximum_host=False, real_ops=()):
+    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False, control_host=False, maximum_host=False, real_ops=(), guest_runtime_paths=False):
         if real_ops:
             self.assertFalse(local_mode or real)
         if resources is None:
@@ -2157,7 +2170,7 @@ class LocalAuditTests(unittest.TestCase):
                                                  "until": 1780000000}, whole_timeout=90)
         else:
             host = self.run_fixture(tuple(programs), programs)
-        plan = a._guest_source_plan(host, "fixture", fixture=True, partition=partition, metadata=metadata, schedule=schedule, qga_metadata=qga_metadata)
+        plan = a._guest_source_plan(host, "fixture", fixture=True, partition=partition, metadata=metadata, schedule=schedule, qga_metadata=qga_metadata, guest_runtime_paths=guest_runtime_paths)
         launched = {}
         payloads = {}
         def resolver(op, fd):
@@ -2165,7 +2178,7 @@ class LocalAuditTests(unittest.TestCase):
             if argv is None:
                 raise PermissionError("fixture guard denied")
             from pve_deepaudit.admin_readonly_runtime import _registered_admin_argv
-            self.assertTrue(a._registered_local_guest_argv(argv) if partition else _registered_admin_argv(argv))
+            self.assertTrue(a._registered_local_guest_argv(argv) if partition or guest_runtime_paths else _registered_admin_argv(argv))
             launched[op] = argv
             if op == "guest-nodes":
                 payload = [{"node": "fixture", "status": "online"}]
@@ -2184,12 +2197,13 @@ class LocalAuditTests(unittest.TestCase):
                            "get-fsinfo": [{"name":"PRIVATE-DISK", "mountpoint":"PRIVATE-MOUNT", "type":"ntfs", "disk":[]}],
                            "get-vcpus": [{"logical-id":0,"online":True}, {"logical-id":1,"online":False}]}[argv[-1]]
             else:
-                probe = next(p for p in (*a.GUEST_PROBES, *a.DEB_PAGES, *a.GUEST_METADATA_PROBES) if op.endswith("-" + p + "-read"))
+                probe = next(p for p in (*a.GUEST_PROBES, *a.DEB_PAGES, *a.GUEST_METADATA_PROBES, a.GUEST_RUNTIME_PROBE) if op.endswith("-" + p + "-read"))
                 payload = {"kernel": "Linux 6.8.0 amd64\n", "os": 'ID=debian\nVERSION_ID="12"\n',
                            "packages": "bash\t5.2\tamd64\tii \tlibc6\n",
                            "service-files": "ssh.service enabled\n", "service-units": "ssh.service loaded active running\n",
                            "timer-files": "apt-daily.timer enabled\n", "timer-units": "apt-daily.timer loaded active waiting\n",
                            "process-names": "systemd\nsshd\nsshd\n",
+                           "process-executables": "1 /usr/bin/python3\n2 /opt/PRIVATE-EXE\n",
                            "interfaces": '[{"ifindex":1,"ifname":"PRIVATE-META"}]',
                            "listeners": "tcp LISTEN 0 128 192.0.2.5:22 0.0.0.0:*\n",
                            "mountinfo": "24 1 8:1 / /private-mount rw - ext4 /dev/sda1 rw\n",
@@ -2247,6 +2261,66 @@ class LocalAuditTests(unittest.TestCase):
             with patch.object(a, "_capture", side_effect=synthetic_capture), patch.object(a.subprocess,"Popen",side_effect=AssertionError("live command prohibited")):
                 path = run()
         return host, path, launched
+
+    def test_guest_runtime_fixed_guarded_paths_and_replay(self):
+        resources = [{"vmid":101,"type":"lxc","node":"fixture","status":"running"},
+                     {"vmid":102,"type":"qemu","node":"fixture","status":"running"}]
+        def alter(op, payload):
+            if op.endswith("-packages-read"):
+                packages = "procps\t1\tamd64\tii \t\n"
+                return {**payload, "out-data": packages} if isinstance(payload, dict) else packages
+            return payload
+        host, guest, calls = self.guest_fixture(resources, alter, metadata=True, qga_metadata=True,
+            guest_runtime_paths=True, real_ops=("g000-process-executables-read", "g001-process-executables-read"))
+        vector = ("/usr/bin/ps", "-ww", "-e", "-o", "pid=", "-o", "exe=")
+        self.assertEqual(calls["g000-process-executables-read"], ("/usr/sbin/pct", "exec", "101", "--", *vector))
+        self.assertEqual(calls["g001-process-executables-read"], ("/usr/sbin/qm", "guest", "exec", "102", "--synchronous", "1", "--timeout", "8", "--", *vector))
+        from pve_deepaudit.admin_readonly_runtime import _registered_admin_argv
+        for key in ("g000-process-executables-read", "g001-process-executables-read"):
+            argv = calls[key]
+            self.assertFalse(_registered_admin_argv(argv))
+            self.assertFalse(a._registered_local_guest_argv((*argv[:-1], "args=")))
+            self.assertFalse(a._registered_local_guest_argv((*argv, "--help")))
+        verdict = a.verify_local(guest)
+        self.assertTrue(verdict["integrity_verified"])
+        self.assertEqual(verdict["guest_plan"]["runtime_profile"], "linux-executable-path-v1")
+        self.assertTrue(a.verify_guest_origin(guest, host))
+        for row in a.analyze_guest_local(guest)["guests"]:
+            self.assertEqual(row["observations"]["runtime_executables"], {
+                "state":"OBSERVED", "rows_observed":2,"qualified_paths":2,"unqualified_paths":0,
+                "path_categories":{"SYSTEM":1,"OPT":1},"runtime_basename_counts":{"python3":1},
+                "process_identity_verified":False,"application_binding_verified":False,"complete_inventory_verified":False})
+        out = self.base / "out"; out.mkdir(mode=0o700)
+        with patch.object(a.subprocess, "Popen", side_effect=AssertionError("offline only")):
+            report = a.write_local_combined_report(host, guest, out)
+            self.assertTrue(a.verify_local_combined_report(report, host, guest)["integrity_verified"])
+            safe = a.write_local_combined_safe(host, guest, out)
+            self.assertTrue(a.verify_local_combined_safe(safe)["structure_verified"])
+        for f in (*report.iterdir(), *safe.iterdir()):
+            self.assertNotIn("PRIVATE-EXE", f.read_text())
+        doc = json.loads((safe / "guest-safe.json").read_text())
+        self.assertEqual(doc["schema"], "pve-deepaudit-local-guest-safe-v4")
+        self.assertEqual(doc["guests"][0]["probe_states"]["process-executables"], "OBSERVED")
+        self.assertNotIn("runtime_executables", json.dumps(doc))
+        self.assertEqual(a.verify_local(guest), verdict)
+
+    def test_guest_runtime_denied_without_package_and_postguard(self):
+        def alter(op, payload):
+            if op == "g000-packages-read":
+                return "procps\t1\tamd64\tii \t\n"
+            if op == "g000-process-executables-post-config":
+                return {"digest":"b"*40}
+            return payload
+        host, guest, calls = self.guest_fixture(alter=alter, metadata=True, qga_metadata=True, guest_runtime_paths=True)
+        self.assertIn("g000-process-executables-read", calls)
+        row = a.analyze_guest_local(guest)["guests"][0]
+        self.assertEqual(row["state"], "TARGET_CHANGED")
+        self.assertEqual(row["observations"], {})
+        host, guest, calls = self.guest_fixture(metadata=True, qga_metadata=True, guest_runtime_paths=True)
+        self.assertNotIn("g000-process-executables-read", calls)
+        row = a.analyze_guest_local(guest)["guests"][0]
+        self.assertEqual(row["metadata_eligibility"]["process-executables"], "REQUIRED_PACKAGE_NOT_OBSERVED")
+        self.assertIsNone(row["observations"]["runtime_executables"]["rows_observed"])
 
     def test_guest_metadata_profile_real_routes_and_private_safe(self):
         resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
