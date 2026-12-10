@@ -854,7 +854,22 @@ def main(argv: list[str] | None = None) -> int:
     p_local_run.add_argument("--qga-package-pages", action="store_true", help="Optional fixed Debian QGA source partitions")
     p_local_run.add_argument("--qga-metadata", action="store_true", help="Optional capability-guarded native QGA metadata reads")
     p_local_run.add_argument("--fair-guest-schedule", action="store_true", help="Opt-in budget-based guarded guest probe rounds")
+    p_local_run.add_argument("--maximum-available-preview", action="store_true", help="All reviewed profiles in one launch; not STEP10 accepted")
+    p_local_run.add_argument("--report-output", type=Path, help="Separate private report base for preview")
+    p_local_run.add_argument("--safe-output", type=Path, help="Explicit separate local Safe Bundle base for preview")
     def do_local_run(a: argparse.Namespace) -> int:
+        if a.maximum_available_preview:
+            if a.report_output is None or any((a.include_guests, a.host_domains, a.adaptive_backup_pages,
+                    a.qga_package_pages, a.qga_metadata, a.fair_guest_schedule)):
+                raise ValueError("Preview requires report output and owns profile selection")
+            from .local_audit import run_maximum_available_preview
+            result = run_maximum_available_preview(a.output, a.report_output, safe_output=a.safe_output,
+                total_bytes=a.total_mib * 1024**2, per_command_bytes=a.per_command_mib * 1024**2,
+                reserve=a.reserve_mib * 1024**2)
+            print(json.dumps(result, sort_keys=True))
+            return 1  # A preview must not imply full accepted audit coverage.
+        if a.report_output is not None or a.safe_output is not None:
+            raise ValueError("Derived output options require preview")
         if a.adaptive_backup_pages and not a.host_domains:
             raise ValueError("Adaptive backup pages require --host-domains")
         if (a.qga_package_pages or a.fair_guest_schedule or a.qga_metadata) and not a.include_guests:

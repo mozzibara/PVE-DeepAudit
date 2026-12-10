@@ -29,6 +29,93 @@ class LocalAuditTests(unittest.TestCase):
             **dict(timeout=4, whole_timeout=20, per_command_bytes=8*1024*1024,
                    total_bytes=16*1024*1024, reserve=0), **limits})
 
+    def test_maximum_available_preview_combined_raw_and_explicit_safe(self):
+        root = self.base
+        raw, report, safe = (root / name for name in ("raw", "reports", "safe"))
+        for path in (raw, report, safe):
+            path.mkdir(mode=0o700)
+        self.base = raw
+        resources = [{"vmid":101,"type":"qemu","node":"fixture","status":"running"},
+                     {"vmid":102,"type":"lxc","node":"fixture","status":"running"},
+                     {"vmid":103,"type":"qemu","node":"fixture","status":"stopped"}]
+        def alter(op, payload):
+            if op == "g000-capabilities":
+                return {"supported_commands":[{"name":name,"enabled":True} for name in
+                    ("guest-get-osinfo","guest-network-get-interfaces","guest-get-fsinfo","guest-get-vcpus")]}
+            return payload
+        schedule = {"profile":a.GUEST_FAIR_PROFILE,"timeout":10,"whole_timeout":1800,"total_bytes":16*1024*1024}
+        host, guest, calls = self.guest_fixture(resources, alter=alter, metadata=True, partition=True,
+            qga_metadata=True, schedule=schedule, maximum_host=True)
+        self.assertIn("g000-qga-get-osinfo-read", calls)
+        self.assertIn("g001-packages-read", calls)
+        before = a.verify_local(host), a.verify_local(guest)
+        self.assertEqual(len(before[0]["outcomes"]),58)
+        self.assertEqual(before[0]["stop_reason"],a.PAGE_WINDOW_END)
+        self.assertEqual(dict(before[0]["outcomes"])["backup-task-page-19"],"NOT_ATTEMPTED")
+        outcome = {"host_run":str(host),"guest_run":str(guest),"state":"PARTIAL"}
+        with patch.object(a,"run_local_with_guests",return_value=outcome) as collect, \
+             patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline only")):
+            result = a.run_maximum_available_preview(raw, report)
+            self.assertEqual(collect.call_count,1)
+            for flag in ("host_domains","adaptive_backup_pages","guest_metadata","fair_guest_schedule","qga_package_pages","qga_metadata"):
+                self.assertIs(collect.call_args.kwargs[flag],True)
+            self.assertEqual(result["safe_export_state"],"NOT_REQUESTED")
+            self.assertIsNone(result["safe_bundle"])
+            self.assertEqual(list(safe.iterdir()),[])
+            self.assertTrue(a.verify_local_combined_report(result["private_report"],host,guest)["integrity_verified"])
+            for key in ("full_inventory_verified","step10_complete","default_profile_promoted"):
+                self.assertIs(result[key],False)
+            result = a.run_maximum_available_preview(raw, report, safe_output=safe)
+            self.assertEqual(result["safe_export_state"],"VERIFIED_LOCAL")
+            self.assertTrue(a.verify_local_combined_safe(result["safe_bundle"])["structure_verified"])
+            self.assertNotIn("PRIVATE-", "".join(f.read_text() for f in Path(result["safe_bundle"]).iterdir()))
+        self.assertEqual((a.verify_local(host),a.verify_local(guest)),before)
+
+    def test_maximum_available_preview_preflight_partial_and_wrong_profile(self):
+        root=self.base
+        raw,report=(root/name for name in ("raw","report"))
+        raw.mkdir(mode=0o700);report.mkdir(mode=0o700)
+        with patch.object(a,"run_local_with_guests",side_effect=AssertionError("no collection")) as collect:
+            with self.assertRaises(a.LocalAuditError):a.run_maximum_available_preview(raw,raw)
+            with self.assertRaises(OSError):a.run_maximum_available_preview(raw,root/"missing")
+            collect.assert_not_called()
+        self.base=raw
+        old=self.segmented()
+        with patch.object(a,"run_local_with_guests",return_value={"host_run":str(old),"guest_run":None,"state":"HOST_INVENTORY_UNAVAILABLE"}):
+            with self.assertRaisesRegex(a.LocalAuditError,"Preview host profile mismatch"):
+                a.run_maximum_available_preview(raw,report)
+        self.assertEqual(list(report.iterdir()),[])
+        ops=(*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,
+             *a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.ADAPTIVE_PAGE_IDS)
+        programs={op:'print("[]")' for op in ops}
+        programs['pve-guests']=FileNotFoundError()
+        host=self.run_fixture(ops,programs,segment_bytes=4096,per_command_bytes=65536,
+            page_window={"node":"fixture","since":1780000000-90*86400,"until":1780000000},whole_timeout=90)
+        with patch.object(a,"run_local_with_guests",return_value={"host_run":str(host),"guest_run":None,"state":"HOST_INVENTORY_UNAVAILABLE"}), \
+             patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline only")):
+            result=a.run_maximum_available_preview(raw,report)
+            self.assertIsNone(result["guest_run"]);self.assertFalse(result["full_inventory_verified"])
+            self.assertTrue(a.verify_local_report(result["private_report"],host)["projection_verified"])
+
+    def test_maximum_available_preview_cli_is_explicit_and_nonaccepting(self):
+        from contextlib import redirect_stdout,redirect_stderr
+        from io import StringIO
+        from pve_deepaudit.cli import main
+        args=["local-audit","--output",str(self.base)]
+        with patch.object(a,"run_maximum_available_preview",return_value={"step10_complete":False}) as collect, \
+             redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()):
+            self.assertEqual(main([*args,"--maximum-available-preview"]),2)
+            self.assertEqual(main([*args,"--report-output",str(self.base)]),2)
+            self.assertEqual(main([*args,"--maximum-available-preview","--report-output",str(self.base),"--host-domains"]),2)
+            collect.assert_not_called()
+            self.assertEqual(main([*args,"--maximum-available-preview","--report-output",str(self.base)]),1)
+            self.assertEqual(json.loads(out.getvalue()),{"step10_complete":False})
+            self.assertEqual(collect.call_count,1)
+        with patch.object(a,"run_segmented_local",return_value=self.base) as legacy, \
+             patch.object(a,"verify_local",return_value={"complete":True}),redirect_stdout(StringIO()):
+            self.assertEqual(main(args),0)
+            self.assertNotIn("host_domains",legacy.call_args.kwargs)
+
     def test_declared_references_qualified_no_paths(self):
         config = {"scsi0":"file=store-one:vm-101-disk-0,size=10G", "ide2":"none,media=cdrom",
                   "unused0":"store-two:vm-101-disk-1", "virtio0":"store-one:../PRIVATE-PATH",
@@ -1691,14 +1778,17 @@ class LocalAuditTests(unittest.TestCase):
 
     # UC guest route fixtures: the production argv is derived and checked but
     # only a fixed synthetic Python child is ever launched on the test runner.
-    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False, control_host=False):
+    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False, control_host=False, maximum_host=False):
         if resources is None:
             resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
                          {"vmid": 102, "type": "qemu", "node": "fixture", "status": "stopped"}]
         programs = {**(host_programs or {}), "pve-guests": "print(" + repr(json.dumps(resources)) + ")"}
-        if extended_host or control_host:
+        if extended_host or control_host or maximum_host:
             ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY,
-                   *(a.HOST_INVENTORY_REGISTRY if control_host else ()), *(a.HOST_CONTROL_REGISTRY if control_host else ()), *a.PAGE_IDS)
+                   *(a.HOST_INVENTORY_REGISTRY if control_host or maximum_host else ()),
+                   *(a.HOST_CONTROL_REGISTRY if control_host or maximum_host else ()),
+                   *(a.HOST_IDENTITY_REGISTRY if maximum_host else ()),
+                   *(a.ADAPTIVE_PAGE_IDS if maximum_host else a.PAGE_IDS))
             programs = {op: programs.get(op, 'print("[]")') for op in ops}
             host = self.run_fixture(ops, programs, segment_bytes=4096, per_command_bytes=65536,
                                     page_window={"node": "fixture", "since": 1780000000-90*86400,
@@ -1773,7 +1863,8 @@ class LocalAuditTests(unittest.TestCase):
             return {"state": "SUCCESS" if len(retained)==len(payload) else "OUTPUT_TRUNCATED",
                     "returncode":0,"execution_uncertain":False,"streams":streams}
         def run():
-            return a._run(self.base, a._guest_operations(plan), resolver, timeout=10, whole_timeout=600,
+            return a._run(self.base, a._guest_operations(plan), resolver, timeout=schedule["timeout"] if schedule else 10,
+                          whole_timeout=schedule["whole_timeout"] if schedule else 600,
                           per_command_bytes=per, total_bytes=total, reserve=0, segment_bytes=4096, guest_plan=plan,
                           execution_mode="LOCAL_HOST" if local_mode else "SYNTHETIC_FIXTURE")
         if real:

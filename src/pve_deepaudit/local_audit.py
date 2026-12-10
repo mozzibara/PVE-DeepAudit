@@ -4185,6 +4185,60 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
             verdict["complete"] and report["bounded_stage_complete"] else "PARTIAL"}
 
 
+def run_maximum_available_preview(base, report_output, *, safe_output=None, timeout=30, whole_timeout=1800,
+                                  per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
+                                  reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES):
+    """One launch of all currently reviewed profiles; not the accepted default.
+
+    Derived documents are generated only after the existing guarded collection
+    session returns. Collection budgets do not assert a deadline for offline
+    report verification. Safe export is explicit and local-only.
+    """
+    roots = [Path(base), Path(report_output)] + ([Path(safe_output)] if safe_output is not None else [])
+    for index, path in enumerate(roots):
+        _disjoint_output(path, *roots[:index])
+        fd = _private_dir(path)
+        os.close(fd)
+    result = run_local_with_guests(base, timeout=timeout, whole_timeout=whole_timeout,
+        per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve, segment_bytes=segment_bytes,
+        host_domains=True, adaptive_backup_pages=True, guest_metadata=True,
+        fair_guest_schedule=True, qga_package_pages=True, qga_metadata=True)
+    host, guest = Path(result["host_run"]), result["guest_run"]
+    hv = verify_local(host)
+    expected = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY,
+                *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *ADAPTIVE_PAGE_IDS)
+    if tuple(op for op, _ in hv["outcomes"]) != expected:
+        raise LocalAuditError("Preview host profile mismatch")
+    if guest is not None:
+        guest = Path(guest)
+        gv = verify_local(guest)
+        plan = gv.get("guest_plan", {})
+        if (plan.get("metadata_profile") != GUEST_METADATA_PROFILE or
+                plan.get("partition_profile") != PARTITION_PROFILE or
+                plan.get("qga_metadata_profile") != QGA_DIRECT_PROFILE or
+                plan.get("schedule", {}).get("profile") != GUEST_FAIR_PROFILE):
+            raise LocalAuditError("Preview guest profile mismatch")
+        report = write_local_combined_report(host, guest, report_output)
+        verify_local_combined_report(report, host, guest)
+    else:
+        report = write_local_report(host, report_output)
+        verify_local_report(report, host)
+    safe = None
+    if safe_output is not None and hv["integrity_verified"]:
+        if guest is None:
+            safe = write_local_safe_bundle(host, safe_output)
+            verify_local_safe_bundle(safe)
+        else:
+            safe = write_local_combined_safe(host, guest, safe_output)
+            verify_local_combined_safe(safe)
+    return {**result, "profile": "maximum-available-preview-v1", "private_report": str(report),
+            "safe_bundle": str(safe) if safe is not None else None,
+            "safe_export_state": ("VERIFIED_LOCAL" if safe is not None else
+                                  "NOT_REQUESTED" if safe_output is None else "UNSEALED_RAW"),
+            "full_inventory_verified": False, "step10_complete": False,
+            "default_profile_promoted": False}
+
+
 # Offline combined documents: no legacy receipt, remote call, or live collector.
 COMBINED_REPORT_SCHEMA = "pve-deepaudit-local-combined-report-v1"
 COMBINED_SAFE_SCHEMA = "pve-deepaudit-local-combined-safe-v1"
