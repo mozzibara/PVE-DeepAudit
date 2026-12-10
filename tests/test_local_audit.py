@@ -985,6 +985,179 @@ class LocalAuditTests(unittest.TestCase):
         with self.assertRaises(a.LocalAuditError):
             a.verify_local(raw)
 
+    def _memory_backup_fixture_base(self):
+        # Hosted Linux has /dev/shm; the fixed worker sandbox has a tmpfs /tmp.
+        text = Path('/proc/self/mountinfo').read_text()
+        for path in ('/dev/shm', '/tmp'):
+            if not Path(path).is_dir():
+                continue
+            rows = [line.split(' - ', 1) for line in text.splitlines()]
+            if any(len(row) == 2 and row[0].split()[4] == path and row[1].split()[0] == 'tmpfs' for row in rows):
+                return path
+        self.fail('No supported memory-backed fixture mount')
+
+    def test_backup_artifact_sealed_metadata_actual_child_and_replay(self):
+        with tempfile.TemporaryDirectory(dir=self._memory_backup_fixture_base()) as fixture:
+            store = Path(fixture); dump = store / 'dump'; dump.mkdir()
+            (dump / 'vzdump-qemu-101-2026_12_10-00_00_00.vma.zst').write_bytes(b'PRIVATE-CONTENT')
+            (dump / 'vzdump-lxc-102-2026_12_10-00_00_00.tar.gz').write_bytes(b'123')
+            (dump / 'vzdump-qemu-103-2026_12_10-00_00_00.vma').symlink_to('/dev/null')
+            (dump / 'vzdump-qemu-104-2026_12_10-00_00_00.tar').write_bytes(b'wrong-kind')
+            stores = [{'storage':'local-memory','type':'dir','path':str(store),'content':'backup'}, {'storage':'remote','type':'pbs','content':'backup'}]
+            text = Path('/proc/self/mountinfo').read_text(); until = 1780000000
+            window = {'node':'fixture','since':until-90*86400,'until':until}
+            targets = a._storage_artifact_targets(stores,text,window)
+            self.assertEqual([r['selection_state'] for r in targets],['SELECTED','BACKEND_ROUTE_NOT_REVIEWED'])
+            self.assertIsNone(a._storage_artifact_targets(stores,text,{**window,'node':None}))
+            self.assertEqual(a._storage_artifact_targets(stores+[{'storage':'alias','type':'dir','path':str(store),'content':'backup'}],text,window)[0]['selection_state'],'AMBIGUOUS_CONFIGURED_PATH')
+            ops = (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,*a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.BACKUP_ARTIFACT_IDS,*a.PAGE_IDS)
+            payload={'pve-storage-config':json.dumps(stores),'host-mountinfo':text}
+            capture=a._capture; calls=[]
+            def resolver(op,fd=None):
+                if op in a.BACKUP_ARTIFACT_IDS:
+                    return a._storage_artifact_vectors(fd,op,window,4096)[0]
+                return a._fixed_host_vectors(op,v2=True,window=window)[0]
+            def fixture_capture(fd,op,argv,**kwargs):
+                if op in a.BACKUP_ARTIFACT_IDS:
+                    calls.append(op); return capture(fd,op,argv,**kwargs)
+                return capture(fd,op,(sys.executable,'-I','-B','-c','import sys; sys.stdout.write('+repr(payload.get(op,'[]'))+')'),**kwargs)
+            with patch.object(a,'_capture',side_effect=fixture_capture):
+                raw=a._run(self.base,ops,resolver,timeout=10,whole_timeout=180,per_command_bytes=262144,total_bytes=16*1024*1024,reserve=0,segment_bytes=4096,page_window=window,execution_mode='LOCAL_HOST',host_argv_contract=True)
+            self.assertEqual(calls,[a.BACKUP_ARTIFACT_IDS[0]], str(a.verify_local(raw)["outcomes"]))
+            verdict=a.verify_local(raw); detail=a.analyze_local(raw)['host_control_detail']
+            row=detail['observations']['control']['backup_artifact_stores'][0]['observation']
+            self.assertEqual((row['state'],row['regular_archive_files_observed'],row['bytes_observed'],row['unqualified_matching_entries']),('PARTIAL',2,18,1))
+            self.assertFalse(row['content_integrity_verified']);self.assertFalse(row['restore_verified'])
+            self.assertNotIn('PRIVATE-CONTENT',json.dumps(detail));self.assertNotIn(str(store),json.dumps(detail))
+            out=self.base/'out';out.mkdir(mode=0o700)
+            with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline replay only')):
+                self.assertTrue(a.verify_local_report(a.write_local_report(raw,out),raw)['projection_verified'])
+                safe=a.write_local_safe_bundle(raw,out); self.assertTrue(a.verify_local_safe_bundle(safe))
+            self.assertNotIn('local-memory',(safe/'safe-coverage.json').read_text()); self.assertEqual(a.verify_local(raw),verdict)
+            self.assertEqual((dump/'vzdump-qemu-101-2026_12_10-00_00_00.vma.zst').read_bytes(),b'PRIVATE-CONTENT')
+
+    def test_nvme_bound_ioctl_primitive_offline(self):
+        import ctypes, fcntl, struct
+        from types import SimpleNamespace
+        boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip(); f=self.base/'regular';f.write_bytes(b'not a device')
+        fd=os.open(f,os.O_RDONLY);self.addCleanup(os.close,fd)
+        with patch.object(fcntl,'ioctl',side_effect=AssertionError('regular file must never receive ioctl')):
+            with self.assertRaises(PermissionError):a._read_bound_nvme_health(fd,(259,0),9,boot)
+        calls=[]
+        def ioctl(handle,request,buf,mutate):
+            calls.append((handle,request))
+            if request==0x80081280:
+                struct.pack_into('=Q',buf,0,9);return 0
+            self.assertEqual(request,0xc0484e41)
+            self.assertEqual((len(buf),buf[0],struct.unpack_from('=I',buf,4)[0],struct.unpack_from('=I',buf,36)[0],struct.unpack_from('=I',buf,40)[0],struct.unpack_from('=I',buf,64)[0]),(72,2,0xffffffff,512,0x7f8002,5000))
+            ctypes.memmove(struct.unpack_from('=Q',buf,24)[0],b'\x05'*512,512);return 0
+        st=SimpleNamespace(st_mode=stat.S_IFBLK|0o400,st_rdev=os.makedev(259,0))
+        with patch.object(a.os,'fstat',return_value=st),patch.object(fcntl,'ioctl',side_effect=ioctl):
+            self.assertEqual(a._read_bound_nvme_health(fd,(259,0),9,boot),b'\x05'*512)
+            self.assertEqual([c[1] for c in calls],[0x80081280,0xc0484e41,0x80081280]);self.assertEqual(len({c[0] for c in calls}),1);self.assertNotEqual(calls[0][0],fd)
+            calls.clear()
+            with self.assertRaises(PermissionError):a._read_bound_nvme_health(fd,(259,0),10,boot)
+            self.assertEqual([c[1] for c in calls],[0x80081280]);calls.clear()
+            with self.assertRaises(PermissionError):a._read_bound_nvme_health(fd,(259,1),9,boot)
+            self.assertEqual(calls,[])
+
+    def test_sat_bound_smart_fixed_read_and_guard_failures(self):
+        import ctypes, fcntl, struct
+        from types import SimpleNamespace
+        boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        file=self.base/'regular';file.write_bytes(b'fixture');fd=os.open(file,os.O_RDONLY);self.addCleanup(os.close,fd)
+        st=SimpleNamespace(st_mode=stat.S_IFBLK|0o400,st_rdev=os.makedev(8,0))
+        calls=[]; scenario='ok'; data=bytes([1])+bytes(510)+bytes([255])
+        def ioctl(handle,request,buf,mutate):
+            calls.append((handle,request))
+            if request==0x80081280:
+                seq=8 if scenario=='post-change' and len(calls)==3 else 7
+                struct.pack_into('=Q',buf,0,seq);return 0
+            self.assertEqual(request,0x2285);self.assertEqual(len(buf),88)
+            self.assertEqual(struct.unpack_from('=iiBBHI',buf,0),(83,-3,16,64,0,512))
+            addr,cdb,sense,timeout=struct.unpack_from('=QQQI',buf,16)
+            self.assertEqual(timeout,5000);self.assertEqual(ctypes.string_at(cdb,16),bytes.fromhex('85080e00d000010000004f00c200b000'))
+            ctypes.memmove(addr,data if scenario!='bad-checksum' else b'\x01'*511+b'\x00',512)
+            if scenario=='residual':struct.pack_into('=i',buf,72,1)
+            return 0
+        with patch.object(a.os,'fstat',return_value=st),patch.object(fcntl,'ioctl',side_effect=ioctl):
+            self.assertEqual(a._read_bound_sat_smart(fd,(8,0),7,boot),data)
+            self.assertEqual([r for _,r in calls],[0x80081280,0x2285,0x80081280]);self.assertEqual(len({h for h,_ in calls}),1)
+            for scenario,exc in [('post-change',PermissionError),('bad-checksum',ValueError),('residual',OSError)]:
+                calls.clear()
+                with self.assertRaises(exc):a._read_bound_sat_smart(fd,(8,0),7,boot)
+            calls.clear()
+            with self.assertRaises(PermissionError):a._read_bound_sat_smart(fd,(8,0),7,'11111111-1111-1111-1111-111111111111')
+            self.assertEqual(calls,[])
+        rw=os.open(file,os.O_RDWR);self.addCleanup(os.close,rw)
+        with patch.object(a.os,'fstat',return_value=st),patch.object(fcntl,'ioctl',side_effect=AssertionError('write handle denied')):
+            with self.assertRaises(PermissionError):a._read_bound_sat_smart(rw,(8,0),7,boot)
+
+    def test_backup_artifact_fixed_child_bounds_and_cli_admission(self):
+        import subprocess
+        from contextlib import redirect_stdout,redirect_stderr
+        from io import StringIO
+        from pve_deepaudit.cli import main
+        window={'node':'fixture'}; text=Path('/proc/self/mountinfo').read_text()
+        with tempfile.TemporaryDirectory(dir=self._memory_backup_fixture_base()) as path:
+            root=Path(path); dump=root/'dump'; dump.mkdir()
+            store={'storage':'mem','type':'dir','path':path,'content':'backup'}
+            target=a._storage_artifact_targets([store],text,window)[0]
+            self.assertEqual(target['selection_state'],'SELECTED')
+            def run(row):
+                payload=json.dumps([row['path'],row['mounts'],a.BACKUP_ARTIFACT_NAME,a.BACKUP_ARTIFACT_LIMIT])
+                result=subprocess.run((*a.RESOURCE_WRAPPER,'/usr/bin/python3','-I','-B','-c',a.BACKUP_ARTIFACT_PROGRAM,payload),capture_output=True,check=True,timeout=10)
+                return json.loads(result.stdout)
+            for i in range(a.BACKUP_ARTIFACT_LIMIT+1): (dump/str(i)).touch()
+            observed=run(target); self.assertEqual((observed['state'],observed['examined']),('LIMIT_REACHED',256))
+            self.assertEqual(a._storage_artifact_observation(observed)['regular_archive_files_observed'],0)
+            bad={**target,'mounts':{**target['mounts'],'/':['999999','0:0','/','tmpfs','wrong']}}
+            self.assertEqual(run(bad)['state'],'MOUNT_OR_PATH_CHANGED')
+            dump.rename(root/'old');dump.symlink_to(root/'old',target_is_directory=True)
+            self.assertIn(run(target)['state'],('PATH_UNAVAILABLE','ACCESS_UNAVAILABLE','MOUNT_OR_PATH_CHANGED'))
+            for update in ({'type':'nfs'},{'type':'pbs'},{'shared':1},{'disable':1},{'nodes':'elsewhere'},{'content-dirs':'backup=x'},{'path':'/etc'}):
+                self.assertNotEqual(a._storage_artifact_targets([{**store,**update}],text,window)[0]['selection_state'],'SELECTED')
+        args=['local-audit','--output',str(self.base)]
+        with patch.object(a,'run_segmented_local',return_value=self.base) as collect, patch.object(a,'verify_local',return_value={'complete':True}),redirect_stdout(StringIO()),redirect_stderr(StringIO()):
+            self.assertEqual(main([*args,'--backup-artifacts']),2);collect.assert_not_called()
+            self.assertEqual(main([*args,'--maximum-available-preview','--report-output',str(self.base),'--backup-artifacts']),2);collect.assert_not_called()
+            self.assertEqual(main([*args,'--host-domains','--backup-artifacts']),2);collect.assert_not_called()
+            self.assertEqual(main([*args,'--host-domains','--include-guests','--backup-artifacts']),2);collect.assert_not_called()
+            self.assertEqual(main(args),0);self.assertNotIn('host_backup_artifacts',collect.call_args.kwargs)
+
+    def test_backup_artifact_live_entry_fenced_before_collection(self):
+        with patch.object(a.os, 'geteuid', return_value=0), patch.object(a.Path, 'is_dir', return_value=True), patch.object(a, '_run', side_effect=AssertionError('no capture')), patch.object(a, '_trusted_argv', side_effect=AssertionError('no PVE call')):
+            for runner in (a.run_segmented_local, a.run_local_with_guests):
+                with self.assertRaisesRegex(a.LocalAuditError, 'power and backing safety unverified'):
+                    runner(self.base, host_domains=True, host_backup_artifacts=True)
+            with self.assertRaisesRegex(a.LocalAuditError, 'power and backing safety unverified'):
+                a.run_segmented_local.__wrapped__(self.base, host_domains=True, host_backup_artifacts=True)
+
+    def test_bound_health_payload_independent_normalization(self):
+        nv = bytearray(512)
+        nv[:6] = bytes([5, 0x2c, 1, 87, 10, 125])
+        nv[32:48] = (2**100 + 23).to_bytes(16, 'little')
+        nv[144:160] = (42).to_bytes(16, 'little')
+        nv[160:176] = (7).to_bytes(16, 'little')
+        n = a._normalize_bound_health_payload('NVME_HEALTH', bytes(nv))
+        self.assertEqual((n['critical_warning_bits'], n['composite_temperature_kelvin'], n['available_spare_percent'], n['percentage_used']), (5, 300, 87, 125))
+        self.assertEqual((n['reported_counters']['data_units_read'], n['reported_counters']['unsafe_shutdowns'], n['reported_counters']['media_errors']), (2**100+23, 42, 7))
+        self.assertFalse(n['physical_identity_verified']); self.assertFalse(n['overall_health_verified'])
+        for invalid in (bytes(511), bytes(512), bytes([0xff])*512, bytes([0x80])+bytes(nv[1:]), bytes(nv[:3])+bytes([101])+bytes(nv[4:])):
+            self.assertIsNone(a._normalize_bound_health_payload('NVME_HEALTH', invalid))
+        nv[1:3] = bytes(2)
+        self.assertEqual(a._normalize_bound_health_payload('NVME_HEALTH', bytes(nv))['state'], 'PARTIAL')
+        ata = bytearray(512); ata[:2] = bytes([1, 0]); ata[2:14] = bytes([5, 0x13, 0, 98, 97, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0])
+        ata[-1] = (-sum(ata[:-1])) % 256
+        n = a._normalize_bound_health_payload('ATA_SAT_SMART', bytes(ata))
+        self.assertEqual(n['attributes'], [{'id':5,'reported_flags':19,'reported_current':98,'reported_worst':97}])
+        self.assertFalse(n['threshold_status_verified']); self.assertFalse(n['vendor_raw_values_interpreted']); self.assertFalse(n['overall_health_verified'])
+        self.assertNotIn('ABCDEF', json.dumps(n))
+        self.assertIsNone(a._normalize_bound_health_payload('ATA_SAT_SMART', bytes(ata[:-1])+bytes([(ata[-1]+1)%256])))
+        ata[14:26] = ata[2:14]; ata[-1] = (-sum(ata[:-1]))%256
+        self.assertIsNone(a._normalize_bound_health_payload('ATA_SAT_SMART', bytes(ata)))
+        self.assertIsNone(a._normalize_bound_health_payload('USB_BRIDGE', bytes(ata)))
+
     def test_storage_mount_observation_independent_oracle(self):
         stores = [{'storage': 'local', 'type': 'dir', 'path': '/PRIVATE-DIR/sub'},
                   {'storage': 'exact', 'type': 'dir', 'path': '/PRIVATE-DIR'},

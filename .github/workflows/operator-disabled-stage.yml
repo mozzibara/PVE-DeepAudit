@@ -17,7 +17,10 @@ jobs:
     env:
       TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Two interpreters each run probe/security/tests with their own fixed
+    # limits, followed by runtime checks, signing and protected setup.
+    # The outer orchestration cap must not preempt those fixed limits.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:

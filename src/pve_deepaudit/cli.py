@@ -852,6 +852,7 @@ def main(argv: list[str] | None = None) -> int:
     p_local_run.add_argument("--host-domains", action="store_true", help="Optional reviewed host resources, storage, network, package, service and runtime reads")
     p_local_run.add_argument("--adaptive-backup-pages", action="store_true", help="Opt-in bounded adaptive task page reads; requires --host-domains")
     p_local_run.add_argument("--backup-task-details", action="store_true", help="Opt-in eight guarded local task status/log samples; requires adaptive pages")
+    p_local_run.add_argument("--backup-artifacts", action="store_true", help="Reserved backup metadata profile; live access blocked pending power/backing safety")
     p_local_run.add_argument("--qga-package-pages", action="store_true", help="Optional fixed Debian QGA source partitions")
     p_local_run.add_argument("--qga-metadata", action="store_true", help="Optional capability-guarded native QGA metadata reads")
     p_local_run.add_argument("--fair-guest-schedule", action="store_true", help="Opt-in budget-based guarded guest probe rounds")
@@ -861,7 +862,7 @@ def main(argv: list[str] | None = None) -> int:
     def do_local_run(a: argparse.Namespace) -> int:
         if a.maximum_available_preview:
             if a.report_output is None or any((a.include_guests, a.host_domains, a.adaptive_backup_pages,
-                    a.qga_package_pages, a.qga_metadata, a.fair_guest_schedule, a.backup_task_details)):
+                    a.qga_package_pages, a.qga_metadata, a.fair_guest_schedule, a.backup_task_details, a.backup_artifacts)):
                 raise ValueError("Preview requires report output and owns profile selection")
             from .local_audit import run_maximum_available_preview
             result = run_maximum_available_preview(a.output, a.report_output, safe_output=a.safe_output,
@@ -873,6 +874,10 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("Derived output options require preview")
         if a.backup_task_details and not a.adaptive_backup_pages:
             raise ValueError("Backup task details require adaptive pages")
+        if a.backup_artifacts:
+            if not a.host_domains:
+                raise ValueError("Backup artifacts require --host-domains")
+            raise ValueError("Backup artifact live access blocked: power and backing safety unverified")
         if a.adaptive_backup_pages and not a.host_domains:
             raise ValueError("Adaptive backup pages require --host-domains")
         if (a.qga_package_pages or a.fair_guest_schedule or a.qga_metadata) and not a.include_guests:
@@ -885,6 +890,7 @@ def main(argv: list[str] | None = None) -> int:
                        **({"host_domains": True} if a.host_domains else {}),
                        **({"adaptive_backup_pages": True} if a.adaptive_backup_pages else {}),
                        **({"backup_task_details": True} if a.backup_task_details else {}),
+                       **({"host_backup_artifacts": True} if a.backup_artifacts else {}),
                        **({"fair_guest_schedule": True} if a.fair_guest_schedule else {}),
                        **({"qga_metadata": True} if a.qga_metadata else {}))
             print(json.dumps(result, sort_keys=True))
@@ -893,7 +899,8 @@ def main(argv: list[str] | None = None) -> int:
                                    per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2,
                                    **({"host_domains": True} if a.host_domains else {}),
                                    **({"adaptive_backup_pages": True} if a.adaptive_backup_pages else {}),
-                                   **({"backup_task_details": True} if a.backup_task_details else {}))
+                                   **({"backup_task_details": True} if a.backup_task_details else {}),
+                                   **({"host_backup_artifacts": True} if a.backup_artifacts else {}))
         print(path)
         return 0 if verify_local(path)["complete"] else 1
     p_local_run.set_defaults(func=do_local_run)

@@ -96,6 +96,110 @@ HOST_IDENTITY_REGISTRY = MappingProxyType({
 HOST_RUNTIME_REGISTRY = MappingProxyType({
     "host-process-executables": ("/usr/bin/ps", "-ww", "-e", "-o", "pid=", "-o", "exe="),
 })
+# Bounded PVE directory-backup inventory. This is a fixed program, not a
+# shell or a caller-supplied command. The exact program is registry-pinned.
+BACKUP_ARTIFACT_IDS = tuple(f"backup-artifact-{i}" for i in range(8))
+BACKUP_ARTIFACT_LIMIT = 256
+BACKUP_ARTIFACT_NAME = (r"vzdump-(?:(?=qemu-.*\.vma(?:\.|$))qemu|(?=lxc-.*\.tar(?:\.|$))lxc)-[1-9][0-9]{2,8}-"
+    r"[0-9]{4}_[0-9]{2}_[0-9]{2}-[0-9]{2}_[0-9]{2}_[0-9]{2}"
+    r"\.(?:vma|tar)(?:\.(?:zst|gz|lzo))?")
+BACKUP_ARTIFACT_PROGRAM = r'''import json, os, re, stat, sys
+from contextlib import ExitStack
+
+# All selectors were derived from the sealed host storage and mount inventory.
+# Recheck the relevant mount rows before any directory read and after capture.
+path, expected, pattern, limit = json.loads(sys.argv[1])
+
+def mounts():
+    with open('/proc/self/mountinfo', 'r', encoding='utf-8') as stream:
+        text = stream.read(4194305)
+    if len(text) > 4194304:
+        raise ValueError('mount bound')
+    rows = {}
+    for line in text.splitlines():
+        left, sep, right = line.partition(' - ')
+        a, b = left.split(), right.split()
+        if not sep or len(a) < 6 or len(b) != 3:
+            raise ValueError('mount shape')
+        if a[4] == '/' or path == a[4] or path.startswith(a[4] + '/'):
+            if a[4] in rows:
+                raise ValueError('stacked mount')
+            rows[a[4]] = [a[0], a[2], a[3], b[0], b[1]]
+    return rows
+
+def mount_id(fd):
+    with open('/proc/self/fdinfo/' + str(fd), 'r', encoding='ascii') as stream:
+        text = stream.read(4097)
+    ids = re.findall(r'^mnt_id:\s*([0-9]+)$', text, re.M)
+    if len(text) > 4096 or len(ids) != 1:
+        raise ValueError('fd mount id')
+    return ids[0]
+
+def check(fd, prefix):
+    key = max((p for p in expected if p == '/' or prefix == p or prefix.startswith(p + '/')), key=len)
+    if mount_id(fd) != expected[key][0]:
+        raise ValueError('mount changed')
+
+def open_path(stack):
+    if mounts() != expected:
+        raise ValueError('mount changed')
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open('/', flags)
+    stack.callback(os.close, fd)
+    check(fd, '/')
+    prefix = ''
+    for part in path[1:].split('/'):
+        fd = os.open(part, flags, dir_fd=fd)
+        stack.callback(os.close, fd)
+        prefix += '/' + part
+        check(fd, prefix)
+    return fd
+
+result = {'state':'ACCESS_UNAVAILABLE','examined':0,'unqualified':0,'artifacts':[]}
+try:
+    with ExitStack() as stack:
+        pinned = open_path(stack)
+        before = os.fstat(pinned)
+        fd = os.open('.', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NOATIME | os.O_CLOEXEC, dir_fd=pinned)
+        stack.callback(os.close, fd)
+        check(fd, path)
+        if not os.path.samestat(before, os.fstat(fd)):
+            raise ValueError('directory changed')
+        result['state'] = 'OBSERVED'
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                if result['examined'] == limit:
+                    result['state'] = 'LIMIT_REACHED'
+                    break
+                result['examined'] += 1
+                if not re.fullmatch(pattern, entry.name):
+                    continue
+                try:
+                    item = os.open(entry.name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+                    try:
+                        check(item, path)
+                        st = os.fstat(item)
+                        if not stat.S_ISREG(st.st_mode) or st.st_nlink < 1:
+                            raise ValueError('not a regular linked file')
+                        result['artifacts'].append([entry.name, st.st_size, st.st_mtime_ns])
+                    finally:
+                        os.close(item)
+                except (OSError, ValueError):
+                    result['unqualified'] += 1
+        if result['state'] == 'OBSERVED' and result['unqualified']:
+            result['state'] = 'PARTIAL'
+        after = open_path(stack)
+        if not os.path.samestat(before, os.fstat(after)) or mounts() != expected:
+            raise ValueError('directory changed')
+except FileNotFoundError:
+    result = {'state':'PATH_UNAVAILABLE','examined':0,'unqualified':0,'artifacts':[]}
+except OSError:
+    result = {'state':'ACCESS_UNAVAILABLE','examined':0,'unqualified':0,'artifacts':[]}
+except ValueError:
+    result = {'state':'MOUNT_OR_PATH_CHANGED','examined':0,'unqualified':0,'artifacts':[]}
+print(json.dumps(result, sort_keys=True, separators=(',', ':')))
+'''
+
 SCHEMA_V2 = "pve-deepaudit-local-raw-v2"
 SCHEMA_GUEST = "pve-deepaudit-local-guest-raw-v3"
 GUEST_LIMIT = 8
@@ -630,6 +734,11 @@ def _guarded_local(func):
             if "host_runtime_paths" in request and (type(request["host_runtime_paths"]) is not bool or
                     (request["host_runtime_paths"] and not request.get("host_domains"))):
                 raise LocalAuditError("Runtime paths require host domains")
+            if "host_backup_artifacts" in request and (type(request["host_backup_artifacts"]) is not bool or
+                    (request["host_backup_artifacts"] and not request.get("host_domains"))):
+                raise LocalAuditError("Backup artifacts require host domains")
+            if request.get("host_backup_artifacts") is True:
+                raise LocalAuditError("Backup artifact live access blocked: power and backing safety unverified")
             if "host_domains" in request and type(request["host_domains"]) is not bool:
                 raise LocalAuditError("Invalid host domain profile flag")
             if "qga_package_pages" in request and type(request["qga_package_pages"]) is not bool:
@@ -895,6 +1004,10 @@ def _host_runtime_plan(operations):
         type(op) is str and op in HOST_RUNTIME_REGISTRY for op in operations)
 
 
+def _host_artifact_plan(operations):
+    return type(operations) in (list, tuple) and any(type(op) is str and op in BACKUP_ARTIFACT_IDS for op in operations)
+
+
 def _task_detail_plan(operations):
     return type(operations) in (list, tuple) and any(type(op) is str and op in TASK_DETAIL_IDS for op in operations)
 
@@ -923,6 +1036,9 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
     if _host_domain_plan(operations):
         identity = _host_identity_plan(operations)
         runtime = _host_runtime_plan(operations)
+        artifacts = _host_artifact_plan(operations)
+        if artifacts and not identity:
+            raise LocalAuditError("Backup artifact plan requires current host profile")
         if runtime and not identity:
             raise LocalAuditError("Runtime path plan requires current host profile")
         pages = _backup_page_ids(operations)
@@ -938,7 +1054,7 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
                     *(HOST_INVENTORY_REGISTRY if inventory else ()),
                     *(HOST_CONTROL_REGISTRY if control else ()),
                     *(HOST_IDENTITY_REGISTRY if identity else ()), *(HOST_RUNTIME_REGISTRY if runtime else ()),
-                    *_host_page_operations(pages, details))
+                    *(BACKUP_ARTIFACT_IDS if artifacts else ()), *_host_page_operations(pages, details))
         if not v2 or tuple(operations) != expected:
             raise LocalAuditError("Invalid fixed host domain plan")
         return tuple(operations)
@@ -965,7 +1081,7 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, guest_dynamic=False, host_identity=False, host_runtime=False, qga_metadata=False, adaptive_pages=False, task_details=False, guest_runtime=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, guest_dynamic=False, host_identity=False, host_runtime=False, qga_metadata=False, adaptive_pages=False, task_details=False, guest_runtime=False, host_artifacts=False):
     contract = dict(REGISTRY)
     if host_domains:
         contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
@@ -979,6 +1095,8 @@ def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=Fal
         contract["host-identity-v5"] = dict(HOST_IDENTITY_REGISTRY)
     if host_runtime:
         contract["host-runtime-path-v1"] = dict(HOST_RUNTIME_REGISTRY)
+    if host_artifacts:
+        contract["host-backup-artifact-v1"] = [BACKUP_ARTIFACT_IDS, BACKUP_ARTIFACT_NAME, BACKUP_ARTIFACT_LIMIT, BACKUP_ARTIFACT_PROGRAM, "sealed-memory-backed-directory-no-activation"]
     if adaptive_pages:
         contract["adaptive-page-contract"] = [*ADAPTIVE_PAGE_IDS, PAGE_SIZE,
             "sealed-prefix-two-short-terminal-empty-no-duplicate-no-order-inversion-v1"]
@@ -1203,7 +1321,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                     qga_metadata=bool(guest_plan and guest_plan.get("qga_metadata_profile")),
                     guest_runtime=bool(guest_plan and guest_plan.get("runtime_profile")),
                     adaptive_pages=_backup_page_ids(operations) == ADAPTIVE_PAGE_IDS,
-                    task_details=_task_detail_plan(operations)),
+                    task_details=_task_detail_plan(operations), host_artifacts=_host_artifact_plan(operations)),
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
@@ -1260,7 +1378,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
             try:
                 if guest and _dynamic_route_reason(folder, guest_plan, op) not in (None, "READMITTED"):
                     raise PermissionError("Dynamic guest budget admission denied")
-                argv = resolver(op, folder) if guest or op in TASK_DETAIL_IDS else resolver(op)
+                argv = resolver(op, folder) if guest or op in TASK_DETAIL_IDS or op in BACKUP_ARTIFACT_IDS else resolver(op)
             except (FileNotFoundError, PermissionError) as exc:
                 result = {"state": "TOOL_MISSING" if isinstance(exc, FileNotFoundError) else "ACCESS_UNAVAILABLE",
                           "returncode": None, "execution_uncertain": False, "streams": {}}
@@ -1272,6 +1390,13 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                         raise LocalAuditError("Task detail execution without qualified source") from exc
                     if host_argv_contract and tuple(argv) != (*RESOURCE_WRAPPER, *detail_argv):
                         raise LocalAuditError("Task detail command contradicts source")
+                elif op in BACKUP_ARTIFACT_IDS:
+                    try:
+                        vectors = _storage_artifact_vectors(folder, op, page_window, segment_bytes)
+                    except PermissionError as exc:
+                        raise LocalAuditError("Backup artifact execution without qualified source") from exc
+                    if host_argv_contract and tuple(argv) not in vectors:
+                        raise LocalAuditError("Backup artifact command contradicts source")
                 elif host_argv_contract and tuple(argv) not in _fixed_host_vectors(op, v2=v2, window=page_window):
                     raise LocalAuditError("Host command outside fixed canonical vector")
                 check_run()
@@ -1337,13 +1462,18 @@ def run_local(base, operations=None, *, timeout=30, whole_timeout=900,
 def run_segmented_local(base, *, timeout=30, whole_timeout=900,
                         per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                         reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, host_domains=False, adaptive_backup_pages=False,
-                        backup_task_details=False, host_runtime_paths=False):
+                        backup_task_details=False, host_runtime_paths=False, host_backup_artifacts=False):
     """Fixed host and bounded local backup-task window, not full inventory."""
     if (type(host_domains) is not bool or type(adaptive_backup_pages) is not bool or
             type(backup_task_details) is not bool or (adaptive_backup_pages and not host_domains) or
             (backup_task_details and not adaptive_backup_pages) or type(host_runtime_paths) is not bool or
-            (host_runtime_paths and not host_domains)):
+            (host_runtime_paths and not host_domains) or type(host_backup_artifacts) is not bool or
+            (host_backup_artifacts and not host_domains)):
         raise LocalAuditError("Invalid host domain profile flag")
+    # Fixture capture/replay is supported, but tmpfs and mount identity alone
+    # do not prove absence of swap or ancestor lookup/device wake side effects.
+    if host_backup_artifacts:
+        raise LocalAuditError("Backup artifact live access blocked: power and backing safety unverified")
     if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
         raise LocalAuditError("PVE root environment required")
     _trusted_argv("pve-version")
@@ -1356,6 +1486,14 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
             if folder is None:
                 raise PermissionError("Missing sealed task index")
             return _resource_argv(_trusted_vector(_task_detail_argv(folder, op, window, segment_bytes)))
+        if op in BACKUP_ARTIFACT_IDS:
+            if folder is None or window["node"] is None or _local_node() != window["node"]:
+                raise PermissionError("Missing local sealed artifact context")
+            vectors = _storage_artifact_vectors(folder, op, window, segment_bytes)
+            trusted = _resource_argv(_trusted_vector(vectors[0][len(RESOURCE_WRAPPER):]))
+            if trusted not in vectors:
+                raise PermissionError("Noncanonical backup artifact interpreter")
+            return trusted
         if op in HOST_RUNTIME_REGISTRY:
             argv = _trusted_vector(HOST_RUNTIME_REGISTRY[op])
         elif op in HOST_IDENTITY_REGISTRY:
@@ -1374,7 +1512,7 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
         if trusted not in _fixed_host_vectors(op, v2=True, window=window):
             raise PermissionError("Noncanonical host executable path")
         return trusted
-    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *(HOST_RUNTIME_REGISTRY if host_runtime_paths else ()), *_host_page_operations(ADAPTIVE_PAGE_IDS if adaptive_backup_pages else PAGE_IDS, backup_task_details)) if host_domains else (*REGISTRY, *PAGE_IDS)
+    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *(HOST_RUNTIME_REGISTRY if host_runtime_paths else ()), *(BACKUP_ARTIFACT_IDS if host_backup_artifacts else ()), *_host_page_operations(ADAPTIVE_PAGE_IDS if adaptive_backup_pages else PAGE_IDS, backup_task_details)) if host_domains else (*REGISTRY, *PAGE_IDS)
     return _run(base, operations, resolver, timeout=timeout, whole_timeout=whole_timeout,
                 per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window, host_argv_contract=True)
@@ -1634,7 +1772,7 @@ def verify_local(path):
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("qga_metadata_profile")),
                     guest_runtime=bool(guest and type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("runtime_profile")),
                     adaptive_pages=_backup_page_ids(plan.get("operations")) == ADAPTIVE_PAGE_IDS,
-                    task_details=_task_detail_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
+                    task_details=_task_detail_plan(plan.get("operations")), host_artifacts=_host_artifact_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
         host_contract = "host_argv_contract" in plan
         if ((host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1")) or
@@ -1757,6 +1895,13 @@ def verify_local(path):
                     raise LocalAuditError("Task detail execution without qualified source") from exc
                 if host_contract and doc["argv_sha256"] != _argv_digest((*RESOURCE_WRAPPER, *argv)):
                     raise LocalAuditError("Task detail argv contradicts sealed index or guard")
+            elif op in BACKUP_ARTIFACT_IDS and doc["argv_sha256"] is not None:
+                try:
+                    vectors = _storage_artifact_vectors(fd, op, plan["page_window"], plan["segment_bytes"])
+                except PermissionError as exc:
+                    raise LocalAuditError("Backup artifact execution without qualified source") from exc
+                if host_contract and doc["argv_sha256"] not in {_argv_digest(argv) for argv in vectors}:
+                    raise LocalAuditError("Backup artifact argv contradicts sealed source")
             elif host_contract and doc["argv_sha256"] is not None:
                 try:
                     vectors = _fixed_host_vectors(op, v2=v2, window=plan.get("page_window"))
@@ -2503,6 +2648,163 @@ def _storage_mount_observations(stores, text):
             "rows": rows}
 
 
+def _storage_artifact_targets(stores, text, window):
+    """Qualify only sealed, already-mounted, memory-backed dir storage.
+
+    Disk-backed, remote, custom content paths and alternate mount selectors
+    remain unadmitted until their access/power and backing contracts are proved.
+    No storage activation API or directory creation is used.
+    """
+    stores = _control_rows(stores, "storage", 1024)
+    if stores is None or type(window) is not dict or type(window.get("node")) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}", window["node"]):
+        return None
+    mounts = {}
+    if type(text) is not str or not 0 < len(text) <= PARSE_CAP:
+        return None
+    lines = text.splitlines()
+    if not 0 < len(lines) <= 8192:
+        return None
+    ids = set()
+    for line in lines:
+        left, sep, right = line.partition(" - ")
+        a, b = left.split(), right.split()
+        if (not sep or len(a) < 6 or len(b) != 3 or
+                not re.fullmatch(r"[1-9][0-9]{0,9}", a[0]) or a[0] in ids or
+                not re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}", a[2]) or not a[3].startswith("/") or not a[4].startswith("/")):
+            return None
+        ids.add(a[0])
+        mounts.setdefault(a[4], []).append([a[0], a[2], a[3], b[0], b[1]])
+    if "/" not in mounts:
+        return None
+    candidates = []
+    paths = {}
+    for store in sorted(stores, key=lambda row: row["storage"]):
+        path, content = store.get("path"), store.get("content")
+        row = {"storage": store["storage"], "selection_state": "BACKEND_ROUTE_NOT_REVIEWED"}
+        candidates.append(row)
+        if store.get("type") != "dir":
+            continue
+        if any(type(store.get(key, 0)) not in (bool, int, str) or
+               store.get(key, 0) not in (0, "0", False) for key in ("disable", "shared")):
+            row["selection_state"] = "DISABLED_OR_SHARED"
+            continue
+        nodes = store.get("nodes")
+        if nodes is not None and (type(nodes) is not str or window.get("node") not in nodes.split(",")):
+            row["selection_state"] = "LOCAL_NODE_UNQUALIFIED"
+            continue
+        if type(content) is not str or "backup" not in content.split(","):
+            row["selection_state"] = "BACKUP_CONTENT_NOT_DECLARED"
+            continue
+        if (type(path) is not str or not re.fullmatch(r"/(?:[A-Za-z0-9_.@-]+/)*[A-Za-z0-9_.@-]+", path) or
+                len(path) > 512 or len(path.split("/")) > 32 or any(p in (".", "..") for p in path.split("/")) or
+                "content-dirs" in store):
+            row["selection_state"] = "PATH_OR_CONTENT_OVERRIDE_UNREVIEWED"
+            continue
+        dump = path + "/dump"
+        paths.setdefault(dump, []).append(row)
+        matching = {p: v for p, v in mounts.items() if p == "/" or dump == p or dump.startswith(p + "/")}
+        if any(len(v) != 1 for v in matching.values()):
+            row["selection_state"] = "AMBIGUOUS_MOUNT"
+            continue
+        chain = {p: v[0] for p, v in matching.items()}
+        base = max(chain, key=len)
+        is_mountpoint = store.get("is_mountpoint", 0)
+        if type(is_mountpoint) not in (bool, int, str) or (is_mountpoint not in (0, "0", "no", False) and (is_mountpoint not in (1, "1", "yes", True, path) or base != path)):
+            row["selection_state"] = "REQUIRED_MOUNT_NOT_QUALIFIED"
+            continue
+        if base == dump or chain[base][3] != "tmpfs" or any(
+                v[3] not in ("tmpfs", "devtmpfs", "ext4", "xfs", "btrfs", "zfs", "overlay") for v in chain.values()):
+            row["selection_state"] = "BACKING_OR_POWER_POLICY_UNVERIFIED"
+            continue
+        row.update(selection_state="QUALIFIED", path=dump, mounts=chain)
+    for rows in paths.values():
+        if len(rows) > 1:
+            for row in rows:
+                row["selection_state"] = "AMBIGUOUS_CONFIGURED_PATH"
+    selected = 0
+    for row in candidates:
+        if row["selection_state"] == "QUALIFIED":
+            if selected < len(BACKUP_ARTIFACT_IDS):
+                row.update(selection_state="SELECTED", operation=BACKUP_ARTIFACT_IDS[selected])
+                selected += 1
+            else:
+                row["selection_state"] = "TARGET_LIMIT"
+    return candidates
+
+
+def _storage_artifact_inputs(fd, window, size):
+    stores = _guest_json(fd, "pve-storage-config", size)
+    state, raw = _guest_saved(fd, "host-mountinfo", size)
+    if state != "SUCCESS":
+        return None
+    try:
+        text = raw.decode("utf-8", errors="strict")
+    except UnicodeError:
+        return None
+    return _storage_artifact_targets(stores, text, window)
+
+
+def _storage_artifact_vectors(fd, op, window, size):
+    targets = _storage_artifact_inputs(fd, window, size)
+    row = next((r for r in targets or () if r.get("operation") == op), None)
+    if row is None:
+        raise PermissionError("No qualified sealed backup artifact target")
+    payload = json.dumps([row["path"], row["mounts"], BACKUP_ARTIFACT_NAME, BACKUP_ARTIFACT_LIMIT],
+                         sort_keys=True, separators=(",", ":"))
+    return tuple((*RESOURCE_WRAPPER, executable, "-I", "-B", "-c", BACKUP_ARTIFACT_PROGRAM, payload)
+                 for executable in ("/usr/bin/python3", "/usr/bin/python3.11", "/usr/bin/python3.13"))
+
+
+def _storage_artifact_observation(value):
+    """Strict private aggregate; file names and timestamps stay in Raw."""
+    states = ("OBSERVED", "PARTIAL", "LIMIT_REACHED", "PATH_UNAVAILABLE", "ACCESS_UNAVAILABLE", "MOUNT_OR_PATH_CHANGED")
+    if (type(value) is not dict or set(value) != {"state", "examined", "unqualified", "artifacts"} or
+            value["state"] not in states or type(value["examined"]) is not int or type(value["unqualified"]) is not int or
+            type(value["artifacts"]) is not list or not 0 <= value["unqualified"] <= value["examined"] <= BACKUP_ARTIFACT_LIMIT or
+            len(value["artifacts"]) + value["unqualified"] > value["examined"]):
+        return None
+    state = value["state"]
+    if ((state == "LIMIT_REACHED" and value["examined"] != BACKUP_ARTIFACT_LIMIT) or
+            (state == "PARTIAL" and not value["unqualified"]) or (state == "OBSERVED" and value["unqualified"]) or
+            (state not in ("OBSERVED", "PARTIAL", "LIMIT_REACHED") and value["examined"] != 0)):
+        return None
+    counts, names, total = {"qemu": 0, "lxc": 0}, set(), 0
+    for item in value["artifacts"]:
+        if (type(item) is not list or len(item) != 3 or type(item[0]) is not str or
+                not re.fullmatch(BACKUP_ARTIFACT_NAME, item[0]) or item[0] in names or
+                type(item[1]) is not int or not 0 <= item[1] < 2**63 or type(item[2]) is not int or not 0 <= item[2] < 2**63):
+            return None
+        names.add(item[0])
+        counts[item[0].split("-")[1]] += 1
+        total += item[1]
+    qualified = state in ("OBSERVED", "PARTIAL", "LIMIT_REACHED")
+    return {"state": state, "entries_examined": value["examined"], "unqualified_matching_entries": value["unqualified"],
+            "regular_archive_files_observed": len(names) if qualified else None,
+            "bytes_observed": total if qualified else None, "guest_kind_counts": counts if qualified else None,
+            "backend_directory_access_observed": qualified, "snapshot_complete": False,
+            "content_integrity_verified": False, "backup_task_link_verified": False, "restore_verified": False}
+
+
+def _storage_artifact_report(fd, verdict):
+    targets = _storage_artifact_inputs(fd, verdict["page_window"], verdict["segment_bytes"])
+    rows = []
+    states = dict(verdict["outcomes"])
+    for target in targets or ():
+        row = {k: target[k] for k in ("storage", "selection_state")}
+        if "operation" in target:
+            op = target["operation"]
+            row.update(evidence_id=op, capture_state=states.get(op, "NOT_ATTEMPTED"), observation=None)
+            if row["capture_state"] == "SUCCESS":
+                value = _guest_json(fd, op, verdict["segment_bytes"])
+                row["observation"] = _storage_artifact_observation(value)
+                if row["observation"] is None:
+                    row["normalization_state"] = "PARSE_FAILED"
+        rows.append(row)
+    return {"inventory_qualified": targets is not None, "target_limit": len(BACKUP_ARTIFACT_IDS),
+            "entry_limit_per_target": BACKUP_ARTIFACT_LIMIT, "full_inventory_verified": False,
+            "scope": "memory-backed-directory-backup-metadata-only"}, rows
+
+
 def _task_detail_candidates(fd, window, size):
     """Reuse legacy finite sampling, only after strict sealed index qualification.
 
@@ -2789,6 +3091,138 @@ def _kernel_disk_snapshot(value):
     return disks
 
 
+# Offline transport primitive: deliberately NOT registered as a collector.
+# A power-safe, sealed-target admission route must supply the already-open fd.
+# Linux x86_64 UAPI constants; other ABIs remain unqualified.
+@contextmanager
+def _bound_health_handle(fd, expected_dev, expected_sequence, expected_boot):
+    import fcntl
+    import platform
+    import struct
+    import sys
+
+    if sys.platform != "linux" or platform.machine() != "x86_64" or sys.byteorder != "little":
+        raise PermissionError("Unreviewed device ioctl ABI")
+    if (type(fd) is not int or fd < 0 or type(expected_dev) is not tuple or len(expected_dev) != 2 or
+            any(type(x) is not int or x < 0 for x in expected_dev) or
+            not 0 < expected_dev[0] < 4096 or expected_dev[1] >= 2**20 or
+            type(expected_sequence) is not int or not 0 < expected_sequence < 2**64 or
+            type(expected_boot) is not str or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", expected_boot) or
+            expected_boot == "00000000-0000-0000-0000-000000000000"):
+        raise PermissionError("Unqualified sealed device identity")
+
+    def guard(handle):
+        # A duplicate refers to the original open file description, not a path.
+        st = os.fstat(handle)
+        if (not stat.S_ISBLK(st.st_mode) or (os.major(st.st_rdev), os.minor(st.st_rdev)) != expected_dev or
+                fcntl.fcntl(handle, fcntl.F_GETFL) & (os.O_ACCMODE | os.O_PATH) != os.O_RDONLY):
+            raise PermissionError("Device handle identity or access changed")
+        with open("/proc/sys/kernel/random/boot_id", "r", encoding="ascii") as stream:
+            boot = stream.read(64).strip()
+        if boot != expected_boot:
+            raise PermissionError("Device boot identity changed")
+        seq = bytearray(8)
+        if fcntl.ioctl(handle, 0x80081280, seq, True) != 0 or struct.unpack("=Q", seq)[0] != expected_sequence:
+            raise PermissionError("Device sequence changed")
+
+    owned = os.dup(fd)
+    try:
+        guard(owned)
+        yield owned
+        guard(owned)
+    finally:
+        os.close(owned)
+
+
+def _read_bound_nvme_health(fd, expected_dev, expected_sequence, expected_boot):
+    import ctypes
+    import fcntl
+    import struct
+
+    with _bound_health_handle(fd, expected_dev, expected_sequence, expected_boot) as owned:
+        # Get Log Page 02h, 512 bytes, controller-wide NSID, retain async
+        # event (RAE=1); no Set Features, reset, firmware or write command.
+        data = ctypes.create_string_buffer(512)
+        cmd = bytearray(72)
+        cmd[0] = 0x02
+        struct.pack_into("=I", cmd, 4, 0xffffffff)
+        struct.pack_into("=Q", cmd, 24, ctypes.addressof(data))
+        struct.pack_into("=I", cmd, 36, 512)
+        struct.pack_into("=I", cmd, 40, (127 << 16) | (1 << 15) | 0x02)
+        struct.pack_into("=I", cmd, 64, 5000)
+        status = fcntl.ioctl(owned, 0xc0484e41, cmd, True)
+        if status != 0:
+            raise OSError("NVMe health command returned nonzero status")
+        return data.raw
+
+
+def _read_bound_sat_smart(fd, expected_dev, expected_sequence, expected_boot):
+    """Fixed ATA SMART READ DATA via SAT-16. No live admission/bridge proof."""
+    import ctypes
+    import fcntl
+    import struct
+
+    with _bound_health_handle(fd, expected_dev, expected_sequence, expected_boot) as owned:
+        # ATA PASS THROUGH (16), PIO data-in, one 512-byte sector, SMART
+        # READ DATA feature D0h; no enable/disable, tests, reset or data-out.
+        cdb = ctypes.create_string_buffer(bytes.fromhex("85 08 0e 00 d0 00 01 00 00 00 4f 00 c2 00 b0 00"), 16)
+        sense = ctypes.create_string_buffer(64)
+        data = ctypes.create_string_buffer(512)
+        hdr = bytearray(88)
+        struct.pack_into("=iiBBHI", hdr, 0, ord("S"), -3, 16, 64, 0, 512)
+        struct.pack_into("=QQQI", hdr, 16, ctypes.addressof(data), ctypes.addressof(cdb), ctypes.addressof(sense), 5000)
+        status = fcntl.ioctl(owned, 0x2285, hdr, True)
+        # Conservatively refuse sense/status/residual anomalies; do not infer
+        # SAT or USB physical identity from a successful command response.
+        if status != 0 or any(hdr[64:76]) or struct.unpack_from("=I", hdr, 80)[0] != 0:
+            raise OSError("SMART transport response unqualified")
+        if data.raw[:2] in (b"\0\0", b"\xff\xff") or sum(data.raw) % 256:
+            raise ValueError("SMART data revision/checksum unqualified")
+        return data.raw
+
+
+def _normalize_bound_health_payload(family, raw):
+    """Decode only reviewed fixed 512-byte responses, not physical identity.
+
+    NVMe offsets follow libnvme's nvme_smart_log; ATA attribute slots follow
+    smartmontools ata_smart_attribute. Vendor-specific bytes stay in Raw.
+    This pure parser does not confer collection or public export authority.
+    """
+    if type(raw) is not bytes or len(raw) != 512:
+        return None
+    if family == "NVME_HEALTH":
+        if raw == bytes(512) or raw[0] & 0xc0 or raw[3] > 100 or raw[4] > 100:
+            return None
+        temp = int.from_bytes(raw[1:3], "little")
+        counters = ("data_units_read", "data_units_written", "host_reads", "host_writes",
+                    "controller_busy_minutes", "power_cycles", "power_on_hours",
+                    "unsafe_shutdowns", "media_errors", "error_log_entries")
+        return {"scope": "controller-wide-reported-health-log", "state": "PARTIAL" if temp in (0, 65535) else "OBSERVED",
+                "critical_warning_bits": raw[0], "composite_temperature_kelvin": temp if temp not in (0, 65535) else None,
+                "available_spare_percent": raw[3], "spare_threshold_percent": raw[4], "percentage_used": raw[5],
+                "reported_counters": {key: int.from_bytes(raw[32+i*16:48+i*16], "little") for i, key in enumerate(counters)},
+                "physical_identity_verified": False, "overall_health_verified": False}
+    if family == "ATA_SAT_SMART":
+        if raw[:2] in (b"\0\0", b"\xff\xff") or sum(raw) % 256:
+            return None
+        attrs, seen = [], set()
+        for i in range(2, 362, 12):
+            entry = raw[i:i+12]
+            number = entry[0]
+            if not number:
+                continue
+            if number in seen or number == 255:
+                return None
+            seen.add(number)
+            attrs.append({"id": number, "reported_flags": int.from_bytes(entry[1:3], "little"),
+                          "reported_current": entry[3], "reported_worst": entry[4]})
+        return {"scope": "reported-ata-smart-attribute-table", "state": "OBSERVED" if attrs else "PARTIAL",
+                "reported_revision": int.from_bytes(raw[:2], "little"), "attributes": attrs,
+                "vendor_raw_values_interpreted": False, "threshold_status_verified": False,
+                "physical_identity_verified": False, "overall_health_verified": False}
+    return None
+
+
 def _usb_tree_observation(text):
     """Count observed USB interfaces only; never infer a disk-to-bridge join."""
     lines = text.splitlines()
@@ -3028,6 +3462,10 @@ def _analyze_local(path):
                 sample, detail_rows = _task_detail_observations(fd, verdict)
                 control_detail["backup_task_detail"] = sample
                 control_detail["observations"]["control"]["backup_task_details"] = detail_rows
+            if _host_artifact_plan([op for op, _ in verdict["outcomes"]]):
+                summary, artifact_rows = _storage_artifact_report(fd, verdict)
+                control_detail["backup_artifact_inventory"] = summary
+                control_detail["observations"]["control"]["backup_artifact_stores"] = artifact_rows
             if _host_identity_plan([op for op, _ in verdict["outcomes"]]):
                 identity = _host_identity_detail(fd, verdict, control_detail["observations"]["control"]["device_probe_candidates"])
                 control_detail["observations"]["control"]["kernel_identity_rows"] = identity.pop("instance_rows")
@@ -4655,7 +5093,7 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                           per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                           reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
                           host_domains=False, guest_metadata=False, fair_guest_schedule=False, qga_metadata=False, adaptive_backup_pages=False,
-                          backup_task_details=False, dynamic_guest_schedule=False, host_runtime_paths=False, guest_runtime_paths=False):
+                          backup_task_details=False, dynamic_guest_schedule=False, host_runtime_paths=False, guest_runtime_paths=False, host_backup_artifacts=False):
     """Single explicit launch, two sealed stages, one shared raw/time budget.
 
     The host stage receives at most half initially; unused raw/time budget is
@@ -4672,7 +5110,8 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                                **({"host_domains": True} if host_domains else {}),
                                **({"adaptive_backup_pages": True} if adaptive_backup_pages else {}),
                                **({"backup_task_details": True} if backup_task_details else {}),
-                               **({"host_runtime_paths": True} if host_runtime_paths else {}))
+                               **({"host_runtime_paths": True} if host_runtime_paths else {}),
+                               **({"host_backup_artifacts": True} if host_backup_artifacts else {}))
     result = {"host_run": str(host), "guest_run": None, "state": "HOST_INVENTORY_UNAVAILABLE"}
     verdict = verify_local(host)
     if (not verdict["integrity_verified"] or verdict["stop_reason"] in {"UNCERTAIN_EXECUTION", "CPU_BUDGET"} or
