@@ -82,6 +82,17 @@ HOST_CONTROL_REGISTRY = MappingProxyType({
     "pve-storage-config": ("/usr/bin/pvesh", "get", "/storage", "--output-format", "json"),
     "pve-backup-jobs": ("/usr/bin/pvesh", "get", "/cluster/backup", "--output-format", "json"),
 })
+# Passive instance observations only. Never open a block device or infer
+# execution-bound identity from these independent snapshots.
+_IDENTITY_LSBLK = ("/usr/bin/lsblk", "--nodeps", "--json", "--output",
+                   "NAME,KNAME,TYPE,MAJ:MIN,DISK-SEQ,TRAN")
+HOST_IDENTITY_REGISTRY = MappingProxyType({
+    "device-boot-before": ("/usr/bin/cat", "/proc/sys/kernel/random/boot_id"),
+    "device-instance-before": _IDENTITY_LSBLK,
+    "usb-tree": ("/usr/bin/lsusb", "-t"),
+    "device-instance-after": _IDENTITY_LSBLK,
+    "device-boot-after": ("/usr/bin/cat", "/proc/sys/kernel/random/boot_id"),
+})
 SCHEMA_V2 = "pve-deepaudit-local-raw-v2"
 SCHEMA_GUEST = "pve-deepaudit-local-guest-raw-v3"
 GUEST_LIMIT = 8
@@ -91,6 +102,8 @@ GUEST_FAIR_MIN_BYTES_PER_WEIGHT = 4096
 GUEST_PROBES = ("kernel", "os", "packages", "service-files", "service-units", "timer-files", "timer-units")
 GUEST_METADATA_PROFILE = "linux-metadata-v1"
 GUEST_METADATA_PROBES = ("process-names", "interfaces", "listeners", "mountinfo")
+QGA_DIRECT_PROFILE = "qga-native-metadata-v1"
+QGA_DIRECT_PROBES = ("qga-get-osinfo", "qga-network-get-interfaces", "qga-get-fsinfo", "qga-get-vcpus")
 GUEST_PHASES = ("pre-config", "pre-status", "read", "post-config", "post-status")
 GUEST_DISCOVERY = ("guest-nodes", "guest-resources")
 # Optional fixed disjoint source selectors; no shell expansion or guest files.
@@ -102,6 +115,8 @@ RESOURCE_WRAPPER = ("/usr/bin/prlimit", "--as=1073741824:1073741824",
                     "--nofile=256:256", "--core=0:0", "--cpu=300:300", "--")
 SEGMENT_BYTES = 4 * 1024 * 1024
 PAGE_IDS = tuple(f"backup-task-page-{i}" for i in range(5))
+ADAPTIVE_PAGE_IDS = tuple(f"backup-task-page-{i}" for i in range(20))
+PAGE_WINDOW_END = "PAGE_WINDOW_END_OBSERVED"
 PAGE_SIZE = 200
 CHUNK = 65536
 MAX_RAW = 1024 * 1024 * 1024
@@ -112,7 +127,7 @@ STATES = frozenset({"SUCCESS", "COMMAND_FAILED", "TOOL_MISSING", "ACCESS_UNAVAIL
                     "DEADLINE_NOT_STARTED", "PROCESS_GROUP_UNCERTAIN", "RESOURCE_LIMIT"})
 UNCERTAIN = frozenset({"TIMEOUT", "LAUNCH_UNCERTAIN", "SIGNALLED", "PROCESS_GROUP_UNCERTAIN", "RESOURCE_LIMIT"})
 STOP_REASONS = frozenset({"PLAN_EXHAUSTED", "TOTAL_RAW_LIMIT", "RUN_TIMEOUT",
-                          "STORAGE_RESERVE", "UNCERTAIN_EXECUTION", "CPU_BUDGET"})
+                          "STORAGE_RESERVE", "UNCERTAIN_EXECUTION", "CPU_BUDGET", PAGE_WINDOW_END})
 
 
 class LocalAuditError(ValueError):
@@ -597,12 +612,18 @@ def _guarded_local(func):
                     request["total_bytes"], request["reserve"], v2=v2)
             if v2:
                 _segment_policy(request["segment_bytes"], request["per_command_bytes"])
+            if "adaptive_backup_pages" in request and (type(request["adaptive_backup_pages"]) is not bool or
+                    (request["adaptive_backup_pages"] and not request.get("host_domains"))):
+                raise LocalAuditError("Adaptive pages require host domains")
             if "host_domains" in request and type(request["host_domains"]) is not bool:
                 raise LocalAuditError("Invalid host domain profile flag")
             if "qga_package_pages" in request and type(request["qga_package_pages"]) is not bool:
                 raise LocalAuditError("Invalid partition profile flag")
             if "guest_metadata" in request and type(request["guest_metadata"]) is not bool:
                 raise LocalAuditError("Invalid guest metadata profile flag")
+            if "qga_metadata" in request and (type(request["qga_metadata"]) is not bool or
+                    (request["qga_metadata"] and not request.get("guest_metadata"))):
+                raise LocalAuditError("QGA metadata requires guest metadata profile")
             if "fair_guest_schedule" in request and (type(request["fair_guest_schedule"]) is not bool or
                     (request["fair_guest_schedule"] and not request.get("guest_metadata"))):
                 raise LocalAuditError("Fair guest schedule requires metadata profile")
@@ -824,7 +845,8 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
 def _host_domain_plan(operations):
     return type(operations) in (list, tuple) and any(
         type(op) is str and (op in HOST_DOMAIN_REGISTRY or op in HOST_EXTRA_REGISTRY or
-                            op in HOST_INVENTORY_REGISTRY or op in HOST_CONTROL_REGISTRY) for op in operations)
+                            op in HOST_INVENTORY_REGISTRY or op in HOST_CONTROL_REGISTRY or
+                            op in HOST_IDENTITY_REGISTRY) for op in operations)
 
 
 def _host_extra_plan(operations):
@@ -842,6 +864,17 @@ def _host_control_plan(operations):
         type(op) is str and op in HOST_CONTROL_REGISTRY for op in operations)
 
 
+def _host_identity_plan(operations):
+    return type(operations) in (list, tuple) and any(
+        type(op) is str and op in HOST_IDENTITY_REGISTRY for op in operations)
+
+
+def _backup_page_ids(operations):
+    if type(operations) in (list, tuple) and any(type(op) is str and op in ADAPTIVE_PAGE_IDS[len(PAGE_IDS):] for op in operations):
+        return ADAPTIVE_PAGE_IDS
+    return PAGE_IDS
+
+
 def _validate_plan(operations, *, v2=False, guest_plan=None):
     if guest_plan is not None:
         expected = _guest_operations(guest_plan)
@@ -849,12 +882,17 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
             raise LocalAuditError("Invalid guest operation plan")
         return expected
     if _host_domain_plan(operations):
-        control = _host_control_plan(operations)
+        identity = _host_identity_plan(operations)
+        pages = _backup_page_ids(operations)
+        if pages == ADAPTIVE_PAGE_IDS and not identity:
+            raise LocalAuditError("Adaptive page plan requires current host profile")
+        control = _host_control_plan(operations) or identity
         inventory = _host_inventory_plan(operations) or control
         expected = (*REGISTRY, *HOST_DOMAIN_REGISTRY,
                     *(HOST_EXTRA_REGISTRY if _host_extra_plan(operations) or inventory else ()),
                     *(HOST_INVENTORY_REGISTRY if inventory else ()),
-                    *(HOST_CONTROL_REGISTRY if control else ()), *PAGE_IDS)
+                    *(HOST_CONTROL_REGISTRY if control else ()),
+                    *(HOST_IDENTITY_REGISTRY if identity else ()), *pages)
         if not v2 or tuple(operations) != expected:
             raise LocalAuditError("Invalid fixed host domain plan")
         return tuple(operations)
@@ -881,7 +919,7 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, host_identity=False, qga_metadata=False, adaptive_pages=False):
     contract = dict(REGISTRY)
     if host_domains:
         contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
@@ -891,6 +929,11 @@ def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=Fal
         contract["host-inventory-v3"] = dict(HOST_INVENTORY_REGISTRY)
     if host_control:
         contract["host-control-v4"] = dict(HOST_CONTROL_REGISTRY)
+    if host_identity:
+        contract["host-identity-v5"] = dict(HOST_IDENTITY_REGISTRY)
+    if adaptive_pages:
+        contract["adaptive-page-contract"] = [*ADAPTIVE_PAGE_IDS, PAGE_SIZE,
+            "sealed-prefix-two-short-terminal-empty-no-duplicate-no-order-inversion-v1"]
     if v2:
         contract["page-contract"] = [*PAGE_IDS, PAGE_SIZE, "vzdump-all-90d-pinned-end-v1"]
         contract["resource-contract"] = ["prlimit", "as=1073741824", "nofile=256", "core=0", "cpu=300"]
@@ -906,6 +949,9 @@ def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=Fal
         contract["guest-metadata-contract"] = [GUEST_METADATA_PROFILE, GUEST_METADATA_PROBES,
                                                dict(LINUX_METADATA_PACKAGES), "observed-debian-package-gate",
                                                "external-config-for-nonselected-v1"]
+    if qga_metadata:
+        contract["qga-direct-contract"] = [QGA_DIRECT_PROFILE, QGA_DIRECT_PROBES,
+                                          "capability-first-guarded-direct-json-no-guest-exec"]
     if guest_fair:
         contract["guest-fair-contract"] = [GUEST_FAIR_PROFILE, GUEST_FAIR_MAX_OPERATIONS,
             GUEST_FAIR_MIN_BYTES_PER_WEIGHT, "90-percent-time-headroom", "lxc-1-qga-3-second-weight",
@@ -919,7 +965,7 @@ def _segment_policy(size, per):
 
 
 def _page_window(window, operations):
-    if not any(op in PAGE_IDS for op in operations):
+    if not any(op in ADAPTIVE_PAGE_IDS for op in operations):
         if window is not None:
             raise LocalAuditError("Unexpected page window")
         return
@@ -974,13 +1020,16 @@ def _local_node():
 def _page_argv(op, window):
     from .command import allowed
     _page_window(window, PAGE_IDS)
-    if op not in PAGE_IDS or window["node"] is None:
+    if op not in ADAPTIVE_PAGE_IDS or window["node"] is None:
         raise PermissionError("Local task route unavailable")
     argv = ("pvesh", "get", "/nodes/" + window["node"] + "/tasks",
             "--typefilter", "vzdump", "--source", "all", "--limit", str(PAGE_SIZE),
-            "--start", str(PAGE_IDS.index(op) * PAGE_SIZE), "--since", str(window["since"]),
+            "--start", str(ADAPTIVE_PAGE_IDS.index(op) * PAGE_SIZE), "--since", str(window["since"]),
             "--until", str(window["until"]), "--output-format", "json")
-    if not allowed(argv):
+    # Legacy's independent allowlist remains at five pages. The new local
+    # contract permits only the additional enumerated GET offsets, identical
+    # filters and pinned window. No externally supplied offset or argv.
+    if op in PAGE_IDS and not allowed(argv):
         raise PermissionError("Page outside existing reviewed GET contract")
     return ("/usr/bin/pvesh", *argv[1:])
 
@@ -1000,8 +1049,10 @@ def _control_argv(op, window):
 
 def _fixed_host_vectors(op, *, v2, window):
     """Pure fixed host vectors, including the reviewed Debian ip alias."""
-    if op in PAGE_IDS:
+    if op in ADAPTIVE_PAGE_IDS:
         argv = _page_argv(op, window)
+    elif op in HOST_IDENTITY_REGISTRY:
+        argv = HOST_IDENTITY_REGISTRY[op]
     elif op in HOST_CONTROL_REGISTRY:
         argv = _control_argv(op, window)
     elif op in HOST_INVENTORY_REGISTRY:
@@ -1086,7 +1137,10 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                     host_domains=_host_domain_plan(operations), host_extra=_host_extra_plan(operations),
                     guest_metadata=bool(guest_plan and guest_plan.get("metadata_profile")),
                     host_inventory=_host_inventory_plan(operations), host_control=_host_control_plan(operations),
-                    guest_fair=bool(guest_plan and guest_plan.get("schedule"))),
+                    guest_fair=bool(guest_plan and guest_plan.get("schedule")),
+                    host_identity=_host_identity_plan(operations),
+                    qga_metadata=bool(guest_plan and guest_plan.get("qga_metadata_profile")),
+                    adaptive_pages=_backup_page_ids(operations) == ADAPTIVE_PAGE_IDS),
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
@@ -1111,6 +1165,10 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                 break
             if _free(folder) <= metadata_reserve:
                 stop_reason = "STORAGE_RESERVE"
+                break
+            if (_backup_page_ids(operations) == ADAPTIVE_PAGE_IDS and op in ADAPTIVE_PAGE_IDS and
+                    _adaptive_page_end(folder, outcomes, page_window, segment_bytes)):
+                stop_reason = PAGE_WINDOW_END
                 break
             allocation = None
             operation_end = end
@@ -1204,9 +1262,9 @@ def run_local(base, operations=None, *, timeout=30, whole_timeout=900,
 @_guarded_local
 def run_segmented_local(base, *, timeout=30, whole_timeout=900,
                         per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
-                        reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, host_domains=False):
+                        reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, host_domains=False, adaptive_backup_pages=False):
     """Fixed host and bounded local backup-task window, not full inventory."""
-    if type(host_domains) is not bool:
+    if type(host_domains) is not bool or type(adaptive_backup_pages) is not bool or (adaptive_backup_pages and not host_domains):
         raise LocalAuditError("Invalid host domain profile flag")
     if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
         raise LocalAuditError("PVE root environment required")
@@ -1214,9 +1272,11 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
     until = int(time.time())
     window = {"node": _local_node(), "since": until - 90 * 86400, "until": until}
     def resolver(op):
-        if (op in PAGE_IDS or op == "pve-node-status") and (window["node"] is None or _local_node() != window["node"]):
+        if (op in ADAPTIVE_PAGE_IDS or op == "pve-node-status") and (window["node"] is None or _local_node() != window["node"]):
             raise PermissionError("Local node route changed or unavailable")
-        if op in HOST_CONTROL_REGISTRY:
+        if op in HOST_IDENTITY_REGISTRY:
+            argv = _trusted_vector(HOST_IDENTITY_REGISTRY[op])
+        elif op in HOST_CONTROL_REGISTRY:
             argv = _trusted_vector(_control_argv(op, window))
         elif op in HOST_INVENTORY_REGISTRY:
             argv = _trusted_vector(HOST_INVENTORY_REGISTRY[op])
@@ -1225,12 +1285,12 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
         elif op in HOST_DOMAIN_REGISTRY:
             argv = _trusted_vector(HOST_DOMAIN_REGISTRY[op])
         else:
-            argv = _trusted_vector(_page_argv(op, window)) if op in PAGE_IDS else _trusted_argv(op)
+            argv = _trusted_vector(_page_argv(op, window)) if op in ADAPTIVE_PAGE_IDS else _trusted_argv(op)
         trusted = _resource_argv(argv)
         if trusted not in _fixed_host_vectors(op, v2=True, window=window):
             raise PermissionError("Noncanonical host executable path")
         return trusted
-    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *PAGE_IDS) if host_domains else (*REGISTRY, *PAGE_IDS)
+    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *(ADAPTIVE_PAGE_IDS if adaptive_backup_pages else PAGE_IDS)) if host_domains else (*REGISTRY, *PAGE_IDS)
     return _run(base, operations, resolver, timeout=timeout, whole_timeout=whole_timeout,
                 per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window, host_argv_contract=True)
@@ -1484,7 +1544,10 @@ def verify_local(path):
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("metadata_profile")),
                     host_inventory=_host_inventory_plan(plan.get("operations")),
                     host_control=_host_control_plan(plan.get("operations")), guest_fair=bool(guest and
-                    type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("schedule"))) or not _is_sha(plan.get("source_observed_sha256"))):
+                    type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("schedule")),
+                    host_identity=_host_identity_plan(plan.get("operations")), qga_metadata=bool(guest and
+                    type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("qga_metadata_profile")),
+                    adaptive_pages=_backup_page_ids(plan.get("operations")) == ADAPTIVE_PAGE_IDS) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
         host_contract = "host_argv_contract" in plan
         if ((host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1")) or
@@ -1528,6 +1591,9 @@ def verify_local(path):
                 gap = True
                 rows.append([op, "NOT_ATTEMPTED"])
                 continue
+            if (_backup_page_ids(ops) == ADAPTIVE_PAGE_IDS and op in ADAPTIVE_PAGE_IDS and
+                    _adaptive_page_end(fd, sealed, plan["page_window"], plan["segment_bytes"])):
+                raise LocalAuditError("Started page after qualified window end")
             # The owned cgroup counter is monotonic. An exhausted manifest
             # observation cannot precede any valid operation start.
             if contained and plan["cpu_start_usec"] >= CPU_BUDGET_USEC:
@@ -1669,6 +1735,9 @@ def verify_local(path):
             if (type(stop_reason) is not str or stop_reason not in STOP_REASONS or
                     (stop_reason == "PLAN_EXHAUSTED") != (len(sealed) == len(ops) and not last_uncertain) or
                     (stop_reason == "UNCERTAIN_EXECUTION") != last_uncertain or
+                    (stop_reason == PAGE_WINDOW_END and (_backup_page_ids(ops) != ADAPTIVE_PAGE_IDS or
+                        len(sealed) >= len(ops) or ops[len(sealed)] not in ADAPTIVE_PAGE_IDS or
+                        not _adaptive_page_end(fd, sealed, plan["page_window"], plan["segment_bytes"]))) or
                     (contained and plan["cpu_start_usec"] >= CPU_BUDGET_USEC and stop_reason != "CPU_BUDGET") or
                     # The runner checks CPU, then exhausted raw bytes, before
                     # time or storage on the next iteration. A final operation
@@ -1866,14 +1935,55 @@ def _local_task_keys(rows, window):
     return keys
 
 
-def _assess_pages(pages, window):
+def _adaptive_window_end(pages, window):
+    """Only a qualified consecutive prefix ending short then empty may stop.
+
+    Offset reads remain non-atomic. This proves no more than an observed
+    terminal empty page in the requested window, never a complete snapshot.
+    """
+    seen, counts, previous = set(), [], None
+    for index, (op, raw) in enumerate(pages):
+        if index >= len(ADAPTIVE_PAGE_IDS) or op != ADAPTIVE_PAGE_IDS[index] or type(raw) is not bytes:
+            return False
+        try:
+            rows = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_local_task_pairs,
+                              parse_constant=_invalid_constant, parse_float=_finite_float)
+            keys = _local_task_keys(rows, window)
+        except (ValueError, UnicodeError, RecursionError):
+            return False
+        if keys is None or (counts and counts[-1] < PAGE_SIZE and rows):
+            return False
+        for row, key in zip(rows, keys):
+            if key in seen or (previous is not None and row["starttime"] > previous):
+                return False
+            seen.add(key)
+            previous = row["starttime"]
+        counts.append(len(keys))
+    return len(counts) >= 2 and counts[-2] < PAGE_SIZE and counts[-1] == 0
+
+
+def _adaptive_page_end(fd, completed, window, size):
+    # Only the prior sealed prefix can authorize early termination. The same
+    # predicate is used by the offline verifier, without clock or host calls.
+    def observations():
+        for op, state in completed:
+            if op not in ADAPTIVE_PAGE_IDS:
+                continue
+            captured, raw = _guest_saved(fd, op, size) if state == "SUCCESS" else (state, None)
+            yield op, raw if captured == "SUCCESS" else None
+    return _adaptive_window_end(observations(), window)
+
+
+def _assess_pages(pages, window, page_ids=PAGE_IDS, stop_reason=None):
     # Offset pagination is not a snapshot. Do not infer completeness from a
     # short page alone; inspect all planned pages and detect visible drift.
+    terminal = stop_reason == PAGE_WINDOW_END and _adaptive_window_end(pages.items(), window)
     seen, counts, short = set(), [], False
     status = "WINDOW_END_OBSERVED_NOT_SNAPSHOT" if window["node"] is not None else "PARTIAL"
-    for op in PAGE_IDS:
+    for op in page_ids:
         if op not in pages:
-            status = "PARTIAL"
+            if not terminal:
+                status = "PARTIAL"
             counts.append(None)
             continue
         try:
@@ -2167,13 +2277,13 @@ def _control_rows(value, key, limit):
     return value
 
 
-def _local_backup_observations(pages, window):
+def _local_backup_observations(pages, window, page_ids=PAGE_IDS, stop_reason=None):
     """Qualified index observations only; no job/VM outcome or artifact proof."""
     observed, duplicates, refs = {}, set(), []
     counts = {state: 0 for state in ("OK", "WARNINGS", "FAILED", "RUNNING", "UNKNOWN")}
-    pagination = _assess_pages(pages, window)
+    pagination = _assess_pages(pages, window, page_ids, stop_reason)
     previous, inversions = None, 0
-    for op in PAGE_IDS:
+    for op in page_ids:
         if op not in pages:
             continue
         try:
@@ -2268,14 +2378,16 @@ def _backup_page_coverage(pages, verdict):
     """Distinguish planned, started, sealed and semantically qualified pages."""
     states = dict(verdict["outcomes"])
     window = verdict["page_window"]
-    counts = _assess_pages(pages, window)["page_counts_observed"]
+    page_ids = _backup_page_ids(list(states))
+    counts = _assess_pages(pages, window, page_ids, verdict["stop_reason"])["page_counts_observed"]
     rows = []
-    for index, op in enumerate(PAGE_IDS):
+    for index, op in enumerate(page_ids):
         state = states.get(op, "NOT_ATTEMPTED")
         qualified = counts[index]
         reason = ("VALIDATED_INDEX_ROWS" if qualified is not None else
                   "DEFERRED_SIZE_LIMIT" if state == "SUCCESS" and op not in pages else
-                  "PARSE_FAILED" if state == "SUCCESS" else state)
+                  "PARSE_FAILED" if state == "SUCCESS" else
+                  "WINDOW_END_DEFERRED" if state == "NOT_ATTEMPTED" and verdict["stop_reason"] == PAGE_WINDOW_END else state)
         rows.append({"operation": op, "offset": index * PAGE_SIZE, "limit": PAGE_SIZE,
                      "capture_state": state, "observation_state": reason,
                      "started": op in verdict["allocations"], "qualified_rows": qualified})
@@ -2284,6 +2396,112 @@ def _backup_page_coverage(pages, verdict):
             "planned_row_capacity": len(rows) * PAGE_SIZE, "pages": rows,
             "stop_reason": verdict["stop_reason"], "additional_matching_tasks_unknown": True,
             "snapshot_complete": False}
+
+
+def _kernel_disk_snapshot(value):
+    """Require unique kernel disk identity and bounded flat lsblk rows."""
+    if type(value) is not dict or set(value) != {"blockdevices"}:
+        return None
+    rows = value["blockdevices"]
+    if type(rows) is not list or len(rows) > 1000:
+        return None
+    disks, numbers, sequences = {}, set(), set()
+    for row in rows:
+        if type(row) is not dict or type(row.get("type")) is not str or "children" in row:
+            return None
+        if row["type"] != "disk":
+            continue
+        name, kname = row.get("name"), row.get("kname")
+        number, sequence, transport = row.get("maj:min"), row.get("disk-seq"), row.get("tran")
+        if (type(name) is not str or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", name) or kname != name or
+                type(number) is not str or not re.fullmatch(r"(?:0|[1-9][0-9]{0,3}):(?:0|[1-9][0-9]{0,6})", number) or
+                not 0 < int(number.split(":")[0]) < 4096 or int(number.split(":")[1]) >= 2**20 or
+                type(sequence) is not int or not 0 < sequence < 2**64 or
+                (transport is not None and (type(transport) is not str or not re.fullmatch(r"[a-z0-9-]{1,24}", transport))) or
+                name in disks or number in numbers or sequence in sequences):
+            return None
+        disks[name] = (number, sequence, transport)
+        numbers.add(number)
+        sequences.add(sequence)
+    return disks
+
+
+def _usb_tree_observation(text):
+    """Count observed USB interfaces only; never infer a disk-to-bridge join."""
+    lines = text.splitlines()
+    if not 1 <= len(lines) <= 1000:
+        return None
+    root = re.compile(r"/: +Bus +[0-9]{1,3}\.Port +[0-9]{1,3}: +Dev +[0-9]{1,3}, +Class=root_hub, +Driver=[A-Za-z0-9_/-]+, +[0-9]+(?:\.[0-9]+)?M")
+    child = re.compile(r" *\|__ +Port +[0-9]{1,3}: +Dev +[0-9]{1,3}, +If +[0-9]{1,3}, +Class=([A-Za-z0-9 _/-]+), +Driver=([A-Za-z0-9_/\[\]-]*), +[0-9]+(?:\.[0-9]+)?M")
+    roots = interfaces = mass = uas = storage = 0
+    for line in lines:
+        if root.fullmatch(line):
+            roots += 1
+            continue
+        match = child.fullmatch(line)
+        if not roots or not match:
+            return None
+        interfaces += 1
+        if match[1] == "Mass Storage":
+            mass += 1
+            uas += int(match[2] == "uas")
+            storage += int(match[2] == "usb-storage")
+    return {"root_hub_rows": roots, "interface_rows": interfaces, "mass_storage_interface_rows": mass,
+            "uas_interface_rows": uas, "usb_storage_interface_rows": storage,
+            "disk_attachment_verified": False, "evidence_id": "usb-tree"}
+
+
+def _host_identity_detail(fd, verdict, candidates):
+    states, coverage, values = dict(verdict["outcomes"]), {}, {}
+    for op in HOST_IDENTITY_REGISTRY:
+        state = states.get(op, "NOT_ATTEMPTED")
+        if state == "SUCCESS":
+            info = verdict["sealed_evidence"][op]["stdout"]
+            if info["bytes"] > PARSE_CAP:
+                state = "DEFERRED_SIZE_LIMIT"
+            else:
+                raw = _verified_stdout(fd, op, info, verdict)
+                try:
+                    text = raw.decode("utf-8", errors="strict")
+                    if op.startswith("device-boot-"):
+                        value = text.strip()
+                        if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value) or value == "00000000-0000-0000-0000-000000000000":
+                            value = None
+                    elif op.startswith("device-instance-"):
+                        value = _kernel_disk_snapshot(json.loads(text, object_pairs_hook=_unique_pairs,
+                            parse_constant=_invalid_constant, parse_float=_finite_float))
+                    else:
+                        value = _usb_tree_observation(text)
+                    if value is None:
+                        raise ValueError("Unqualified identity observation")
+                    values[op] = value
+                    state = "OBSERVED"
+                except (ValueError, UnicodeError, RecursionError):
+                    state = "PARSE_FAILED"
+        coverage[op] = state
+    boot_before, boot_after = (values.get("device-boot-" + phase) for phase in ("before", "after"))
+    boot_match = boot_before == boot_after if boot_before is not None and boot_after is not None else None
+    before, after = (values.get("device-instance-" + phase) for phase in ("before", "after"))
+    rows = []
+    for candidate in candidates or []:
+        name = candidate["reported_name"]
+        left = before.get(name) if before is not None else None
+        right = after.get(name) if after is not None else None
+        state = "IDENTITY_UNVERIFIED"
+        if boot_match is False or (before is not None and after is not None and left != right):
+            state = "IDENTITY_CHANGED"
+        elif (boot_match is True and left is not None and left == right and
+              left[2] == candidate["transport"] and candidate["state"] == "IDENTITY_GUARD_REQUIRED"):
+            state = "INSTANCE_MATCHED"
+        rows.append({"disk_row_index": candidate["disk_row_index"], "reported_name": name,
+                     "state": state, "media_identity_verified": False, "execution_bound": False,
+                     "execution_authorized": False,
+                     "evidence_ids": ["host-block-transport", "device-boot-before", "device-instance-before",
+                                      "device-instance-after", "device-boot-after"]})
+    return {"source_states": coverage, "boot_observation_matches": boot_match,
+            "source_inventory_available": candidates is not None, "instance_rows": rows,
+            "usb": values.get("usb-tree"), "physical_identity_verified": False,
+            "scope": "two-passive-kernel-snapshots-not-execution-or-media-binding"}
 
 
 def _host_control_detail(fd, verdict):
@@ -2395,7 +2613,7 @@ def _analyze_local(path):
                    "normalization_state": "UNKNOWN", "top_level_records_observed": None,
                    "evidence": evidence}
             if state == "SUCCESS":
-                if op in PAGE_IDS and evidence["stdout"]["bytes"] <= PARSE_CAP:
+                if op in ADAPTIVE_PAGE_IDS and evidence["stdout"]["bytes"] <= PARSE_CAP:
                     pages[op] = _verified_stdout(fd, op, evidence["stdout"], verdict)
                 if op not in JSON_ROWS:
                     row["normalization_state"] = "DEFERRED"
@@ -2427,9 +2645,14 @@ def _analyze_local(path):
         inventory_detail = _host_inventory_detail(fd, verdict) if _host_inventory_plan([op for op, _ in verdict["outcomes"]]) else None
         control_detail = _host_control_detail(fd, verdict) if _host_control_plan([op for op, _ in verdict["outcomes"]]) else None
         if control_detail is not None:
-            summary, task_rows = _local_backup_observations(pages, verdict["page_window"])
+            summary, task_rows = _local_backup_observations(pages, verdict["page_window"],
+                _backup_page_ids([op for op, _ in verdict["outcomes"]]), verdict["stop_reason"])
             control_detail["backup_task_index"] = {**summary, "page_coverage": _backup_page_coverage(pages, verdict)}
             control_detail["observations"]["control"]["backup_tasks"] = task_rows
+            if _host_identity_plan([op for op, _ in verdict["outcomes"]]):
+                identity = _host_identity_detail(fd, verdict, control_detail["observations"]["control"]["device_probe_candidates"])
+                control_detail["observations"]["control"]["kernel_identity_rows"] = identity.pop("instance_rows")
+                control_detail["kernel_identity"] = identity
     finally:
         os.close(fd)
     if verify_local(path) != verdict:
@@ -2445,7 +2668,8 @@ def _analyze_local(path):
             **({"host_inventory_detail": inventory_detail} if inventory_detail is not None else {}),
             **({"host_control_detail": control_detail} if control_detail is not None else {}),
             **({"allocations": verdict["allocations"]} if verdict["schema"] == SCHEMA_V2 else {}),
-            **({"pagination": _assess_pages(pages, verdict["page_window"])} if verdict.get("page_window") is not None else {})}
+            **({"pagination": _assess_pages(pages, verdict["page_window"], _backup_page_ids([op for op, _ in verdict["outcomes"]]),
+                verdict["stop_reason"])} if verdict.get("page_window") is not None else {})}
 
 
 def write_local_report(path, output):
@@ -2619,7 +2843,7 @@ def verify_local_safe_bundle(path):
         if set(snapshot) != {"safe-coverage.json"} or Path(path).name.startswith("pending-"):
             raise LocalAuditError("Unexpected safe export layout")
         doc = _meta(fd, "safe-coverage.json")
-        if type(doc) is dict and doc.get("schema") in (GUEST_SAFE_SCHEMA, GUEST_SAFE_SCHEMA_V2):
+        if type(doc) is dict and doc.get("schema") in (GUEST_SAFE_SCHEMA, GUEST_SAFE_SCHEMA_V2, GUEST_SAFE_SCHEMA_V3):
             _validate_guest_safe(doc)
         else:
             _validate_safe_coverage(doc)
@@ -2707,6 +2931,7 @@ def guest_route_candidate(nodes, resources, node, vmid, operation, capabilities=
 GUEST_REPORT_SCHEMA = "pve-deepaudit-local-guest-report-v1"
 GUEST_SAFE_SCHEMA = "pve-deepaudit-local-guest-safe-v1"
 GUEST_SAFE_SCHEMA_V2 = "pve-deepaudit-local-guest-safe-v2"
+GUEST_SAFE_SCHEMA_V3 = "pve-deepaudit-local-guest-safe-v3"
 GUEST_OBSERVATION_STATES = frozenset({"OBSERVED", "PARTIAL", "UNKNOWN", "NOT_ATTEMPTED",
     "GUEST_STOPPED", "ACCESS_UNAVAILABLE", "DEFERRED_TARGET_LIMIT", "TARGET_CHANGED", "NOT_APPLICABLE",
     "GUEST_OUTPUT_TRUNCATED", "OUTPUT_TRUNCATED", "DEFERRED_SIZE_LIMIT", "COMMAND_FAILED",
@@ -2715,10 +2940,12 @@ GUEST_OBSERVATION_STATES = frozenset({"OBSERVED", "PARTIAL", "UNKNOWN", "NOT_ATT
 
 def _guest_routes(plan):
     from .admin_readonly_projection import plan_admin_routes
-    if (type(plan) is not dict or set(plan) - {"partition_profile", "metadata_profile", "schedule"} !=
+    if (type(plan) is not dict or set(plan) - {"partition_profile", "metadata_profile", "schedule", "qga_metadata_profile"} !=
             {"node", "inventory", "origin_run", "origin_inventory_sha256"} or
             ("metadata_profile" in plan and plan["metadata_profile"] != GUEST_METADATA_PROFILE) or
             ("partition_profile" in plan and plan["partition_profile"] != PARTITION_PROFILE) or
+            ("qga_metadata_profile" in plan and (plan["qga_metadata_profile"] != QGA_DIRECT_PROFILE or
+                plan.get("metadata_profile") != GUEST_METADATA_PROFILE)) or
             type(plan["node"]) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", plan["node"]) or
             type(plan["origin_run"]) is not str or not re.fullmatch(r"run-[0-9a-f]{32}", plan["origin_run"]) or
             not _is_sha(plan["origin_inventory_sha256"]) or type(plan["inventory"]) is not list or
@@ -2806,7 +3033,8 @@ def _guest_probes(plan, target):
     base = ((*GUEST_PROBES[:3], *DEB_PAGES, *GUEST_PROBES[3:])
             if plan.get("partition_profile") == PARTITION_PROFILE and target["type"] == "qemu"
             else GUEST_PROBES)
-    return (*base, *GUEST_METADATA_PROBES) if plan.get("metadata_profile") == GUEST_METADATA_PROFILE else base
+    base = (*base, *GUEST_METADATA_PROBES) if plan.get("metadata_profile") == GUEST_METADATA_PROFILE else base
+    return (*QGA_DIRECT_PROBES, *base) if target["type"] == "qemu" and plan.get("qga_metadata_profile") == QGA_DIRECT_PROFILE else base
 
 
 def _guest_external_targets(plan):
@@ -2831,7 +3059,7 @@ def _guest_operations(plan):
     for index, target, probe in order:
         prefix = f"g{index:03d}-"
         for phase in GUEST_PHASES:
-            if probe == "kernel" and phase == "read" and target["type"] == "qemu":
+            if probe == _guest_probes(plan, target)[0] and phase == "read" and target["type"] == "qemu":
                 ops.append(prefix + "capabilities")
             ops.append(prefix + probe + "-" + phase)
     if "schedule" in plan and (len(ops) > GUEST_FAIR_MAX_OPERATIONS or
@@ -2849,8 +3077,8 @@ def _guest_inventory(nodes, resources, node):
                   key=lambda r: int(r["vmid"]))
 
 
-def _guest_source_plan(path, node, *, fixture=False, partition=False, metadata=False, schedule=None):
-    if type(metadata) is not bool:
+def _guest_source_plan(path, node, *, fixture=False, partition=False, metadata=False, schedule=None, qga_metadata=False):
+    if type(metadata) is not bool or type(qga_metadata) is not bool or (qga_metadata and not metadata):
         raise LocalAuditError("Invalid guest metadata profile flag")
     with _raw_inputs(path, allow_active=True) as check:
         verdict = verify_local(path)
@@ -2876,7 +3104,8 @@ def _guest_source_plan(path, node, *, fixture=False, partition=False, metadata=F
                 "origin_run": Path(path).name, "origin_inventory_sha256": info["sha256"],
                 **({"partition_profile": PARTITION_PROFILE} if partition else {}),
                 **({"metadata_profile": GUEST_METADATA_PROFILE} if metadata else {}),
-                **({"schedule": schedule} if schedule is not None else {})}
+                **({"schedule": schedule} if schedule is not None else {}),
+                **({"qga_metadata_profile": QGA_DIRECT_PROFILE} if qga_metadata else {})}
         _guest_routes(plan)
         check()
         return plan
@@ -2990,6 +3219,12 @@ def _guest_read(fd, target, prefix, size):
     if state != "SUCCESS":
         return ("UNKNOWN" if target["type"] == "qemu" and state in
                 ("COMMAND_FAILED",) else state), None
+    if target["type"] == "qemu" and any(prefix.endswith("-" + probe) for probe in QGA_DIRECT_PROBES):
+        # qm guest cmd is a direct metadata reply, not an exec completion envelope.
+        try:
+            return "OBSERVED", raw.decode("utf-8", errors="strict")
+        except UnicodeError:
+            return "PARSE_FAILED", None
     if target["type"] == "qemu":
         state = qga_transport_state(raw)
         page = next((p for p in DEB_PAGES if prefix.endswith("-" + p)), None)
@@ -3044,7 +3279,14 @@ def _guest_metadata_packages(fd, plan, target, prefix, size, partition):
 
 
 def _guest_operation(fd, plan, target, prefix, probe, size):
-    from .admin_readonly_runtime import Operation, LINUX_DISTRIBUTION_MANAGERS
+    from .admin_readonly_runtime import Operation, LINUX_DISTRIBUTION_MANAGERS, project_qga_capabilities
+    if target["type"] == "qemu" and plan.get("qga_metadata_profile") == QGA_DIRECT_PROFILE:
+        caps = project_qga_capabilities(_guest_json(fd, prefix + "capabilities", size))
+        if probe in QGA_DIRECT_PROBES:
+            command = probe[4:]
+            return command if "guest-" + command in caps else None
+        if not {"guest-exec", "guest-exec-status"} <= caps:
+            return None
     if probe == "kernel":
         return Operation.KERNEL
     if probe == "os":
@@ -3123,7 +3365,7 @@ def _guest_expected_argv(fd, plan, op, size):
     target = _guest_selected(plan)[int(match[1])]
     prefix = "g" + match[1] + "-"
     if match[2] == "capabilities":
-        if target["type"] != "qemu" or _guest_guard(fd, plan, target, prefix + "kernel", "pre", size) is None:
+        if target["type"] != "qemu" or _guest_guard(fd, plan, target, prefix + _guest_probes(plan, target)[0], "pre", size) is None:
             return None
         return ("/usr/sbin/qm", "guest", "cmd", target["vmid"], "info")
     probes = _guest_probes(plan, target)
@@ -3163,6 +3405,9 @@ def _guest_expected_argv(fd, plan, op, size):
                 "OBSERVED", "COMMAND_FAILED", "GUEST_OUTPUT_TRUNCATED", "TOOL_MISSING", "ACCESS_UNAVAILABLE"):
             return None
         previous = after
+    # The first direct metadata pre-guard must precede capability discovery.
+    if (target["type"] == "qemu" and probe == QGA_DIRECT_PROBES[0] and phase.startswith("pre-")):
+        return _target_path(plan["node"], target, "config" if phase.endswith("config") else "status/current")
     operation = _guest_operation(fd, plan, target, prefix, probe, size)
     if operation is None:
         return None
@@ -3176,7 +3421,8 @@ def _guest_expected_argv(fd, plan, op, size):
             argv = fixed_lxc_argv(target, operation)
         else:
             caps = project_qga_capabilities(_guest_json(fd, prefix + "capabilities", size))
-            argv = fixed_qga_argv(target, operation, caps)
+            argv = (("/usr/sbin/qm", "guest", "cmd", target["vmid"], operation)
+                    if probe in QGA_DIRECT_PROBES else fixed_qga_argv(target, operation, caps))
             if probe in DEB_PAGES:
                 argv = _partition_argv(argv, probe)
     except ValueError:
@@ -3190,7 +3436,7 @@ def _guest_expected_argv(fd, plan, op, size):
 def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
                     per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                     reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
-                    guest_metadata=False, fair_guest_schedule=False):
+                    guest_metadata=False, fair_guest_schedule=False, qga_metadata=False):
     """Fixed guarded guest stage derived from a sealed host run; no user argv."""
     if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
         raise LocalAuditError("PVE root environment required")
@@ -3204,7 +3450,8 @@ def run_guest_local(host_run, base, *, timeout=30, whole_timeout=1800,
         raise LocalAuditError("Fair guest schedule requires metadata profile")
     schedule = {"profile": GUEST_FAIR_PROFILE, "timeout": timeout, "whole_timeout": whole_timeout,
                 "total_bytes": total_bytes} if fair_guest_schedule else None
-    plan = _guest_source_plan(host_run, node, partition=qga_package_pages, metadata=guest_metadata, schedule=schedule)
+    plan = _guest_source_plan(host_run, node, partition=qga_package_pages, metadata=guest_metadata,
+                              schedule=schedule, qga_metadata=qga_metadata)
     source, output = Path(host_run), Path(base)
     if output.is_relative_to(source):
         raise LocalAuditError("Guest output must not modify host run")
@@ -3389,6 +3636,24 @@ def _guest_config_observation(fd, target, operations, size):
     return result
 
 
+def _qga_direct_projection(probe, value):
+    from .admin_readonly_projection import project_admin_qga_metadata
+    from .admin_readonly_runtime import QGA_OS_IDENTITIES
+    try:
+        data = json.loads(value, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant,
+                          parse_float=_finite_float) if type(value) is str and len(value) <= PARSE_CAP else None
+    except (ValueError, RecursionError):
+        data = None
+    if probe != QGA_DIRECT_PROBES[0]:
+        return project_admin_qga_metadata(probe[4:], data)
+    if type(data) is dict and set(data) in ({"data"}, {"result"}):
+        data = next(iter(data.values()))
+    identity = data.get("id") if type(data) is dict else None
+    if type(identity) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", identity):
+        return {"status": "unknown", "reported_os_id": None}
+    return {"status": "observed", "reported_os_id": identity if identity in QGA_OS_IDENTITIES | {"mswindows", "windows"} else "other"}
+
+
 def _analyze_guest_local(path, *, verdict=None):
     from .guest_readonly_collector import project_systemd_services
     from .admin_readonly_runtime import LINUX_DISTRIBUTION_MANAGERS
@@ -3521,9 +3786,28 @@ def _analyze_guest_local(path, *, verdict=None):
                         row["operations"][probe] = "UNSUPPORTED"
                 row["metadata_eligibility"] = reasons
                 obs["linux_metadata"] = metadata
+            direct = plan.get("qga_metadata_profile") == QGA_DIRECT_PROFILE and target["type"] == "qemu"
+            if direct:
+                obs["qga_metadata"] = {}
+                for probe in QGA_DIRECT_PROBES:
+                    value, state = values[probe]
+                    projection = _qga_direct_projection(probe, value if state == "observed" else None)
+                    obs["qga_metadata"][probe] = projection
+                    if row["operations"][probe] == "OBSERVED" and projection["status"] != "observed":
+                        row["operations"][probe] = "PARSE_FAILED"
+                # Capability absence is distinct from an attempted but failed read.
+                from .admin_readonly_runtime import project_qga_capabilities
+                caps = project_qga_capabilities(_guest_json(fd, prefix + "capabilities", size))
+                for probe in (*QGA_DIRECT_PROBES, *GUEST_PROBES, *GUEST_METADATA_PROBES):
+                    unsupported = ("guest-" + probe[4:] not in caps if probe in QGA_DIRECT_PROBES else
+                                   not {"guest-exec", "guest-exec-status"} <= caps)
+                    if unsupported and row["operations"].get(probe) == "ACCESS_UNAVAILABLE" and caps:
+                        row["operations"][probe] = "UNSUPPORTED"
             if expanded:
+                config_probe = next((p for p in QGA_DIRECT_PROBES if direct and
+                    capture_states.get(prefix + p + "-read") == "SUCCESS"), "kernel")
                 config = _guest_config_observation(fd, target,
-                    [prefix + "kernel-pre-config", prefix + "kernel-post-config"], size)
+                    [prefix + config_probe + "-pre-config", prefix + config_probe + "-post-config"], size)
                 if changed or config["state"] == "TARGET_CHANGED":
                     config.update(state="TARGET_CHANGED", detail=None)
                     changed = True
@@ -3542,11 +3826,16 @@ def _analyze_guest_local(path, *, verdict=None):
             # Keep the legacy validator unchanged; never publish rejected data.
             section_probes = {"platform": GUEST_PROBES[:2],
                               "packages": GUEST_PROBES[2:3],
-                              "systemd": GUEST_PROBES[3:], "linux_metadata": GUEST_METADATA_PROBES}
+                              "systemd": GUEST_PROBES[3:], "linux_metadata": GUEST_METADATA_PROBES,
+                              "qga_metadata": QGA_DIRECT_PROBES}
             failures = {}
             for section, detail in obs.items():
                 if section not in section_probes:
                     raise LocalAuditError("Unregistered local guest detail section")
+                if section == "qga_metadata":
+                    # Each detail is a closed enum/count projection, not raw metadata.
+                    row["observations"][section] = detail
+                    continue
                 try:
                     row["observations"].update(_admin_linux_detail({section: detail}))
                 except ValueError:
@@ -3566,7 +3855,8 @@ def _analyze_guest_local(path, *, verdict=None):
                     (manager == "apk" or accepted.get("systemd", {}).get("status") == "observed") and
                     all(row["operations"][probe] == "OBSERVED" for probe in required) and
                     (not expanded or (row["pve_configuration"]["state"] == "OBSERVED" and all(
-                        row["operations"][probe] == "OBSERVED" for probe in GUEST_METADATA_PROBES))))
+                        row["operations"][probe] == "OBSERVED" for probe in GUEST_METADATA_PROBES))) and
+                    (not direct or all(row["operations"][probe] in ("OBSERVED", "UNSUPPORTED") for probe in QGA_DIRECT_PROBES)))
             else:
                 row["state"] = "PARSE_FAILED" if failures else "UNKNOWN"
             row["evidence_operations"] = [op for op in verdict["sealed_evidence"] if op.startswith(prefix)]
@@ -3712,7 +4002,7 @@ def _guest_safe_document(raw, verdict, secret):
                      "packages_observed": _guest_safe_count(obs, "packages", "packages"),
                      "services_observed": _guest_safe_count(obs, "systemd", "installed", "unit_files_status"),
                      **({"configuration_state": row["pve_configuration"]["state"]} if expanded else {})})
-    doc = {"schema": GUEST_SAFE_SCHEMA_V2 if expanded else GUEST_SAFE_SCHEMA, "run_ref": token(secret, "local-guest-run", Path(raw).name),
+    doc = {"schema": GUEST_SAFE_SCHEMA_V3 if verdict["guest_plan"].get("qga_metadata_profile") == QGA_DIRECT_PROFILE else GUEST_SAFE_SCHEMA_V2 if expanded else GUEST_SAFE_SCHEMA, "run_ref": token(secret, "local-guest-run", Path(raw).name),
            "raw_included": False, "full_inventory_verified": False, "fresh_inventory_matched": report["fresh_inventory_matched"],
            "bounded_stage_complete": report["bounded_stage_complete"], "guests": rows}
     _validate_guest_safe(doc)
@@ -3723,14 +4013,14 @@ def _guest_safe_document(raw, verdict, secret):
 
 def _validate_guest_safe(doc):
     if (type(doc) is not dict or set(doc) != {"schema", "run_ref", "raw_included", "full_inventory_verified", "fresh_inventory_matched", "bounded_stage_complete", "guests"} or
-            doc["schema"] not in (GUEST_SAFE_SCHEMA, GUEST_SAFE_SCHEMA_V2) or doc["raw_included"] is not False or doc["full_inventory_verified"] is not False or
+            doc["schema"] not in (GUEST_SAFE_SCHEMA, GUEST_SAFE_SCHEMA_V2, GUEST_SAFE_SCHEMA_V3) or doc["raw_included"] is not False or doc["full_inventory_verified"] is not False or
             type(doc["fresh_inventory_matched"]) is not bool or type(doc["bounded_stage_complete"]) is not bool or
             (doc["bounded_stage_complete"] and not doc["fresh_inventory_matched"]) or
             type(doc["run_ref"]) is not str or not re.fullmatch(r"[0-9a-f]{32}", doc["run_ref"]) or
             type(doc["guests"]) is not list or len(doc["guests"]) > 256):
         raise LocalAuditError("Unsafe guest bundle")
     seen = set()
-    expanded = doc["schema"] == GUEST_SAFE_SCHEMA_V2
+    expanded = doc["schema"] in (GUEST_SAFE_SCHEMA_V2, GUEST_SAFE_SCHEMA_V3)
     for row in doc["guests"]:
         if (type(row) is not dict or set(row) != ({"guest_ref", "type", "state", "platform_observed", "packages_observed", "services_observed", "probe_states", "bounded_stage_complete"} |
                 ({"configuration_state"} if expanded else set())) or
@@ -3741,7 +4031,9 @@ def _validate_guest_safe(doc):
                 row["type"] not in ("lxc", "qemu") or type(row["state"]) is not str or row["state"] not in {"PARTIAL", "UNKNOWN", "GUEST_STOPPED", "ACCESS_UNAVAILABLE",
                                      "DEFERRED_TARGET_LIMIT", "TARGET_CHANGED", "PARSE_FAILED"} or
                 type(row["platform_observed"]) is not bool or type(row["bounded_stage_complete"]) is not bool or
-                type(row["probe_states"]) is not dict or set(row["probe_states"]) not in (set(), set(GUEST_PROBES + GUEST_METADATA_PROBES) if expanded else set(GUEST_PROBES)) or
+                type(row["probe_states"]) is not dict or set(row["probe_states"]) not in (set(), set(GUEST_PROBES +
+                    (GUEST_METADATA_PROBES if expanded else ()) +
+                    (QGA_DIRECT_PROBES if doc["schema"] == GUEST_SAFE_SCHEMA_V3 and row["type"] == "qemu" else ()))) or
                 any(type(state) is not str or state not in GUEST_OBSERVATION_STATES for state in row["probe_states"].values()) or
                 (row["bounded_stage_complete"] and row["state"] not in ("PARTIAL", "GUEST_STOPPED")) or
                 (row["bounded_stage_complete"] and row["state"] == "PARTIAL" and (not row["platform_observed"] or row["packages_observed"] is None)) or
@@ -3765,8 +4057,9 @@ def _validate_guest_safe(doc):
             # all systemd probes observed, or APK with those probes inapplicable.
             service_states = {probes.get(p) for p in GUEST_PROBES[3:]}
             if (any(probes.get(p) != "OBSERVED" for p in GUEST_PROBES[:3]) or
-                    (set(probes) == set(GUEST_PROBES + GUEST_METADATA_PROBES) and
-                     any(probes[p] != "OBSERVED" for p in GUEST_METADATA_PROBES)) or
+                    (expanded and any(probes.get(p) != "OBSERVED" for p in GUEST_METADATA_PROBES)) or
+                    (doc["schema"] == GUEST_SAFE_SCHEMA_V3 and row["type"] == "qemu" and
+                     any(probes.get(p) not in ("OBSERVED", "UNSUPPORTED") for p in QGA_DIRECT_PROBES)) or
                     not ((service_states == {"OBSERVED"} and row["services_observed"] is not None) or
                          (service_states == {"NOT_APPLICABLE"} and row["services_observed"] is None))):
                 raise LocalAuditError("Guest bounded completion contradicts probe states")
@@ -3790,7 +4083,8 @@ def verify_guest_origin(guest_run, host_run):
                                       fixture=verdict["execution_mode"] == "SYNTHETIC_FIXTURE",
                                       partition=verdict["guest_plan"].get("partition_profile") == PARTITION_PROFILE,
                                       metadata=verdict["guest_plan"].get("metadata_profile") == GUEST_METADATA_PROFILE,
-                                      schedule=verdict["guest_plan"].get("schedule"))
+                                      schedule=verdict["guest_plan"].get("schedule"),
+                                      qga_metadata=verdict["guest_plan"].get("qga_metadata_profile") == QGA_DIRECT_PROFILE)
         if expected != verdict["guest_plan"]:
             raise LocalAuditError("Guest origin binding mismatch")
         if verify_local(guest_run) != verdict or verify_local(host_run) != host:
@@ -3803,7 +4097,7 @@ def verify_guest_origin(guest_run, host_run):
 def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                           per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                           reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
-                          host_domains=False, guest_metadata=False, fair_guest_schedule=False):
+                          host_domains=False, guest_metadata=False, fair_guest_schedule=False, qga_metadata=False, adaptive_backup_pages=False):
     """Single explicit launch, two sealed stages, one shared raw/time budget.
 
     The host stage receives at most half initially; unused raw/time budget is
@@ -3817,7 +4111,8 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
     host = run_segmented_local(base, timeout=timeout, whole_timeout=whole_timeout // 2,
                                per_command_bytes=per_command_bytes, total_bytes=total_bytes // 2,
                                reserve=reserve, segment_bytes=segment_bytes,
-                               **({"host_domains": True} if host_domains else {}))
+                               **({"host_domains": True} if host_domains else {}),
+                               **({"adaptive_backup_pages": True} if adaptive_backup_pages else {}))
     result = {"host_run": str(host), "guest_run": None, "state": "HOST_INVENTORY_UNAVAILABLE"}
     verdict = verify_local(host)
     if (not verdict["integrity_verified"] or verdict["stop_reason"] in {"UNCERTAIN_EXECUTION", "CPU_BUDGET"} or
@@ -3831,7 +4126,8 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                            per_command_bytes=per_command_bytes, total_bytes=remaining,
                            reserve=reserve, segment_bytes=segment_bytes, qga_package_pages=qga_package_pages,
                            **({"guest_metadata": True} if guest_metadata else {}),
-                           **({"fair_guest_schedule": True} if fair_guest_schedule else {}))
+                           **({"fair_guest_schedule": True} if fair_guest_schedule else {}),
+                           **({"qga_metadata": True} if qga_metadata else {}))
     report = analyze_guest_local(guest)
     if report["integrity_verified"]:
         verify_guest_origin(guest, host)
@@ -3924,7 +4220,7 @@ def _host_json(fd, verdict, op):
     if len(raw) != info["bytes"] or hashlib.sha256(raw).hexdigest() != info["sha256"]:
         raise LocalAuditError("Host evidence changed before analysis")
     try:
-        return json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_local_task_pairs if op in PAGE_IDS else _unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
+        return json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_local_task_pairs if op in ADAPTIVE_PAGE_IDS else _unique_pairs, parse_constant=_invalid_constant, parse_float=_finite_float)
     except (ValueError, UnicodeError, RecursionError):
         return None
 
@@ -4030,7 +4326,7 @@ def _host_technical(host, verdict, *, identity_only=False):
         window = verdict.get("page_window")
         task_counts = []
         if window is not None:
-            for op in PAGE_IDS:
+            for op in _backup_page_ids([op for op, _ in verdict["outcomes"]]):
                 page = _host_json(fd, verdict, op)
                 keys = _local_task_keys(page, window) if page is not None and len(json.dumps(page, allow_nan=False)) <= 120_000 else None
                 if keys is not None and len(set(keys)) != len(keys):

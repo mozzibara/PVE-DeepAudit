@@ -29,6 +29,238 @@ class LocalAuditTests(unittest.TestCase):
             **dict(timeout=4, whole_timeout=20, per_command_bytes=8*1024*1024,
                    total_bytes=16*1024*1024, reserve=0), **limits})
 
+    def test_adaptive_backup_page_policy_negative_controls(self):
+        from pve_deepaudit.command import allowed
+        until=1796688000
+        window={'node':'fixture','since':until-90*86400,'until':until}
+        ops=a.ADAPTIVE_PAGE_IDS
+        def row(i,stamp):
+            return {'upid':f'UPID:fixture:{i:08X}:00000002:{stamp:08X}:vzdump:101:PRIVATE-USER@pam:',
+                    'node':'fixture','type':'vzdump','starttime':stamp}
+        one=row(1,until-1); two=row(2,until-2)
+        def qualify(*pages):return a._adaptive_window_end(((op,json.dumps(rows).encode()) for op,rows in zip(ops,pages)),window)
+        self.assertTrue(qualify([one],[]))
+        self.assertTrue(qualify([],[]))
+        self.assertFalse(qualify([one]))
+        self.assertFalse(qualify([one],[two],[]))
+        self.assertFalse(qualify([one,one],[]))
+        self.assertFalse(qualify([two,one],[]))
+        self.assertFalse(a._adaptive_window_end([(ops[0],b'[]'),(ops[2],b'[]')],window))
+        self.assertFalse(a._adaptive_window_end([(ops[0],b'not-json'),(ops[1],b'[]')],window))
+        full=[row(i+1,until-i-1) for i in range(200)]
+        self.assertFalse(qualify(full,[]))
+        self.assertTrue(qualify(full,[row(201,until-201)],[]))
+        argv=a._page_argv(ops[-1],window)
+        self.assertEqual(argv,('/usr/bin/pvesh','get','/nodes/fixture/tasks','--typefilter','vzdump','--source','all','--limit','200','--start','3800','--since',str(until-90*86400),'--until',str(until),'--output-format','json'))
+        self.assertFalse(allowed(('pvesh',*argv[1:])))  # Legacy remains at 5 pages.
+        with self.assertRaises(PermissionError):a._page_argv('backup-task-page-20',window)
+        with self.assertRaises(a.LocalAuditError):a._page_argv(ops[-1],{**window,'node':'../other'})
+
+    def test_adaptive_backup_page_sealed_stop_and_report_replay(self):
+        old=(*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,*a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.PAGE_IDS)
+        ops=(*old[:-5],*a.ADAPTIVE_PAGE_IDS)
+        self.assertEqual(a._validate_plan(old,v2=True),old)
+        self.assertEqual(a._validate_plan(ops,v2=True),ops)
+        with self.assertRaises(a.LocalAuditError):a._validate_plan(ops[:-1],v2=True)
+        with self.assertRaises(a.LocalAuditError):a._validate_plan((*a.REGISTRY,*a.ADAPTIVE_PAGE_IDS),v2=True)
+        window={'node':'fixture','since':1780000000-90*86400,'until':1780000000}
+        programs={op:'print("[]")' for op in ops}
+        for op in a.ADAPTIVE_PAGE_IDS[2:]:
+            programs[op]=AssertionError('must not launch after terminal proof')
+        raw=self.run_fixture(ops,programs,segment_bytes=4096,per_command_bytes=65536,page_window=window,whole_timeout=120)
+        verdict=a.verify_local(raw)
+        self.assertTrue(verdict['integrity_verified'])
+        self.assertFalse(verdict['complete'])
+        self.assertEqual(verdict['stop_reason'],'PAGE_WINDOW_END_OBSERVED')
+        self.assertEqual(dict(verdict['outcomes'])[a.ADAPTIVE_PAGE_IDS[2]],'NOT_ATTEMPTED')
+        self.assertFalse((raw/(a.ADAPTIVE_PAGE_IDS[2]+'.start.json')).exists())
+        detail=a.analyze_local(raw)['host_control_detail']['backup_task_index']
+        self.assertEqual(detail['coverage'],'WINDOW_END_OBSERVED_NOT_SNAPSHOT')
+        coverage=detail['page_coverage']
+        self.assertEqual((coverage['planned_pages'],coverage['started_pages'],coverage['qualified_pages'],coverage['planned_row_capacity']),(20,2,2,4000))
+        self.assertEqual(coverage['pages'][2]['observation_state'],'WINDOW_END_DEFERRED')
+        self.assertTrue(coverage['additional_matching_tasks_unknown'])
+        self.assertFalse(coverage['snapshot_complete'])
+        out=self.base/'out';out.mkdir(mode=0o700)
+        with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline only')):
+            report=a.write_local_report(raw,out)
+            self.assertTrue(a.verify_local_report(report,raw)['projection_verified'])
+            safe=a.write_local_safe_bundle(raw,out)
+            self.assertTrue(a.verify_local_safe_bundle(safe))
+        self.assertNotIn('WINDOW_END_DEFERRED',(safe/'safe-coverage.json').read_text())
+        self.assertEqual(a.verify_local(raw),verdict)
+        # Forge a summary consistent with fewer started operations but with no
+        # terminal proof. The verifier must reject even though Raw hashes match.
+        op=a.ADAPTIVE_PAGE_IDS[1]
+        summary=raw/'summary.json';doc=json.loads(summary.read_text())
+        doc['outcomes'].pop();doc['raw_bytes']-=verdict['sealed_evidence'][op]['stdout']['bytes']
+        for file in raw.glob(op+'.*'):file.unlink()
+        summary.write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError):a.verify_local(raw)
+
+    def test_adaptive_backup_resolver_extended_offset_and_node_guard(self):
+        def inspect_plan(base, operations, resolver, **options):
+            self.assertEqual(len(operations),58)
+            self.assertEqual(tuple(operations[-20:]),a.ADAPTIVE_PAGE_IDS)
+            argv=resolver('backup-task-page-19')
+            self.assertEqual(argv[:len(a.RESOURCE_WRAPPER)],a.RESOURCE_WRAPPER)
+            self.assertEqual(argv[argv.index('--start')+1],'3800')
+            with patch.object(a,'_local_node',return_value='other'):
+                with self.assertRaises(PermissionError):resolver('backup-task-page-19')
+            return self.base
+        with patch.object(a.os,'geteuid',return_value=0),patch.object(a.Path,'is_dir',return_value=True), \
+                patch.object(a,'_trusted_vector',side_effect=lambda argv:argv),patch.object(a,'_local_node',return_value='fixture'), \
+                patch.object(a,'_run',side_effect=inspect_plan):
+            self.assertEqual(a.run_segmented_local.__wrapped__(self.base,host_domains=True,adaptive_backup_pages=True),self.base)
+        with self.assertRaises(a.LocalAuditError):a.run_segmented_local.__wrapped__(self.base,adaptive_backup_pages=True)
+
+    def test_qga_direct_metadata_without_guest_exec_and_safe(self):
+        resources=[{'vmid':101,'type':'qemu','node':'fixture','status':'running'},
+                   {'vmid':102,'type':'lxc','node':'fixture','status':'running'}]
+        def alter(op,payload):
+            if op=='g000-capabilities':
+                return {'supported_commands':[{'name':name,'enabled':True} for name in
+                    ('guest-get-osinfo','guest-network-get-interfaces','guest-get-fsinfo','guest-get-vcpus')]}
+            return payload
+        host,guest,calls=self.guest_fixture(resources,alter=alter,metadata=True,qga_metadata=True)
+        verdict=a.verify_local(guest)
+        self.assertTrue(a.verify_guest_origin(guest,host))
+        self.assertEqual(verdict['guest_plan']['qga_metadata_profile'],'qga-native-metadata-v1')
+        self.assertEqual([argv[-1] for op,argv in calls.items() if argv[:3]==('/usr/sbin/qm','guest','cmd')],
+                         ['info','get-osinfo','network-get-interfaces','get-fsinfo','get-vcpus'])
+        self.assertFalse(any(argv[:3]==('/usr/sbin/qm','guest','exec') for argv in calls.values()))
+        self.assertIn('g001-packages-read',calls)
+        self.assertLess(list(calls).index('g000-qga-get-osinfo-pre-status'),list(calls).index('g000-capabilities'))
+        self.assertLess(list(calls).index('g000-qga-get-osinfo-post-status'),list(calls).index('g000-qga-network-get-interfaces-pre-config'))
+        detail=a.analyze_guest_local(guest)['guests'][0]
+        self.assertEqual(detail['state'],'PARTIAL')
+        self.assertEqual(detail['operations']['kernel'],'UNSUPPORTED')
+        self.assertEqual(detail['pve_configuration']['state'],'OBSERVED')
+        self.assertEqual(detail['observations']['qga_metadata'],{
+            'qga-get-osinfo':{'status':'observed','reported_os_id':'mswindows'},
+            'qga-network-get-interfaces':{'status':'observed','items_observed':1},
+            'qga-get-fsinfo':{'status':'observed','items_observed':1},
+            'qga-get-vcpus':{'status':'observed','items_observed':2,'online_observed':1}})
+        self.assertFalse(detail['bounded_stage_complete'])
+        out=self.base/'out';out.mkdir(mode=0o700)
+        with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline only')):
+            report=a.write_local_combined_report(host,guest,out)
+            self.assertTrue(a.verify_local_combined_report(report,host,guest)['integrity_verified'])
+            safe=a.write_local_combined_safe(host,guest,out)
+            self.assertTrue(a.verify_local_combined_safe(safe)['structure_verified'])
+        for file in [*report.iterdir(),*safe.iterdir()]:
+            self.assertNotIn('PRIVATE-OS',file.read_text())
+            self.assertNotIn('PRIVATE-INTERFACE',file.read_text())
+            self.assertNotIn('PRIVATE-MOUNT',file.read_text())
+        data=json.loads((safe/'guest-safe.json').read_text())
+        self.assertEqual(data['schema'],'pve-deepaudit-local-guest-safe-v3')
+        self.assertFalse(data['guests'][0]['platform_observed'])
+        self.assertNotIn('mswindows',json.dumps(data))
+        self.assertEqual(a.verify_local(guest),verdict)
+        manifest=guest/'manifest.json';doc=json.loads(manifest.read_text());del doc['guest_plan']['qga_metadata_profile'];manifest.write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError):a.verify_local(guest)
+
+    def test_qga_direct_metadata_missing_capability_and_target_drift(self):
+        resources=[{'vmid':101,'type':'qemu','node':'fixture','status':'running'},
+                   {'vmid':102,'type':'lxc','node':'fixture','status':'running'}]
+        def alter(op,payload):
+            if op=='g000-capabilities':
+                return {'supported_commands':[{'name':'guest-get-fsinfo','enabled':True},
+                                              {'name':'guest-get-vcpus','enabled':True}]}
+            if op=='g000-qga-get-fsinfo-post-config':
+                return {'digest':'b'*40}
+            return payload
+        host,guest,calls=self.guest_fixture(resources,alter=alter,metadata=True,qga_metadata=True)
+        self.assertTrue(a.verify_guest_origin(guest,host))
+        self.assertNotIn('g000-qga-get-osinfo-read',calls)
+        self.assertNotIn('g000-qga-network-get-interfaces-read',calls)
+        self.assertIn('g000-qga-get-fsinfo-read',calls)
+        self.assertNotIn('g000-qga-get-vcpus-read',calls)
+        self.assertIn('g001-packages-read',calls)
+        detail=a.analyze_guest_local(guest)['guests'][0]
+        self.assertEqual(detail['state'],'TARGET_CHANGED')
+        self.assertEqual(detail['observations'],{})
+        self.assertEqual(detail['operations']['qga-get-fsinfo'],'TARGET_CHANGED')
+        self.assertEqual(detail['operations']['qga-get-osinfo'],'UNSUPPORTED')
+        self.assertEqual(a._qga_direct_projection('qga-get-vcpus','[{"logical-id":1,"online":true},{"logical-id":1,"online":false}]'),{'status':'unknown','items_observed':None,'online_observed':None})
+        self.assertEqual(a._qga_direct_projection('qga-get-osinfo','{"id":"a","id":"b"}'),{'status':'unknown','reported_os_id':None})
+        self.assertEqual(a._qga_direct_projection('qga-get-osinfo','{"id":"private-unknown"}'),{'status':'observed','reported_os_id':'other'})
+
+    def test_kernel_identity_snapshot_negative_controls(self):
+        disk = {'name':'sda','kname':'sda','type':'disk','maj:min':'8:0','disk-seq':42,'tran':'sata'}
+        snap = lambda *rows: {'blockdevices':list(rows)}
+        self.assertEqual(a._kernel_disk_snapshot(snap(disk)), {'sda':('8:0',42,'sata')})
+        for change in ({'disk-seq':True},{'disk-seq':None},{'disk-seq':0},{'disk-seq':2**64},
+                       {'maj:min':'8:00'},{'maj:min':'8:1048576'},{'maj:min':'0:0'},
+                       {'kname':'sdb'},{'name':'../sda'},{'children':[]},{'tran':['sata']}):
+            with self.subTest(change=change):
+                self.assertIsNone(a._kernel_disk_snapshot(snap({**disk,**change})))
+        for other in ({**disk},{**disk,'name':'sdb','kname':'sdb','disk-seq':43},
+                      {**disk,'name':'sdb','kname':'sdb','maj:min':'8:16'}):
+            self.assertIsNone(a._kernel_disk_snapshot(snap(disk,other)))
+        self.assertEqual(a._kernel_disk_snapshot(snap()),{})
+        root = '/:  Bus 01.Port 1: Dev 1, Class=root_hub, Driver=xhci_hcd/8p, 480M'
+        child = '    |__ Port 2: Dev 2, If 0, Class=Mass Storage, Driver=uas, 480M'
+        other = '    |__ Port 3: Dev 3, If 0, Class=Human Interface Device, Driver=usbhid, 1.5M'
+        result = a._usb_tree_observation('\n'.join((root,child,other)))
+        self.assertEqual((result['root_hub_rows'],result['interface_rows'],result['uas_interface_rows']),(1,2,1))
+        self.assertFalse(result['disk_attachment_verified'])
+        for text in ('',child,root+'\nunrecognized'):
+            self.assertIsNone(a._usb_tree_observation(text))
+
+    def test_host_kernel_identity_profile_sealed_raw_and_private_report(self):
+        old=(*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,*a.HOST_CONTROL_REGISTRY,*a.PAGE_IDS)
+        ops=(*old[:-5],*a.HOST_IDENTITY_REGISTRY,*a.PAGE_IDS)
+        self.assertEqual(a._validate_plan(old,v2=True),old)
+        self.assertEqual(a._validate_plan(ops,v2=True),ops)
+        with self.assertRaises(a.LocalAuditError): a._validate_plan((*old,*a.HOST_IDENTITY_REGISTRY),v2=True)
+        old_digest=a._registry_digest(True,host_domains=True,host_extra=True,host_inventory=True,host_control=True)
+        self.assertNotEqual(old_digest,a._registry_digest(True,host_domains=True,host_extra=True,host_inventory=True,host_control=True,host_identity=True))
+        disks=[{'name':name,'type':'disk','tran':'sata','serial':'PRIVATE-'+name} for name in ('sda','sdb','sdc')]
+        def row(name,minor,seq): return {'name':name,'kname':name,'type':'disk','maj:min':f'8:{minor}','disk-seq':seq,'tran':'sata'}
+        before=[row('sda',0,10),row('sdb',16,11),row('sdc',32,12)]
+        after=[row('sda',0,10),row('sdb',16,99)]
+        boot='12345678-1234-4321-9876-123456789abc'
+        payload={'host-block-transport':json.dumps({'blockdevices':disks}),
+                 'device-boot-before':boot,'device-boot-after':boot,
+                 'device-instance-before':json.dumps({'blockdevices':before}),
+                 'device-instance-after':json.dumps({'blockdevices':after}),
+                 'usb-tree':'/:  Bus 02.Port 1: Dev 1, Class=root_hub, Driver=xhci_hcd/4p, 5000M\n    |__ Port 1: Dev 2, If 0, Class=Mass Storage, Driver=uas, 5000M',
+                 'pve-guests':'[]','block-devices':'{"blockdevices":[]}','cpu':'{"lscpu":[]}','interfaces':'[]'}
+        programs={op:'print('+repr(payload.get(op,'[]'))+')' for op in ops}
+        window={'node':'fixture','since':1780000000-90*86400,'until':1780000000}
+        raw=self.run_fixture(ops,programs,segment_bytes=4096,per_command_bytes=65536,page_window=window,whole_timeout=120)
+        verdict=a.verify_local(raw)
+        detail=a.analyze_local(raw)['host_control_detail']
+        self.assertTrue(detail['kernel_identity']['boot_observation_matches'])
+        self.assertEqual(detail['kernel_identity']['usb']['uas_interface_rows'],1)
+        rows=detail['observations']['control']['kernel_identity_rows']
+        self.assertEqual([r['state'] for r in rows],['INSTANCE_MATCHED','IDENTITY_CHANGED','IDENTITY_CHANGED'])
+        self.assertFalse(any(r['execution_bound'] or r['media_identity_verified'] or r['execution_authorized'] for r in rows))
+        out=self.base/'out';out.mkdir(mode=0o700)
+        with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline only')):
+            report=a.write_local_report(raw,out)
+            self.assertTrue(a.verify_local_report(report,raw)['projection_verified'])
+            self.assertTrue((report/'host-control-control-kernel_identity_rows-index.json').is_file())
+            safe=a.write_local_safe_bundle(raw,out)
+            self.assertTrue(a.verify_local_safe_bundle(safe))
+        for doc in [*report.iterdir(),*safe.iterdir()]:
+            self.assertNotIn(boot,doc.read_text())
+        text=(safe/'safe-coverage.json').read_text()
+        for marker in ('kernel_identity','INSTANCE_MATCHED','PRIVATE-sda','sdb','uas_interface_rows'):
+            self.assertNotIn(marker,text)
+        self.assertEqual(a.verify_local(raw),verdict)
+        manifest=raw/'manifest.json';doc=json.loads(manifest.read_text());doc['registry_sha256']=old_digest;manifest.write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError):a.verify_local(raw)
+        # Unsupported util-linux or a missing boot observation must not produce a match.
+        programs['device-instance-before']=FileNotFoundError()
+        programs['device-boot-after']='print("ffffffff-ffff-4fff-8fff-ffffffffffff")'
+        raw=self.run_fixture(ops,programs,segment_bytes=4096,per_command_bytes=65536,page_window=window,whole_timeout=120)
+        detail=a.analyze_local(raw)['host_control_detail']
+        self.assertFalse(detail['kernel_identity']['boot_observation_matches'])
+        self.assertEqual(detail['kernel_identity']['source_states']['device-instance-before'],'TOOL_MISSING')
+        self.assertTrue(all(r['state']=='IDENTITY_CHANGED' for r in detail['observations']['control']['kernel_identity_rows']))
+
     def test_fair_guest_admission_independent_order_and_bound(self):
         def plan(rows, seconds=3600, total=1024*1024*1024, timeout=30):
             return {'node':'fixture','inventory':rows,'origin_run':'run-'+'a'*32,
@@ -533,7 +765,7 @@ class LocalAuditTests(unittest.TestCase):
         def inspect_plan(base, operations, resolver, **options):
             self.assertEqual(options['execution_mode'], 'LOCAL_HOST')
             self.assertIs(options['host_argv_contract'], True)
-            self.assertEqual(len(operations), 38)
+            self.assertEqual(len(operations), 43)
             inventory = {
                 'host-packages': ('/usr/bin/dpkg-query', '-W', '-f=${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${Depends}\n'),
                 'host-service-files': ('/usr/bin/systemctl', 'list-unit-files', '--type=service', '--all', '--no-legend', '--no-pager', '--plain'),
@@ -559,7 +791,13 @@ class LocalAuditTests(unittest.TestCase):
             for op, argv in control.items():
                 if op.startswith('pve-'):
                     self.assertTrue(allowed(('pvesh',*argv[1:])))
-            for op, argv in {**expected, **inventory, **control}.items():
+            instance = ('/usr/bin/lsblk', '--nodeps', '--json', '--output', 'NAME,KNAME,TYPE,MAJ:MIN,DISK-SEQ,TRAN')
+            identity = {'device-boot-before': ('/usr/bin/cat','/proc/sys/kernel/random/boot_id'),
+                        'device-instance-before': instance, 'usb-tree': ('/usr/bin/lsusb','-t'),
+                        'device-instance-after': instance, 'device-boot-after': ('/usr/bin/cat','/proc/sys/kernel/random/boot_id')}
+            self.assertEqual(dict(a.HOST_IDENTITY_REGISTRY), identity)
+            self.assertTrue(allowed(('lsusb','-t')))
+            for op, argv in {**expected, **inventory, **control, **identity}.items():
                 self.assertEqual(resolver(op), (*wrapper, *argv))
             for op in operations:
                 self.assertIsInstance(resolver(op), tuple)
@@ -1387,7 +1625,7 @@ class LocalAuditTests(unittest.TestCase):
 
     # UC guest route fixtures: the production argv is derived and checked but
     # only a fixed synthetic Python child is ever launched on the test runner.
-    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None):
+    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False):
         if resources is None:
             resources = [{"vmid": 101, "type": "lxc", "node": "fixture", "status": "running"},
                          {"vmid": 102, "type": "qemu", "node": "fixture", "status": "stopped"}]
@@ -1400,7 +1638,7 @@ class LocalAuditTests(unittest.TestCase):
                                                  "until": 1780000000}, whole_timeout=90)
         else:
             host = self.run_fixture(tuple(programs), programs)
-        plan = a._guest_source_plan(host, "fixture", fixture=True, partition=partition, metadata=metadata, schedule=schedule)
+        plan = a._guest_source_plan(host, "fixture", fixture=True, partition=partition, metadata=metadata, schedule=schedule, qga_metadata=qga_metadata)
         launched = {}
         payloads = {}
         def resolver(op, fd):
@@ -1421,6 +1659,11 @@ class LocalAuditTests(unittest.TestCase):
             elif op.endswith("-capabilities"):
                 payload = {"supported_commands": [{"name": name, "enabled": True} for name in
                            ("guest-exec", "guest-exec-status")]}
+            elif argv[:3] == ("/usr/sbin/qm", "guest", "cmd"):
+                payload = {"get-osinfo": {"id":"mswindows", "name":"PRIVATE-OS"},
+                           "network-get-interfaces": [{"name":"PRIVATE-INTERFACE"}],
+                           "get-fsinfo": [{"name":"PRIVATE-DISK", "mountpoint":"PRIVATE-MOUNT", "type":"ntfs", "disk":[]}],
+                           "get-vcpus": [{"logical-id":0,"online":True}, {"logical-id":1,"online":False}]}[argv[-1]]
             else:
                 probe = next(p for p in (*a.GUEST_PROBES, *a.DEB_PAGES, *a.GUEST_METADATA_PROBES) if op.endswith("-" + p + "-read"))
                 payload = {"kernel": "Linux 6.8.0 amd64\n", "os": 'ID=debian\nVERSION_ID="12"\n',
