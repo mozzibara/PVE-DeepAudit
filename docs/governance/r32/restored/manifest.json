@@ -1,0 +1,63 @@
+{
+  "schema": "R32_RESTORED_EXACT_LEDGER_V1",
+  "historical_commit": "9124549934fcf6d002d6eba017b63d2fd8e71f8b",
+  "historical_tree": "93f28cd1f6b704ffd2fd7690c518838f4a1b7570",
+  "i36_product_baseline": "35779017e21720c56b106fee96c401094acbff86",
+  "original_i33_zip_sha256": "0b299818a5ab49244c7b92461293e43e77098f377f463f4d211f9ede1af25165",
+  "files": [
+    {
+      "filename": "R32-individual-ledger.jsonl",
+      "directory": "ledger",
+      "tree": "ebbe54244ae691d3a7206633e397f708d6f7f35e",
+      "bytes": 7392094,
+      "rows": 5453,
+      "sha256": "4f7969d303575661b31ff0f0356b16efc870d2e32cf33d81820d223c6ccfaf31",
+      "shards": 11
+    },
+    {
+      "filename": "R32-context-bodies.jsonl",
+      "directory": "contexts",
+      "tree": "5376ce3cfcc3b94bc837e53166f8ca28bf6a0b02",
+      "bytes": 9430666,
+      "rows": 1486,
+      "sha256": "25e2689553c48879e7c8ee807d51a6b5a2ce7e9a71a6e5313daaf069e06629d0",
+      "shards": 14
+    }
+  ],
+  "overlay_files": [
+    {
+      "path": "R32-manual-context-overlay.jsonl",
+      "git_blob_sha": "ee3c23a293e6f9344e56f0cf40c1390df4188faa",
+      "rows": 30
+    },
+    {
+      "path": "../i36/R32-bounded-semantic-overlay.jsonl",
+      "git_blob_sha": "14e53d571960391f7323637c5be72188e302e774",
+      "rows": 30
+    },
+    {
+      "path": "R32-restored-dependency-overlay.jsonl",
+      "git_blob_sha": "2056e969a5dd758f445be5aaf25d08c9d6edfd5e",
+      "rows": 2
+    }
+  ],
+  "known_aggregate": {
+    "original_prior": 95,
+    "i33_unique_additional": 23,
+    "i36_unique_additional": 30,
+    "restored_dependency": 2,
+    "unique_bounded": 150,
+    "assertion": 93,
+    "dependency": 57,
+    "pending_assertion": 4937,
+    "pending_dependency": 366,
+    "semantic_closure_credit": 0
+  },
+  "original_csv": {
+    "filename": "R32-integrated-index.csv",
+    "bytes": 3040964,
+    "sha256": "b08f23e53247235248963a2c11ade668440b39047622d8011badefa2d2559388",
+    "status": "ORIGINAL_LOCAL_EVIDENCE_NOT_COMMITTED_TEXT_TRANSFER_MISMATCH"
+  },
+  "state": "R32_OPEN"
+}

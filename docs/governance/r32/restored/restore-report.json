@@ -1,0 +1,64 @@
+{
+  "status": "RESTORED_AND_ID_RECONCILED_NO_SEMANTIC_CLOSURE",
+  "i33_sha256": "0b299818a5ab49244c7b92461293e43e77098f377f463f4d211f9ede1af25165",
+  "i36_evidence_sha256": "d97ae11e4eaa5761f69ce7e7ebcaaa1479cbc52455b1792361fc6be5ad42645e",
+  "manifest_entries": {
+    "i33": 23,
+    "i36": 5,
+    "i32_nested_evidence": 16
+  },
+  "trees": {
+    "historical": "93f28cd1f6b704ffd2fd7690c518838f4a1b7570",
+    "i32": "f594ecef1c6433643cf151fbe9310088f5dd40d8",
+    "i36": "84717120fdf87eccd51c7e1ca08ac6a4816f8d28"
+  },
+  "source_files": {
+    "historical": 484,
+    "i32": 538,
+    "i36": 549
+  },
+  "historical_ast_index_files": 272,
+  "historical_python_index_files": 268,
+  "ids": 5453,
+  "kinds": {
+    "dependency": 423,
+    "assertion": 5030
+  },
+  "context_count": 1486,
+  "prior": 95,
+  "i33_overlay": 30,
+  "i33_overlap": 7,
+  "i33_union": 118,
+  "i36_overlay": 30,
+  "i36_overlap": 0,
+  "bounded_union": 148,
+  "bounded_kinds": {
+    "assertion": 93,
+    "dependency": 55
+  },
+  "pending": 5305,
+  "pending_kinds": {
+    "assertion": 4937,
+    "dependency": 368
+  },
+  "semantic_closure_credit": 0,
+  "i36_file_byte_identical_id_count": 4881,
+  "historical_unbound_aggregates": "2078 and 148 not reconstructed; nonadditive",
+  "indirect_23_vs_31": "not reconciled",
+  "r32": "OPEN",
+  "restored_dependency_new": 2,
+  "new_dependency_checks": 32,
+  "after_new_review": {
+    "bounded_union": 150,
+    "bounded_kinds": {
+      "dependency": 57,
+      "assertion": 93
+    },
+    "pending": 5303,
+    "pending_kinds": {
+      "dependency": 366,
+      "assertion": 4937
+    },
+    "closure_credit": 0
+  }
+}
