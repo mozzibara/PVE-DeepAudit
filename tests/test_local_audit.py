@@ -186,6 +186,119 @@ class LocalAuditTests(unittest.TestCase):
         with self.assertRaises(a.LocalAuditError):
             a.verify_local(raw)
 
+    def test_host_control_profile_declared_storage_backup_and_transport(self):
+        old = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY, *a.HOST_INVENTORY_REGISTRY, *a.PAGE_IDS)
+        ops = (*old[:-5], *a.HOST_CONTROL_REGISTRY, *a.PAGE_IDS)
+        self.assertEqual(a._validate_plan(old,v2=True),old)
+        self.assertEqual(a._validate_plan(ops,v2=True),ops)
+        with self.assertRaises(a.LocalAuditError): a._validate_plan((*old,*a.HOST_CONTROL_REGISTRY),v2=True)
+        prev = a._registry_digest(True,host_domains=True,host_extra=True,host_inventory=True)
+        self.assertNotEqual(prev,a._registry_digest(True,host_domains=True,host_extra=True,host_inventory=True,host_control=True))
+        window = {'node':'fixture','since':1780000000-90*86400,'until':1780000000}
+        with self.assertRaises(PermissionError): a._control_argv('pve-node-status',{**window,'node':None})
+        with self.assertRaises(a.LocalAuditError): a._control_argv('pve-node-status',{**window,'node':'../other'})
+        node = {'cpuinfo':{'cpus':8},'uptime':200,'memory':{'total':100,'used':30},'swap':{'total':0,'used':0},'rootfs':{'total':1000,'used':500}}
+        payload = {'host-platform':'Linux 6.8.0 x86_64','host-os-release':'ID=debian\nVERSION_ID="12"',
+                   'host-block-transport':json.dumps({'blockdevices':[{'name':'sda','type':'disk','size':1000,'model':'fixture','serial':'PRIVATE-SERIAL','tran':'usb'}, {'name':'mmcblk0','type':'disk','size':1000}]}),
+                   'pve-nodes':json.dumps([{'node':'fixture','status':'online','ip':'192.0.2.1'}]),
+                   'pve-node-status':json.dumps(node), 'pve-storage-config':json.dumps([{'storage':'private-store','type':'pbs','content':'backup','disable':0,'password':'PRIVATE-SECRET'}]),
+                   'pve-backup-jobs':json.dumps([{'id':'backup-one','storage':'private-store','enabled':1,'all':1,'schedule':'daily'},{'id':'backup-two','storage':'absent'}]),
+                   'pve-guests':'[]','cpu':'{"lscpu":[]}','block-devices':'{"blockdevices":[]}','interfaces':'[]'}
+        programs = {op:'import sys; sys.stdout.write('+repr(payload.get(op,'[]'))+')' for op in ops}
+        raw = self.run_fixture(ops,programs,segment_bytes=4096,per_command_bytes=65536,page_window=window,whole_timeout=120)
+        verdict = a.verify_local(raw); detail = a.analyze_local(raw)['host_control_detail']
+        self.assertEqual(detail['platform']['distribution_id'],'debian')
+        self.assertEqual(detail['node_status']['logical_cpus'],8)
+        control = detail['observations']['control']
+        self.assertEqual(control['storage'][0]['plugin'],'pbs')
+        self.assertEqual([row['storage_config_reference_observed'] for row in control['backup_jobs']],[True,False])
+        self.assertEqual(control['reported_disks'][0]['transport'],'usb')
+        self.assertEqual(control['reported_disks'][0]['smart_status'],'unknown')
+        self.assertEqual(detail['unsupported_top_level_disk_rows'],1)
+        self.assertEqual(detail['source_states']['host-block-transport'],'PARTIAL')
+        self.assertFalse(detail['backup_restore_verified']); self.assertFalse(detail['storage_activation_verified'])
+        self.assertFalse(detail['physical_identity_verified']); self.assertNotIn('PRIVATE-SECRET',json.dumps(detail))
+        out = self.base/'out'; out.mkdir(mode=0o700)
+        with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline only')):
+            report = a.write_local_report(raw,out)
+            self.assertTrue(a.verify_local_report(report,raw)['projection_verified'])
+            safe = a.write_local_safe_bundle(raw,out)
+            self.assertTrue(a.verify_local_safe_bundle(safe))
+        text = (safe/'safe-coverage.json').read_text()
+        for marker in ('private-store','backup-one','PRIVATE-SERIAL','192.0.2.1','host_control_detail'):
+            self.assertNotIn(marker,text)
+        self.assertEqual(a.verify_local(raw),verdict)
+        manifest=raw/'manifest.json'; doc=json.loads(manifest.read_text()); doc['registry_sha256']=prev; manifest.write_text(json.dumps(doc))
+        with self.assertRaises(a.LocalAuditError): a.verify_local(raw)
+
+    def test_control_backup_outcomes_qualified_and_no_restore_claim(self):
+        until = 1796688000
+        window = {"node": "fixture", "since": until-90*86400, "until": until}
+        def row(i, stamp, **status):
+            return {"upid": f"UPID:fixture:{i:08X}:00000002:{stamp:08X}:vzdump:101:PRIVATE-USER@pam:",
+                    "node": "fixture", "type": "vzdump", "starttime": stamp, **status}
+        records = [row(1, until-1, status="OK", endtime=until),
+                   row(2, until-2, status="WARNINGS: 2", endtime=until),
+                   row(3, until-3, status="ERROR: PRIVATE-ERROR", endtime=until),
+                   row(4, until-4, status="RUNNING"),
+                   row(5, until-5, status="OK"),
+                   row(6, until-6, status="OK", exitstatus="ERROR", endtime=until)]
+        pages = {op: json.dumps(records if i == 0 else []).encode() for i, op in enumerate(a.PAGE_IDS)}
+        summary, rows = a._local_backup_observations(pages, window)
+        self.assertEqual(summary["outcomes"], {"OK": 1, "WARNINGS": 1, "FAILED": 1, "RUNNING": 1, "UNKNOWN": 2})
+        self.assertEqual(summary["coverage"], "WINDOW_END_OBSERVED_NOT_SNAPSHOT")
+        self.assertFalse(summary["restore_verified"])
+        self.assertFalse(summary["guest_backup_verified"])
+        self.assertEqual([r["row_index"] for r in rows], list(range(6)))
+        self.assertNotIn("PRIVATE-", json.dumps([summary, rows]))
+        mixed = {**pages, a.PAGE_IDS[1]: json.dumps([records[0]]).encode()}
+        summary, rows = a._local_backup_observations(mixed, window)
+        self.assertEqual(summary["coverage"], "PARTIAL")
+        self.assertEqual(summary["duplicate_keys"], 1)
+        self.assertEqual(summary["order_inversions_observed"], 1)
+        self.assertEqual(summary["outcomes"]["OK"], 0)
+        self.assertEqual(rows[0]["state"], "UNKNOWN")
+        summary, rows = a._local_backup_observations({}, window)
+        self.assertIsNone(summary["observed_distinct_task_keys"])
+        self.assertIsNone(summary["outcomes"])
+        self.assertEqual(rows, [])
+        ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY, *a.HOST_INVENTORY_REGISTRY, *a.HOST_CONTROL_REGISTRY, *a.PAGE_IDS)
+        programs = {op: 'print("[]")' for op in ops}
+        programs[a.PAGE_IDS[0]] = 'print(' + repr(json.dumps(records)) + ')'
+        raw = self.run_fixture(ops, programs, segment_bytes=4096, per_command_bytes=65536, page_window=window, whole_timeout=120)
+        before = a.verify_local(raw)
+        detail = a.analyze_local(raw)["host_control_detail"]
+        self.assertEqual(detail["backup_task_index"]["outcomes"], {"OK": 1, "WARNINGS": 1, "FAILED": 1, "RUNNING": 1, "UNKNOWN": 2})
+        out = self.base / 'reports'; out.mkdir(mode=0o700)
+        with patch.object(a.subprocess, 'Popen', side_effect=AssertionError('offline only')):
+            report = a.write_local_report(raw, out)
+            self.assertTrue(a.verify_local_report(report, raw)['projection_verified'])
+            self.assertTrue((report/'host-control-control-backup_tasks-index.json').is_file())
+            safe = a.write_local_safe_bundle(raw, out)
+            self.assertTrue(a.verify_local_safe_bundle(safe))
+        for doc in [*report.iterdir(), *safe.iterdir()]:
+            self.assertNotIn("PRIVATE-USER", doc.read_text())
+            self.assertNotIn("PRIVATE-ERROR", doc.read_text())
+        self.assertNotIn("backup_task_index", (safe/'safe-coverage.json').read_text())
+        self.assertEqual(a.verify_local(raw), before)
+
+    def test_host_control_duplicate_store_and_unavailable_metadata(self):
+        self.assertIsNone(a._control_rows([{'storage':'same'},{'storage':'same'}],'storage',10))
+        self.assertIsNone(a._control_rows([{'storage':'../bad'}],'storage',10))
+        ops = (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,*a.HOST_CONTROL_REGISTRY,*a.PAGE_IDS)
+        programs = {op:'print("[]")' for op in ops}
+        programs.update({'pve-storage-config':'print(\'[ {"storage":"same"}, {"storage":"same"} ]\')','pve-node-status':PermissionError(),
+                         'pve-backup-jobs':'print(\'[{"id":"backup-one","storage":"same"}]\')',
+                         'host-os-release':'print("ID=debian")','host-platform':'print("Linux 6.8.0 x86_64")'})
+        raw=self.run_fixture(ops,programs,segment_bytes=4096,per_command_bytes=65536,whole_timeout=120,
+                             page_window={'node':'fixture','since':1780000000-90*86400,'until':1780000000})
+        detail=a.analyze_local(raw)['host_control_detail']
+        self.assertEqual(detail['source_states']['pve-storage-config'],'PARSE_FAILED')
+        self.assertEqual(detail['source_states']['pve-node-status'],'ACCESS_UNAVAILABLE')
+        self.assertIsNone(detail['observations']['control']['backup_jobs'][0]['storage_config_reference_observed'])
+        self.assertEqual(detail['source_states']['host-platform'],'PARTIAL')
+        self.assertEqual(detail['source_states']['host-block-transport'],'PARSE_FAILED')
+
     def test_host_inventory_profile_private_pages_and_old_contract(self):
         old = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY, *a.PAGE_IDS)
         ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY, *a.HOST_INVENTORY_REGISTRY, *a.PAGE_IDS)
@@ -297,7 +410,7 @@ class LocalAuditTests(unittest.TestCase):
         def inspect_plan(base, operations, resolver, **options):
             self.assertEqual(options['execution_mode'], 'LOCAL_HOST')
             self.assertIs(options['host_argv_contract'], True)
-            self.assertEqual(len(operations), 31)
+            self.assertEqual(len(operations), 38)
             inventory = {
                 'host-packages': ('/usr/bin/dpkg-query', '-W', '-f=${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${Depends}\n'),
                 'host-service-files': ('/usr/bin/systemctl', 'list-unit-files', '--type=service', '--all', '--no-legend', '--no-pager', '--plain'),
@@ -309,7 +422,21 @@ class LocalAuditTests(unittest.TestCase):
                 'host-mountinfo': ('/usr/bin/cat', '/proc/self/mountinfo'),
             }
             self.assertEqual(dict(a.HOST_INVENTORY_REGISTRY), inventory)
-            for op, argv in {**expected, **inventory}.items():
+            control = {
+                'host-platform': ('/usr/bin/uname','-srm'),
+                'host-os-release': ('/usr/bin/cat','/etc/os-release'),
+                'host-block-transport': ('/usr/bin/lsblk','-b','-J','-o','NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL,TRAN,SERIAL,WWN,RM,RO,PKNAME'),
+                'pve-nodes': ('/usr/bin/pvesh','get','/nodes','--output-format','json'),
+                'pve-node-status': ('/usr/bin/pvesh','get','/nodes/fixture/status','--output-format','json'),
+                'pve-storage-config': ('/usr/bin/pvesh','get','/storage','--output-format','json'),
+                'pve-backup-jobs': ('/usr/bin/pvesh','get','/cluster/backup','--output-format','json'),
+            }
+            from pve_deepaudit.command import allowed
+            self.assertEqual(set(a.HOST_CONTROL_REGISTRY), set(control))
+            for op, argv in control.items():
+                if op.startswith('pve-'):
+                    self.assertTrue(allowed(('pvesh',*argv[1:])))
+            for op, argv in {**expected, **inventory, **control}.items():
                 self.assertEqual(resolver(op), (*wrapper, *argv))
             for op in operations:
                 self.assertIsInstance(resolver(op), tuple)
@@ -319,6 +446,8 @@ class LocalAuditTests(unittest.TestCase):
             with patch.object(a, '_local_node', return_value='other'):
                 with self.assertRaises(PermissionError):
                     resolver('backup-task-page-0')
+                with self.assertRaises(PermissionError):
+                    resolver('pve-node-status')
             return self.base / 'synthetic'
         # Bypass only root/pve preflight, executable resolution and actual capture.
         with patch.object(a.os, 'geteuid', return_value=0), patch.object(a.Path, 'is_dir', return_value=True), \

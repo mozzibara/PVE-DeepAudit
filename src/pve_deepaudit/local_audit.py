@@ -72,6 +72,16 @@ HOST_INVENTORY_REGISTRY = MappingProxyType({
     "host-listeners": ("/usr/bin/ss", "-H", "-lntu"),
     "host-mountinfo": ("/usr/bin/cat", "/proc/self/mountinfo"),
 })
+# Configuration/status GETs only: no storage activation or remote backend query.
+HOST_CONTROL_REGISTRY = MappingProxyType({
+    "host-platform": ("/usr/bin/uname", "-srm"),
+    "host-os-release": ("/usr/bin/cat", "/etc/os-release"),
+    "host-block-transport": ("/usr/bin/lsblk", "-b", "-J", "-o", "NAME,TYPE,SIZE,MOUNTPOINT,FSTYPE,MODEL,TRAN,SERIAL,WWN,RM,RO,PKNAME"),
+    "pve-nodes": ("/usr/bin/pvesh", "get", "/nodes", "--output-format", "json"),
+    "pve-node-status": ("/usr/bin/pvesh", "get", "/nodes/{node}/status", "--output-format", "json"),
+    "pve-storage-config": ("/usr/bin/pvesh", "get", "/storage", "--output-format", "json"),
+    "pve-backup-jobs": ("/usr/bin/pvesh", "get", "/cluster/backup", "--output-format", "json"),
+})
 SCHEMA_V2 = "pve-deepaudit-local-raw-v2"
 SCHEMA_GUEST = "pve-deepaudit-local-guest-raw-v3"
 GUEST_LIMIT = 8
@@ -808,7 +818,7 @@ def _capture(folder, prefix, argv, *, timeout, cap, reserve, segment_bytes=None)
 def _host_domain_plan(operations):
     return type(operations) in (list, tuple) and any(
         type(op) is str and (op in HOST_DOMAIN_REGISTRY or op in HOST_EXTRA_REGISTRY or
-                            op in HOST_INVENTORY_REGISTRY) for op in operations)
+                            op in HOST_INVENTORY_REGISTRY or op in HOST_CONTROL_REGISTRY) for op in operations)
 
 
 def _host_extra_plan(operations):
@@ -821,6 +831,11 @@ def _host_inventory_plan(operations):
         type(op) is str and op in HOST_INVENTORY_REGISTRY for op in operations)
 
 
+def _host_control_plan(operations):
+    return type(operations) in (list, tuple) and any(
+        type(op) is str and op in HOST_CONTROL_REGISTRY for op in operations)
+
+
 def _validate_plan(operations, *, v2=False, guest_plan=None):
     if guest_plan is not None:
         expected = _guest_operations(guest_plan)
@@ -828,10 +843,12 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
             raise LocalAuditError("Invalid guest operation plan")
         return expected
     if _host_domain_plan(operations):
-        inventory = _host_inventory_plan(operations)
+        control = _host_control_plan(operations)
+        inventory = _host_inventory_plan(operations) or control
         expected = (*REGISTRY, *HOST_DOMAIN_REGISTRY,
                     *(HOST_EXTRA_REGISTRY if _host_extra_plan(operations) or inventory else ()),
-                    *(HOST_INVENTORY_REGISTRY if inventory else ()), *PAGE_IDS)
+                    *(HOST_INVENTORY_REGISTRY if inventory else ()),
+                    *(HOST_CONTROL_REGISTRY if control else ()), *PAGE_IDS)
         if not v2 or tuple(operations) != expected:
             raise LocalAuditError("Invalid fixed host domain plan")
         return tuple(operations)
@@ -858,7 +875,7 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False):
     contract = dict(REGISTRY)
     if host_domains:
         contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
@@ -866,6 +883,8 @@ def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=Fal
         contract["host-domain-extra-v2"] = dict(HOST_EXTRA_REGISTRY)
     if host_inventory:
         contract["host-inventory-v3"] = dict(HOST_INVENTORY_REGISTRY)
+    if host_control:
+        contract["host-control-v4"] = dict(HOST_CONTROL_REGISTRY)
     if v2:
         contract["page-contract"] = [*PAGE_IDS, PAGE_SIZE, "vzdump-all-90d-pinned-end-v1"]
         contract["resource-contract"] = ["prlimit", "as=1073741824", "nofile=256", "core=0", "cpu=300"]
@@ -956,10 +975,25 @@ def _page_argv(op, window):
     return ("/usr/bin/pvesh", *argv[1:])
 
 
+def _control_argv(op, window):
+    from .command import allowed
+    argv = HOST_CONTROL_REGISTRY[op]
+    if op == "pve-node-status":
+        _page_window(window, PAGE_IDS)
+        if window["node"] is None:
+            raise PermissionError("Local node route unavailable")
+        argv = (argv[0], argv[1], argv[2].format(node=window["node"]), *argv[3:])
+    if argv[0] == "/usr/bin/pvesh" and not allowed(("pvesh", *argv[1:])):
+        raise PermissionError("Control route outside reviewed GET contract")
+    return argv
+
+
 def _fixed_host_vectors(op, *, v2, window):
     """Pure fixed host vectors, including the reviewed Debian ip alias."""
     if op in PAGE_IDS:
         argv = _page_argv(op, window)
+    elif op in HOST_CONTROL_REGISTRY:
+        argv = _control_argv(op, window)
     elif op in HOST_INVENTORY_REGISTRY:
         argv = HOST_INVENTORY_REGISTRY[op]
     elif op in HOST_EXTRA_REGISTRY:
@@ -1039,7 +1073,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                  "execution_mode": execution_mode, "registry_sha256": _registry_digest(v2, guest, bool(guest_plan and guest_plan.get("partition_profile")),
                     host_domains=_host_domain_plan(operations), host_extra=_host_extra_plan(operations),
                     guest_metadata=bool(guest_plan and guest_plan.get("metadata_profile")),
-                    host_inventory=_host_inventory_plan(operations)),
+                    host_inventory=_host_inventory_plan(operations), host_control=_host_control_plan(operations)),
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
@@ -1167,9 +1201,11 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
     until = int(time.time())
     window = {"node": _local_node(), "since": until - 90 * 86400, "until": until}
     def resolver(op):
-        if op in PAGE_IDS and (window["node"] is None or _local_node() != window["node"]):
+        if (op in PAGE_IDS or op == "pve-node-status") and (window["node"] is None or _local_node() != window["node"]):
             raise PermissionError("Local node route changed or unavailable")
-        if op in HOST_INVENTORY_REGISTRY:
+        if op in HOST_CONTROL_REGISTRY:
+            argv = _trusted_vector(_control_argv(op, window))
+        elif op in HOST_INVENTORY_REGISTRY:
             argv = _trusted_vector(HOST_INVENTORY_REGISTRY[op])
         elif op in HOST_EXTRA_REGISTRY:
             argv = _trusted_vector(HOST_EXTRA_REGISTRY[op])
@@ -1181,7 +1217,7 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
         if trusted not in _fixed_host_vectors(op, v2=True, window=window):
             raise PermissionError("Noncanonical host executable path")
         return trusted
-    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *PAGE_IDS) if host_domains else (*REGISTRY, *PAGE_IDS)
+    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *PAGE_IDS) if host_domains else (*REGISTRY, *PAGE_IDS)
     return _run(base, operations, resolver, timeout=timeout, whole_timeout=whole_timeout,
                 per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window, host_argv_contract=True)
@@ -1433,7 +1469,8 @@ def verify_local(path):
                     host_domains=_host_domain_plan(plan.get("operations")),
                     host_extra=_host_extra_plan(plan.get("operations")), guest_metadata=bool(guest and
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("metadata_profile")),
-                    host_inventory=_host_inventory_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
+                    host_inventory=_host_inventory_plan(plan.get("operations")),
+                    host_control=_host_control_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
         host_contract = "host_argv_contract" in plan
         if ((host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1")) or
@@ -2101,6 +2138,171 @@ def _host_inventory_detail(fd, verdict):
             "effective_permissions_verified": False, "full_inventory_verified": False}
 
 
+def _control_rows(value, key, limit):
+    from .storage_plugin_assurance import STORAGE
+    if type(value) is not list or len(value) > limit:
+        return None
+    seen = set()
+    for row in value:
+        if (type(row) is not dict or type(row.get(key)) is not str or not STORAGE.fullmatch(row[key]) or
+                row[key] in seen):
+            return None
+        seen.add(row[key])
+    return value
+
+
+def _local_backup_observations(pages, window):
+    """Qualified index observations only; no job/VM outcome or artifact proof."""
+    observed, duplicates, refs = {}, set(), []
+    counts = {state: 0 for state in ("OK", "WARNINGS", "FAILED", "RUNNING", "UNKNOWN")}
+    pagination = _assess_pages(pages, window)
+    previous, inversions = None, 0
+    for op in PAGE_IDS:
+        if op not in pages:
+            continue
+        try:
+            rows = json.loads(pages[op].decode("utf-8", errors="strict"), object_pairs_hook=_local_task_pairs,
+                              parse_constant=_invalid_constant, parse_float=_finite_float)
+            keys = _local_task_keys(rows, window)
+        except (ValueError, UnicodeError, RecursionError):
+            continue
+        if keys is None:
+            continue
+        refs.append(op)
+        for index, (row, key) in enumerate(zip(rows, keys)):
+            start = row["starttime"]
+            if previous is not None and start > previous:
+                inversions += 1
+            previous = start
+            if key in observed:
+                duplicates.add(key)
+                continue
+            end = row.get("endtime")
+            if type(end) is str:
+                end = int(end)
+            status, exitstatus = (str(row.get(k, "")).upper().strip() for k in ("status", "exitstatus"))
+            state = "UNKNOWN"
+            # The archived index may supply a final result in either field.
+            # Require a coherent terminal timestamp; do not infer failure from arbitrary text.
+            if end is None and status == "RUNNING" and not exitstatus:
+                state = "RUNNING"
+            elif end is not None and status != "RUNNING":
+                outcome = exitstatus or status
+                if exitstatus and status not in ("", "STOPPED", exitstatus):
+                    outcome = ""
+                if outcome == "OK":
+                    state = "OK"
+                elif re.fullmatch(r"WARNINGS:[ ]*[1-9][0-9]{0,8}", outcome):
+                    state = "WARNINGS"
+                elif outcome.startswith(("ERROR", "FAIL", "ABORT", "TASK ERROR")):
+                    state = "FAILED"
+            observed[key] = {"operation": op, "row_index": index, "starttime": start,
+                             "endtime": end, "state": state}
+    records = [dict(row, state="UNKNOWN") if key in duplicates else row for key, row in observed.items()]
+    for row in records:
+        counts[row["state"]] += 1
+    return {"scope": "reported-vzdump-task-index-not-backup-artifact-or-restore",
+            "coverage": "PARTIAL" if inversions or duplicates or pagination["status"] == "PARTIAL" else pagination["status"],
+            "observed_distinct_task_keys": len(records) if refs else None,
+            "outcomes": counts if refs else None, "duplicate_keys": len(duplicates),
+            "order_inversions_observed": inversions, "evidence_ids": refs,
+            "snapshot_complete": False, "guest_backup_verified": False, "restore_verified": False}, records
+
+
+def _host_control_detail(fd, verdict):
+    """Private declaration/observed metadata; not activation or restore evidence."""
+    from .admin_readonly_runtime import _platform
+    from .storage_plugin_assurance import TYPES, STORAGE
+    from .metrics import disk_metrics
+    states, values, coverage = dict(verdict["outcomes"]), {}, {}
+    for op in HOST_CONTROL_REGISTRY:
+        state = states.get(op, "NOT_ATTEMPTED")
+        if state == "SUCCESS":
+            info = verdict["sealed_evidence"][op]["stdout"]
+            if info["bytes"] > PARSE_CAP:
+                state = "DEFERRED_SIZE_LIMIT"
+            else:
+                raw = _verified_stdout(fd, op, info, verdict)
+                try:
+                    text = raw.decode("utf-8", errors="strict")
+                    values[op] = (json.loads(text, object_pairs_hook=_unique_pairs,
+                        parse_constant=_invalid_constant, parse_float=_finite_float)
+                        if op.startswith("pve-") or op == "host-block-transport" else text)
+                    state = "OBSERVED"
+                except (ValueError, UnicodeError, RecursionError):
+                    state = "PARSE_FAILED"
+        coverage[op] = state
+    platform = _platform(values.get("host-os-release"), values.get("host-platform"))
+    for op in ("host-platform", "host-os-release"):
+        if coverage[op] == "OBSERVED" and platform["status"] != "observed":
+            coverage[op] = "PARTIAL"
+    nodes, stores, jobs = (_control_rows(values.get(op), key, cap) for op, key, cap in (
+        ("pve-nodes", "node", 256), ("pve-storage-config", "storage", 1024), ("pve-backup-jobs", "id", 500)))
+    for op, rows in (("pve-nodes", nodes), ("pve-storage-config", stores), ("pve-backup-jobs", jobs)):
+        if coverage[op] == "OBSERVED" and rows is None:
+            coverage[op] = "PARSE_FAILED"
+    def flag(value):
+        return True if type(value) in (bool, int, str) and value in (True, 1, "1") else False if type(value) in (bool, int, str) and value in (False, 0, "0") else None
+    node_status = values.get("pve-node-status")
+    status = None
+    if type(node_status) is dict:
+        cpuinfo = node_status.get("cpuinfo")
+        cpu_count = cpuinfo.get("cpus") if type(cpuinfo) is dict else None
+        uptime = node_status.get("uptime")
+        status = {"logical_cpus": cpu_count if type(cpu_count) is int and 0 < cpu_count < 1000000 else None,
+                  "uptime_seconds": uptime if type(uptime) is int and 0 <= uptime < 2**63 else None}
+        for key in ("memory", "swap", "rootfs"):
+            obj = node_status.get(key)
+            total = obj.get("total") if type(obj) is dict else None
+            used = obj.get("used") if type(obj) is dict else None
+            status[key] = ({"total_bytes": total, "used_bytes": used} if type(total) is int and type(used) is int and 0 <= used <= total < 2**63 else None)
+    if coverage["pve-node-status"] == "OBSERVED" and (status is None or any(v is None for v in status.values())):
+        coverage["pve-node-status"] = "PARTIAL" if status and any(v is not None for v in status.values()) else "PARSE_FAILED"
+    store_names = {row["storage"] for row in stores} if stores is not None else None
+    content_types = {"images", "rootdir", "vztmpl", "iso", "backup", "snippets", "import", "none"}
+    def contents(row):
+        value = row.get("content")
+        if type(value) is not str or len(value) > 512:
+            return None
+        items = [item.strip() for item in value.split(",")]
+        return sorted(set(items)) if items and all(item in content_types for item in items) else None
+    storage_rows = [{"storage": row["storage"], "plugin": row["type"] if type(row.get("type")) is str and row["type"] in TYPES else "unknown",
+                     "disabled": flag(row.get("disable")), "shared": flag(row.get("shared")), "content": contents(row),
+                     "activation_verified": False} for row in stores] if stores is not None else []
+    def job_storage(row):
+        value = row.get("storage")
+        return value if type(value) is str and STORAGE.fullmatch(value) else None
+    backup_rows = [{"job_id": row["id"], "enabled": flag(row.get("enabled")), "all_guests_declared": flag(row.get("all")),
+                    "storage": job_storage(row), "storage_config_reference_observed": (job_storage(row) in store_names if store_names is not None and job_storage(row) is not None else None),
+                    "schedule": row["schedule"] if type(row.get("schedule")) is str and re.fullmatch(r"[A-Za-z0-9 :.,*/+~-]{1,128}", row["schedule"]) else None,
+                    "inclusion_or_restore_verified": False} for row in jobs] if jobs is not None else []
+    block = values.get("host-block-transport")
+    disks, omitted_disks = [], None
+    if _validated_block_tree(block):
+        try:
+            reported = [row["name"] for row in block["blockdevices"] if row["type"] == "disk"]
+            if len(reported) != len(set(reported)):
+                raise ValueError("Duplicate reported disk path")
+            records = {"lsblk": {"id": "host-block-transport", "status": "ok", "truncated": False, "_stdout": json.dumps(block, allow_nan=False)}}
+            disks = disk_metrics(records)
+            if any(type(row.get("transport")) is not str or row["transport"] not in ("usb", "sata", "sas", "nvme", "ata", "scsi", "virtio", "unknown") for row in disks):
+                raise ValueError("Unreviewed transport")
+            omitted_disks = len(reported) - len(disks)
+            if omitted_disks:
+                coverage["host-block-transport"] = "PARTIAL"
+        except (ValueError, TypeError, OverflowError, KeyError, RecursionError):
+            coverage["host-block-transport"] = "PARSE_FAILED"
+            disks = []
+    elif coverage["host-block-transport"] == "OBSERVED":
+        coverage["host-block-transport"] = "PARSE_FAILED"
+    return {"scope": "private-observed-platform-device-and-pve-configuration-only", "source_states": coverage,
+            "platform": platform, "node_status": status, "unsupported_top_level_disk_rows": omitted_disks,
+            "observations": {"control": {"nodes": [{"node": row["node"], "state": row.get("status") if row.get("status") in ("online", "offline") else "unknown"} for row in nodes] if nodes is not None else [],
+                                         "storage": storage_rows, "backup_jobs": backup_rows, "reported_disks": disks}},
+            "physical_identity_verified": False, "storage_activation_verified": False,
+            "backup_restore_verified": False, "full_inventory_verified": False}
+
+
 def _analyze_local(path):
     verdict = verify_local(path)
     if verdict["schema"] == SCHEMA_GUEST:
@@ -2144,6 +2346,11 @@ def _analyze_local(path):
             rows.append(row)
         domain_detail = _host_domain_detail(fd, verdict) if _host_domain_plan([op for op, _ in verdict["outcomes"]]) else None
         inventory_detail = _host_inventory_detail(fd, verdict) if _host_inventory_plan([op for op, _ in verdict["outcomes"]]) else None
+        control_detail = _host_control_detail(fd, verdict) if _host_control_plan([op for op, _ in verdict["outcomes"]]) else None
+        if control_detail is not None:
+            summary, task_rows = _local_backup_observations(pages, verdict["page_window"])
+            control_detail["backup_task_index"] = summary
+            control_detail["observations"]["control"]["backup_tasks"] = task_rows
     finally:
         os.close(fd)
     if verify_local(path) != verdict:
@@ -2157,6 +2364,7 @@ def _analyze_local(path):
             "full_inventory_verified": False,
             **({"host_domain_detail": domain_detail} if domain_detail is not None else {}),
             **({"host_inventory_detail": inventory_detail} if inventory_detail is not None else {}),
+            **({"host_control_detail": control_detail} if control_detail is not None else {}),
             **({"allocations": verdict["allocations"]} if verdict["schema"] == SCHEMA_V2 else {}),
             **({"pagination": _assess_pages(pages, verdict["page_window"])} if verdict.get("page_window") is not None else {})}
 
@@ -3722,21 +3930,25 @@ def _host_report_documents(report, filename="report.json"):
     if "host_inventory_detail" not in report:
         yield filename, report
         return
-    inventory = report["host_inventory_detail"]
-    observations, indexes = {}, {}
-    for section, projection in inventory["observations"].items():
-        observations[section] = {}
-        indexes[section] = {}
-        for field, value in projection.items():
-            if type(value) is not list:
-                observations[section][field] = value
-                continue
-            name = "host-inventory-" + section + "-" + field
-            rows = [{"unit": unit} for unit in value] if field == "failed" else value
-            yield from _section_pages(name, rows)
-            indexes[section][field] = {"file": name + "-index.json", "count": len(rows)}
-    yield filename, {**report, "host_inventory_detail": {**inventory,
-                       "observations": observations, "observation_indexes": indexes}}
+    document = dict(report)
+    for key, prefix in (("host_inventory_detail", "host-inventory-"), ("host_control_detail", "host-control-")):
+        if key not in report:
+            continue
+        inventory = report[key]
+        observations, indexes = {}, {}
+        for section, projection in inventory["observations"].items():
+            observations[section] = {}
+            indexes[section] = {}
+            for field, value in projection.items():
+                if type(value) is not list:
+                    observations[section][field] = value
+                    continue
+                name = prefix + section + "-" + field
+                rows = [{"unit": unit} for unit in value] if field == "failed" else value
+                yield from _section_pages(name, rows)
+                indexes[section][field] = {"file": name + "-index.json", "count": len(rows)}
+        document[key] = {**inventory, "observations": observations, "observation_indexes": indexes}
+    yield filename, document
 
 
 def _combined_documents(report):
