@@ -160,7 +160,7 @@ class LocalAuditTests(unittest.TestCase):
         self.assertIn("g000-qga-get-osinfo-read", calls)
         self.assertIn("g001-packages-read", calls)
         before = a.verify_local(host), a.verify_local(guest)
-        self.assertEqual(len(before[0]["outcomes"]),82)
+        self.assertEqual(len(before[0]["outcomes"]),83)
         self.assertEqual(before[0]["stop_reason"],a.PAGE_WINDOW_END)
         self.assertEqual(dict(before[0]["outcomes"])["backup-task-page-19"],"NOT_ATTEMPTED")
         outcome = {"host_run":str(host),"guest_run":str(guest),"state":"PARTIAL"}
@@ -168,7 +168,7 @@ class LocalAuditTests(unittest.TestCase):
              patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline only")):
             result = a.run_maximum_available_preview(raw, report)
             self.assertEqual(collect.call_count,1)
-            for flag in ("host_domains","adaptive_backup_pages","guest_metadata","fair_guest_schedule","qga_package_pages","qga_metadata","backup_task_details","dynamic_guest_schedule"):
+            for flag in ("host_domains","adaptive_backup_pages","guest_metadata","fair_guest_schedule","qga_package_pages","qga_metadata","backup_task_details","dynamic_guest_schedule","host_runtime_paths"):
                 self.assertIs(collect.call_args.kwargs[flag],True)
             self.assertEqual(result["safe_export_state"],"NOT_REQUESTED")
             self.assertIsNone(result["safe_bundle"])
@@ -197,7 +197,7 @@ class LocalAuditTests(unittest.TestCase):
                 a.run_maximum_available_preview(raw,report)
         self.assertEqual(list(report.iterdir()),[])
         ops=(*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,
-             *a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.PAGE_IDS,*a.TASK_DETAIL_IDS,*a.ADAPTIVE_PAGE_IDS[5:])
+             *a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.HOST_RUNTIME_REGISTRY,*a.PAGE_IDS,*a.TASK_DETAIL_IDS,*a.ADAPTIVE_PAGE_IDS[5:])
         programs={op:'print("[]")' for op in ops}
         programs['pve-guests']=FileNotFoundError()
         host=self.run_fixture(ops,programs,segment_bytes=4096,per_command_bytes=65536,
@@ -1123,6 +1123,47 @@ class LocalAuditTests(unittest.TestCase):
         self.assertIsNone(detail['observations']['control']['backup_jobs'][0]['storage_config_reference_observed'])
         self.assertEqual(detail['source_states']['host-platform'],'PARTIAL')
         self.assertEqual(detail['source_states']['host-block-transport'],'PARSE_FAILED')
+
+    def test_host_runtime_paths_independent_oracle(self):
+        text = " 1 /usr/bin/dockerd\n 2 /usr/local/bin/python3\n 3 /opt/PRIVATE-PATH/node\n 4 -\n 5 /tmp/deleted (deleted)\n 6 /usr/bin/../bin/node\n"
+        row = a._process_executable_observation(text)
+        self.assertEqual(row["state"], "PARTIAL")
+        self.assertEqual((row["rows_observed"], row["qualified_paths"], row["unqualified_paths"]), (6,3,3))
+        self.assertEqual(row["path_categories"], {"SYSTEM":1,"LOCAL":1,"OPT":1})
+        self.assertEqual(row["runtime_basename_counts"], {"dockerd":1,"python3":1,"node":1})
+        self.assertFalse(row["process_identity_verified"]); self.assertFalse(row["application_binding_verified"])
+        self.assertNotIn("PRIVATE-PATH",json.dumps(row))
+        for bad in (None, "", text.rstrip(), text+"1 /usr/bin/node\n", "0 /usr/bin/node\n", "bad\n"):
+            self.assertEqual(a._process_executable_observation(bad)["state"],"PARSE_FAILED")
+        self.assertEqual(a._process_executable_observation("2 /home/private/runner\n")["path_categories"],{"USER":1})
+
+    def test_host_runtime_paths_fixed_plan_and_sealed_report(self):
+        old=(*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,*a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.PAGE_IDS)
+        ops=(*old[:-5],*a.HOST_RUNTIME_REGISTRY,*a.PAGE_IDS)
+        self.assertEqual(len(ops),44)
+        self.assertEqual(a._validate_plan(ops,v2=True),ops)
+        with self.assertRaises(a.LocalAuditError):a._validate_plan((*a.REGISTRY,*a.HOST_RUNTIME_REGISTRY),v2=True)
+        digest=dict(host_domains=True,host_extra=True,host_inventory=True,host_control=True,host_identity=True)
+        self.assertNotEqual(a._registry_digest(True,**digest),a._registry_digest(True,**digest,host_runtime=True))
+        expected=("/usr/bin/ps","-ww","-e","-o","pid=","-o","exe=")
+        self.assertEqual(a._fixed_host_vectors("host-process-executables",v2=True,window=None),((*a.RESOURCE_WRAPPER,*expected),))
+        programs={op:'print("[]")' for op in ops}
+        programs["host-process-executables"]='print("1 /opt/PRIVATE-PATH/node\\n2 /usr/bin/dockerd\\n3 -")'
+        raw=self.run_fixture(ops,programs,segment_bytes=4096,per_command_bytes=65536,
+            page_window={"node":"fixture","since":1780000000-90*86400,"until":1780000000},whole_timeout=90)
+        verdict=a.verify_local(raw)
+        self.assertTrue(verdict["integrity_verified"])
+        out=self.base/"out";out.mkdir(mode=0o700)
+        with patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline only")):
+            detail=a.analyze_local(raw)["host_inventory_detail"]["namespace_metadata"]["host-process-executables"]
+            self.assertEqual(detail["state"],"PARTIAL")
+            self.assertEqual(detail["observation"]["runtime_basename_counts"],{"node":1,"dockerd":1})
+            report=a.write_local_report(raw,out)
+            self.assertTrue(a.verify_local_report(report,raw)["projection_verified"])
+            safe=a.write_local_safe_bundle(raw,out)
+            self.assertTrue(a.verify_local_safe_bundle(safe))
+        for file in (*report.iterdir(),*safe.iterdir()):self.assertNotIn("PRIVATE-PATH",file.read_text())
+        self.assertEqual(a.verify_local(raw),verdict)
 
     def test_host_inventory_profile_private_pages_and_old_contract(self):
         old = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY, *a.PAGE_IDS)
@@ -2107,6 +2148,7 @@ class LocalAuditTests(unittest.TestCase):
                    *(a.HOST_INVENTORY_REGISTRY if control_host or maximum_host else ()),
                    *(a.HOST_CONTROL_REGISTRY if control_host or maximum_host else ()),
                    *(a.HOST_IDENTITY_REGISTRY if maximum_host else ()),
+                   *(a.HOST_RUNTIME_REGISTRY if maximum_host else ()),
                    *a.PAGE_IDS, *a.TASK_DETAIL_IDS, *a.ADAPTIVE_PAGE_IDS[5:]) if maximum_host else (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,
                    *(a.HOST_INVENTORY_REGISTRY if control_host else ()), *(a.HOST_CONTROL_REGISTRY if control_host else ()),*a.PAGE_IDS)
             programs = {op: programs.get(op, 'print("[]")') for op in ops}

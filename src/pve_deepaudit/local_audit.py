@@ -93,6 +93,9 @@ HOST_IDENTITY_REGISTRY = MappingProxyType({
     "device-instance-after": _IDENTITY_LSBLK,
     "device-boot-after": ("/usr/bin/cat", "/proc/sys/kernel/random/boot_id"),
 })
+HOST_RUNTIME_REGISTRY = MappingProxyType({
+    "host-process-executables": ("/usr/bin/ps", "-ww", "-e", "-o", "pid=", "-o", "exe="),
+})
 SCHEMA_V2 = "pve-deepaudit-local-raw-v2"
 SCHEMA_GUEST = "pve-deepaudit-local-guest-raw-v3"
 GUEST_LIMIT = 8
@@ -621,6 +624,9 @@ def _guarded_local(func):
             if "backup_task_details" in request and (type(request["backup_task_details"]) is not bool or
                     (request["backup_task_details"] and not request.get("adaptive_backup_pages"))):
                 raise LocalAuditError("Task details require adaptive pages")
+            if "host_runtime_paths" in request and (type(request["host_runtime_paths"]) is not bool or
+                    (request["host_runtime_paths"] and not request.get("host_domains"))):
+                raise LocalAuditError("Runtime paths require host domains")
             if "host_domains" in request and type(request["host_domains"]) is not bool:
                 raise LocalAuditError("Invalid host domain profile flag")
             if "qga_package_pages" in request and type(request["qga_package_pages"]) is not bool:
@@ -855,7 +861,7 @@ def _host_domain_plan(operations):
     return type(operations) in (list, tuple) and any(
         type(op) is str and (op in HOST_DOMAIN_REGISTRY or op in HOST_EXTRA_REGISTRY or
                             op in HOST_INVENTORY_REGISTRY or op in HOST_CONTROL_REGISTRY or
-                            op in HOST_IDENTITY_REGISTRY) for op in operations)
+                            op in HOST_IDENTITY_REGISTRY or op in HOST_RUNTIME_REGISTRY) for op in operations)
 
 
 def _host_extra_plan(operations):
@@ -876,6 +882,11 @@ def _host_control_plan(operations):
 def _host_identity_plan(operations):
     return type(operations) in (list, tuple) and any(
         type(op) is str and op in HOST_IDENTITY_REGISTRY for op in operations)
+
+
+def _host_runtime_plan(operations):
+    return type(operations) in (list, tuple) and any(
+        type(op) is str and op in HOST_RUNTIME_REGISTRY for op in operations)
 
 
 def _task_detail_plan(operations):
@@ -905,6 +916,9 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
         return expected
     if _host_domain_plan(operations):
         identity = _host_identity_plan(operations)
+        runtime = _host_runtime_plan(operations)
+        if runtime and not identity:
+            raise LocalAuditError("Runtime path plan requires current host profile")
         pages = _backup_page_ids(operations)
         details = _task_detail_plan(operations)
         if details and (not identity or pages != ADAPTIVE_PAGE_IDS):
@@ -917,7 +931,8 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
                     *(HOST_EXTRA_REGISTRY if _host_extra_plan(operations) or inventory else ()),
                     *(HOST_INVENTORY_REGISTRY if inventory else ()),
                     *(HOST_CONTROL_REGISTRY if control else ()),
-                    *(HOST_IDENTITY_REGISTRY if identity else ()), *_host_page_operations(pages, details))
+                    *(HOST_IDENTITY_REGISTRY if identity else ()), *(HOST_RUNTIME_REGISTRY if runtime else ()),
+                    *_host_page_operations(pages, details))
         if not v2 or tuple(operations) != expected:
             raise LocalAuditError("Invalid fixed host domain plan")
         return tuple(operations)
@@ -944,7 +959,7 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, guest_dynamic=False, host_identity=False, qga_metadata=False, adaptive_pages=False, task_details=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, guest_dynamic=False, host_identity=False, host_runtime=False, qga_metadata=False, adaptive_pages=False, task_details=False):
     contract = dict(REGISTRY)
     if host_domains:
         contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
@@ -956,6 +971,8 @@ def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=Fal
         contract["host-control-v4"] = dict(HOST_CONTROL_REGISTRY)
     if host_identity:
         contract["host-identity-v5"] = dict(HOST_IDENTITY_REGISTRY)
+    if host_runtime:
+        contract["host-runtime-path-v1"] = dict(HOST_RUNTIME_REGISTRY)
     if adaptive_pages:
         contract["adaptive-page-contract"] = [*ADAPTIVE_PAGE_IDS, PAGE_SIZE,
             "sealed-prefix-two-short-terminal-empty-no-duplicate-no-order-inversion-v1"]
@@ -1083,6 +1100,8 @@ def _fixed_host_vectors(op, *, v2, window):
     """Pure fixed host vectors, including the reviewed Debian ip alias."""
     if op in ADAPTIVE_PAGE_IDS:
         argv = _page_argv(op, window)
+    elif op in HOST_RUNTIME_REGISTRY:
+        argv = HOST_RUNTIME_REGISTRY[op]
     elif op in HOST_IDENTITY_REGISTRY:
         argv = HOST_IDENTITY_REGISTRY[op]
     elif op in HOST_CONTROL_REGISTRY:
@@ -1171,7 +1190,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                     host_inventory=_host_inventory_plan(operations), host_control=_host_control_plan(operations),
                     guest_fair=bool(guest_plan and guest_plan.get("schedule")),
                     guest_dynamic=_dynamic_schedule(guest_plan),
-                    host_identity=_host_identity_plan(operations),
+                    host_identity=_host_identity_plan(operations), host_runtime=_host_runtime_plan(operations),
                     qga_metadata=bool(guest_plan and guest_plan.get("qga_metadata_profile")),
                     adaptive_pages=_backup_page_ids(operations) == ADAPTIVE_PAGE_IDS,
                     task_details=_task_detail_plan(operations)),
@@ -1308,11 +1327,12 @@ def run_local(base, operations=None, *, timeout=30, whole_timeout=900,
 def run_segmented_local(base, *, timeout=30, whole_timeout=900,
                         per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                         reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, host_domains=False, adaptive_backup_pages=False,
-                        backup_task_details=False):
+                        backup_task_details=False, host_runtime_paths=False):
     """Fixed host and bounded local backup-task window, not full inventory."""
     if (type(host_domains) is not bool or type(adaptive_backup_pages) is not bool or
             type(backup_task_details) is not bool or (adaptive_backup_pages and not host_domains) or
-            (backup_task_details and not adaptive_backup_pages)):
+            (backup_task_details and not adaptive_backup_pages) or type(host_runtime_paths) is not bool or
+            (host_runtime_paths and not host_domains)):
         raise LocalAuditError("Invalid host domain profile flag")
     if os.name != "posix" or os.geteuid() != 0 or not Path("/etc/pve").is_dir():
         raise LocalAuditError("PVE root environment required")
@@ -1326,7 +1346,9 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
             if folder is None:
                 raise PermissionError("Missing sealed task index")
             return _resource_argv(_trusted_vector(_task_detail_argv(folder, op, window, segment_bytes)))
-        if op in HOST_IDENTITY_REGISTRY:
+        if op in HOST_RUNTIME_REGISTRY:
+            argv = _trusted_vector(HOST_RUNTIME_REGISTRY[op])
+        elif op in HOST_IDENTITY_REGISTRY:
             argv = _trusted_vector(HOST_IDENTITY_REGISTRY[op])
         elif op in HOST_CONTROL_REGISTRY:
             argv = _trusted_vector(_control_argv(op, window))
@@ -1342,7 +1364,7 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
         if trusted not in _fixed_host_vectors(op, v2=True, window=window):
             raise PermissionError("Noncanonical host executable path")
         return trusted
-    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *_host_page_operations(ADAPTIVE_PAGE_IDS if adaptive_backup_pages else PAGE_IDS, backup_task_details)) if host_domains else (*REGISTRY, *PAGE_IDS)
+    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *(HOST_RUNTIME_REGISTRY if host_runtime_paths else ()), *_host_page_operations(ADAPTIVE_PAGE_IDS if adaptive_backup_pages else PAGE_IDS, backup_task_details)) if host_domains else (*REGISTRY, *PAGE_IDS)
     return _run(base, operations, resolver, timeout=timeout, whole_timeout=whole_timeout,
                 per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window, host_argv_contract=True)
@@ -1598,7 +1620,7 @@ def verify_local(path):
                     host_control=_host_control_plan(plan.get("operations")), guest_fair=bool(guest and
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("schedule")),
                     guest_dynamic=guest and _dynamic_schedule(plan.get("guest_plan")),
-                    host_identity=_host_identity_plan(plan.get("operations")), qga_metadata=bool(guest and
+                    host_identity=_host_identity_plan(plan.get("operations")), host_runtime=_host_runtime_plan(plan.get("operations")), qga_metadata=bool(guest and
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("qga_metadata_profile")),
                     adaptive_pages=_backup_page_ids(plan.get("operations")) == ADAPTIVE_PAGE_IDS,
                     task_details=_task_detail_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
@@ -2271,6 +2293,47 @@ def _host_domain_detail(fd, verdict):
             "full_inventory_verified": False}
 
 
+def _process_executable_observation(text):
+    """Bounded lexical ps observation. No PID, path, args or env in projection."""
+    roots = (("/usr/local/", "LOCAL"), ("/usr/", "SYSTEM"), ("/bin/", "SYSTEM"),
+             ("/sbin/", "SYSTEM"), ("/opt/", "OPT"), ("/home/", "USER"),
+             ("/root/", "USER"), ("/srv/", "SERVICE"), ("/var/lib/", "STATE"),
+             ("/tmp/", "TEMPORARY"), ("/var/tmp/", "TEMPORARY"))
+    labels = frozenset(("dockerd", "containerd", "podman", "conmon", "crio", "kubelet",
+                        "runc", "crun", "java", "node", "python", "python3", "dotnet"))
+    result = {"state": "PARSE_FAILED", "rows_observed": None, "qualified_paths": None,
+              "unqualified_paths": None, "path_categories": {}, "runtime_basename_counts": {},
+              "process_identity_verified": False, "application_binding_verified": False,
+              "complete_inventory_verified": False}
+    if type(text) is not str or not 0 < len(text) <= PARSE_CAP:
+        return result
+    rows = text.split("\n")
+    if rows[-1] != "" or not 1 < len(rows) <= 8193:
+        return result
+    seen, counts, runtime = set(), {}, {}
+    missing = 0
+    for row in rows[:-1]:
+        match = re.fullmatch(r" *([1-9][0-9]{0,9}) +(.+)", row)
+        if match is None or int(match[1]) >= 2**31 or match[1] in seen:
+            return result
+        seen.add(match[1])
+        path = match[2]
+        # Ambiguous whitespace, replacement glyphs, deleted and escaped paths
+        # remain unqualified. This is not a filesystem resolution or PID guard.
+        if (not re.fullmatch(r"/[A-Za-z0-9_./+@:-]{1,4095}", path) or
+                any(part in ("", ".", "..") for part in path[1:].split("/"))):
+            missing += 1
+            continue
+        category = next((label for prefix, label in roots if path.startswith(prefix)), "OTHER")
+        counts[category] = counts.get(category, 0) + 1
+        name = path.rsplit("/", 1)[-1]
+        if name in labels:
+            runtime[name] = runtime.get(name, 0) + 1
+    return {**result, "state": "PARTIAL" if missing else "OBSERVED", "rows_observed": len(seen),
+            "qualified_paths": len(seen) - missing, "unqualified_paths": missing,
+            "path_categories": counts, "runtime_basename_counts": runtime}
+
+
 def _host_inventory_detail(fd, verdict):
     """Normalize sealed host package/service and namespace metadata only."""
     from .guest_readonly_collector import project_systemd_services
@@ -2325,6 +2388,23 @@ def _host_inventory_detail(fd, verdict):
         meta[op] = {**item, "evidence_id": op if op in verdict["sealed_evidence"] else None}
         if coverage[op] == "OBSERVED" and item["status"] != "observed":
             coverage[op] = "PARSE_FAILED"
+    if _host_runtime_plan(list(states)):
+        op = "host-process-executables"
+        state = states.get(op, "NOT_ATTEMPTED")
+        projection = None
+        if state == "SUCCESS":
+            info = verdict["sealed_evidence"][op]["stdout"]
+            if info["bytes"] > PARSE_CAP:
+                state = "DEFERRED_SIZE_LIMIT"
+            else:
+                try:
+                    projection = _process_executable_observation(_verified_stdout(fd, op, info, verdict).decode("utf-8", errors="strict"))
+                    state = projection["state"]
+                except UnicodeError:
+                    state = "PARSE_FAILED"
+        coverage[op] = state
+        meta[op] = {"state": state, "observation": projection,
+                    "evidence_id": op if op in verdict["sealed_evidence"] else None}
     return {"scope": "observed-host-packages-services-and-namespace-metadata",
             "source_states": coverage, "observations": detail, "namespace_metadata": meta,
             "effective_permissions_verified": False, "full_inventory_verified": False}
@@ -4515,7 +4595,7 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                           per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                           reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
                           host_domains=False, guest_metadata=False, fair_guest_schedule=False, qga_metadata=False, adaptive_backup_pages=False,
-                          backup_task_details=False, dynamic_guest_schedule=False):
+                          backup_task_details=False, dynamic_guest_schedule=False, host_runtime_paths=False):
     """Single explicit launch, two sealed stages, one shared raw/time budget.
 
     The host stage receives at most half initially; unused raw/time budget is
@@ -4531,7 +4611,8 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                                reserve=reserve, segment_bytes=segment_bytes,
                                **({"host_domains": True} if host_domains else {}),
                                **({"adaptive_backup_pages": True} if adaptive_backup_pages else {}),
-                               **({"backup_task_details": True} if backup_task_details else {}))
+                               **({"backup_task_details": True} if backup_task_details else {}),
+                               **({"host_runtime_paths": True} if host_runtime_paths else {}))
     result = {"host_run": str(host), "guest_run": None, "state": "HOST_INVENTORY_UNAVAILABLE"}
     verdict = verify_local(host)
     if (not verdict["integrity_verified"] or verdict["stop_reason"] in {"UNCERTAIN_EXECUTION", "CPU_BUDGET"} or
@@ -4573,11 +4654,11 @@ def run_maximum_available_preview(base, report_output, *, safe_output=None, time
         per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve, segment_bytes=segment_bytes,
         host_domains=True, adaptive_backup_pages=True, guest_metadata=True,
         fair_guest_schedule=True, qga_package_pages=True, qga_metadata=True, backup_task_details=True,
-        dynamic_guest_schedule=True)
+        dynamic_guest_schedule=True, host_runtime_paths=True)
     host, guest = Path(result["host_run"]), result["guest_run"]
     hv = verify_local(host)
     expected = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY,
-                *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *_host_page_operations(ADAPTIVE_PAGE_IDS, True))
+                *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *HOST_RUNTIME_REGISTRY, *_host_page_operations(ADAPTIVE_PAGE_IDS, True))
     if tuple(op for op, _ in hv["outcomes"]) != expected:
         raise LocalAuditError("Preview host profile mismatch")
     if guest is not None:
@@ -4602,7 +4683,7 @@ def run_maximum_available_preview(base, report_output, *, safe_output=None, time
         else:
             safe = write_local_combined_safe(host, guest, safe_output)
             verify_local_combined_safe(safe)
-    return {**result, "profile": "maximum-available-preview-v3", "private_report": str(report),
+    return {**result, "profile": "maximum-available-preview-v4", "private_report": str(report),
             "safe_bundle": str(safe) if safe is not None else None,
             "safe_export_state": ("VERIFIED_LOCAL" if safe is not None else
                                   "NOT_REQUESTED" if safe_output is None else "UNSEALED_RAW"),
