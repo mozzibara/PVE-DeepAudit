@@ -1,0 +1,6 @@
+test_derived_final_guard_replacement_never_unlinks_foreign_inode (test_local_persistence_branches.PersistenceBranchTests.test_derived_final_guard_replacement_never_unlinks_foreign_inode) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 4.237s
+
+OK

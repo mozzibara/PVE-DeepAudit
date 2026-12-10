@@ -1,0 +1,76 @@
+{
+  "schema": "R32_REMAINING_STATIC_TRIAGE_V1",
+  "historical_ids": 5453,
+  "prior_bounded_ids": 150,
+  "new_static_triage_ids": 5303,
+  "dependency": 366,
+  "assertion": 4937,
+  "distinct_historical_targets": 76,
+  "dependencies_mapping": {
+    "HISTORICAL_EXPRESSION_UNIQUE": 329,
+    "BYTE_IDENTICAL_COORDINATE": 35,
+    "I32_CANDIDATE_RECONFIRMED": 2
+  },
+  "dependencies_binding": {
+    "LEXICAL_IMPORT": 366
+  },
+  "dependencies_target_exact": 366,
+  "dependencies_target_found": 365,
+  "unique_transitive_current_definitions": 372,
+  "targets_with_changed_transitive_definitions": 0,
+  "assertions_mapping": {
+    "HISTORICAL_EXPRESSION_UNIQUE": 4636,
+    "BYTE_IDENTICAL_COORDINATE": 296,
+    "I32_CANDIDATE_RECONFIRMED": 5
+  },
+  "oracle_classes": {
+    "BARE_ASSERT_EXPRESSION": 130,
+    "LITERAL_OR_STRUCTURAL_EXPECTED": 2089,
+    "PRODUCT_DERIVED_EXPECTED_REVIEW_REQUIRED": 720,
+    "BOOLEAN_OR_PRESENCE_ONLY": 461,
+    "STDLIB_DERIVED_EXPECTED_REVIEW_REQUIRED": 10,
+    "NEGATIVE_BOOLEAN_OR_NONE": 525,
+    "EXCEPTION_TYPE_OR_MESSAGE": 513,
+    "FIXTURE_OR_NAME_EXPECTED_REVIEW_REQUIRED": 196,
+    "HELPER_OR_DYNAMIC_EXPECTED_REVIEW_REQUIRED": 242,
+    "MOCK_NONINVOCATION": 42,
+    "MOCK_INTERACTION": 9
+  },
+  "fixture_classes": {
+    "DIRECT_OR_HELPER_FIXTURE_UNRESOLVED": 3178,
+    "MOCK_OR_STUB_CANDIDATE": 1232,
+    "TEMPORARY_FILESYSTEM_CANDIDATE": 527
+  },
+  "failure_classes": {
+    "POSITIVE_OR_OTHER": 2881,
+    "MEMBERSHIP_OR_SHAPE_ONLY": 386,
+    "NEGATIVE_OR_DIFFERENTIAL": 581,
+    "NEGATIVE_OR_UNKNOWN": 525,
+    "EXPECTED_EXCEPTION_CONTEXT": 513,
+    "NO_SIDE_EFFECT_OR_CALL": 42,
+    "CALL_CONTRACT": 9
+  },
+  "semantic_closure_credit": 0,
+  "limitations": "Lexical candidate edges, local value origins are approximate; no dynamic dispatch/mock/branch execution proof; not independent semantic acceptance.",
+  "bounded_new": 34,
+  "bounded_new_kind": {
+    "dependency": 16,
+    "assertion": 18
+  },
+  "bounded_total": 184,
+  "remaining_without_bounded_evidence": 5269,
+  "remaining_assertion": 4919,
+  "remaining_dependency": 350,
+  "selected_original_test_methods": 5,
+  "independent_checks": 47,
+  "runtime_edges": 59,
+  "test_line_events": 134,
+  "g04": {
+    "red": 1,
+    "green": 1,
+    "related_regression": 12,
+    "static_audits": 7,
+    "product_blob": "80b5864b05faae9bb7beb3fe87497e215ae1adff",
+    "test_blob": "5fe59c89ac726a4b6862d5f7a1f5d11b03db34cd"
+  }
+}

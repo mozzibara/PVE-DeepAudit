@@ -1,0 +1,15 @@
+test_derived_final_guard_replacement_never_unlinks_foreign_inode (test_local_persistence_branches.PersistenceBranchTests.test_derived_final_guard_replacement_never_unlinks_foreign_inode) ... FAIL
+
+======================================================================
+FAIL: test_derived_final_guard_replacement_never_unlinks_foreign_inode (test_local_persistence_branches.PersistenceBranchTests.test_derived_final_guard_replacement_never_unlinks_foreign_inode)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/r32-i37-src/tests/test_local_persistence_branches.py", line 228, in test_derived_final_guard_replacement_never_unlinks_foreign_inode
+    with patch.object(a, '_finish_snapshot', new=at_finish), self.assertRaises(a.LocalAuditError):
+                                                             ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+AssertionError: LocalAuditError not raised
+
+----------------------------------------------------------------------
+Ran 1 test in 2.276s
+
+FAILED (failures=1)

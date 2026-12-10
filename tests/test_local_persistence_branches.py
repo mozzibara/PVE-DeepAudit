@@ -196,6 +196,48 @@ class PersistenceBranchTests(unittest.TestCase):
             self.assertEqual((saved/'kernel.stdout.part-0000.bin').read_bytes(), b'A'*4096)
             self.assertEqual((saved/'kernel.stdout.part-0001.bin').read_bytes(), b'A'*904)
 
+    def test_derived_final_guard_replacement_never_unlinks_foreign_inode(self):
+        # A namespace change can interleave with the final path-binding check,
+        # after the complete derived file-set snapshot was validated.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            raw_base = root/'raw'; raw_base.mkdir(mode=0o700)
+            output = root/'out'; output.mkdir(mode=0o700)
+            raw = fixture_run(raw_base)
+            before = snapshot(raw)
+            original = root/'owned-guard'
+            check_binding = a._check_path_binding
+            hits = []
+            def replace(path, fd):
+                check_binding(path, fd)
+                path = Path(path)
+                if (not hits and path.parent == output and path.name.startswith('safe-')
+                        and (path/'publication.pending').is_file()):
+                    guard = path/'publication.pending'
+                    guard.rename(original)
+                    guard.touch(mode=0o600)
+                    hits.append((guard, guard.stat().st_ino))
+            # Trigger only the last binding check inside _finish_snapshot,
+            # not the earlier check immediately after directory rename.
+            finish = a._finish_snapshot
+            def at_finish(path, fd, expected):
+                if Path(path).parent == output:
+                    with patch.object(a, '_check_path_binding', new=replace):
+                        return finish(path, fd, expected)
+                return finish(path, fd, expected)
+            with patch.object(a, '_finish_snapshot', new=at_finish), self.assertRaises(a.LocalAuditError):
+                a.write_local_safe_bundle(raw, output)
+            self.assertEqual(len(hits), 1)
+            guard, inode = hits[0]
+            self.assertEqual(guard.stat().st_ino, inode)
+            self.assertNotEqual(inode, original.stat().st_ino)
+            self.assertEqual(guard.read_bytes(), b'')
+            with self.assertRaises(a.LocalAuditError):
+                a.verify_local_safe_bundle(guard.parent)
+            self.assertEqual(snapshot(raw), before)
+            self.assertTrue(a.verify_local(raw)['integrity_verified'])
+            self.assertTrue(a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, output)))
+
     def test_derived_guard_removal_never_returns_replaced_directory(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

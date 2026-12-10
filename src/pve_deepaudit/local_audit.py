@@ -3000,6 +3000,11 @@ def _write_local_documents(base, kind, documents, *, check_inputs=None):
         if check_inputs is not None:
             check_inputs()
         _finish_snapshot(base / name, folder, expected)
+        # The final path-binding check may interleave with replacement of
+        # the marker. Never unlink an observed foreign guard; this remains
+        # a bounded check, not an atomic fence against a hostile writer.
+        if _file_stamp(os.stat(guard, dir_fd=folder, follow_symlinks=False)) != guard_stamp:
+            raise LocalAuditError("Derived publication guard changed before commit")
         os.unlink(guard, dir_fd=folder)
         # Guard removal can itself interleave with a namespace change.
         _check_binding(parent, name, folder)

@@ -1,0 +1,17 @@
+test_checkpoint_guard_replacement_never_unlinks_foreign_inode (test_local_persistence_branches.PersistenceBranchTests.test_checkpoint_guard_replacement_never_unlinks_foreign_inode) ... ok
+test_derived_final_guard_replacement_never_unlinks_foreign_inode (test_local_persistence_branches.PersistenceBranchTests.test_derived_final_guard_replacement_never_unlinks_foreign_inode) ... ok
+test_derived_guard_removal_never_returns_replaced_directory (test_local_persistence_branches.PersistenceBranchTests.test_derived_guard_removal_never_returns_replaced_directory) ... ok
+test_derived_initial_guard_replacement_never_commits (test_local_persistence_branches.PersistenceBranchTests.test_derived_initial_guard_replacement_never_commits) ... ok
+test_inplace_metadata_drift_during_checkpoint_blocks_collection (test_local_persistence_branches.PersistenceBranchTests.test_inplace_metadata_drift_during_checkpoint_blocks_collection) ... ok
+test_pending_replacement_not_published (test_local_persistence_branches.PersistenceBranchTests.test_pending_replacement_not_published) ... ok
+test_rollback_never_moves_observed_replacement (test_local_persistence_branches.PersistenceBranchTests.test_rollback_never_moves_observed_replacement) ... ok
+test_summary_publication_never_returns_replaced_run (test_local_persistence_branches.PersistenceBranchTests.test_summary_publication_never_returns_replaced_run) ... ok
+test_safe_publication_refuses_raw_change_after_directory_rename (test_local_final_contracts.LocalFinalContracts.test_safe_publication_refuses_raw_change_after_directory_rename) ... ok
+test_derived_document_set_change_blocks_publication (test_local_final_contracts.LocalFinalContracts.test_derived_document_set_change_blocks_publication) ... ok
+test_initial_staging_extra_file_never_escapes_safe_export (test_local_final_contracts.LocalFinalContracts.test_initial_staging_extra_file_never_escapes_safe_export) ... ok
+test_real_sigkill_after_derived_rename_retains_guard (test_local_final_contracts.LocalFinalContracts.test_real_sigkill_after_derived_rename_retains_guard) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 16.425s
+
+OK

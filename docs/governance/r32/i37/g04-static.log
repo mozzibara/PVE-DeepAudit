@@ -1,0 +1,42 @@
+==== tools/audit_source_inventory.py
+AST inventory (static only; does not measure tested branch coverage)
+modules: 95
+lines: 33202
+classes: 31
+functions: 1000
+ast_decision_sites: 9693
+review_locations: 957
+local_audit.py: 165 functions, 1056 decision sites, 49 review locations
+command.py: 24 functions, 624 decision sites, 42 review locations
+admin_readonly_runtime.py: 55 functions, 468 decision sites, 34 review locations
+technical_reports.py: 27 functions, 427 decision sites, 60 review locations
+admin_readonly_projection.py: 42 functions, 393 decision sites, 33 review locations
+release_management.py: 53 functions, 349 decision sites, 5 review locations
+privacy_projection.py: 25 functions, 347 decision sites, 10 review locations
+guest_readonly_collector.py: 27 functions, 235 decision sites, 11 review locations
+backup.py: 16 functions, 230 decision sites, 25 review locations
+guest_package_assurance.py: 22 functions, 229 decision sites, 20 review locations
+collect.py: 18 functions, 219 decision sites, 12 review locations
+autonomous_runtime.py: 27 functions, 210 decision sites, 20 review locations
+==== tools/audit_native_boundary.py
+native dependency audit: modules=95 ops_imports=0 ok=True
+==== tools/audit_command_evidence_routes.py
+static_commands: 56
+guest_commands: 5
+pve_path_patterns: 49
+pve_fixed_evidence_slots: 27
+pve_dynamic_evidence_patterns: 19
+device_dynamic_evidence_patterns: 4
+coverage: closed static registry and classified dynamic families
+==== tools/audit_direct_evidence.py
+projected_modules: 11
+projected_calls: 49
+safe_runner_calls: 2
+direct_wrapper_sink_calls: 1
+unprojected_direct_calls: 0
+==== tools/audit_persistence_sinks.py
+persistence AST audit: modules=95 sites=173 expected=173 reviewed_count=True unclassified=0 stale=0 ok=True
+==== tools/audit_report_semantics.py
+semantic field audit: modules=31 metrics=27 domains=29 cases=768 missing=0 unproven=0 missing_domains=0 extra_domains=0 ok=True
+==== tools/audit_report_contract_v0534.py
+envelope audit: existing=29 new=5 total=34 top_fields=47 unproven=[] missing_functions=[] ok=True
