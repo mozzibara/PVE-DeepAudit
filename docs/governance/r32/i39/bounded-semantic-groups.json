@@ -1,0 +1,91 @@
+{
+  "schema": "R32_I39_BOUNDED_EVIDENCE_V1",
+  "baseline": "81d2b0b88c1e82ea6a0d547ea30b1212ff5943d7",
+  "closure_credit": false,
+  "rows": [
+    {
+      "id": "R32-A-5a8facb1f60d0386776e7bb3",
+      "path": "tests/test_p0_seven_assurance.py",
+      "line": 408,
+      "column": 8,
+      "observations": 2,
+      "current_blob": "ebbf144917a406676665510e31f1573f7326b97d",
+      "historical_blob": "ba755c26772ff63a6f06f9022d0afa4a0fbf5ce7",
+      "oracle": "volume HMAC two keys",
+      "status": "BOUNDED_DIRECT_SEMANTIC_EVIDENCE",
+      "closure_credit": false
+    },
+    {
+      "id": "R32-A-e22449a1f7fd6d230301f36a",
+      "path": "tests/test_p1_evidence_correctness.py",
+      "line": 139,
+      "column": 8,
+      "observations": 2,
+      "current_blob": "ea1f56511679b19120b086caf04605825dbd1847",
+      "historical_blob": "ea1f56511679b19120b086caf04605825dbd1847",
+      "oracle": "parent HMAC two keys",
+      "status": "BOUNDED_DIRECT_SEMANTIC_EVIDENCE",
+      "closure_credit": false
+    },
+    {
+      "id": "R32-A-7ca5c763317fa701557dd97c",
+      "path": "tests/test_p1_zfs_pool_proof.py",
+      "line": 139,
+      "column": 8,
+      "observations": 1,
+      "current_blob": "2b41a7b72c989b3f22b37748c7634fb26a71555e",
+      "historical_blob": "2b41a7b72c989b3f22b37748c7634fb26a71555e",
+      "oracle": "pool prefix HMAC",
+      "status": "BOUNDED_DIRECT_SEMANTIC_EVIDENCE",
+      "closure_credit": false
+    },
+    {
+      "id": "R32-A-5e071f142deafe647ddbc3ef",
+      "path": "tests/test_pbs_jobs_v0523.py",
+      "line": 48,
+      "column": 8,
+      "observations": 2,
+      "current_blob": "48d591efdbadd05c1e4eff80660fd0a8fa9c40b8",
+      "historical_blob": "48d591efdbadd05c1e4eff80660fd0a8fa9c40b8",
+      "oracle": "snapshot datastore separation",
+      "status": "BOUNDED_DIRECT_SEMANTIC_EVIDENCE",
+      "closure_credit": false
+    },
+    {
+      "id": "R32-A-7caad474da6a8dcaefd1fd78",
+      "path": "tests/test_pbs_jobs_v0523.py",
+      "line": 50,
+      "column": 8,
+      "observations": 2,
+      "current_blob": "48d591efdbadd05c1e4eff80660fd0a8fa9c40b8",
+      "historical_blob": "48d591efdbadd05c1e4eff80660fd0a8fa9c40b8",
+      "oracle": "snapshot namespace separation",
+      "status": "BOUNDED_DIRECT_SEMANTIC_EVIDENCE",
+      "closure_credit": false
+    },
+    {
+      "id": "R32-A-6ab0380e6af0d968d4f20788",
+      "path": "tests/test_storage_detail_preview_v0522.py",
+      "line": 93,
+      "column": 8,
+      "observations": 2,
+      "current_blob": "bbca4bc1d403cf8a998dbcd1396cc9dfef51b372",
+      "historical_blob": "bbca4bc1d403cf8a998dbcd1396cc9dfef51b372",
+      "oracle": "detail HMAC two keys",
+      "status": "BOUNDED_DIRECT_SEMANTIC_EVIDENCE",
+      "closure_credit": false
+    },
+    {
+      "id": "R32-A-62686f1c187e76d735189145",
+      "path": "tests/test_upstream_mdraid_progress_window.py",
+      "line": 36,
+      "column": 8,
+      "observations": 1,
+      "current_blob": "09a8a495f07b5f6e3c4bacb03e26999c95c40581",
+      "historical_blob": "09a8a495f07b5f6e3c4bacb03e26999c95c40581",
+      "oracle": "delta and elapsed time independent arithmetic",
+      "status": "BOUNDED_DIRECT_SEMANTIC_EVIDENCE",
+      "closure_credit": false
+    }
+  ]
+}

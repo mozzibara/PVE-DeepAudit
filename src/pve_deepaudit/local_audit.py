@@ -2205,6 +2205,13 @@ def _guest_fresh(fd, plan, size):
         return False
 
 
+def _guest_status_matches_target(status, target):
+    # PVE QEMU/LXC vmstatus returns integer vmid. Retain compatibility with
+    # historical captures that omit it, but never qualify a reported mismatch.
+    return (type(status) is dict and ("vmid" not in status or
+            (type(status["vmid"]) is int and status["vmid"] == int(target["vmid"]))))
+
+
 def _guest_guard(fd, plan, target, prefix, phase, size):
     from .admin_readonly_runtime import _target_guard, _target_path
     # Reuse the legacy parser, but the adapter can only return already sealed
@@ -2214,7 +2221,10 @@ def _guest_guard(fd, plan, target, prefix, phase, size):
         def json(self, argv):
             for suffix, endpoint in (("config", "config"), ("status", "status/current")):
                 if argv == _target_path(plan["node"], target, endpoint):
-                    return _guest_json(fd, prefix + "-" + phase + "-" + suffix, size)
+                    data = _guest_json(fd, prefix + "-" + phase + "-" + suffix, size)
+                    if suffix == "status" and not _guest_status_matches_target(data, target):
+                        return None
+                    return data
             raise LocalAuditError("Unexpected guard query")
     try:
         return _target_guard(SavedGuard(), plan["node"], target)[:3]
@@ -2224,7 +2234,7 @@ def _guest_guard(fd, plan, target, prefix, phase, size):
         return None
 
 
-def _guest_guard_parts(fd, prefix, phase, size):
+def _guest_guard_parts(fd, target, prefix, phase, size):
     """Reported contradictions survive a missing component; no positive qualification."""
     config = _guest_json(fd, prefix + "-" + phase + "-config", size)
     status = _guest_json(fd, prefix + "-" + phase + "-status", size)
@@ -2232,7 +2242,8 @@ def _guest_guard_parts(fd, prefix, phase, size):
     if type(digest) is not str or not re.fullmatch(r"[0-9a-f]{40}", digest):
         digest = None
     pid = uptime = None
-    if type(status) is dict and status.get("status") == "running" and status.get("qmpstatus") in (None, "running"):
+    if (_guest_status_matches_target(status, target) and status.get("status") == "running" and
+            status.get("qmpstatus") in (None, "running")):
         pid, uptime = status.get("pid"), status.get("uptime")
         if type(pid) is not int or pid <= 0:
             pid = None
@@ -2638,7 +2649,7 @@ def _analyze_guest_local(path, *, verdict=None):
                 # This is negative evidence only; the full guard still gates
                 # execution and positive observation, unchanged.
                 for phase, sample in (("pre", before), ("post", after)):
-                    parts = sample if sample is not None else _guest_guard_parts(fd, p, phase, size)
+                    parts = sample if sample is not None else _guest_guard_parts(fd, target, p, phase, size)
                     for index, current in enumerate(parts):
                         if current is None:
                             continue

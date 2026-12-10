@@ -995,6 +995,52 @@ class RemainingBoundaryTests(unittest.TestCase):
         self.assertTrue(a.verify_guest_origin(raw, host))
         self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, sealed)
 
+    def test_guest_status_reported_vmid_binds_selected_target(self):
+        # PVE QEMU/LXC vmstatus reports an integer vmid. Missing historical
+        # fields remain compatible, but contradictory status cannot authorize
+        # a read or qualify its output. All transport is synthetic.
+        resources = [{'vmid': 101, 'type': 'qemu', 'node': 'fixture', 'status': 'running'},
+                     {'vmid': 102, 'type': 'lxc', 'node': 'fixture', 'status': 'running'}]
+        out = self.base / 'status-vmid-safe'
+        out.mkdir(mode=0o700)
+        for slot, invalid, phase in ((0, 999, 'pre'), (1, 999, 'post'),
+                                      (0, '101', 'post'), (1, 102.0, 'pre'),
+                                      (0, True, 'pre'), (1, None, 'post')):
+            with self.subTest(slot=slot, invalid=invalid, phase=phase):
+                prefix = f'g{slot:03d}-'
+                other = f'g{1-slot:03d}-'
+                def alter(op, payload):
+                    if op.endswith('-status'):
+                        payload = {**payload, 'vmid': 101 if op.startswith('g000-') else 102}
+                    if op == prefix + 'kernel-' + phase + '-status':
+                        payload['vmid'] = invalid
+                        payload['pid'] = 901  # do not compare wrong-target PID
+                    return payload
+                host, raw, launched = self.guest_fixture(resources, alter)
+                sealed = {p.name: p.read_bytes() for p in raw.iterdir()}
+                self.assertEqual(prefix + 'kernel-read' in launched, phase == 'post')
+                self.assertNotIn(prefix + 'os-read', launched)
+                self.assertIn(other + 'packages-read', launched)
+                row, independent = (a.analyze_guest_local(raw)['guests'][i] for i in (slot, 1-slot))
+                self.assertFalse(row['bounded_stage_complete'])
+                self.assertNotIn(row['operations']['kernel'], ('OBSERVED', 'TARGET_CHANGED'))
+                self.assertTrue(independent['bounded_stage_complete'])
+                self.assertFalse(row['independent_incarnation_verified'])
+                safe = a.verify_local_safe_bundle(a.write_local_safe_bundle(raw, out))
+                self.assertIsNone(safe['guests'][slot]['packages_observed'])
+                self.assertFalse(safe['guests'][slot]['platform_observed'])
+                self.assertTrue(a.verify_guest_origin(raw, host))
+                self.assertEqual({p.name: p.read_bytes() for p in raw.iterdir()}, sealed)
+        for explicit in (False, True):
+            def positive(op, payload):
+                if explicit and op.endswith('-status'):
+                    return {**payload, 'vmid': 101 if op.startswith('g000-') else 102}
+                return payload
+            host, raw, launched = self.guest_fixture(resources, positive)
+            report = a.analyze_guest_local(raw)
+            self.assertTrue(all(row['bounded_stage_complete'] for row in report['guests']))
+            self.assertTrue(all(not row['independent_incarnation_verified'] for row in report['guests']))
+
     def test_local_qga_envelope_optional_fields_typed_on_all_completion_paths(self):
         base = {'exited': 1, 'exitcode': 0, 'out-truncated': 0, 'err-truncated': 0,
                 'out-data': 'fixture', 'err-data': '', 'pid': 123}
