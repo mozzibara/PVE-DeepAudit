@@ -52,3 +52,8 @@ STEP01-D and STEP02 PARTIAL; STEP03 BLOCKED. Offline implementation/acceptance, 
 ## 5. 2026-12-09 — I35 source-development evidence overlay
 
 The I34 G01 uncorrected statement above is historical at scope adoption. Current G01 and newly observed G02 have targeted offline corrections; see [UNIVERSAL_LOCAL_INCREMENT35_REVIEW_2026-12-09.md](UNIVERSAL_LOCAL_INCREMENT35_REVIEW_2026-12-09.md) and [seven pair evidence overlay](r33/i35-feature-evidence-overlay.jsonl). Exact hosted I35 acceptance pending; no scope classification changes, no new closure credit, R33 OPEN. All 123 canonical I34 records and the anti-redevelopment gate remain unchanged.
+
+
+## 2026-12-10 — operator-approved UC-R1
+
+[UC-R1-2026-12-10](UNIVERSAL_LOCAL_GOVERNANCE_AMENDMENT_2026-12-10.md) governs risk-based verification responsibility and finite STEP01-D/02 exit, without changing UC/AC safety requirements, prior evidence or current completion flags. See [gate crosswalk](UNIVERSAL_LOCAL_COMMON_EXIT_GATE_2026-12-10.csv) and [residual responsibility overlay](UNIVERSAL_LOCAL_RESIDUAL_RESPONSIBILITY_2026-12-10.csv). Historical status rows are not promoted by adoption.

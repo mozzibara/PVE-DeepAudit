@@ -145,3 +145,8 @@ STEP 02: P0-01 verify aggregate host containment, global lock, defined delegatio
 
 
 The D-01–D-10 IDs are derived review identifiers, not normative Charter IDs. UC/AC meanings are unchanged. Raw per-file crash/compound failure tests, source-specific pagination limits, independent identity/comparison proof and full semantic adjudication remain open. Local source-only trace artifact accompanies review; no raw operating evidence is included.
+
+
+## 2026-12-10 — operator-approved UC-R1
+
+[UC-R1-2026-12-10](UNIVERSAL_LOCAL_GOVERNANCE_AMENDMENT_2026-12-10.md) governs risk-based verification responsibility and finite STEP01-D/02 exit, without changing UC/AC safety requirements, prior evidence or current completion flags. See [gate crosswalk](UNIVERSAL_LOCAL_COMMON_EXIT_GATE_2026-12-10.csv) and [residual responsibility overlay](UNIVERSAL_LOCAL_RESIDUAL_RESPONSIBILITY_2026-12-10.csv). Historical status rows are not promoted by adoption.
