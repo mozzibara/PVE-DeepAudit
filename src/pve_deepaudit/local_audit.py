@@ -5048,6 +5048,128 @@ def _sealed_lxc_network_relations(guest_fd, gv, guest_report, host_links):
     return result
 
 
+def _qemu_network_relations(config, host_links, guest_text, vmid):
+    """Correlate reported MAC and direct TAP bridge observations, not live attachment."""
+    from .network_topology import _name
+    def mac(value):
+        if type(value) is not str or not re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", value):
+            return None
+        value = value.lower()
+        return value if value != "00:00:00:00:00:00" and not int(value[:2], 16) & 1 else None
+    host = None
+    if type(host_links) is list and len(host_links) <= 512:
+        names, indexes = {}, set()
+        for item in host_links:
+            if (type(item) is not dict or _name(item.get("ifname")) is None or
+                    type(item.get("ifindex")) is not int or not 0 < item["ifindex"] < 2**31 or
+                    item["ifname"] in names or item["ifindex"] in indexes):
+                break
+            names[item["ifname"]] = item
+            indexes.add(item["ifindex"])
+        else:
+            host = names
+    try:
+        data = json.loads(guest_text, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant,
+                          parse_float=_finite_float) if type(guest_text) is str and len(guest_text) <= PARSE_CAP else None
+    except (ValueError, RecursionError):
+        data = None
+    if type(data) is dict and set(data) in ({"data"}, {"result"}):
+        data = next(iter(data.values()))
+    guest = None
+    if type(data) is list and len(data) <= 1024:
+        seen, counts = set(), {}
+        for item in data:
+            name = item.get("name") if type(item) is dict else None
+            if type(name) is not str or not 0 < len(name) <= 4096 or "\x00" in name or name in seen:
+                break
+            seen.add(name)
+            address = mac(item.get("hardware-address"))
+            if address is not None:
+                counts[address] = counts.get(address, 0) + 1
+        else:
+            guest = counts
+    result = {"scope": "guarded-qemu-reported-mac-and-direct-host-tap-bridge-observations",
+              "host_link_inventory_qualified": host is not None, "guest_link_inventory_qualified": guest is not None,
+              "effective_attachment_verified": False, "reachability_verified": False, "rows": []}
+    if type(config) is not dict or len(config) > 1024 or type(vmid) is not str or not re.fullmatch(r"[1-9][0-9]{2,8}", vmid):
+        result["state"] = "CONFIGURATION_UNAVAILABLE"
+        return result
+    slots = sorted(k for k in config if re.fullmatch(r"net(?:0|[1-9][0-9]{0,2})", k))
+    if len(slots) > 128:
+        result["state"] = "DEFERRED_SIZE_LIMIT"
+        return result
+    result["state"] = "OBSERVED" if host is not None and guest is not None else "LINK_SOURCE_UNAVAILABLE"
+    declared = {}
+    for slot in slots:
+        row = {"slot": slot, "state": "UNQUALIFIED_SELECTOR", "unique_reported_guest_mac_observed": None,
+               "direct_tap_bridge_master_observed": None}
+        result["rows"].append(row)
+        value = config[slot]
+        if type(value) is not str or not 0 < len(value) <= 4096:
+            continue
+        fields = [p.partition("=") for p in value.split(",")]
+        if any(not sep or not k or not v for k, sep, v in fields) or len({k for k, _, _ in fields}) != len(fields):
+            continue
+        opts = {k: v for k, _, v in fields}
+        model = fields[0][0]
+        address, bridge = mac(fields[0][2]), _name(opts.get("bridge"))
+        port = "tap" + vmid + "i" + slot[3:]
+        if (model not in {"virtio", "e1000", "e1000e", "rtl8139", "vmxnet3"} or address is None or bridge is None or
+                len(port) > 15 or opts.get("firewall", "0") != "0" or opts.get("link_down", "0") != "0" or
+                any(k in opts for k in ("model", "macaddr", "trunks", "tag"))):
+            continue
+        declared.setdefault(address, []).append(row)
+        if host is None or guest is None:
+            row["state"] = "LINK_SOURCE_UNAVAILABLE"
+            continue
+        count = guest.get(address, 0)
+        row["unique_reported_guest_mac_observed"] = count == 1
+        if count != 1:
+            row["state"] = "REPORTED_MAC_NOT_OBSERVED" if count == 0 else "AMBIGUOUS_REPORTED_MAC"
+            continue
+        h, b = host.get(port), host.get(bridge)
+        hi = h.get("linkinfo") if h is not None else None
+        bi = b.get("linkinfo") if b is not None else None
+        hd = hi.get("info_data") if type(hi) is dict else None
+        if (type(hi) is not dict or hi.get("info_kind") != "tun" or type(hd) is not dict or hd.get("type") != "tap" or
+                type(bi) is not dict or bi.get("info_kind") != "bridge" or _name(h.get("master")) is None):
+            row["state"] = "TAP_BRIDGE_RELATION_UNQUALIFIED"
+            continue
+        row["direct_tap_bridge_master_observed"] = h["master"] == bridge
+        row["state"] = "REPORTED_MAC_AND_DIRECT_TAP_BRIDGE_AGREE" if h["master"] == bridge else "OTHER_MASTER_OBSERVED"
+    for matches in declared.values():
+        if len(matches) > 1:
+            for row in matches:
+                row.update(state="AMBIGUOUS_CONFIGURED_MAC", unique_reported_guest_mac_observed=None,
+                           direct_tap_bridge_master_observed=None)
+    return result
+
+
+def _sealed_qemu_network_relations(guest_fd, gv, guest_report, host_links):
+    plan, size = gv["guest_plan"], gv["segment_bytes"]
+    selected = {t["vmid"]: (i, t) for i, t in enumerate(_guest_selected(plan))}
+    result = {}
+    for row in guest_report["guests"]:
+        if row["type"] != "qemu":
+            continue
+        result[row["vmid"]] = {"state": "GUARDED_LINK_EVIDENCE_UNAVAILABLE", "rows": [],
+                               "effective_attachment_verified": False, "reachability_verified": False}
+        if (row["vmid"] not in selected or row.get("pve_configuration", {}).get("state") != "OBSERVED" or
+                row.get("operations", {}).get("qga-network-get-interfaces") != "OBSERVED"):
+            continue
+        index, target = selected[row["vmid"]]
+        prefix = f"g{index:03d}-qga-network-get-interfaces"
+        state, text = _guest_observation(guest_fd, plan, target, prefix, size)
+        before = _guest_json(guest_fd, prefix + "-pre-config", size)
+        after = _guest_json(guest_fd, prefix + "-post-config", size)
+        if state != "OBSERVED" or type(before) is not dict or before != after:
+            continue
+        entry = _qemu_network_relations(before, host_links, text, row["vmid"])
+        entry["evidence_operations"] = (["ip-links"] if host_links is not None else []) + [prefix + "-" + phase for phase in GUEST_PHASES]
+        result[row["vmid"]] = entry
+    return result
+
+
 def _declared_attachment_correlation(host, guest, links):
     """Cross-stage declared references versus qualified local observations only."""
     from .network_topology import _name
@@ -5122,6 +5244,7 @@ def _analyze_local_combined(host_run, guest_run):
             try:
                 mounts = _sealed_lxc_mount_relations(fd, guest_fd, hv, gv, guest)
                 networks = _sealed_lxc_network_relations(guest_fd, gv, guest, links)
+                qemu_networks = _sealed_qemu_network_relations(guest_fd, gv, guest, links)
             finally:
                 os.close(guest_fd)
             for row in detail["declared_attachment_correlation"]["rows"]:
@@ -5129,6 +5252,8 @@ def _analyze_local_combined(host_run, guest_run):
                     row["lxc_mount_observation"] = mounts[row["vmid"]]
                 if row["vmid"] in networks:
                     row["lxc_network_observation"] = networks[row["vmid"]]
+                if row["vmid"] in qemu_networks:
+                    row["qemu_network_observation"] = qemu_networks[row["vmid"]]
         finally:
             os.close(fd)
     if verify_local(host_run) != hv or verify_local(guest_run) != gv:

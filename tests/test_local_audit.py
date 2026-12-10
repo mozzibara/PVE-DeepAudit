@@ -443,6 +443,59 @@ class LocalAuditTests(unittest.TestCase):
             self.assertEqual(a.run_segmented_local.__wrapped__(self.base,host_domains=True,adaptive_backup_pages=True),self.base)
         with self.assertRaises(a.LocalAuditError):a.run_segmented_local.__wrapped__(self.base,adaptive_backup_pages=True)
 
+    def test_qemu_network_relation_independent_oracle(self):
+        config = {'net0':'virtio=02:11:22:33:44:55,bridge=vmbr0'}
+        host = [{'ifindex':2,'ifname':'vmbr0','linkinfo':{'info_kind':'bridge'}},
+                {'ifindex':3,'ifname':'tap101i0','master':'vmbr0','linkinfo':{'info_kind':'tun','info_data':{'type':'tap'}}}]
+        guest = [{'name':'PRIVATE-NIC','hardware-address':'02:11:22:33:44:55'}]
+        def observe(c=config,h=host,g=guest):
+            return a._qemu_network_relations(c,h,json.dumps(g),'101')['rows'][0]
+        self.assertEqual(observe(), {'slot':'net0','state':'REPORTED_MAC_AND_DIRECT_TAP_BRIDGE_AGREE',
+            'unique_reported_guest_mac_observed':True,'direct_tap_bridge_master_observed':True})
+        self.assertEqual(observe(g=[])['state'],'REPORTED_MAC_NOT_OBSERVED')
+        self.assertEqual(observe(g=guest+[{'name':'other','hardware-address':'02:11:22:33:44:55'}])['state'],'AMBIGUOUS_REPORTED_MAC')
+        self.assertEqual(observe(g=guest+guest)['state'],'LINK_SOURCE_UNAVAILABLE')
+        self.assertEqual(observe(h=host+host)['state'],'LINK_SOURCE_UNAVAILABLE')
+        self.assertEqual(observe(h=[host[0],{**host[1],'master':'other'}])['state'],'OTHER_MASTER_OBSERVED')
+        self.assertEqual(observe(h=[host[0],{**host[1],'linkinfo':{'info_kind':'tun','info_data':{'type':'tun'}}}])['state'],'TAP_BRIDGE_RELATION_UNQUALIFIED')
+        self.assertEqual(observe(c={'net0':config['net0']+',firewall=1'})['state'],'UNQUALIFIED_SELECTOR')
+        self.assertEqual(observe(c={'net0':config['net0']+',tag=10'})['state'],'UNQUALIFIED_SELECTOR')
+        self.assertEqual(observe(c={**config,'net1':config['net0']})['state'],'AMBIGUOUS_CONFIGURED_MAC')
+        result=a._qemu_network_relations(config,host,json.dumps(guest),'101')
+        self.assertFalse(result['effective_attachment_verified']);self.assertFalse(result['reachability_verified'])
+        for marker in ('PRIVATE-NIC','02:11:22:33:44:55','tap101i0','vmbr0'):
+            self.assertNotIn(marker,json.dumps(result))
+
+    def test_qemu_network_relation_sealed_combined_and_safe(self):
+        resources=[{'vmid':101,'type':'qemu','node':'fixture','status':'running'}]
+        def alter(op,payload):
+            if op.endswith('-config'):
+                return {'digest':'a'*40,'net0':'virtio=02:11:22:33:44:55,bridge=vmbr0'}
+            if op.endswith('-capabilities'):
+                return {'supported_commands':[{'name':name,'enabled':True} for name in ('guest-get-osinfo','guest-network-get-interfaces')]}
+            if op.endswith('qga-network-get-interfaces-read'):
+                return [{'name':'PRIVATE-NIC','hardware-address':'02:11:22:33:44:55'}]
+            return payload
+        links=[{'ifindex':2,'ifname':'vmbr0','linkinfo':{'info_kind':'bridge'}},
+               {'ifindex':3,'ifname':'tap101i0','master':'vmbr0','linkinfo':{'info_kind':'tun','info_data':{'type':'tap'}}}]
+        host,guest,_=self.guest_fixture(resources,alter,metadata=True,qga_metadata=True,control_host=True,
+                                       host_programs={'ip-links':'print('+repr(json.dumps(links))+')'})
+        before=(a.verify_local(host),a.verify_local(guest))
+        out=self.base/'out';out.mkdir(mode=0o700)
+        with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline only')):
+            combined=a.analyze_local_combined(host,guest)
+            relation=combined['host_technical']['declared_attachment_correlation']['rows'][0]['qemu_network_observation']
+            self.assertEqual(relation['rows'][0]['state'],'REPORTED_MAC_AND_DIRECT_TAP_BRIDGE_AGREE')
+            self.assertFalse(relation['effective_attachment_verified'])
+            report=a.write_local_combined_report(host,guest,out)
+            self.assertTrue(a.verify_local_combined_report(report,host,guest)['integrity_verified'])
+            safe=a.write_local_combined_safe(host,guest,out)
+            self.assertTrue(a.verify_local_combined_safe(safe)['structure_verified'])
+        for f in [*report.iterdir(),*safe.iterdir()]:
+            for marker in ('PRIVATE-NIC','02:11:22:33:44:55','tap101i0'):
+                self.assertNotIn(marker,f.read_text())
+        self.assertEqual((a.verify_local(host),a.verify_local(guest)),before)
+
     def test_qga_direct_metadata_without_guest_exec_and_safe(self):
         resources=[{'vmid':101,'type':'qemu','node':'fixture','status':'running'},
                    {'vmid':102,'type':'lxc','node':'fixture','status':'running'}]
