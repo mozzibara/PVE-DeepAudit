@@ -190,7 +190,9 @@ PERSONAL_USB_PROGRAM = PERSONAL_HEALTH_PROGRAM.replace(
     'or not re.search(r"/usb[0-9]+(?:/|$)", real)').replace(
     'transport in ("ata","sata")', 'transport == "usb"').replace(
     'if transport == "usb" and not re.search(r"/ata[0-9]+/", real):',
-    'if transport != "usb":')
+    'if transport != "usb":').replace(
+    '(transport == "usb" and re.fullmatch(r"sd[a-z]+", name)) or\n            (transport == "nvme" and re.fullmatch(r"nvme[0-9]+n[0-9]+", name))',
+    'transport == "usb" and re.fullmatch(r"sd[a-z]+", name)')
 
 # Bounded PVE directory-backup inventory. This is a fixed program, not a
 # shell or a caller-supplied command. The exact program is registry-pinned.
@@ -3683,6 +3685,15 @@ def _personal_host_detail(fd, verdict):
         row["evidence_id"] = op
         services.append(row)
     extended = _personal_extended_host_detail(text, states) if _personal_extended_plan(list(states)) else {}
+    for row in extended.get("rows", {}).get("device_mapper_targets", []):
+        if row["target"] != "thin-pool":
+            continue
+        for field, rule in (("metadata_blocks","LVM_THIN_METADATA_HIGH"),("data_blocks","LVM_THIN_DATA_HIGH")):
+            pair = row.get(field)
+            if pair and pair[0] * 100 >= pair[1] * 90:
+                findings.append({"rule_id":rule,"severity":"critical" if pair[0]*100 >= pair[1]*95 else "warning",
+                                 "title":"Kernel thin-pool usage near full","detail":field + " reported above threshold",
+                                 "target":row["name"],"evidence_ids":["personal-dm-status"],"source":"native:deterministic"})
     return {"source_states": {"pools":pool_state,"nft":nft_state, **extended.get("source_states", {})},
             **({"usb_smart_power_policy":"EXPLICIT_OPT_IN_MAY_WAKE"} if _personal_usb_plan(list(states)) else {}),
             "device_inventory_qualified": targets is not None,
@@ -5632,7 +5643,18 @@ def _analyze_guest_local(path, *, verdict=None):
                 row["runtime_service_label_observation"] = _runtime_service_label_observation(
                     accepted["runtime_executables"], accepted.get("systemd"))
             if plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE and target["type"] == "lxc":
-                row["personal_appliance"] = _personal_guest_appliance(values, accepted.get("packages"), prefix, plan["origin_inventory_sha256"])
+                appliance = _personal_guest_appliance(values, accepted.get("packages"), prefix, plan["origin_inventory_sha256"])
+                row["personal_appliance"] = appliance
+                pbs = appliance.get("pbs")
+                for probe, field in (("pbs-datastores","datastores"),("pbs-tasks","history"),
+                                     ("pbs-verify","verify"),("pbs-prune","prune"),("pbs-gc","gc"),("pbs-sync","sync")):
+                    if row["operations"][probe] == "OBSERVED":
+                        detail = (pbs.get(field) if field in ("datastores","history") else pbs.get("jobs",{}).get(field)) if type(pbs) is dict else None
+                        if type(detail) is not dict or detail.get("visible_count") is None:
+                            row["operations"][probe] = "PARSE_FAILED"
+                for probe, unit in (("app-docker-unit","docker.service"),("app-pbs-unit","proxmox-backup-proxy.service")):
+                    if row["operations"][probe] == "OBSERVED" and not any(r["unit"] == unit and r["state"] == "OBSERVED" for r in appliance["services"]):
+                        row["operations"][probe] = "PARSE_FAILED"
             if any(row["operations"][probe] == "OBSERVED"
                    for section in accepted for probe in section_probes[section]):
                 row["state"] = "PARTIAL"  # bounded stage, not complete guest inventory

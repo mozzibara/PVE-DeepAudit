@@ -21,6 +21,8 @@ class LocalAuditTests(unittest.TestCase):
     def run_fixture(self, operations=("kernel",), programs=None, **limits):
         programs = programs or {"kernel": "import os; os.write(1,b'fixture')"}
         def resolver(op, fd=None):
+            if op in (*a.PERSONAL_HEALTH_IDS,*a.PERSONAL_USB_IDS):
+                a._personal_health_vectors(fd,op,limits["segment_bytes"])
             if op in a.TASK_DETAIL_IDS:
                 a._task_detail_argv(fd, op, limits["page_window"], limits["segment_bytes"])
             program = programs[op]
@@ -1545,7 +1547,7 @@ class LocalAuditTests(unittest.TestCase):
             self.assertTrue(a.verify_local_guest_report(private,guest)["integrity_verified"])
             safe=a.write_local_safe_bundle(guest,out)
             self.assertTrue(a.verify_local_safe_bundle(safe))
-        doc=json.loads((safe/"guest-safe.json").read_text())
+        doc=json.loads((safe/"safe-coverage.json").read_text())
         self.assertEqual(doc["schema"],a.GUEST_SAFE_SCHEMA_V5)
         self.assertNotIn("PRIVATE-DATA",json.dumps(doc))
 
