@@ -23,3 +23,8 @@ FIN-01 adopt this policy and crosswalk; FIN-02 derive risk ownership and prove a
 ## Risk ownership evidence
 
 The [R32 candidate overlay](r32/risk-review/R32-risk-candidates.csv) and [summary](r32/risk-review/R32-risk-summary.json) retain 5191 distinct outstanding IDs. Candidate classes are not accepted dispositions or PASS. See ../DEVELOPMENT_STATUS.md for bounded I39 CI log evidence and current blockers.
+
+
+## 2026-12-11 — operator-directed UC-R2
+
+[UC-R2 personal-server essential-safety amendment](UNIVERSAL_LOCAL_PERSONAL_USE_AMENDMENT_2026-12-11.md) supersedes the applicable Local-only threat-model and verification burden where explicitly stated, without changing prior evidence or authorizing live operations. Existing legacy and installed controls remain unchanged.
