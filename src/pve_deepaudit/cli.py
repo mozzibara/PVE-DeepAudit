@@ -669,6 +669,9 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = sys.argv[1:] if argv is None else argv
     local_invocation = False
 
+    def is_local_command(command: str) -> bool:
+        return command == "personal-audit" or command.startswith("local-")
+
     class AuditArgumentParser(argparse.ArgumentParser):
         def error(self, message):
             # Both the top-level parser and its subparsers can expose raw
@@ -1333,19 +1336,19 @@ def main(argv: list[str] | None = None) -> int:
     # before Local parsing cannot echo private argv. An earlier Legacy
     # selector wins even when its positional values look like Local commands.
     first_selector = next((arg for arg in raw_argv
-                           if arg in commands.choices or arg.startswith("local-")), "")
-    local_invocation = first_selector.startswith("local-")
+                           if arg in commands.choices or is_local_command(arg)), "")
+    local_invocation = is_local_command(first_selector)
     args = parser.parse_args(argv)
     try:
         return args.func(args)
     except KeyboardInterrupt:
-        if not args.command.startswith("local-"):
+        if not is_local_command(args.command):
             raise
         # Do not expose interruption arguments or claim cleanup completed.
         print("ERROR: Local audit interrupted", file=sys.stderr)
         return 130
     except Exception as exc:
-        if args.command.startswith("local-"):
+        if is_local_command(args.command):
             # Local raw paths and external exception arguments are private.
             # LocalAuditError messages are fixed product diagnostics, not raw
             # text; preserve those and the bounded OS error category only.

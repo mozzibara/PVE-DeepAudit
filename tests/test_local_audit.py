@@ -1540,6 +1540,39 @@ class LocalAuditTests(unittest.TestCase):
             self.assertIs(call.call_args.kwargs["usb_smart"],False)
             self.assertIs(call.call_args.kwargs["mounted_backup_metadata"],False)
 
+    def test_personal_cli_private_failure_boundary(self):
+        from contextlib import redirect_stdout, redirect_stderr
+        from io import StringIO
+        from pve_deepaudit.cli import main
+        args = ["personal-audit", "--output", str(self.base),
+                "--report-output", str(self.base)]
+        secret = "PRIVATE-PERSONAL-CLI-CANARY"
+        for invalid in (args + ["--total-mib", secret],
+                        args + [secret],
+                        ["--" + secret] + args):
+            with self.subTest(invalid=invalid), \
+                    patch.object(a, "run_personal_local_candidate") as collect, \
+                    redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                with self.assertRaises(SystemExit) as denied:
+                    main(invalid)
+                self.assertEqual(denied.exception.code, 2)
+                self.assertEqual(err.getvalue(), "ERROR: Invalid local audit arguments\n")
+                self.assertNotIn(secret, out.getvalue())
+                collect.assert_not_called()
+        for exc, code, diagnostic in (
+                (OSError(13, secret, secret), 2, "ERROR: Local audit I/O failed (EACCES)\n"),
+                (ValueError(secret), 2, "ERROR: Local audit input or execution failed\n"),
+                (RuntimeError(secret), 2, "ERROR: Local audit input or execution failed\n"),
+                (KeyboardInterrupt(secret), 130, "ERROR: Local audit interrupted\n"),
+                (a.LocalAuditError("Fixed diagnostic"), 2, "ERROR: Fixed diagnostic\n")):
+            with self.subTest(error=type(exc).__name__), \
+                    patch.object(a, "run_personal_local_candidate", side_effect=exc) as collect, \
+                    redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                self.assertEqual(main(args), code)
+                self.assertEqual(err.getvalue(), diagnostic)
+                self.assertNotIn(secret, out.getvalue())
+                collect.assert_called_once()
+
     def test_personal_v2_pbs_guest_package_gate_and_replay(self):
         resources=[{"vmid":101,"type":"lxc","node":"fixture","status":"running"},
                    {"vmid":102,"type":"lxc","node":"fixture","status":"stopped"}]
