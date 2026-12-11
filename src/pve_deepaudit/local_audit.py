@@ -4262,7 +4262,7 @@ def write_local_report(path, output):
         return _write_local_documents(base, "report", _host_report_documents(report), check_inputs=check)
 
 
-def verify_local_report(path, raw, *, personal_status=False):
+def verify_local_report(path, raw, *, personal_status=False, coverage_summary=False):
     """Recompute a private host coverage report, including explicit partial raw."""
     with _raw_inputs(raw) as check:
         before = verify_local(raw)
@@ -4287,7 +4287,8 @@ def verify_local_report(path, raw, *, personal_status=False):
             _finish_snapshot(path, fd, snapshot)
             return {"projection_verified": True, "raw_integrity_verified": before["integrity_verified"],
                     "full_inventory_verified": False,
-                    **({"personal_outcome": _personal_audit_outcome(report, None)} if personal_status else {})}
+                    **({"personal_outcome": _personal_audit_outcome(report, None)} if personal_status else {}),
+                    **({"personal_coverage": _personal_coverage_summary(report, None)} if coverage_summary else {})}
         finally:
             os.close(fd)
 
@@ -6106,6 +6107,76 @@ def run_personal_local_candidate(base, report_output, *, safe_output=None, timeo
         _DEADLINE.reset(token)
 
 
+def _personal_coverage_summary(host, guest):
+    """Fixed-domain counts from replayed report, never values or identities.
+
+    Counts refer to source/probe observations, not healthy devices, complete
+    inventory, backup restorability, or independently verified guest identity.
+    """
+    from collections import Counter
+    allowed = STATES | GUEST_OBSERVATION_STATES | frozenset({
+        "VALIDATED_INPUT", "RAW_CAPTURED", "MISSING", "STANDBY_REPORTED",
+        "TRANSPORT_NOT_REVIEWED", "PARTIAL_SAMPLE_LIMIT", "WINDOW_END_OBSERVED_NOT_SNAPSHOT",
+        "PARSE_FAILED", "DEFERRED_SIZE_LIMIT", "UNQUALIFIED", "SELECTED"})
+    def count(values):
+        return dict(sorted(Counter(v if type(v) is str and v in allowed else "UNKNOWN"
+                                   for v in values).items()))
+    rows = {row["operation"]: row for row in host.get("operations", [])}
+    control = host.get("host_control_detail", {})
+    inventory = host.get("host_inventory_detail", {})
+    personal = inventory.get("personal_host", {})
+    sources = {}
+    for section in (host.get("host_domain_detail", {}), control, inventory, personal):
+        sources.update(section.get("source_states", {}))
+    def state(op):
+        if op in sources:
+            return sources[op]
+        row = rows.get(op)
+        if row is None:
+            return "MISSING"
+        if row["collection_state"] != "SUCCESS":
+            return row["collection_state"]
+        norm = row["normalization_state"]
+        return norm if norm in ("OBSERVED", "PARSE_FAILED", "DEFERRED_SIZE_LIMIT") else "RAW_CAPTURED"
+    health = personal.get("observations", {}).get("personal", {})
+    runtime = personal.get("runtime_path_summary", {})
+    host_counts = {
+        "hardware": count(state(op) for op in ("kernel", "cpu", "block-devices", "host-memory", "host-block-transport")),
+        "internal_storage_health": count((row.get("observation") or {}).get("state", row.get("state", "UNKNOWN"))
+                                         for row in health.get("device_health", [])),
+        "zfs_lvm_mapping": count(state(op) for op in ("pools", "personal-zpool-status", "personal-zfs-list",
+                                                      "personal-dm-info", "personal-dm-status", "personal-dm-deps")),
+        "pve_storage_backup": count([state("pve-storage-config"), state("pve-backup-jobs"),
+                                     host.get("pagination", {}).get("status", "MISSING")]),
+        "host_os_packages_services": count(state(op) for op in ("host-os-release", "host-packages",
+                                                               "host-service-files", "host-service-units")),
+        "network_firewall": count(state(op) for op in ("interfaces", "ip-route", "ip-links",
+                                                       "bridge-vlan-runtime", "nft", "personal-nft-ruleset")),
+        "host_application_runtime": count(runtime.get(key, "MISSING") for key in
+                                           ("process_source_state", "mount_source_state")),
+    }
+    guest_counts = None
+    if guest is not None:
+        targets = guest["guests"]
+        def probe_states(probes, kind=None):
+            for row in targets:
+                if kind is not None and row["type"] != kind:
+                    continue
+                for probe in probes:
+                    yield row["operations"].get(probe, "GUEST_STOPPED" if row["state"] == "GUEST_STOPPED"
+                                                else "NOT_ATTEMPTED")
+        guest_counts = {
+            "inventory": count(row["state"] for row in targets),
+            "os_packages_services": count(probe_states(GUEST_PROBES)),
+            "network_mounts": count(probe_states(GUEST_METADATA_PROBES)),
+            "qga": count(probe_states(QGA_DIRECT_PROBES, "qemu")),
+            "local_pbs": count(probe_states(tuple(p for p in GUEST_APPLIANCE_REGISTRY if p.startswith("pbs-")), "lxc")),
+            "application_runtime": count(probe_states((GUEST_RUNTIME_PROBE, "app-docker-unit", "app-pbs-unit"))),
+        }
+    return {"host": host_counts, "device_inventory_qualified": personal.get("device_inventory_qualified") is True,
+            "guest": guest_counts, "scope": "fixed-domain-source-probe-counts-not-health-or-completeness"}
+
+
 def _personal_audit_outcome(host, guest):
     """Grade bounded, verified report coverage, never the health of the server."""
     if host.get("integrity_verified") is not True or (guest is not None and guest.get("integrity_verified") is not True):
@@ -7543,7 +7614,7 @@ def write_local_combined_report(host_run, guest_run, output):
         return _write_local_documents(output, "report", _combined_documents(report), check_inputs=check)
 
 
-def verify_local_combined_report(path, host_run, guest_run, *, personal_status=False):
+def verify_local_combined_report(path, host_run, guest_run, *, personal_status=False, coverage_summary=False):
     with _raw_inputs(host_run, guest_run) as check:
         before = (verify_local(host_run), verify_local(guest_run))
         report = analyze_local_combined(host_run, guest_run)
@@ -7563,7 +7634,8 @@ def verify_local_combined_report(path, host_run, guest_run, *, personal_status=F
             check()
             _finish_snapshot(path, fd, snapshot)
             return {"integrity_verified": True, "origin_cross_run_verified": True, "full_inventory_verified": False,
-                    **({"personal_outcome": _personal_audit_outcome(report["host"], report["guest"])} if personal_status else {})}
+                    **({"personal_outcome": _personal_audit_outcome(report["host"], report["guest"])} if personal_status else {}),
+                    **({"personal_coverage": _personal_coverage_summary(report["host"], report["guest"])} if coverage_summary else {})}
         finally:
             os.close(fd)
 

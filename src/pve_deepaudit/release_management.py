@@ -34,6 +34,10 @@ SERVICE = "pve-deepaudit-broker.service"
 MAX_FILE = 3_000_000
 MAX_TOTAL = 16_000_000
 MAX_FILES = 256
+PERSONAL_CHILD_TIMEOUT = 1860
+PERSONAL_REPLAY_TIMEOUT = 300
+# Child hard limit, separate cooperative replay, and operator overhead.
+PERSONAL_OPERATOR_TIMEOUT = PERSONAL_CHILD_TIMEOUT + PERSONAL_REPLAY_TIMEOUT + 60
 VERSION = re.compile(r"0|[1-9][0-9]*")
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 SHA40 = re.compile(r"[a-f0-9]{40}\Z")
@@ -984,7 +988,7 @@ def _personal_verified_result(verified, code, payload, raw_base, report_base):
         raise ReleaseDenied("Personal host Raw unverified")
     gv = None
     if guest is None:
-        replay = local.verify_local_report(report, host, personal_status=True)
+        replay = local.verify_local_report(report, host, personal_status=True, coverage_summary=True)
         if replay.get("projection_verified") is not True or replay.get("raw_integrity_verified") is not True:
             raise ReleaseDenied("Personal host report unverified")
     else:
@@ -993,7 +997,7 @@ def _personal_verified_result(verified, code, payload, raw_base, report_base):
         gv = local.verify_local(guest)
         if not sealed(gv) or gv["schema"] != local.SCHEMA_GUEST:
             raise ReleaseDenied("Personal guest Raw unverified")
-        replay = local.verify_local_combined_report(report, host, guest, personal_status=True)
+        replay = local.verify_local_combined_report(report, host, guest, personal_status=True, coverage_summary=True)
         if replay.get("integrity_verified") is not True or replay.get("origin_cross_run_verified") is not True:
             raise ReleaseDenied("Personal linked report unverified")
     outcome = replay["personal_outcome"]
@@ -1007,7 +1011,8 @@ def _personal_verified_result(verified, code, payload, raw_base, report_base):
     counts = {"host_operations": dict(Counter(state for _, state in hv["outcomes"])),
               "guest_operations": None if gv is None else dict(Counter(state for _, state in gv["outcomes"])),
               "guest_inventory_count": None if gv is None else len(gv["guest_plan"]["inventory"]),
-              "guest_stage_present": gv is not None}
+              "guest_stage_present": gv is not None,
+               "domain_coverage": replay["personal_coverage"]}
     return _personal_result(verified, code, outcome=outcome, counts=counts,
         verification={"host_raw": True, "guest_raw": None if gv is None else True,
                       "guest_origin": None if gv is None else True,
@@ -1053,7 +1058,7 @@ def native_personal_exec(expected_commit: str, confirmation: str) -> dict:
             # The reviewed child emits one fixed, small JSON result; raw
             # command outputs are written by the existing bounded engine.
             proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, shell=False, check=False, timeout=1860,
+                stderr=subprocess.DEVNULL, shell=False, check=False, timeout=PERSONAL_CHILD_TIMEOUT,
                 env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C",
                      "LANG": "C", "SYSTEMD_PAGER": "cat", "PAGER": "cat"})
         except KeyboardInterrupt:
@@ -1065,12 +1070,21 @@ def native_personal_exec(expected_commit: str, confirmation: str) -> dict:
             return _personal_result(verified, code if code in (2, 3, 4, 130) else 3)
         if len(proc.stdout) > 8192:
             return _personal_result(verified, 4)
+        # Replay reuses only sealed evidence and the existing cooperative
+        # derived deadline. A blocked syscall is not preempted by this check.
+        token = local._DERIVED_DEADLINE.set(min(local._DERIVED_DEADLINE.get(),
+                                               time.monotonic() + PERSONAL_REPLAY_TIMEOUT))
         try:
-            return _personal_verified_result(verified, code, proc.stdout, raw, report)
+            local._check_derived_deadline()
+            result = _personal_verified_result(verified, code, proc.stdout, raw, report)
+            local._check_derived_deadline()
+            return result
         except KeyboardInterrupt:
             return _personal_result(verified, 130)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, RecursionError):
             return _personal_result(verified, 4)
+        finally:
+            local._DERIVED_DEADLINE.reset(token)
 
 
 def _claim_admin_update_approval(expected_commit: str, verified: dict, inventory,

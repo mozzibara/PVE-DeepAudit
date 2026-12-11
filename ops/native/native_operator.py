@@ -315,7 +315,7 @@ def accept_personal(rm, commit):
         ["/usr/bin/python3", "-I", "-B", str(rm.CONTROL / "entrypoint.py"),
          "native-personal-exec", "--expected-commit", commit, "--confirm", "PERSONAL:" + commit],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        timeout=1920, check=False, shell=False,
+        timeout=rm.PERSONAL_OPERATOR_TIMEOUT, check=False, shell=False,
         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
     require(proc.returncode in (0, 1, 2, 3, 4, 130) and len(proc.stdout) <= 8192)
     result = load(proc.stdout)

@@ -782,7 +782,30 @@ def main(argv=None):
                         consume_audit(folder,plan,a.bundle_approval_sha256)
                         if personal:
                             require(admin_digest is None)
-                            result=op.accept_personal(rm,a.commit)
+                            # The consumed record must survive every outcome. Never retry
+                            # or infer teardown from a timeout or invalid child result.
+                            verified={"commit":a.commit,"release_id":approval["release_id"],
+                                      "manifest_sha256":approval["release_manifest_sha256"]}
+                            try:
+                                result=op.accept_personal(rm,a.commit)
+                                require(result["release_id"]==approval["release_id"] and
+                                        result["manifest_sha256"]==approval["release_manifest_sha256"])
+                            except KeyboardInterrupt:
+                                result=rm._personal_result(verified,130)
+                            except (OSError,subprocess.SubprocessError):
+                                result=rm._personal_result(verified,3)
+                            except (ValueError,TypeError,KeyError,RuntimeError):
+                                result=rm._personal_result(verified,4)
+                            result["update"]={"previous_commit":ob["installed"]["commit"],
+                                "previous_release_id":ob["installed"]["release_id"],
+                                "previous_control_manifest":ob["installed"]["control_manifest"],
+                                "previous_release_manifest":ob["installed"]["release_manifest"],
+                                "active_control_manifest":fresh["installed"]["control_manifest"],
+                                "active_release_manifest":fresh["installed"]["release_manifest"],
+                                "active_pair_verified_before_audit":True,
+                                "plan_sha256":a.plan_sha256,"bundle_approval_sha256":a.bundle_approval_sha256,
+                                "attempt_consumed":True,"rollback_performed_by_audit_update":False,
+                                "operator_reconciliation_required":result["exit_code"] not in (0,1)}
                             print(json.dumps(result,sort_keys=True,allow_nan=False))
                             return result["exit_code"]
                         if admin_digest is None:

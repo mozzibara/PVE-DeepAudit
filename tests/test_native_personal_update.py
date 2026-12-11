@@ -82,6 +82,8 @@ class NativePersonalUpdateTests(unittest.TestCase):
                 self.assertEqual(argv[5::2], ["--output", "--report-output"])
                 self.assertEqual(len(list(root.iterdir())), 1)
                 self.assertEqual(replay.call_count, int(code in (0, 1)))
+                self.assertEqual(run.call_args.kwargs["timeout"], rm.PERSONAL_CHILD_TIMEOUT)
+                self.assertEqual(local._DERIVED_DEADLINE.get(), float("inf"))
 
     def test_host_only_partial_replay_and_no_raw_path_export(self):
         raw, report = Path("/private/raw"), Path("/private/report")
@@ -94,7 +96,8 @@ class NativePersonalUpdateTests(unittest.TestCase):
                 "execution_mode": "LOCAL_HOST", "outcomes": [("kernel", "SUCCESS")]}
         with patch.object(local, "verify_local", return_value=host), \
              patch.object(local, "verify_local_report", return_value={"projection_verified": True,
-                 "raw_integrity_verified": True, "personal_outcome": outcome}):
+                 "raw_integrity_verified": True, "personal_outcome": outcome,
+                 "personal_coverage": {"host": {}, "guest": None}}):
             result = rm._personal_verified_result(VERIFIED, 1, json.dumps(payload).encode(), raw, report)
             self.assertIsNone(result["verification"]["guest_origin"])
             self.assertNotIn("/private", json.dumps(result))
@@ -111,4 +114,24 @@ class NativePersonalUpdateTests(unittest.TestCase):
             self.assertEqual(op.accept_personal(rm, COMMIT), result)
         self.assertIn("native-personal-exec", run.call_args.args[0])
         self.assertNotIn("native-exec", run.call_args.args[0])
+        self.assertEqual(run.call_args.kwargs["timeout"], rm.PERSONAL_OPERATOR_TIMEOUT)
+        self.assertGreater(rm.PERSONAL_OPERATOR_TIMEOUT, rm.PERSONAL_CHILD_TIMEOUT + rm.PERSONAL_REPLAY_TIMEOUT)
+
+    def test_minimum_domain_counts_do_not_export_identifiers(self):
+        host = {"operations": [{"operation": "cpu", "collection_state": "SUCCESS",
+                 "normalization_state": "OBSERVED"}], "host_inventory_detail": {"personal_host": {
+                 "device_inventory_qualified": True, "observations": {"personal": {"device_health": [
+                 {"reported_name": "PRIVATE_SENTINEL", "observation": {"state": "STANDBY_REPORTED"}}]}}}}}
+        guest = {"guests": [{"vmid": 919191, "type": "qemu", "state": "GUEST_STOPPED", "operations": {}},
+                            {"vmid": 929292, "type": "lxc", "state": "PARTIAL", "operations": {"pbs-tasks": "OBSERVED",
+                             "packages": "PRIVATE_SENTINEL"}}]}
+        result = local._personal_coverage_summary(host, guest)
+        self.assertEqual(result["host"]["hardware"]["OBSERVED"], 1)
+        self.assertEqual(result["host"]["internal_storage_health"], {"STANDBY_REPORTED": 1})
+        self.assertEqual(result["guest"]["qga"], {"GUEST_STOPPED": 4})
+        self.assertEqual(result["guest"]["local_pbs"]["OBSERVED"], 1)
+        self.assertNotIn("PRIVATE_SENTINEL", json.dumps(result))
+        self.assertNotIn("919191", json.dumps(result))
+        self.assertIsNone(local._personal_coverage_summary(host, None)["guest"])
+
 
