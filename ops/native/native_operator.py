@@ -308,6 +308,25 @@ def accept(rm,commit,guest_tls,*,admin_approval_sha256=None,execution_mode="DIRE
     return accepted
 
 
+def accept_personal(rm, commit):
+    """Operator update acceptance through installed Control; no Legacy audit."""
+    require(kit.SHA40.fullmatch(commit) and rm.native_services_inactive())
+    proc = subprocess.run(
+        ["/usr/bin/python3", "-I", "-B", str(rm.CONTROL / "entrypoint.py"),
+         "native-personal-exec", "--expected-commit", commit, "--confirm", "PERSONAL:" + commit],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=rm.PERSONAL_OPERATOR_TIMEOUT, check=False, shell=False,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+    require(proc.returncode in (0, 1, 2, 3, 4, 130) and len(proc.stdout) <= 8192)
+    result = load(proc.stdout)
+    require(result["schema"] == "pve-deepaudit-native-personal-result-v1"
+            and result["commit"] == commit and result["profile"] == "personal-local-v2"
+            and type(result["exit_code"]) is int and result["exit_code"] == proc.returncode
+            and result["full_inventory_verified"] is False
+            and result["automatic_deployment_enabled"] is False)
+    return result
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)

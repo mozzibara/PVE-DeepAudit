@@ -137,3 +137,6 @@ PVE DeepAudit의 **최우선 목적은 소프트웨어 기능 자체를 계속 �
 - §2~§7은 **개발 목표**, 현재 구현 완료 주장이나 실장비 운영 인증이 아니다.
 - 기존 AGENTS.md는 자율 소스 개발 권한 및 root/게스트 읽기 전용 한계를 계속 강제하는 참조 정책이다. 이 헌장은 **무엇을 개발할지의 목적·우선순위·완료 한계**를 구속하며, 기존 운영·서명·보안 정책보다 높은 권한을 부여하지 않는다.
 - 변경 이력에는 개발 근거(검사 공백/실장비 반증), 변경 범위, 테스트, CI, 재감사, 보고서 기여, 상태를 남긴다. 최종 목표와 자동 승인 범위 변경은 운영자 요청 없이는 금지한다.
+
+
+**2026-12-10 current verification governance:** [UC-R1-2026-12-10](governance/UNIVERSAL_LOCAL_GOVERNANCE_AMENDMENT_2026-12-10.md) applies to new Local source-development sequencing and acceptance. Existing UC safety, prior Legacy contracts and operational HOLD remain unchanged. STEP01-D/02 are still PARTIAL; STEP03 remains BLOCKED pending actual common acceptance.

@@ -1,0 +1,202 @@
+"""Actual disposable GitHub-hosted Linux cgroup test. Never run on PVE.
+
+The workflow launches this as a bounded transient service with Delegate=yes.
+Only that service's own descendant fixture hierarchy may be modified.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def pressure_fixtures(audit, dedicated, output):
+    """Two bounded, independent leaves; never exhaust the service parent."""
+    fd = audit._private_dir(Path(output))
+    try:
+        limits = {**audit.CGROUP_LIMITS, "memory.max": str(64 * 1024**2)}
+        with patch.object(audit, "CGROUP_PARENT", dedicated), patch.object(audit, "CGROUP_LIMITS", limits), audit._cgroup_session() as boundary:
+            require(audit._control_read(boundary.fd, "memory.max") == limits["memory.max"], "Short memory fixture limit mismatch")
+            before = audit._control_fields(boundary.fd, "memory.events").get("oom_kill", 0)
+            token = audit._BOUNDARY.set(boundary)
+            try:
+                program = ("pages=[]\nfor _ in range(24):\n b=bytearray(8*1024**2)\n"
+                           " for i in range(0,len(b),4096): b[i]=1\n pages.append(b)\n"
+                           "raise AssertionError('memory limit did not stop allocation')")
+                result = audit._capture(fd, "memory-pressure", (sys.executable, "-I", "-B", "-c", program),
+                                        timeout=8, cap=4096, reserve=0, segment_bytes=4096)
+                require(result["state"] == "SIGNALLED" and result["execution_uncertain"] and not boundary.populated(),
+                        "OOM termination must remain uncertain and contained")
+                require(audit._control_fields(boundary.fd, "memory.events").get("oom_kill", 0) > before,
+                        "Kernel OOM kill not observed")
+            finally:
+                audit._BOUNDARY.reset(token)
+        budget = 200000
+        with patch.object(audit, "CGROUP_PARENT", dedicated), patch.object(audit, "CPU_BUDGET_USEC", budget), audit._cgroup_session() as boundary:
+            token = audit._BOUNDARY.set(boundary)
+            try:
+                result = audit._capture(fd, "cpu-pressure", (sys.executable, "-I", "-B", "-c", "while True: pass"),
+                                        timeout=8, cap=4096, reserve=0, segment_bytes=4096)
+                require(result["state"] == "RESOURCE_LIMIT" and result["execution_uncertain"] and not boundary.populated(),
+                        "Short CPU budget not enforced")
+                require(boundary.usage() >= budget, "Kernel CPU budget not exhausted")
+                try:
+                    attach = boundary.spawn_kwargs()
+                except audit.LocalAuditError:
+                    pass
+                else:
+                    os.close(attach)
+                    raise RuntimeError("Exhausted boundary allowed another launch")
+            finally:
+                audit._BOUNDARY.reset(token)
+    finally:
+        os.close(fd)
+
+
+def full_cpu_budget_fixture(audit, dedicated, output):
+    """Exercise the unmodified aggregate 300 CPU-second limit across two children.
+
+    Called only after main's disposable-service identity checks. The existing
+    1-CPU service quota bounds CPU demand; each capture has a wall timeout.
+    No live PVE route or production command is used.
+    """
+    budget = 300_000_000
+    require(audit.CPU_BUDGET_USEC == budget, "Default CPU budget changed")
+    fd = audit._private_dir(Path(output))
+    try:
+        with patch.object(audit, "CGROUP_PARENT", dedicated), audit._cgroup_session() as boundary:
+            require(audit._control_read(boundary.fd, "cpu.max") == "100000 100000", "CPU quota mismatch")
+            token = audit._BOUNDARY.set(boundary)
+            try:
+                first = ("import time; end=time.process_time_ns()+100_000_000_000\n"
+                         "while time.process_time_ns()<end: pass\nprint('first-completed')")
+                result = audit._capture(fd, "cpu-default-first", (sys.executable, "-I", "-B", "-c", first),
+                                        timeout=180, cap=4096, reserve=0, segment_bytes=4096)
+                first_usage = boundary.usage()
+                require(result["state"] == "SUCCESS" and not boundary.populated() and
+                        100_000_000 <= first_usage < budget, "First cumulative CPU stage failed")
+                result = audit._capture(fd, "cpu-default-second", (sys.executable, "-I", "-B", "-c", "while True: pass"),
+                                        timeout=300, cap=4096, reserve=0, segment_bytes=4096)
+                final_usage = boundary.usage()
+                require(result["state"] == "RESOURCE_LIMIT" and result["execution_uncertain"] and
+                        final_usage >= budget and not boundary.populated(), "Default aggregate CPU budget not enforced")
+                try:
+                    attach = boundary.spawn_kwargs()
+                except audit.LocalAuditError:
+                    pass
+                else:
+                    os.close(attach)
+                    raise RuntimeError("Default exhausted boundary allowed another launch")
+                return {"cpu_300s_pressure_test": True, "cpu_300s_multiple_commands": True,
+                        "cpu_300s_first_usage_usec": first_usage, "cpu_300s_final_usage_usec": final_usage}
+            finally:
+                audit._BOUNDARY.reset(token)
+    finally:
+        os.close(fd)
+
+
+def main():
+    require(os.geteuid() == 0 and os.environ.get("GITHUB_ACTIONS") == "true" and
+            os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and not Path("/etc/pve").exists(),
+            "Only disposable GitHub-hosted non-PVE fixture permitted")
+    group = "/system.slice/pve-deepaudit-local-ci.service"
+    require(Path("/proc/self/cgroup").read_text().strip() == "0::" + group,
+            "Not inside exact delegated fixture service")
+    parent = Path("/sys/fs/cgroup") / group.lstrip("/")
+    require((parent / "cgroup.procs").read_text().split() == [str(os.getpid())],
+            "Fixture service contains unexpected processes")
+    require({"cpu", "memory", "pids"} <= set((parent / "cgroup.controllers").read_text().split()),
+            "Fixture controllers unavailable")
+    supervisor = parent / "supervisor"
+    supervisor.mkdir()
+    (supervisor / "cgroup.procs").write_text(str(os.getpid()))
+    require(not (parent / "cgroup.procs").read_text().strip(), "Fixture parent not empty")
+    (parent / "cgroup.subtree_control").write_text("+cpu +memory +pids")
+    dedicated = parent / "audit-parent"
+    dedicated.mkdir()
+    (dedicated / "cgroup.subtree_control").write_text("+cpu +memory +pids")
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+    from pve_deepaudit import local_audit as audit
+    with tempfile.TemporaryDirectory(prefix="local-cgroup-fixture-") as output:
+        with patch.object(audit, "CGROUP_PARENT", dedicated), audit._cgroup_session() as boundary:
+            leaf = Path(os.readlink(f"/proc/self/fd/{boundary.fd}"))
+            require(leaf.parent == dedicated, "Wrong audit leaf")
+            for control, expected in audit.CGROUP_LIMITS.items():
+                require(audit._control_read(boundary.fd, control) == expected, "Actual limit mismatch")
+            token = audit._BOUNDARY.set(boundary)
+            fd = audit._private_dir(Path(output))
+            try:
+                # Fixed synthetic Python; no PVE, guest, network or storage commands.
+                program = ("from pathlib import Path; "
+                           "assert Path('/proc/self/cgroup').read_text().strip() == " +
+                           repr("0::" + str(leaf).removeprefix("/sys/fs/cgroup")) + "; print('joined')")
+                result = audit._capture(fd, "join", (sys.executable, "-I", "-B", "-c", program),
+                                        timeout=5, cap=4096, reserve=0, segment_bytes=4096)
+                require(result["state"] == "SUCCESS" and not boundary.populated(), "Actual join failed")
+                require((Path(output) / "join.stdout.part-0000.bin").read_bytes() == b"joined\n", "Actual join proof absent")
+                # Child explicitly escapes its POSIX process group, but not the
+                # cgroup. Parent exits and closes the capture pipes. It must
+                # not be classified as completed merely because wait() succeeded.
+                program = ("import subprocess; "
+                           "subprocess.Popen(['/usr/bin/sleep','20'], start_new_session=True, "
+                           "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); print('descendant')")
+                result = audit._capture(fd, "escape", (sys.executable, "-I", "-B", "-c", program),
+                                        timeout=5, cap=4096, reserve=0, segment_bytes=4096)
+                require(result["state"] == "PROCESS_GROUP_UNCERTAIN" and not boundary.populated(),
+                        "setsid descendant not detected/contained")
+                # Bounded actual PID controller pressure: at most 70 attempts,
+                # all children are short-lived sleep fixtures in this leaf.
+                before = audit._control_fields(boundary.fd, "pids.events").get("max", 0)
+                program = '''import errno, subprocess
+children=[]
+denied=False
+try:
+    for _ in range(70):
+        try: children.append(subprocess.Popen(['/usr/bin/sleep','15'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
+        except OSError as exc:
+            if exc.errno != errno.EAGAIN: raise
+            denied=True
+            break
+    assert denied and len(children) < 64
+    print('pid-limit-denied')
+finally:
+    for child in children: child.terminate()
+    for child in children: child.wait(timeout=2)
+'''
+                result = audit._capture(fd, "pids", (sys.executable, "-I", "-B", "-c", program),
+                                        timeout=10, cap=4096, reserve=0, segment_bytes=4096)
+                require(result["state"] == "SUCCESS" and not boundary.populated(), "PID pressure fixture failed")
+                require(audit._control_fields(boundary.fd, "pids.events").get("max", 0) > before, "Kernel PID denial not observed")
+                require((Path(output) / "pids.stdout.part-0000.bin").read_bytes() == b"pid-limit-denied\n", "PID limit proof absent")
+            finally:
+                os.close(fd)
+                audit._BOUNDARY.reset(token)
+        require(not any(p.is_dir() for p in dedicated.iterdir()), "Audit leaf not cleaned")
+        pressure_fixtures(audit, dedicated, output)
+        require(not any(p.is_dir() for p in dedicated.iterdir()), "Pressure fixture leaf not cleaned")
+        full_cpu = full_cpu_budget_fixture(audit, dedicated, output)
+        require(not any(p.is_dir() for p in dedicated.iterdir()), "Default CPU fixture leaf not cleaned")
+    dedicated.rmdir()
+    print(json.dumps({"status": "ACTUAL_LOCAL_CGROUP_FIXTURE_VERIFIED", "attach_before_exec": True,
+                      "setsid_descendant_detected_and_killed": True, "kernel_pid_denial_observed": True,
+                      "memory_cpu_limit_readback": True, "memory_pressure_test": True,
+                      "memory_pressure_limit_bytes": 64 * 1024**2, "cpu_short_budget_pressure_test": True,
+                      "cpu_short_budget_usec": 200000, **full_cpu, "guest_execution_contained": False,
+                      "actual_pve": False, "installation_authorized": False}, sort_keys=True))
+    # The same already-authorized disposable fixture service runs a separate
+    # private mount namespace. No new workflow, deployment or physical device.
+    subprocess.run(['/usr/bin/unshare', '--mount', '--propagation', 'private',
+                    '/usr/bin/python3', '-I', '-B',
+                    str(Path(__file__).resolve().with_name('ci_local_crash_replay.py'))],
+                   check=True, timeout=240)
+
+
+if __name__ == "__main__":
+    main()

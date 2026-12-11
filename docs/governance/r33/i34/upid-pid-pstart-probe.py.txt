@@ -1,0 +1,29 @@
+import json, unittest
+from test_local_audit import LocalAuditTests
+from pve_deepaudit import local_audit as a
+class Probe(LocalAuditTests):
+    def test_pid_pstart_contradiction(self):
+        until=1796688000
+        window={'node':'fixture','since':until-90*86400,'until':until}
+        row={'upid':f'UPID:fixture:000000AB:10000000A:{until:08X}:vzdump:101:fixture@pam:', 'node':'fixture','type':'vzdump','starttime':until,'pid':171,'pstart':4294967306}
+        controls=[('matching',{}),('pid_conflict',{'pid':172}),('pstart_conflict',{'pstart':4294967307}),('bool_pid',{'pid':True}),('str_pstart',{'pstart':'4294967306'}),('null_pid',{'pid':None})]
+        observed=[]
+        for name,changes in controls:
+            r={**row,**changes}; pages={op:json.dumps([r] if i==0 else []).encode() for i,op in enumerate(a.PAGE_IDS)}
+            assessment=a._assess_pages(pages,window)
+            rec={'case':name,'pagination':assessment,'expected_qualified':name=='matching'}
+            if name in ('matching','pid_conflict','pstart_conflict'):
+                raw=self.segmented(a.PAGE_IDS,{op:'print('+repr(v.decode())+')' for op,v in pages.items()},page_window=window)
+                before={p.name:p.read_bytes() for p in raw.iterdir()}
+                verdict=a.verify_local(raw)
+                rec['technical']=a._host_technical(raw,verdict)['backup_page_validation'][0]['validated_records']
+                rec['raw_integrity']=verdict['integrity_verified']
+                rec['raw_unchanged']=before=={p.name:p.read_bytes() for p in raw.iterdir()}
+            observed.append(rec)
+        print(json.dumps(observed,indent=2))
+        self.assertEqual(observed[0]['pagination']['page_counts_observed'][0],1)
+        # Evidence-only probe: record existing acceptance of contradictions;
+        # not a product regression asserting that this is desired behavior.
+        self.assertTrue(all(o['pagination']['page_counts_observed'][0]==1 for o in observed[1:]))
+        self.assertTrue(all(o.get('technical')==1 and o.get('raw_unchanged') for o in observed[:3]))
+if __name__=='__main__': unittest.main(defaultTest='Probe.test_pid_pstart_contradiction',verbosity=2)

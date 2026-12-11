@@ -666,7 +666,21 @@ def doctor(_: argparse.Namespace) -> int:
     return 0
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
+    raw_argv = sys.argv[1:] if argv is None else argv
+    local_invocation = False
+
+    def is_local_command(command: str) -> bool:
+        return command in ("personal-audit", "native-personal-exec") or command.startswith("local-")
+
+    class AuditArgumentParser(argparse.ArgumentParser):
+        def error(self, message):
+            # Both the top-level parser and its subparsers can expose raw
+            # argument values before any Local command handler is entered.
+            if local_invocation:
+                self.exit(2, "ERROR: Invalid local audit arguments\n")
+            super().error(message)
+
+    parser = AuditArgumentParser(
         prog="pve-deepaudit",
         description="Evidence-first Proxmox read-only audit; no start/stop/modify actions")
     parser.add_argument("--version", action="version", version=__version__)
@@ -797,6 +811,218 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--wake-disks", action="store_true",
                         help="Opt-in: SMART collection may wake sleeping HDDs")
     p_scan.set_defaults(func=scan)
+    p_local_verify = commands.add_parser("local-verify", help="Offline private local raw verification")
+    p_local_verify.add_argument("run_dir", type=Path)
+    p_local_verify.add_argument("--host-run", type=Path, help="Verify separate sealed host origin for guest run")
+    def do_local_verify(a: argparse.Namespace) -> int:
+        from .local_audit import verify_local, verify_guest_origin
+        verdict = verify_local(a.run_dir)
+        if a.host_run is not None:
+            verdict["origin_cross_run_verified"] = verify_guest_origin(a.run_dir, a.host_run)
+        print(json.dumps(verdict, sort_keys=True))
+        return 0 if verdict["integrity_verified"] else 1
+    p_local_verify.set_defaults(func=do_local_verify)
+    p_local_report = commands.add_parser("local-report", help="Offline private initial coverage report; not Safe Bundle")
+    p_local_report.add_argument("run_dir", type=Path)
+    p_local_report.add_argument("--output", type=Path, required=True)
+    def do_local_report(a: argparse.Namespace) -> int:
+        from .local_audit import write_local_report
+        print(write_local_report(a.run_dir, a.output))
+        return 0
+    p_local_report.set_defaults(func=do_local_report)
+    p_local_report_verify = commands.add_parser("local-report-verify", help="Recompute private local coverage report from raw")
+    p_local_report_verify.add_argument("report_dir", type=Path)
+    p_local_report_verify.add_argument("run_dir", type=Path)
+    def do_local_report_verify(a: argparse.Namespace) -> int:
+        from .local_audit import verify_local_report
+        print(json.dumps(verify_local_report(a.report_dir, a.run_dir), sort_keys=True))
+        return 0
+    p_local_report_verify.set_defaults(func=do_local_report_verify)
+    p_local_guest_report_verify = commands.add_parser("local-guest-report-verify", help="Recompute private guest technical report from sealed raw")
+    p_local_guest_report_verify.add_argument("report_dir", type=Path)
+    p_local_guest_report_verify.add_argument("run_dir", type=Path)
+    def do_local_guest_report_verify(a: argparse.Namespace) -> int:
+        from .local_audit import verify_local_guest_report
+        print(json.dumps(verify_local_guest_report(a.report_dir, a.run_dir), sort_keys=True))
+        return 0
+    p_local_guest_report_verify.set_defaults(func=do_local_guest_report_verify)
+    p_local_run = commands.add_parser("local-audit", help="Candidate fixed host and bounded backup history audit; not full coverage")
+    p_local_run.add_argument("--output", type=Path, required=True)
+    p_local_run.add_argument("--total-mib", type=int, default=1024)
+    p_local_run.add_argument("--per-command-mib", type=int, default=256)
+    p_local_run.add_argument("--reserve-mib", type=int, default=64)
+    p_local_run.add_argument("--include-guests", action="store_true", help="Bounded guarded guest stage with shared raw/time budget")
+    p_local_run.add_argument("--host-domains", action="store_true", help="Optional reviewed host resources, storage, network, package, service and runtime reads")
+    p_local_run.add_argument("--adaptive-backup-pages", action="store_true", help="Opt-in bounded adaptive task page reads; requires --host-domains")
+    p_local_run.add_argument("--backup-task-details", action="store_true", help="Opt-in eight guarded local task status/log samples; requires adaptive pages")
+    p_local_run.add_argument("--backup-artifacts", action="store_true", help="Reserved backup metadata profile; live access blocked pending power/backing safety")
+    p_local_run.add_argument("--qga-package-pages", action="store_true", help="Optional fixed Debian QGA source partitions")
+    p_local_run.add_argument("--qga-metadata", action="store_true", help="Optional capability-guarded native QGA metadata reads")
+    p_local_run.add_argument("--fair-guest-schedule", action="store_true", help="Opt-in budget-based guarded guest probe rounds")
+    p_local_run.add_argument("--maximum-available-preview", action="store_true", help="All reviewed profiles in one launch; not STEP10 accepted")
+    p_local_run.add_argument("--personal-local-candidate", action="store_true", help="UC-R2 one-launch candidate; guarded internal disk health may change NVMe power state")
+    p_local_run.add_argument("--personal-local-v2", action="store_true", help="Extended UC-R2 one-launch candidate; not accepted default")
+    p_local_run.add_argument("--usb-smart", action="store_true", help="Opt-in USB SAT SMART; bridge may wake disk, no automatic fallback")
+    p_local_run.add_argument("--mounted-backup-metadata", action="store_true", help="Explicit opt-in: already-mounted local backup directory metadata may cause disk I/O/wake")
+    p_local_run.add_argument("--report-output", type=Path, help="Separate private report base for preview or personal candidate")
+    p_local_run.add_argument("--safe-output", type=Path, help="Explicit separate local Safe Bundle base for preview")
+    def do_local_run(a: argparse.Namespace) -> int:
+        if a.usb_smart and not a.personal_local_v2:
+            raise ValueError("USB SMART requires explicit personal v2 candidate")
+        if a.mounted_backup_metadata and not (a.personal_local_candidate or a.personal_local_v2):
+            raise ValueError("Mounted backup metadata requires explicit personal candidate")
+        if a.personal_local_candidate or a.personal_local_v2:
+            if (a.personal_local_candidate and a.personal_local_v2) or a.maximum_available_preview or a.report_output is None or any((a.include_guests, a.host_domains,
+                    a.adaptive_backup_pages, a.qga_package_pages, a.qga_metadata, a.fair_guest_schedule,
+                    a.backup_task_details, a.backup_artifacts)):
+                raise ValueError("Personal candidate requires separate report output and owns profile selection")
+            from .local_audit import run_personal_local_candidate
+            result = run_personal_local_candidate(a.output, a.report_output, safe_output=a.safe_output,
+                total_bytes=a.total_mib * 1024**2, per_command_bytes=a.per_command_mib * 1024**2,
+                reserve=a.reserve_mib * 1024**2, mounted_backup_metadata=a.mounted_backup_metadata,
+                **({"extended": True, "usb_smart": a.usb_smart} if a.personal_local_v2 else {}))
+            print(json.dumps(result, sort_keys=True))
+            return 1  # Candidate is not yet an accepted default.
+        if a.maximum_available_preview:
+            if a.report_output is None or any((a.include_guests, a.host_domains, a.adaptive_backup_pages,
+                    a.qga_package_pages, a.qga_metadata, a.fair_guest_schedule, a.backup_task_details, a.backup_artifacts)):
+                raise ValueError("Preview requires report output and owns profile selection")
+            from .local_audit import run_maximum_available_preview
+            result = run_maximum_available_preview(a.output, a.report_output, safe_output=a.safe_output,
+                total_bytes=a.total_mib * 1024**2, per_command_bytes=a.per_command_mib * 1024**2,
+                reserve=a.reserve_mib * 1024**2)
+            print(json.dumps(result, sort_keys=True))
+            return 1  # A preview must not imply full accepted audit coverage.
+        if a.report_output is not None or a.safe_output is not None:
+            raise ValueError("Derived output options require preview")
+        if a.backup_task_details and not a.adaptive_backup_pages:
+            raise ValueError("Backup task details require adaptive pages")
+        if a.backup_artifacts:
+            if not a.host_domains:
+                raise ValueError("Backup artifacts require --host-domains")
+            raise ValueError("Backup artifact live access blocked: power and backing safety unverified")
+        if a.adaptive_backup_pages and not a.host_domains:
+            raise ValueError("Adaptive backup pages require --host-domains")
+        if (a.qga_package_pages or a.fair_guest_schedule or a.qga_metadata) and not a.include_guests:
+            raise ValueError("Guest profiles require --include-guests")
+        from .local_audit import run_segmented_local, run_local_with_guests, verify_local
+        if a.include_guests:
+            result = run_local_with_guests(a.output, total_bytes=a.total_mib * 1024**2,
+                       per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2,
+                       qga_package_pages=a.qga_package_pages, guest_metadata=True,
+                       **({"host_domains": True} if a.host_domains else {}),
+                       **({"adaptive_backup_pages": True} if a.adaptive_backup_pages else {}),
+                       **({"backup_task_details": True} if a.backup_task_details else {}),
+                       **({"host_backup_artifacts": True} if a.backup_artifacts else {}),
+                       **({"fair_guest_schedule": True} if a.fair_guest_schedule else {}),
+                       **({"qga_metadata": True} if a.qga_metadata else {}))
+            print(json.dumps(result, sort_keys=True))
+            return 0 if result["state"] == "BOUNDED_STAGE_COMPLETE" else 1
+        path = run_segmented_local(a.output, total_bytes=a.total_mib * 1024**2,
+                                   per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2,
+                                   **({"host_domains": True} if a.host_domains else {}),
+                                   **({"adaptive_backup_pages": True} if a.adaptive_backup_pages else {}),
+                                   **({"backup_task_details": True} if a.backup_task_details else {}),
+                                   **({"host_backup_artifacts": True} if a.backup_artifacts else {}))
+        print(path)
+        return 0 if verify_local(path)["complete"] else 1
+    p_local_run.set_defaults(func=do_local_run)
+    p_personal = commands.add_parser("personal-audit", help="Standard one-launch UC-R2 Personal Local v2 profile")
+    p_personal.add_argument("--output", type=Path, required=True, help="Existing owner-only Raw output directory")
+    p_personal.add_argument("--report-output", type=Path, required=True, help="Existing separate owner-only report directory")
+    p_personal.add_argument("--safe-output", type=Path, help="Optional separate Safe output directory")
+    p_personal.add_argument("--total-mib", type=int, default=1024)
+    p_personal.add_argument("--per-command-mib", type=int, default=256)
+    p_personal.add_argument("--reserve-mib", type=int, default=64)
+    p_personal.add_argument("--usb-smart", action="store_true", help="Opt-in USB SAT health; may wake disk")
+    p_personal.add_argument("--mounted-backup-metadata", action="store_true", help="Opt-in already-mounted local backup directory metadata; may wake disk")
+    def do_personal(a: argparse.Namespace) -> int:
+        from .local_audit import run_personal_local
+        result = run_personal_local(a.output, a.report_output, safe_output=a.safe_output,
+            total_bytes=a.total_mib * 1024**2, per_command_bytes=a.per_command_mib * 1024**2,
+            reserve=a.reserve_mib * 1024**2, usb_smart=a.usb_smart,
+            mounted_backup_metadata=a.mounted_backup_metadata)
+        print(json.dumps(result, sort_keys=True))
+        return result["exit_code"]
+    p_personal.set_defaults(func=do_personal)
+    p_local_guest = commands.add_parser("local-guest-audit", help="Candidate guarded guest stage from sealed local host run")
+    p_local_guest.add_argument("host_run", type=Path)
+    p_local_guest.add_argument("--output", type=Path, required=True)
+    p_local_guest.add_argument("--total-mib", type=int, default=1024)
+    p_local_guest.add_argument("--per-command-mib", type=int, default=256)
+    p_local_guest.add_argument("--reserve-mib", type=int, default=64)
+    p_local_guest.add_argument("--qga-package-pages", action="store_true", help="Optional fixed Debian QGA source partitions")
+    p_local_guest.add_argument("--qga-metadata", action="store_true", help="Optional capability-guarded native QGA metadata reads")
+    p_local_guest.add_argument("--fair-guest-schedule", action="store_true", help="Opt-in budget-based guarded guest probe rounds")
+    def do_local_guest(a: argparse.Namespace) -> int:
+        from .local_audit import run_guest_local, analyze_guest_local
+        path = run_guest_local(a.host_run, a.output, total_bytes=a.total_mib * 1024**2,
+                               per_command_bytes=a.per_command_mib * 1024**2, reserve=a.reserve_mib * 1024**2,
+                               qga_package_pages=a.qga_package_pages, guest_metadata=True,
+                               **({"fair_guest_schedule": True} if a.fair_guest_schedule else {}),
+                               **({"qga_metadata": True} if a.qga_metadata else {}))
+        print(path)
+        report = analyze_guest_local(path)
+        # This stage never attests full guest coverage, even on successful reads.
+        return 0 if report["bounded_stage_complete"] else 1
+    p_local_guest.set_defaults(func=do_local_guest)
+    for command_name, writer in (("local-combined-report", "write_local_combined_report"),
+                                 ("local-combined-safe", "write_local_combined_safe"),
+                                 ("local-compare", "write_local_comparison")):
+        p_local_document = commands.add_parser(command_name, help="Offline local raw-derived document")
+        p_local_document.add_argument("first", type=Path)
+        p_local_document.add_argument("second", type=Path)
+        p_local_document.add_argument("--output", required=True, type=Path)
+        def do_local_document(a, writer=writer):
+            from .local_audit import write_local_combined_report, write_local_combined_safe, write_local_comparison
+            fn = {"write_local_combined_report": write_local_combined_report,
+                  "write_local_combined_safe": write_local_combined_safe, "write_local_comparison": write_local_comparison}[writer]
+            path = fn(a.first, a.second, a.output)
+            # Safe export status may be shared; the operator already knows
+            # the requested parent. Private report/comparison paths stay local.
+            print(path.name if writer == "write_local_combined_safe" else path)
+            return 0
+        p_local_document.set_defaults(func=do_local_document)
+    p_local_compare_verify = commands.add_parser("local-compare-verify", help="Offline exact private comparison verification")
+    p_local_compare_verify.add_argument("report_dir", type=Path)
+    p_local_compare_verify.add_argument("previous_run", type=Path)
+    p_local_compare_verify.add_argument("current_run", type=Path)
+    def do_local_compare_verify(a):
+        from .local_audit import verify_local_comparison
+        print(json.dumps(verify_local_comparison(a.report_dir, a.previous_run, a.current_run), sort_keys=True))
+        return 0
+    p_local_compare_verify.set_defaults(func=do_local_compare_verify)
+    p_local_combined_verify = commands.add_parser("local-combined-report-verify", help="Offline exact linked report verification")
+    p_local_combined_verify.add_argument("report_dir", type=Path)
+    p_local_combined_verify.add_argument("host_run", type=Path)
+    p_local_combined_verify.add_argument("guest_run", type=Path)
+    def do_local_combined_verify(a):
+        from .local_audit import verify_local_combined_report
+        print(json.dumps(verify_local_combined_report(a.report_dir, a.host_run, a.guest_run), sort_keys=True))
+        return 0
+    p_local_combined_verify.set_defaults(func=do_local_combined_verify)
+    p_local_combined_safe_verify = commands.add_parser("local-combined-safe-verify", help="Offline combined Safe Bundle structure verification")
+    p_local_combined_safe_verify.add_argument("bundle_dir", type=Path)
+    def do_local_combined_safe_verify(a):
+        from .local_audit import verify_local_combined_safe
+        print(json.dumps(verify_local_combined_safe(a.bundle_dir), sort_keys=True))
+        return 0
+    p_local_combined_safe_verify.set_defaults(func=do_local_combined_safe_verify)
+    p_local_safe = commands.add_parser("local-safe-bundle", help="Offline minimized coverage/guest inventory export, no raw data")
+    p_local_safe.add_argument("run_dir", type=Path)
+    p_local_safe.add_argument("--output", type=Path, required=True)
+    def do_local_safe(a: argparse.Namespace) -> int:
+        from .local_audit import write_local_safe_bundle
+        print(write_local_safe_bundle(a.run_dir, a.output).name)
+        return 0
+    p_local_safe.set_defaults(func=do_local_safe)
+    p_local_safe_verify = commands.add_parser("local-safe-verify", help="Validate minimized local coverage export")
+    p_local_safe_verify.add_argument("bundle_dir", type=Path)
+    def do_local_safe_verify(a: argparse.Namespace) -> int:
+        from .local_audit import verify_local_safe_bundle
+        print(json.dumps(verify_local_safe_bundle(a.bundle_dir), sort_keys=True))
+        return 0
+    p_local_safe_verify.set_defaults(func=do_local_safe_verify)
     p_verify = commands.add_parser("verify", help="Verify evidence hashes and finding references")
     p_verify.add_argument("run_dir", type=Path)
     def do_verify(a: argparse.Namespace) -> int:
@@ -1026,6 +1252,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(native_exec(a.expected_commit,**kwargs)))
         return 0
     p_native.set_defaults(func=do_native_scan)
+    p_native_personal = commands.add_parser("native-personal-exec", help="Trusted local Control: execute signed active Personal Local release")
+    p_native_personal.add_argument("--expected-commit", required=True)
+    p_native_personal.add_argument("--confirm", required=True)
+    def do_native_personal(a):
+        from .release_management import native_personal_exec
+        result = native_personal_exec(a.expected_commit, a.confirm)
+        print(json.dumps(result, sort_keys=True))
+        return result["exit_code"]
+    p_native_personal.set_defaults(func=do_native_personal)
     p_session = commands.add_parser("native-session-stdio", help="Trusted local control, one inherited approved Unix connection")
     def do_native_session(a):
         from .release_management import native_session_stdio
@@ -1105,11 +1340,44 @@ def main(argv: list[str] | None = None) -> int:
     p_ai.add_argument("report", type=Path)
     p_ai.add_argument("--timeout", type=int, default=240)
     p_ai.set_defaults(func=lambda a: print(analyze(a.report, timeout=a.timeout)) or 0)
+    # A top-level `--` or rejected prefix option can precede the command.
+    # Select the first registered command or Local-like selector, so errors
+    # before Local parsing cannot echo private argv. An earlier Legacy
+    # selector wins even when its positional values look like Local commands.
+    first_selector = next((arg for arg in raw_argv
+                           if arg in commands.choices or is_local_command(arg)), "")
+    local_invocation = is_local_command(first_selector)
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (OSError, ValueError, RuntimeError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+    except KeyboardInterrupt:
+        if not is_local_command(args.command):
+            raise
+        # Do not expose interruption arguments or claim cleanup completed.
+        print("ERROR: Local audit interrupted", file=sys.stderr)
+        return 130
+    except Exception as exc:
+        if is_local_command(args.command):
+            # Local raw paths and external exception arguments are private.
+            # LocalAuditError messages are fixed product diagnostics, not raw
+            # text; preserve those and the bounded OS error category only.
+            from .local_audit import LocalAuditError, PersonalAuditError
+            import errno
+            if isinstance(exc, LocalAuditError):
+                message = str(exc)
+            elif isinstance(exc, OSError):
+                category = errno.errorcode.get(exc.errno, "UNKNOWN") if type(exc.errno) is int else "UNKNOWN"
+                message = f"Local audit I/O failed ({category})"
+            else:
+                message = "Local audit input or execution failed"
+            print(f"ERROR: {message}", file=sys.stderr)
+            if args.command == "personal-audit":
+                return exc.exit_code if isinstance(exc, PersonalAuditError) else 3
+        else:
+            # Keep the historical Legacy exception contract exactly.
+            if not isinstance(exc, (OSError, ValueError, RuntimeError)):
+                raise
+            print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
 if __name__ == "__main__":

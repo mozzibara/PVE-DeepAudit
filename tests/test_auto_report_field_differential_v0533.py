@@ -6,14 +6,14 @@ This is schema-level coverage; AST discovery is not runtime branch coverage.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from pve_deepaudit.portable_persistence import (
-    ID_FIELDS, HMAC_TOKEN, project_report,
-)
+from pve_deepaudit.portable_persistence import project_report
 from pve_deepaudit.semantic_registry import source_registry, source_fields
 from pve_deepaudit.reports import write_reports
 from tools.audit_report_semantics import inventory
@@ -21,6 +21,25 @@ from tools.audit_report_semantics import inventory
 KEY_A = b"S" * 32
 KEY_B = b"T" * 32
 PRIVATE = "synthetic-private-coral-bay-564229"
+# Pin the reviewed identifier policy in the test, not the producer's mutable
+# classification or regular expression. These are independent expectations.
+ID_FIELDS = frozenset({"vmid", "ctid", "guest_id", "nodeid", "owner", "username", "userid",
+                       "owner_vmid", "principal_id", "uid", "gid", "host_id", "node_id",
+                       "backup_id", "container_id"})
+
+
+def _independent_token_shape(value):
+    if type(value) is not str:
+        return False
+    prefix, sep, digest = value.partition(":")
+    if sep != ":" or not prefix.endswith("-hmac"):
+        return False
+    domain = prefix[:-5]
+    return (1 <= len(domain) <= 49 and domain[0] in "abcdefghijklmnopqrstuvwxyz"
+            and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in domain)
+            and 16 <= len(digest) <= 64
+            and all(c in "0123456789abcdef" for c in digest))
+
 GRAPH_FIELDS = {
     "topology": {"device", "from", "to"},
     "network_topology": {"name", "from", "to", "bridge"},
@@ -72,7 +91,7 @@ def _field_case(domain: str, field: str):
             # they should never be mistaken for a passing status.
             self.assertEqual(saved[field], "unknown", (domain, field))
         else:
-            self.assertTrue(HMAC_TOKEN.fullmatch(saved[field]),
+            self.assertTrue(_independent_token_shape(saved[field]),
                             (domain, field, saved[field]))
         self.assertNotIn(PRIVATE, json.dumps(saved, ensure_ascii=False))
         # Preserve literal UNKNOWN where it is an approved diagnostic state.
@@ -232,7 +251,11 @@ class ReportSchemaGenerationSafetyTests(unittest.TestCase):
                     self.assertEqual(a["guest_links"][0]["bridge"], label)
                 self.assertEqual(label, edge)
                 self.assertNotEqual(label, other)
-                self.assertTrue(HMAC_TOKEN.fullmatch(label))
+                self.assertTrue(_independent_token_shape(label))
+                # Literal graph-node domain and standard-library HMAC oracle.
+                expected = "graph-hmac:" + hmac.new(KEY_A, ("graph-node:" + domain + "\0" + raw).encode(),
+                                                     hashlib.sha256).hexdigest()[:32]
+                self.assertEqual(label, expected)
                 self.assertNotIn(raw, json.dumps(a))
 
     def test_counter_zero_unknown_and_sensitive_numeric_identity(self):

@@ -48,3 +48,20 @@ AC-01 local CLI; AC-02 no mid-run interaction; AC-03 reviewed capability/endpoin
 STEP 00 charter; STEP 01 full file disposition register + content/dependency verification; STEP 02 raw persistence and local runner first; STEP 03 hardware/host; STEP 04 PVE official read map; STEP 05 storage/network; STEP 06 LXC; STEP 07 QEMU/QGA; STEP 08 generic runtimes/services; STEP 09 correlation/report; STEP 10 integrated offline regression (large data, timeout, interrupted write, disk full, symlink, malformed records, failure isolation, raw/safe split, old mode regressions); STEP 11 separate exact verified real-host acceptance, one operator launch; STEP 12 universal baseline freeze. No speculative upstream feature race or unrelated deployment platform work. Preserve CI and current legacy tests; retirement of an obsolete assertion requires exact replacement proof, not deletion to make CI pass.
 
 Baseline source: 9124549934fcf6d002d6eba017b63d2fd8e71f8b; tree 93f28cd1f6b704ffd2fd7690c518838f4a1b7570; installed v0.5.51 per prior operator evidence, failed integrated audits preserved, actual initial failure/call counts UNKNOWN. Production HOLD, auto deployment DISABLED. File classification is a migration decision register, not an implementation or semantic audit of every line. [Register guide](UNIVERSAL_LOCAL_MIGRATION_2026-12-08.md) and [exact file inventory](UNIVERSAL_LOCAL_FILE_REGISTER_2026-12-08.csv).
+
+
+## 2026-12-10 — operator-approved UC-R1
+
+[UC-R1-2026-12-10](UNIVERSAL_LOCAL_GOVERNANCE_AMENDMENT_2026-12-10.md) governs risk-based verification responsibility and finite STEP01-D/02 exit, without changing UC/AC safety requirements, prior evidence or current completion flags. See [gate crosswalk](UNIVERSAL_LOCAL_COMMON_EXIT_GATE_2026-12-10.csv) and [residual responsibility overlay](UNIVERSAL_LOCAL_RESIDUAL_RESPONSIBILITY_2026-12-10.csv). Historical status rows are not promoted by adoption.
+
+
+## 2026-12-11 — operator-directed UC-R2
+
+[UC-R2 personal-server essential-safety amendment](UNIVERSAL_LOCAL_PERSONAL_USE_AMENDMENT_2026-12-11.md) supersedes the applicable Local-only threat-model and verification burden where explicitly stated, without changing prior evidence or authorizing live operations. Existing legacy and installed controls remain unchanged.
+
+
+## 2026-12-11 — current UC-R2 closure and STEP11/12 handoff
+
+Current authoritative status: **STEP10 COMPLETE_UC_R2_OFFLINE** on accepted product `d37e8f67a54af0a0f149579231896811a213626c` / tree `07fb646cba1f4a23fb29a898819f7ba580d177ac`; 16/16 product workflows, 23/23 jobs, 12/12 required Local workflows, all ten G10 gates PASS_UC_R2_BOUNDED. Closure record `a3e4f757782ef296393b2678175f13817265937c` is documentation-only. The standard personal profile is personal-local-v2 via personal-audit; full_inventory_verified=false. Earlier pending or blocked text is historical, not current status. See [final acceptance evidence](UNIVERSAL_LOCAL_STEP10_UC_R2_EVIDENCE_2026-12-11.md) and [STEP11/STEP12 handoff](UNIVERSAL_LOCAL_STEP11_STEP12_HANDOFF_2026-12-11.md).
+
+STEP11 NOT_AUTHORIZED; STEP12 NOT_STARTED; production HOLD; automatic deployment DISABLED. Existing Native install/update contract and trust anchors unchanged. Actual source review: release_management.native_exec invokes scan/native-family-scan; native_operator/native_enrollment audit-update therefore does not automatically exercise personal-audit. Do not count a Legacy scan as Personal Local acceptance; select and verify an authorized exact-source execution route before actual installation/audit. Existing Native installation instructions require reviewed merged source and signed bundles; no bypass or Main merge approval in this handoff. Review-only Ubuntu artifact 16487290929 remains pinned to d37e8f67, not a later documentation HEAD. README and this Native Kit document are manifest inputs; these explanatory document changes do not change the accepted product executable source or retroactively alter that archived Kit. A new Kit from a new commit has its own identity. No live access, signing, install, merge, deploy, or visibility change. No new product code or test changes.

@@ -57,11 +57,15 @@ def main():
                 argv=sandbox.sandbox_command(root,source,sandbox.FIXED,interp,action)
                 if action=="tests":
                     argv[-1]="/fixed/ops/worker/ci-full-suite-diagnostic.py"
-                result=subprocess.run(argv,user=UID,group=UID,extra_groups=[],cwd="/",
-                    env={"PATH":"/usr/bin:/bin","LC_ALL":"C"},stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=180)
-                print("FIXTURE DIAGNOSTIC",interp,action,result.returncode,
-                      result.stdout[-16000:].decode("utf-8","replace"),flush=True)
+                try:
+                    result=subprocess.run(argv,user=UID,group=UID,extra_groups=[],cwd="/",
+                        env={"PATH":"/usr/bin:/bin","LC_ALL":"C"},stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=180)
+                    print("FIXTURE DIAGNOSTIC",interp,action,result.returncode,
+                          result.stdout[-16000:].decode("utf-8","replace"),flush=True)
+                except subprocess.TimeoutExpired as exc:
+                    print("FIXTURE DIAGNOSTIC TIMEOUT",interp,action,
+                          (exc.stdout or b"")[-16000:].decode("utf-8","replace"),flush=True)
             ci.require(ok,interp+" actual full "+action)
     print("ACTUAL_FULL_FIXED_SUITE_VERIFIED",flush=True)
 

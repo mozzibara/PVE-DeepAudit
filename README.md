@@ -1162,3 +1162,21 @@ Volume metadata GETs can likewise call storage-specific backends. These are
 enabling on production/storage hardware. See
 `docs/P1-STORAGE-VOLUME-PRUNE-V0522.md` for official source, permissions,
 exact whitelist, HMAC privacy boundaries and limitations.
+
+
+**2026-12-10 current verification governance:** [UC-R1-2026-12-10](docs/governance/UNIVERSAL_LOCAL_GOVERNANCE_AMENDMENT_2026-12-10.md) applies to new Local source-development sequencing and acceptance. Existing UC safety, prior Legacy contracts and operational HOLD remain unchanged. STEP01-D/02 are still PARTIAL; STEP03 remains BLOCKED pending actual common acceptance.
+
+
+### Personal Local v2 (UC-R2)
+
+The standard personal-server CLI is `pve-deepaudit personal-audit --output <private-raw-base> --report-output <private-report-base>`. Use existing separate owner-only directories and Host Native root where required. It selects the reviewed bounded Host/Guest profile, preserves sealed Raw and verifies the derived private report. Default Raw budget 1024 MiB, per-command 256 MiB, reserve 64 MiB, 30 s per command and 1800 s total. `--usb-smart` and `--mounted-backup-metadata` are opt-in and may wake disks; `--safe-output` is optional and separate. Exit 0 means bounded successful observation, not all devices or a healthy server; 1 is explicit partial coverage; 2 invalid input/preflight; 3 required collection, execution or publication failure; 4 integrity/projection verification failure; 130 interruption. Inspect `audit_status`, `coverage_reasons`, and private reports. Existing `local-audit` and explicit candidate/Preview options retain their semantics. STEP10 acceptance is an external exact-baseline Register decision; this implementation increment is pending final CI and Kit acceptance and does not authorize installation or real audit.
+
+
+Expanded private Host/Combined reports retain their existing inline `operations` and `allocations` when the metadata document fits. If the existing per-document 64 KiB cap would be exceeded, `coverage_indexes` instead references `host-operations-index.json` and `host-allocations-index.json`; reconstruct operation rows in page-offset order and allocations by operation ID. The existing page byte counts and SHA-256 references plus Raw-derived report verification protect all rows. No cap increase, evidence removal, or Safe export requirement.
+
+
+## 2026-12-11 — current UC-R2 closure and STEP11/12 handoff
+
+Current authoritative status: **STEP10 COMPLETE_UC_R2_OFFLINE** on accepted product `d37e8f67a54af0a0f149579231896811a213626c` / tree `07fb646cba1f4a23fb29a898819f7ba580d177ac`; 16/16 product workflows, 23/23 jobs, 12/12 required Local workflows, all ten G10 gates PASS_UC_R2_BOUNDED. Closure record `a3e4f757782ef296393b2678175f13817265937c` is documentation-only. The standard personal profile is personal-local-v2 via personal-audit; full_inventory_verified=false. Earlier pending or blocked text is historical, not current status. See [final acceptance evidence](docs/governance/UNIVERSAL_LOCAL_STEP10_UC_R2_EVIDENCE_2026-12-11.md) and [STEP11/STEP12 handoff](docs/governance/UNIVERSAL_LOCAL_STEP11_STEP12_HANDOFF_2026-12-11.md).
+
+STEP11 NOT_AUTHORIZED; STEP12 NOT_STARTED; production HOLD; automatic deployment DISABLED. Existing Native install/update contract and trust anchors unchanged. Actual source review: release_management.native_exec invokes scan/native-family-scan; native_operator/native_enrollment audit-update therefore does not automatically exercise personal-audit. Do not count a Legacy scan as Personal Local acceptance; select and verify an authorized exact-source execution route before actual installation/audit. Existing Native installation instructions require reviewed merged source and signed bundles; no bypass or Main merge approval in this handoff. Review-only Ubuntu artifact 16487290929 remains pinned to d37e8f67, not a later documentation HEAD. README and this Native Kit document are manifest inputs; these explanatory document changes do not change the accepted product executable source or retroactively alter that archived Kit. A new Kit from a new commit has its own identity. No live access, signing, install, merge, deploy, or visibility change. No new product code or test changes.

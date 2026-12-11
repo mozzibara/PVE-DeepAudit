@@ -58,7 +58,9 @@ class DynamicTrustTests(unittest.TestCase):
             [{"storage":"local","active":1,"content":"images,rootdir"},
              {"storage":"a/../secret","active":1}, {"storage":"offline","active":0}])
         self.assertEqual([s["storage"] for s in storages["targets"]], ["local"])
-        self.assertTrue(all(n in ACTIONS for n in ACTIONS))
+        # Independent fixed family oracle: NATIVE_AI_PROTOCOL.md.
+        self.assertEqual(ACTIONS, ("inventory", "guests", "smart-raid", "docker",
+                                   "storage", "backup", "network", "pbs"))
 
     def test_private_operator_PBS_profile_cannot_be_set_by_model(self):
         with tempfile.TemporaryDirectory() as tmp:

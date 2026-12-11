@@ -17,11 +17,73 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 133
+EXPECTED_CALLSITES = 175
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
 REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
+    # UC STEP 02: 18 explicitly reviewed local-only sites (13 keys).
+    # Raw persistence is NOT a portable/AI output and never changes legacy gates.
+    ("local_audit", "_control_read", "os.open"):
+        ("local-cgroup-read", "fixed control pseudo-file, no-follow", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_control_write", "os.open"):
+        ("local-cgroup-control", "own dedicated leaf control files only", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_control_write", "os.write"):
+        ("local-cgroup-control", "fixed exact limit or own leaf kill value", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "spawn_kwargs", "os.open"):
+        ("local-cgroup-attach", "own leaf cgroup.procs descriptor", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_join_before_exec", "os.write"):
+        ("local-cgroup-attach", "0 means child itself before exec", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_global_lock", "os.open"):
+        ("local-global-lock", "root-owned fixed /run directory or existing private lock inode", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_global_lock", "fcntl.flock"):
+        ("local-global-lock", "exclusive nonblocking cooperative lock", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_cgroup_session", "os.open"):
+        ("local-cgroup-read", "fixed cgroup2 mount, dedicated parent, own leaf/control only", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_cgroup_session", "os.mkdir"):
+        ("local-cgroup-leaf", "unique own leaf, no parent controller changes", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_cgroup_session", "os.rmdir"):
+        ("local-cgroup-leaf", "only own empty leaf after population check", "root-owned-runtime-boundary", "local-run"),
+    ("local_audit", "_private_dir", "os.open"):
+        ("read-only-dirfd", "absolute directory walk; no-follow", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_new_dir", "os.mkdir"):
+        ("local-private-raw-layout", "exclusive audit run directory; 0700", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_new_dir", "os.open"):
+        ("read-only-dirfd", "exclusive run directory; no-follow", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_new_dir", "os.fsync"):
+        ("local-raw-durability", "parent directory checkpoint", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_new_file", "os.open"):
+        ("local-private-raw-sink", "fixed operation filenames; O_EXCL/O_NOFOLLOW/0600", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_write_all", "os.write"):
+        ("local-private-raw-sink", "raw stdout/stderr or bounded metadata; private dirfd", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_publish", "os.fsync"):
+        ("local-raw-durability", "pending metadata and directory checkpoint", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_rename_noreplace", "bound-writer:libc.renameat2"):
+        ("local-private-no-replace-kernel-publication", "Linux renameat2 RENAME_NOREPLACE, same private dirfd, fixed relative names; no fallback", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_publish", "_rename_noreplace"):
+        ("local-private-atomic-metadata", "same private dirfd; new fixed filename", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_publication_guard", "os.fsync"):
+        ("local-private-publication-guard", "empty exclusive marker and directory before final rename", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_publish", "os.unlink"):
+        ("local-private-publication-guard", "only own checkpoint marker after final metadata directory fsync", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_write_local_documents", "_rename_noreplace"):
+        ("local-derived-publication", "unique pending directory to final within same private parent", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_write_local_documents", "os.fsync"):
+        ("local-derived-publication", "parent checkpoint before publication guard removal", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_write_local_documents", "os.unlink"):
+        ("local-derived-publication", "only own publication marker after directory checkpoint", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_capture", "os.fsync"):
+        ("local-raw-durability", "directory, raw chunks and completion checkpoints", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_capture", "subprocess.Popen"):
+        ("local-fixed-read-only-process", "registry argv only via public root entrypoint; private fixture injection in tests; no shell", "0700/0600/private-local", "local-run"),
+    ("local_audit", "append", "os.fsync"):
+        ("local-segment-durability", "new private part directory and retained chunk checkpoints", "0700/0600/private-local", "local-run"),
+    ("local_audit", "_run", "fcntl.flock"):
+        ("nonblocking-local-run-lock", "same private output directory; no file creation", "no-data-write", "local-run"),
+    ("local_audit", "guard", "open"):
+        ("device-boot-identity-read", "fixed kernel boot_id path, bounded ASCII read only", "no-write", "unregistered-device-primitive"),
+    ("local_audit", "_read_blob", "os.open"):
+        ("read-only-raw-verifier", "private regular no-follow/nonblock evidence read", "0700/0600/private-local", "local-run"),
     ("admin_readonly_runtime", "read_admin_inventory", "b.json"):
         ("bounded-read-parser", "in-memory authoritative node/resource JSON", "no-write", "process"),
     ("admin_readonly_runtime", "_target_guard", "budget.json"):
@@ -120,6 +182,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("operator-approved-control-retirement", "fixed exact signed retained sibling", "root-only", "installation"),
     ("release_management", "native_control_transition", "pending.rename"):
         ("operator-approved-control-replacement", "verified pending exact signed control", "root-only", "installation"),
+    ("release_management", "native_personal_exec", "subprocess.run"):
+        ("personal-local-signed-child", "exact active signed entrypoint and exclusive private Raw/Report roots", "existing Local limits and verified sealed replay", "local-operator"),
     ("release_management", "_run_native_child", "subprocess.Popen"):
         ("operator-approved-root-audit-child", "exact signed Native child/cgroup cancellation", "fixed argv/no shell/no raw output", "one scan"),
     ("release_management", "_run_native_child", "subprocess.run"):
@@ -281,7 +345,8 @@ WRITE_CALLS = {
     "open", "builtins.open", "io.open", "os.open", "os.fdopen", "os.write",
     "os.mkdir", "os.makedirs", "os.replace", "os.system", "os.popen",
     "os.chown", "os.chmod", "os.fsync", "os.symlink", "os.unlink",
-    "os.rename", "fcntl.flock", "server.bind", "syslog.syslog",
+    "os.rename", "os.rmdir", "fcntl.flock", "server.bind", "syslog.syslog",
+    "libc.renameat2", "_rename_noreplace",
     "json.dump", "pickle.dump",
     "tempfile.TemporaryFile", "tempfile.NamedTemporaryFile",
     "tempfile.TemporaryDirectory", "tempfile.SpooledTemporaryFile",

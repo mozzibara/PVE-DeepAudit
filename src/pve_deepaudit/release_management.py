@@ -34,6 +34,10 @@ SERVICE = "pve-deepaudit-broker.service"
 MAX_FILE = 3_000_000
 MAX_TOTAL = 16_000_000
 MAX_FILES = 256
+PERSONAL_CHILD_TIMEOUT = 1860
+PERSONAL_REPLAY_TIMEOUT = 300
+# Child hard limit, separate cooperative replay, and operator overhead.
+PERSONAL_OPERATOR_TIMEOUT = PERSONAL_CHILD_TIMEOUT + PERSONAL_REPLAY_TIMEOUT + 60
 VERSION = re.compile(r"0|[1-9][0-9]*")
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 SHA40 = re.compile(r"[a-f0-9]{40}\Z")
@@ -929,6 +933,158 @@ def native_exec(expected_commit: str, *, guest_intake: bool = False, guest_tls: 
         return {"status": "SCAN_EXITED_ZERO", "commit": expected_commit,
                 "run_id": run_id, "report_sha256": hashlib.sha256(payload).hexdigest(),
                 "complete_host_audit_proven": False, "automatic_deployment_enabled": False}
+
+
+def _personal_result(verified, code, *, outcome=None, verification=None, counts=None):
+    """Minimized result; never return paths, raw text, identifiers or credentials."""
+    return {"schema": "pve-deepaudit-native-personal-result-v1",
+            "commit": verified["commit"], "release_id": verified["release_id"],
+            "manifest_sha256": verified["manifest_sha256"], "profile": "personal-local-v2",
+            "exit_code": code, "audit_status": (outcome or {}).get("audit_status", {
+                2: "PRECONDITION_BLOCKED", 3: "REQUIRED_COLLECTION_FAILED",
+                4: "INTEGRITY_UNVERIFIED", 130: "INTERRUPTED"}[code] if code not in (0, 1) else "UNVERIFIED"),
+            "coverage_reasons": (outcome or {}).get("coverage_reasons", []),
+            "verification": verification, "counts": counts,
+            "options": {"usb_smart": False, "mounted_backup_metadata": False, "safe_export": False},
+            "full_inventory_verified": False, "automatic_deployment_enabled": False}
+
+
+def _personal_child_path(value, base):
+    if type(value) is not str:
+        raise ReleaseDenied("Personal result path missing")
+    path = Path(value)
+    if not path.is_absolute() or path.parent != base or path.name in {"", ".", ".."}:
+        raise ReleaseDenied("Personal result outside exact private output")
+    return path
+
+
+def _personal_verified_result(verified, code, payload, raw_base, report_base):
+    """Replay only the sealed results of this invocation; no new collection."""
+    from collections import Counter
+    from . import local_audit as local
+    doc = json.loads(payload, object_pairs_hook=_pairs,
+                     parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+    required = {"host_run", "guest_run", "state", "audit_status", "exit_code",
+                "coverage_reasons", "profile", "private_report", "safe_bundle",
+                "safe_export_state", "full_inventory_verified", "default_profile_promoted",
+                "step10_acceptance"}
+    if (type(doc) is not dict or set(doc) != required or type(doc["exit_code"]) is not int
+            or doc["exit_code"] != code or doc["profile"] != "personal-local-v2"
+            or doc["full_inventory_verified"] is not False or doc["safe_bundle"] is not None
+            or doc["safe_export_state"] != "NOT_REQUESTED"
+            or doc["default_profile_promoted"] is not True
+            or doc["step10_acceptance"] != "EXTERNAL_REGISTER"):
+        raise ReleaseDenied("Personal result contract mismatch")
+    host = _personal_child_path(doc["host_run"], raw_base)
+    report = _personal_child_path(doc["private_report"], report_base)
+    guest = None if doc["guest_run"] is None else _personal_child_path(doc["guest_run"], raw_base)
+    hv = local.verify_local(host)
+    def sealed(verdict):
+        return (verdict.get("integrity_verified") is True
+                and verdict.get("source_matches_current") is True
+                and verdict.get("execution_mode") == "LOCAL_HOST"
+                and verdict.get("session_cleanup") != "PENDING_ACTIVE_CONTEXT")
+    if not sealed(hv) or hv["schema"] != local.SCHEMA_V2:
+        raise ReleaseDenied("Personal host Raw unverified")
+    gv = None
+    if guest is None:
+        replay = local.verify_local_report(report, host, personal_status=True, coverage_summary=True)
+        if replay.get("projection_verified") is not True or replay.get("raw_integrity_verified") is not True:
+            raise ReleaseDenied("Personal host report unverified")
+    else:
+        if guest == host:
+            raise ReleaseDenied("Personal guest aliases host")
+        gv = local.verify_local(guest)
+        if not sealed(gv) or gv["schema"] != local.SCHEMA_GUEST:
+            raise ReleaseDenied("Personal guest Raw unverified")
+        replay = local.verify_local_combined_report(report, host, guest, personal_status=True, coverage_summary=True)
+        if replay.get("integrity_verified") is not True or replay.get("origin_cross_run_verified") is not True:
+            raise ReleaseDenied("Personal linked report unverified")
+    outcome = replay["personal_outcome"]
+    if (outcome != {key: doc[key] for key in ("audit_status", "exit_code", "coverage_reasons")}
+            or outcome["exit_code"] != code
+            or outcome["audit_status"] != ("BOUNDED_SUCCESS" if code == 0 else "PARTIAL")
+            or (guest is None and code == 0)):
+        raise ReleaseDenied("Personal coverage verdict differs from verified report")
+    # Existing verifiers validate the owner-private directories and files,
+    # page inventory, projection and (when present) cross-run origin.
+    counts = {"host_operations": dict(Counter(state for _, state in hv["outcomes"])),
+              "guest_operations": None if gv is None else dict(Counter(state for _, state in gv["outcomes"])),
+              "guest_inventory_count": None if gv is None else len(gv["guest_plan"]["inventory"]),
+              "guest_stage_present": gv is not None,
+               "domain_coverage": replay["personal_coverage"]}
+    return _personal_result(verified, code, outcome=outcome, counts=counts,
+        verification={"host_raw": True, "guest_raw": None if gv is None else True,
+                      "guest_origin": None if gv is None else True,
+                      "private_report_replay": True, "private_permissions": True})
+
+
+def native_personal_exec(expected_commit: str, confirmation: str) -> dict:
+    """Local operator only; same release lock as switch, no Legacy scan or retry."""
+    _require_root()
+    if type(expected_commit) is not str or not SHA40.fullmatch(expected_commit) or confirmation != "PERSONAL:" + expected_commit:
+        raise ReleaseDenied("Exact Personal Local launch confirmation required")
+    from . import local_audit as local
+    with native_release_session(expected_commit) as verified:
+        _verify_control_origin()
+        control = verify_bundle(CONTROL, CONTROL_TRUST, require_root_owned=True)
+        if (control["commit"] != expected_commit
+                or control["manifest_sha256"] != verified["manifest_sha256"]
+                or not native_services_inactive()):
+            raise ReleaseDenied("Personal Local requires matching signed inactive Control and Release")
+        root = native_audit_root()
+        name = "personal-" + secrets.token_hex(16)
+        work = root / name
+        raw, report = work / "raw", work / "report"
+        # Reuse Local's exclusive owner-private creation primitives. Never
+        # overwrite, delete, or reuse a prior audit, even after failure.
+        try:
+            parent = local._private_dir(root)
+            try:
+                fd = local._new_dir(parent, name)
+                try:
+                    for part in ("raw", "report"):
+                        os.close(local._new_dir(fd, part))
+                finally:
+                    os.close(fd)
+            finally:
+                os.close(parent)
+        except (OSError, ValueError):
+            return _personal_result(verified, 3)
+        entry = BASE / "releases" / verified["release_id"] / "entrypoint.py"
+        argv = ["/usr/bin/python3", "-I", "-B", str(entry), "personal-audit",
+                "--output", str(raw), "--report-output", str(report)]
+        try:
+            # The reviewed child emits one fixed, small JSON result; raw
+            # command outputs are written by the existing bounded engine.
+            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, shell=False, check=False, timeout=PERSONAL_CHILD_TIMEOUT,
+                env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C",
+                     "LANG": "C", "SYSTEMD_PAGER": "cat", "PAGER": "cat"})
+        except KeyboardInterrupt:
+            return _personal_result(verified, 130)
+        except (OSError, subprocess.SubprocessError):
+            return _personal_result(verified, 3)
+        code = proc.returncode
+        if code not in (0, 1):
+            return _personal_result(verified, code if code in (2, 3, 4, 130) else 3)
+        if len(proc.stdout) > 8192:
+            return _personal_result(verified, 4)
+        # Replay reuses only sealed evidence and the existing cooperative
+        # derived deadline. A blocked syscall is not preempted by this check.
+        token = local._DERIVED_DEADLINE.set(min(local._DERIVED_DEADLINE.get(),
+                                               time.monotonic() + PERSONAL_REPLAY_TIMEOUT))
+        try:
+            local._check_derived_deadline()
+            result = _personal_verified_result(verified, code, proc.stdout, raw, report)
+            local._check_derived_deadline()
+            return result
+        except KeyboardInterrupt:
+            return _personal_result(verified, 130)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, RecursionError):
+            return _personal_result(verified, 4)
+        finally:
+            local._DERIVED_DEADLINE.reset(token)
 
 
 def _claim_admin_update_approval(expected_commit: str, verified: dict, inventory,

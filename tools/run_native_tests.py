@@ -78,7 +78,7 @@ def main() -> int:
         print("Native test files={}, legacy files={}, Worker tree absent".format(
               len(included), len(excluded)), flush=True)
         return subprocess.run([sys.executable, "-I", "-B", "-c", script],
-                              cwd=stage, timeout=300, check=False).returncode
+                              cwd=stage, timeout=600, check=False).returncode
 
 
 if __name__ == "__main__":

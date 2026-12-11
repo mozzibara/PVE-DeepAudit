@@ -2,7 +2,10 @@
 import sys, unittest
 sys.path[:0]=["/fixed/src","/fixed"]
 suite=unittest.defaultTestLoader.discover("/fixed/tests")
-r=unittest.TextTestRunner(verbosity=0).run(suite)
+# The gate already failed. This diagnostic must expose the first failing
+# test instead of silently rerunning a whole suite within a shorter budget.
+# Its result is never substituted for the fixed-suite acceptance result.
+r=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
 print("COUNTS",r.testsRun,len(r.failures),len(r.errors),len(r.skipped))
 for test,reason in r.skipped:
     print("SKIP",test.id(),reason)
