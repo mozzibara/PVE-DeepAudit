@@ -127,6 +127,12 @@ def identity():
     real = os.path.realpath(path)
     if not real.startswith("/sys/devices/") or re.search(r"/usb[0-9]+(?:/|$)", real):
         return False
+    if transport in ("ata","sata") and not re.search(r"/ata[0-9]+/", real):
+        return False
+    if transport == "nvme":
+        controller = re.match(r"nvme[0-9]+", name)[0]
+        if read("/sys/class/nvme/" + controller + "/transport") != "pcie":
+            return False
     st = os.lstat("/dev/" + name)
     return (stat.S_ISBLK(st.st_mode) and
             str(os.major(st.st_rdev)) + ":" + str(os.minor(st.st_rdev)) == dev and
@@ -2938,6 +2944,12 @@ def _storage_artifact_targets(stores, text, window, *, mounted_local=False):
             row["selection_state"] = "REQUIRED_MOUNT_NOT_QUALIFIED"
             continue
         allowed_base = ("tmpfs", "ext4", "xfs", "btrfs", "zfs") if mounted_local else ("tmpfs",)
+        # Do not scan a likely stale directory on the root filesystem when a
+        # configured external mount is absent. The canonical PVE local store
+        # is the only reviewed covering-root exception for this opt-in route.
+        if mounted_local and base == "/" and path != "/var/lib/vz":
+            row["selection_state"] = "REQUIRED_MOUNT_NOT_QUALIFIED"
+            continue
         if (mounted_local and chain[base][3] in ("ext4", "xfs", "btrfs") and
                 not chain[base][4].startswith("/dev/")):
             row["selection_state"] = "BACKING_OR_POWER_POLICY_UNVERIFIED"
@@ -3487,6 +3499,9 @@ def _personal_health_result(value, device):
             return {**result, "state": "REPORTED_IDENTITY_UNQUALIFIED"}
         if "smart_status" in obj and type(obj["smart_status"]) is not dict:
             return result
+        table = obj.get("ata_smart_attributes")
+        if type(table) is dict and ("table" in table and (type(table["table"]) is not list or len(table["table"]) > 256)):
+            return result
         key = "smart-" + device["name"]
         records = {"lsblk": {"id": "host-block-transport", "status": "ok", "truncated": False,
                             "_stdout": json.dumps({"blockdevices":[device]}, allow_nan=False)},
@@ -3551,7 +3566,7 @@ def _personal_host_detail(fd, verdict):
         except UnicodeError:
             return None
     block = _host_json(fd, verdict, "host-block-transport")
-    devices = {row["name"]:row for row in block["blockdevices"]} if _validated_block_tree(block) else {}
+    devices = {row["name"]:row for row in block["blockdevices"] if row["type"] == "disk"} if _validated_block_tree(block) else {}
     targets = _personal_health_inputs(fd, verdict["segment_bytes"])
     health, findings = [], []
     for target in targets or ():

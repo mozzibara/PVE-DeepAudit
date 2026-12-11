@@ -1516,6 +1516,95 @@ class LocalAuditTests(unittest.TestCase):
         self.assertIsNone(a._normalize_bound_health_payload('ATA_SAT_SMART', bytes(ata)))
         self.assertIsNone(a._normalize_bound_health_payload('USB_BRIDGE', bytes(ata)))
 
+    def test_personal_sealed_host_routes_replay_private_and_safe(self):
+        import base64
+        ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY,
+               *a.HOST_INVENTORY_REGISTRY, *a.HOST_CONTROL_REGISTRY, *a.HOST_IDENTITY_REGISTRY,
+               *a.HOST_RUNTIME_REGISTRY, *a.HOST_PERSONAL_REGISTRY, *a.PERSONAL_HEALTH_IDS,
+               *a.PERSONAL_BACKUP_IDS, *a.PAGE_IDS)
+        window = {"node":"fixture","since":1780000000-90*86400,"until":1780000000}
+        disk = {"name":"sda","type":"disk","tran":"sata","serial":"PRIVATE-SERIAL","size":1000}
+        snapshot = {"blockdevices":[{"name":"sda","kname":"sda","type":"disk","tran":"sata","maj:min":"8:0","disk-seq":1}]}
+        boot = "12345678-1234-1234-1234-123456789abc"
+        raw_smart = {"smartctl":{"exit_status":8},"device":{"protocol":"ATA"},"serial_number":"PRIVATE-SERIAL",
+                     "smart_status":{"passed":False},"temperature":{"current":35}}
+        payload = {"host-block-transport":json.dumps({"blockdevices":[disk]}),
+                   "block-devices":json.dumps({"blockdevices":[disk]}),
+                   "device-instance-before":json.dumps(snapshot),"device-instance-after":json.dumps(snapshot),
+                   "device-boot-before":boot+"\n","device-boot-after":boot+"\n",
+                   "pve-storage-config":json.dumps([{"storage":"local","type":"dir","path":"/var/lib/vz","content":"backup"}]),
+                   "host-mountinfo":"1 2 8:1 / / rw - ext4 /dev/sda1 rw\n",
+                   "personal-health-0":json.dumps({"state":"CAPTURED","returncode":8,
+                       "raw_b64":base64.b64encode(json.dumps(raw_smart).encode()).decode()}),
+                   "personal-backup-0":json.dumps({"state":"OBSERVED","examined":1,"unqualified":0,
+                       "artifacts":[["vzdump-qemu-101-2026_12_11-01_00_00.vma.zst",2048,1]]}),
+                   "personal-zpool-list":"tank\t1G\t512M\t512M\tDEGRADED\n",
+                   "personal-nft-tables":json.dumps({"nftables":[{"table":{"family":"inet","name":"proxmox-firewall"}}]}),
+                   "personal-unit-0":"Id=pveproxy.service\nLoadState=loaded\nActiveState=active\nMainPID=42\nControlGroup=/system.slice/pveproxy.service\nFragmentPath=/usr/lib/systemd/system/pveproxy.service\n",
+                   "host-process-executables":"42 /usr/bin/perl\n","pve-guests":"[]","interfaces":"[]","cpu":"{\"lscpu\":[]}"}
+        called = {}
+        def resolve(op,fd=None):
+            if op in a.PERSONAL_HEALTH_IDS:
+                return a._personal_health_vectors(fd,op,4096)[0]
+            if op in a.PERSONAL_BACKUP_IDS:
+                return a._storage_artifact_vectors(fd,op,window,4096)[0]
+            return a._fixed_host_vectors(op,v2=True,window=window)[0]
+        capture = a._capture
+        def fixture_capture(fd,op,argv,**kwargs):
+            called[op] = argv
+            return capture(fd,op,(sys.executable,"-I","-B","-c",
+                          "import sys;sys.stdout.write("+repr(payload.get(op,"[]"))+")"),**kwargs)
+        with patch.object(a,"_capture",side_effect=fixture_capture):
+            raw = a._run(self.base,ops,resolve,timeout=4,whole_timeout=180,
+                         per_command_bytes=65536,total_bytes=16*1024*1024,reserve=0,
+                         segment_bytes=4096,page_window=window,execution_mode="LOCAL_HOST",host_argv_contract=True)
+        self.assertEqual(set(called)&set(a.PERSONAL_HEALTH_IDS),{"personal-health-0"})
+        self.assertEqual(set(called)&set(a.PERSONAL_BACKUP_IDS),{"personal-backup-0"})
+        self.assertEqual(json.loads(called["personal-health-0"][-1]),["sda","8:0",1,boot,"sata"])
+        before = a.verify_local(raw)
+        self.assertTrue(before["integrity_verified"])
+        out = self.base/"out"
+        out.mkdir(mode=0o700)
+        with patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline only")):
+            detail = a.analyze_local(raw)
+            personal = detail["host_inventory_detail"]["personal_host"]
+            rows = personal["observations"]["personal"]
+            self.assertEqual(rows["device_health"][0]["metrics"]["smart_status"],"failed")
+            self.assertEqual(rows["zfs_pools"][0]["health"],"DEGRADED")
+            self.assertEqual(rows["services"][0]["reported_executable_path"],"/usr/bin/perl")
+            self.assertEqual(personal["nft_table_summary"]["proxmox_tables"],1)
+            self.assertEqual(detail["host_control_detail"]["observations"]["control"]["backup_artifact_stores"][0]["observation"]["regular_archive_files_observed"],1)
+            private = a.write_local_report(raw,out)
+            self.assertTrue(a.verify_local_report(private,raw)["projection_verified"])
+            safe = a.write_local_safe_bundle(raw,out)
+            self.assertTrue(a.verify_local_safe_bundle(safe))
+        self.assertEqual(a.verify_local(raw),before)
+        self.assertNotIn("PRIVATE-SERIAL",(safe/"safe-coverage.json").read_text())
+        self.assertNotIn("reported_executable_path",(safe/"safe-coverage.json").read_text())
+        self.assertTrue((private/"host-personal-device_health-index.json").is_file())
+        metadata = raw/"personal-health-0.result.json"
+        doc = json.loads(metadata.read_text())
+        doc["argv_sha256"] = a._argv_digest(("wrong",))
+        metadata.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(a.LocalAuditError,"Health argv contradicts"):
+            a.verify_local(raw)
+
+    def test_personal_candidate_cli_explicit_and_old_profile_unchanged(self):
+        from contextlib import redirect_stdout,redirect_stderr
+        from io import StringIO
+        from pve_deepaudit.cli import main
+        args = ["local-audit","--output",str(self.base)]
+        with patch.object(a,"run_personal_local_candidate",return_value={"step10_complete":False}) as call, \
+                redirect_stdout(StringIO()),redirect_stderr(StringIO()):
+            self.assertEqual(main([*args,"--mounted-backup-metadata"]),2)
+            self.assertEqual(main([*args,"--personal-local-candidate"]),2)
+            self.assertEqual(main([*args,"--personal-local-candidate","--maximum-available-preview","--report-output",str(self.base)]),2)
+            call.assert_not_called()
+            self.assertEqual(main([*args,"--personal-local-candidate","--report-output",str(self.base)]),1)
+            self.assertIs(call.call_args.kwargs["mounted_backup_metadata"],False)
+            self.assertEqual(main([*args,"--personal-local-candidate","--report-output",str(self.base),"--mounted-backup-metadata"]),1)
+            self.assertIs(call.call_args.kwargs["mounted_backup_metadata"],True)
+
     def test_personal_profile_plan_health_and_mount_policy(self):
         ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY,
                *a.HOST_INVENTORY_REGISTRY, *a.HOST_CONTROL_REGISTRY, *a.HOST_IDENTITY_REGISTRY,
@@ -1549,6 +1638,9 @@ class LocalAuditTests(unittest.TestCase):
                          a.PERSONAL_BACKUP_IDS[0])
         remote = "1 2 0:1 / / rw - nfs remote rw\n"
         self.assertNotIn("operation",a._storage_artifact_targets(stores,remote,window,mounted_local=True)[0])
+        stale = [{**stores[0],"path":"/mnt/missing"}]
+        self.assertEqual(a._storage_artifact_targets(stale,mount,window,mounted_local=True)[0]["selection_state"],
+                         "REQUIRED_MOUNT_NOT_QUALIFIED")
         compile(a.PERSONAL_HEALTH_PROGRAM,"<fixed-health>","exec")
 
     def test_personal_health_legacy_metrics_and_service_observations(self):
@@ -1561,7 +1653,7 @@ class LocalAuditTests(unittest.TestCase):
         out = a._personal_health_result(envelope(raw),disk)
         self.assertEqual(out["state"],"OBSERVED")
         self.assertEqual(out["metrics"]["smart_status"],"failed")
-        self.assertTrue(any(f["rule"] == "SMART_FAILED" for f in out["findings"]))
+        self.assertTrue(any(f["rule_id"] == "SMART_FAILED" for f in out["findings"]))
         self.assertFalse(out["no_wake_verified"])
         self.assertEqual(a._personal_health_result(envelope({**raw,"serial_number":"other"}),disk)["state"],"REPORTED_IDENTITY_DIFFERS")
         self.assertEqual(a._personal_health_result(envelope(raw,state="TARGET_CHANGED"),disk)["state"],"TARGET_CHANGED")
