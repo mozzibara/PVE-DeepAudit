@@ -23,3 +23,8 @@ Validate actual protected /var/lib/pve-deepaudit/audits filesystem with statvfs,
 ## D/E — limits and verification
 Replay counts include fixed hardware, internal health, ZFS/LVM mapping, PVE storage/backup, host OS/packages/services, network/firewall, host runtime, guest inventory/OS/service/network/QGA/local PBS/runtime. Missing stage is null. Raw-only capture is not semantic observation; counts and reasons cannot claim full inventory or actual restore. Existing verified Raw/Report/Origin and outcome contract remains. The adapter provides before-audit installed pins, not proof of actual rollback or current retention; separate exact verified operator receipt needed. 
 CI and new Kit for this candidate must be independently confirmed; no inherited PASS from v0.5.52 c16ab576. This document is not installation authorization or an executable script. L11-02 PARTIAL until exact candidate checks, retained-pair/output and execution procedure are prepared; L11-03~07 NOT_AUTHORIZED; STEP12 NOT_STARTED; Production HOLD; Auto Deploy DISABLED; full_inventory_verified=false. No R32/R33 expansion.
+
+
+## 2026-12-11 — exact v0.5.52 product evidence frozen
+
+See [L11-02 candidate acceptance](UNIVERSAL_LOCAL_STEP11_L11_02_CANDIDATE_ACCEPTANCE_2026-12-11.md). Product ca9670151f660fb5c36611d2ee2e854849b8e623: 16/16 workflows, 23/23 jobs and both Native Kits independently verified in prior review. No source modification. L11-02-C pending, no merge or live authorization. Later documentation CI is separate.
