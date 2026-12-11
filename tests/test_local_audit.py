@@ -428,6 +428,102 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(a._process_stat_identity(raw),(int(pid_text),int(suffix[19])))
         self.assertGreater(int(suffix[19]),0)
 
+    def test_wp03_prior_zfs_mount_dev_t_oracle(self):
+        dataset='PRIVATE-POOL/subvol-101-disk-0'
+        config={'rootfs':'z:subvol-101-disk-0'}
+        stores=[{'storage':'z','type':'zfspool','pool':'PRIVATE-POOL','content':'rootdir'}]
+        guest=f'4 2 0:12 / / rw - zfs {dataset} rw\n'
+        root='1 2 8:1 / / rw - ext4 PRIVATE-ROOT rw\n'
+        mount=f'3 1 0:12 / /PRIVATE-DATASET rw - zfs {dataset} rw\n'
+        def state(host):
+            relation=a._lxc_mount_relations(config,host,guest,stores=stores,vmid='101',node='fixture')['rows'][0]['named_volume_observation']
+            self.assertFalse(relation['guest_time_bracketed']);self.assertFalse(relation['backend_membership_verified'])
+            self.assertNotIn('PRIVATE',json.dumps(relation))
+            return relation['prior_host_zfs_relation']
+        self.assertEqual(state(root+mount),'PRIOR_HOST_ZFS_DEV_T_AGREES')
+        self.assertEqual(state(root+mount.replace('0:12','0:13')),'GUEST_ZFS_DEV_T_DIFFERS')
+        self.assertEqual(state(root),'HOST_DATASET_NOT_OBSERVED')
+        self.assertEqual(state(None),'HOST_MOUNT_SOURCE_UNAVAILABLE')
+        self.assertEqual(state(root+mount+mount.replace('3 1','5 1').replace('/PRIVATE-DATASET','/PRIVATE-OTHER')),'HOST_DATASET_MOUNT_AMBIGUOUS')
+        self.assertEqual(state(root+mount.replace(' / /PRIVATE',' /sub /PRIVATE')),'HOST_DATASET_MOUNT_UNQUALIFIED')
+        self.assertEqual(state(root+mount+'6 1 8:2 / /PRIVATE-DATASET rw - ext4 PRIVATE-OTHER rw\n'),'HOST_DATASET_MOUNT_UNQUALIFIED')
+
+    def test_wp04_wp05_raw_source_identity_oracles(self):
+        boot='11111111-1111-1111-1111-111111111111'
+        fields=['0']*49;fields[18]='913'
+        raw={'boot_text':boot+'\n','stat_text':'731 (PRIVATE ) worker) S '+' '.join(fields)+'\n',
+             'pid_link':'pid:[20]','cgroup_link':'cgroup:[30]','mount_link':'mnt:[40]','net_link':'net:[50]',
+             'exe_stat':(2049,190,stat.S_IFREG|0o755),'cgroup_text':'0::/system.slice/docker.service\n'}
+        fd={'fd':12,'fdinfo':'pos:\t0\nflags:\t0100000\nmnt_id:\t51\nino:\t91\n','stat':(2049,91,stat.S_IFREG|0o600)}
+        expected=(40,51,2049,91); g=('a'*40,731,90); h=('a'*40,731,91)
+        show='Id=docker.service\nInvocationID='+'a'*32+'\nMainPID=731\nControlGroup=/system.slice/docker.service\nActiveState=active\n'
+        manager={'boot':boot,'pidns':20,'cgroupns':30}
+        def disk(after=raw,last=fd,object_key=expected):
+            result=a._qemu_file_source_relation(raw,after,g,h,731,object_key,fd,last)
+            self.assertFalse(result['effective_attachment_verified']);self.assertFalse(result['provenance_verified'])
+            self.assertNotIn('PRIVATE',json.dumps(result));return result['state']
+        def service(after=raw,last=show,context=manager):
+            result=a._service_source_relation(raw,after,show,last,manager,context,'docker.service')
+            self.assertFalse(result['live_service_binding_verified']);self.assertFalse(result['application_binding_verified'])
+            self.assertNotIn('PRIVATE',json.dumps(result));return result['state']
+        self.assertEqual(disk(),'REPORTED_FD_OBJECT_AGREES')
+        self.assertEqual(disk(after={**raw,'mount_link':'mnt:[41]'}),'PROCESS_NAMESPACE_CHANGED')
+        self.assertEqual(disk(last={**fd,'fdinfo':fd['fdinfo'].replace('51','52')}),'FD_MOUNT_CHANGED')
+        self.assertEqual(disk(object_key=(40,52,2049,91)),'FD_MOUNT_DIFFERS')
+        self.assertEqual(disk(object_key=(41,51,2049,91)),'FD_OBJECT_DIFFERS')
+        for changed in ({**fd,'fdinfo':fd['fdinfo']+'ino: 91\n'}, {**fd,'fdinfo':fd['fdinfo'].replace('91','92')},
+                        {**fd,'stat':(2049,91,stat.S_IFBLK)}, {**fd,'fd':True}):
+            self.assertEqual(disk(last=changed),'SOURCE_UNQUALIFIED')
+        self.assertEqual(service(),'REPORTED_MAIN_PROCESS_INSTANCE_AGREES')
+        self.assertEqual(service(after={**raw,'net_link':'net:[51]'}),'PROCESS_NAMESPACE_CHANGED')
+        self.assertEqual(service(last=show.replace('a'*32,'b'*32)),'SERVICE_INSTANCE_CHANGED')
+        self.assertEqual(service(context={**manager,'pidns':21}),'SERVICE_INSTANCE_CHANGED')
+        for malformed in (show+'MainPID=731\n',show.replace('MainPID=731','MainPID=0731'),show+'ExecStart=PRIVATE\n'):
+            self.assertEqual(service(last=malformed),'SOURCE_UNQUALIFIED')
+        for changes in ({'cgroup_text':'0::/\n'},{'cgroup_text':raw['cgroup_text']+'1:cpu:/other\n'},
+                        {'pid_link':'mnt:[20]'},{'exe_stat':(2049,190,stat.S_IFDIR)},{'boot_text':boot}):
+            self.assertEqual(disk(after={**raw,**changes}),'SOURCE_UNQUALIFIED')
+            self.assertEqual(service(after={**raw,**changes}),'SOURCE_UNQUALIFIED')
+
+    def test_wp04_actual_inherited_regular_fd_source_fixture(self):
+        # Only a disposable child and this test's own file; no user process or service.
+        import subprocess
+        with tempfile.TemporaryFile(dir=self.base) as file:
+            fd=file.fileno(); st=os.fstat(fd)
+            program=("import json,os,sys; fd=int(sys.argv[1]); s=os.fstat(fd); "
+                     "print(json.dumps({'fd':fd,'stat':[s.st_dev,s.st_ino,s.st_mode],"
+                     "'fdinfo':open('/proc/self/fdinfo/'+str(fd),encoding='ascii').read(),"
+                     "'mnt':os.readlink('/proc/self/ns/mnt')}))")
+            result=subprocess.run((sys.executable,'-I','-B','-c',program,str(fd)),pass_fds=(fd,),capture_output=True,check=True,timeout=10,text=True)
+            row=json.loads(result.stdout); row['stat']=tuple(row['stat']); ns=a._identity_namespace(row.pop('mnt'),'mnt')
+            # Independently compare parent's inherited FD and namespace, no same-parser oracle.
+            ns_expected=int(os.readlink('/proc/self/ns/mnt').split('[')[1].rstrip(']'))
+            with open('/proc/self/fdinfo/'+str(fd),encoding='ascii') as f:
+                mount_expected=int(next(x.split(':',1)[1] for x in f if x.startswith('mnt_id:')))
+            self.assertEqual(ns,ns_expected)
+            self.assertEqual(a._regular_fd_source(row,ns),((fd,'file',(ns_expected,st.st_dev,st.st_ino)),mount_expected))
+            self.assertIsNone(a._regular_fd_source({**row,'stat':(st.st_dev,st.st_ino+1,st.st_mode)},ns))
+
+    def test_r32_qga_known_failure_and_exact_runtime_route_oracle(self):
+        resources=[{'vmid':124,'type':'qemu','node':'fixture','status':'running'},
+                   {'vmid':125,'type':'lxc','node':'fixture','status':'running'}]
+        def alter(op,payload):
+            if op=='g000-packages-read':return {**payload,'exitcode':1,'out-data':'PRIVATE-FAILED'}
+            return payload
+        host,guest,calls=self.guest_fixture(resources,alter)
+        expected=('/usr/sbin/qm','guest','exec','124','--synchronous','1','--timeout','8','--','/usr/bin/uname','-srm')
+        self.assertEqual(calls['g000-kernel-read'],expected)
+        from pve_deepaudit.admin_readonly_runtime import _registered_admin_argv
+        self.assertFalse(_registered_admin_argv((*expected[:-2],'/bin/sh','-c','id')))
+        self.assertFalse(_registered_admin_argv((*expected[:3],'124;sh',*expected[4:])))
+        self.assertIn('g000-service-files-read',calls);self.assertIn('g001-kernel-read',calls)
+        with patch.object(a.subprocess,'Popen',side_effect=AssertionError('sealed replay only')):
+            rows=a.analyze_local(guest)['guests']
+        self.assertEqual(rows[0]['operations']['packages'],'COMMAND_FAILED')
+        self.assertEqual(rows[1]['operations']['kernel'],'OBSERVED')
+        self.assertTrue(a.verify_guest_origin(guest,host))
+        self.assertNotIn('PRIVATE-FAILED',json.dumps(rows))
+
     def test_lxc_named_volume_labels_independent_oracle(self):
         zfs = {'storage':'z','type':'zfspool','pool':'PRIVATE-POOL/PRIVATE-DATA','content':'rootdir','nodes':'fixture'}
         lvm = {'storage':'l','type':'lvmthin','vgname':'PRIVATE-VG','thinpool':'PRIVATE-THIN','content':'ct-vol'}
@@ -497,7 +593,7 @@ class LocalAuditTests(unittest.TestCase):
                 return {**payload,"digest":"b"*40,"scsi0":"local:vm-103-disk-0"}
             return payload
         programs = {"pve-storage-config":"print("+repr(json.dumps([{"storage":"local","type":"dir","content":"rootdir","disable":0},{"storage":"backup-store","type":"pbs","content":"backup","disable":1},{"storage":"z","type":"zfspool","pool":"PRIVATE-POOL","content":"rootdir"},{"storage":"l","type":"lvmthin","vgname":"PRIVATE-VG","thinpool":"PRIVATE-THIN","content":"rootdir"}]))+")",
-                    "host-mountinfo":"print("+repr("1 2 0:1 / / rw - ext4 PRIVATE-ROOT rw\n3 1 8:1 /sub /PRIVATE-BIND rw - ext4 PRIVATE-DEVICE rw\n")+",end='')",
+                    "host-mountinfo":"print("+repr("1 2 0:1 / / rw - ext4 PRIVATE-ROOT rw\n3 1 8:1 /sub /PRIVATE-BIND rw - ext4 PRIVATE-DEVICE rw\n8 1 0:12 / /PRIVATE-ZFS rw - zfs PRIVATE-POOL/subvol-101-disk-1 rw\n")+",end='')",
                     "ip-links":"print("+repr(json.dumps([{"ifindex":2,"ifname":"vmbr0","linkinfo":{"info_kind":"bridge"}},{"ifindex":3,"ifname":"veth101i0","link_index":8,"master":"vmbr0","linkinfo":{"info_kind":"veth"}}]))+")"}
         lv = {'type':'lvm','name':'PRIVATE--VG-vm--101--disk--2','kname':'dm-2','maj:min':'253:7','disk-seq':42,'tran':None}
         for phase in ('before','after'):
@@ -519,6 +615,8 @@ class LocalAuditTests(unittest.TestCase):
             named = {r['slot']:r for r in mounts['rows']}['mp1']['named_volume_observation']
             self.assertEqual(named['state'],'REPORTED_VOLUME_SOURCE_AGREES')
             self.assertFalse(named['backend_membership_verified']);self.assertFalse(named['physical_backing_verified'])
+            self.assertEqual(named['prior_host_zfs_relation'],'PRIOR_HOST_ZFS_DEV_T_AGREES')
+            self.assertFalse(named['guest_time_bracketed'])
             self.assertIn('pve-storage-config',mounts['evidence_operations'])
             lv_relation = {r['slot']:r for r in mounts['rows']}['mp2']['named_volume_observation']
             self.assertEqual(lv_relation['prior_host_lv_relation'],'PRIOR_HOST_LV_DEV_T_AGREES')

@@ -5771,7 +5771,136 @@ def _qemu_fd_instance_relation(before, after, guard_before, guard_after, expecte
     return {**result, "state": "REPORTED_FD_OBJECT_AGREES" if agrees else "FD_OBJECT_DIFFERS", "reported_object_agrees": agrees}
 
 
-def _lxc_named_volume_observation(selector, stores, identity, vmid, node, *, snapshots=None):
+def _prior_zfs_mount_relation(expected, guest_number, host_mounts):
+    """Prior host mount observation, not dataset GUID, pool membership or bracketing."""
+    if host_mounts is None:
+        return "HOST_MOUNT_SOURCE_UNAVAILABLE"
+    rows = [(path, entry) for path, entries in host_mounts.items() for entry in entries
+            if entry[3] == expected]
+    if not rows:
+        return "HOST_DATASET_NOT_OBSERVED"
+    if len(rows) != 1:
+        return "HOST_DATASET_MOUNT_AMBIGUOUS"
+    path, entry = rows[0]
+    if (entry[1:3] != ("/", "zfs") or
+            any(len(entries) != 1 for ancestor, entries in host_mounts.items()
+                if ancestor == "/" or ancestor == path or path.startswith(ancestor + "/"))):
+        return "HOST_DATASET_MOUNT_UNQUALIFIED"
+    return "PRIOR_HOST_ZFS_DEV_T_AGREES" if entry[0] == guest_number else "GUEST_ZFS_DEV_T_DIFFERS"
+
+
+def _identity_namespace(value, kind):
+    """Strict Linux proc namespace link decoder, not a namespace authority."""
+    if type(value) is not str or len(value) > 64:
+        return None
+    match = re.fullmatch(kind + r":\[([1-9][0-9]{0,19})\]", value)
+    return int(match[1]) if match is not None and int(match[1]) < 2**64 else None
+
+
+def _raw_process_identity(raw):
+    """Pure source decoder; caller must establish a reviewed source and order.
+
+    No proc reads, path resolution, namespace entry or process control.
+    """
+    if type(raw) is not dict or set(raw) != {"boot_text", "stat_text", "pid_link", "cgroup_link",
+            "mount_link", "net_link", "exe_stat", "cgroup_text"}:
+        return None
+    boot, cgroup, exe = raw["boot_text"], raw["cgroup_text"], raw["exe_stat"]
+    if (type(boot) is not str or len(boot) != 37 or not boot.endswith("\n") or
+            type(cgroup) is not str or not 0 < len(cgroup) <= 8192 or
+            not cgroup.startswith("0::/") or not cgroup.endswith("\n") or cgroup.count("\n") != 1 or
+            type(exe) is not tuple or len(exe) != 3 or any(type(n) is not int for n in exe) or
+            not 0 <= exe[2] < 2**16 or not stat.S_ISREG(exe[2])):
+        return None
+    namespaces = [_identity_namespace(raw[k + "_link"], kind) for k, kind in
+                  (("pid", "pid"), ("cgroup", "cgroup"), ("mount", "mnt"), ("net", "net"))]
+    if None in namespaces:
+        return None
+    sample = {"boot": boot[:-1], "pidns": namespaces[0], "cgroupns": namespaces[1],
+              "stat": raw["stat_text"], "exe_dev": exe[0], "exe_ino": exe[1], "cgroup": cgroup[3:-1]}
+    if _process_instance_sample(sample) is None:
+        return None
+    return sample, namespaces[2], namespaces[3]
+
+
+def _regular_fd_source(raw, mount_namespace):
+    """Require a matching fdinfo inode and regular-file stat; no FD duplication."""
+    if (type(raw) is not dict or set(raw) != {"fd", "fdinfo", "stat"} or
+            type(raw["fd"]) is not int or not 0 <= raw["fd"] < 2**31 or
+            type(mount_namespace) is not int or not 0 < mount_namespace < 2**64):
+        return None
+    info, observed = raw["fdinfo"], raw["stat"]
+    if (type(info) is not str or not 0 < len(info) <= 4096 or not info.endswith("\n") or
+            type(observed) is not tuple or len(observed) != 3 or any(type(n) is not int for n in observed) or
+            not 0 <= observed[0] < 2**64 or not 0 < observed[1] < 2**64 or
+            not 0 <= observed[2] < 2**16 or not stat.S_ISREG(observed[2])):
+        return None
+    fields = {}
+    for line in info[:-1].split("\n"):
+        m = re.fullmatch(r"(pos|flags|mnt_id|ino):[ \t]+([0-9]{1,20})", line)
+        if m is None or m[1] in fields:
+            return None
+        fields[m[1]] = m[2]
+    if (set(fields) != {"pos", "flags", "mnt_id", "ino"} or
+            not re.fullmatch(r"[0-7]{1,20}", fields["flags"]) or
+            int(fields["pos"]) >= 2**64 or int(fields["flags"], 8) >= 2**64 or
+            not 0 < int(fields["mnt_id"]) < 2**64 or int(fields["ino"]) != observed[1]):
+        return None
+    return (raw["fd"], "file", (mount_namespace, observed[0], observed[1])), int(fields["mnt_id"])
+
+
+def _qemu_file_source_relation(before, after, guard_before, guard_after, expected_pid, expected, fd_before, fd_after):
+    """Independent expected (mount namespace, mount ID, dev, inode) contract."""
+    denied = {"state": "SOURCE_UNQUALIFIED", "reported_object_agrees": None,
+              "effective_attachment_verified": False, "provenance_verified": False}
+    left, right = _raw_process_identity(before), _raw_process_identity(after)
+    if (left is None or right is None or type(expected) is not tuple or len(expected) != 4 or
+            any(type(n) is not int for n in expected) or not 0 < expected[1] < 2**64):
+        return denied
+    if left[1:] != right[1:]:
+        return {**denied, "state": "PROCESS_NAMESPACE_CHANGED", "reported_object_agrees": False}
+    first, last = _regular_fd_source(fd_before, left[1]), _regular_fd_source(fd_after, right[1])
+    if first is None or last is None:
+        return denied
+    if first[1] != last[1]:
+        return {**denied, "state": "FD_MOUNT_CHANGED", "reported_object_agrees": False}
+    if first[1] != expected[1]:
+        return {**denied, "state": "FD_MOUNT_DIFFERS", "reported_object_agrees": False}
+    return _qemu_fd_instance_relation(left[0], right[0], guard_before, guard_after, expected_pid,
+            "file", (expected[0], expected[2], expected[3]), first[0], last[0])
+
+
+def _systemd_show_identity(text, manager):
+    """Exact show properties and independent manager context, not list-unit labels."""
+    if (type(text) is not str or not 0 < len(text) <= 8192 or not text.endswith("\n") or
+            type(manager) is not dict or set(manager) != {"boot", "pidns", "cgroupns"}):
+        return None
+    keys = {"Id", "InvocationID", "MainPID", "ControlGroup", "ActiveState"}
+    fields = {}
+    for line in text[:-1].split("\n"):
+        key, sep, value = line.partition("=")
+        if not sep or key not in keys or key in fields or not value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+            return None
+        fields[key] = value
+    if set(fields) != keys or not re.fullmatch(r"[1-9][0-9]{0,9}", fields["MainPID"]):
+        return None
+    return {**manager, "unit": fields["Id"], "invocation": fields["InvocationID"],
+            "main_pid": int(fields["MainPID"]), "control_group": fields["ControlGroup"], "active": fields["ActiveState"]}
+
+
+def _service_source_relation(before, after, show_before, show_after, manager_before, manager_after, unit):
+    denied = {"state": "SOURCE_UNQUALIFIED", "reported_instance_agrees": None,
+              "live_service_binding_verified": False, "application_binding_verified": False}
+    left, right = _raw_process_identity(before), _raw_process_identity(after)
+    if left is None or right is None:
+        return denied
+    if left[1:] != right[1:]:
+        return {**denied, "state": "PROCESS_NAMESPACE_CHANGED", "reported_instance_agrees": False}
+    return _service_instance_relation(left[0], right[0], _systemd_show_identity(show_before, manager_before),
+                                      _systemd_show_identity(show_after, manager_after), unit)
+
+
+def _lxc_named_volume_observation(selector, stores, identity, vmid, node, *, snapshots=None, host_mounts=None):
     """Compare only sealed storage declarations and guarded mount source labels.
 
     No path access, activation or physical device identification. Names never
@@ -5831,6 +5960,9 @@ def _lxc_named_volume_observation(selector, stores, identity, vmid, node, *, sna
         mapper = vg.replace("-", "--") + "-" + volume.replace("-", "--")
         result["prior_host_lv_relation"] = _lv_mount_identity(mapper, device, snapshots)
         result["guest_time_bracketed"] = False
+    elif plugin == "zfspool" and agrees:
+        result["prior_host_zfs_relation"] = _prior_zfs_mount_relation(source, device, host_mounts)
+        result["guest_time_bracketed"] = False
     return {**result, "state": "REPORTED_VOLUME_SOURCE_AGREES" if agrees else "REPORTED_VOLUME_SOURCE_DIFFERS",
             "reported_source_agrees": agrees}
 
@@ -5889,7 +6021,7 @@ def _lxc_mount_relations(config, host_text, guest_text, *, stores=None, vmid=Non
         if not bind:
             row["state"] = "GUEST_MOUNT_TARGET_ONLY"
             if vmid is not None:
-                row["named_volume_observation"] = _lxc_named_volume_observation(source, stores, guest_identity, vmid, node, snapshots=snapshots)
+                row["named_volume_observation"] = _lxc_named_volume_observation(source, stores, guest_identity, vmid, node, snapshots=snapshots, host_mounts=host)
             continue
         row["host_mount_state"], host_identity = exact(host, source)
         if host_identity is None or guest_identity is None:
