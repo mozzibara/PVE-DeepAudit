@@ -1516,6 +1516,58 @@ class LocalAuditTests(unittest.TestCase):
         self.assertIsNone(a._normalize_bound_health_payload('ATA_SAT_SMART', bytes(ata)))
         self.assertIsNone(a._normalize_bound_health_payload('USB_BRIDGE', bytes(ata)))
 
+    def test_uc_r2_passive_storage_backing_labels(self):
+        stores = [
+            {"storage": "z", "type": "zfspool", "pool": "tank/data"},
+            {"storage": "l", "type": "lvmthin", "vgname": "vg-a", "thinpool": "thin"},
+            {"storage": "other", "type": "lvm", "vgname": "missing"}]
+        block = {"blockdevices": [{"name": "sda", "type": "disk", "children": [
+            {"name": "vg--a-thin", "type": "lvm"}, {"name": "vg--a-vm--101--disk--0", "type": "lvm"},
+            {"name": "vg--a--other-lv", "type": "lvm"}]}]}
+        mounts = ("1 2 8:1 / / rw - ext4 /dev/sda1 rw\n"
+                  "3 1 0:5 / /data rw - zfs tank/data/PRIVATE-DATASET rw\n"
+                  "4 1 0:6 / /other rw - zfs tank/data2/test rw\n")
+        rows = a._storage_backing_label_observation(stores, block, mounts)
+        self.assertEqual([row["observed_label_count"] for row in rows], [1, 2, 0])
+        self.assertTrue(rows[1]["thinpool_label_observed"])
+        self.assertEqual(rows[2]["state"], "NO_MATCHING_LABEL_OBSERVED")
+        self.assertFalse(any(row["backend_membership_verified"] for row in rows))
+        self.assertNotIn("PRIVATE-DATASET", json.dumps(rows))
+        missing = a._storage_backing_label_observation(stores, None, None)
+        self.assertTrue(all(row["state"] == "PASSIVE_SOURCE_UNAVAILABLE" for row in missing))
+        malformed = a._storage_backing_label_observation(
+            [{"storage":"bad","type":"lvm","vgname":"../bad"}], block, mounts)
+        self.assertEqual(malformed[0]["state"], "DECLARATION_UNQUALIFIED")
+
+    def test_uc_r2_declared_vlan_prior_membership(self):
+        links = [{"ifname":"vmbr0","ifindex":2,"linkinfo":{"info_kind":"bridge"}},
+                 {"ifname":"tap101i0","ifindex":3,"master":"vmbr0",
+                  "linkinfo":{"info_kind":"tun","info_data":{"type":"tap"}}},
+                 {"ifname":"veth101i0","ifindex":4,"master":"vmbr0","linkinfo":{"info_kind":"veth"}}]
+        vlans = [{"ifname":"tap101i0","vlans":[{"vlan":20,"vlanEnd":22}]},
+                 {"ifname":"veth101i0","vlans":[{"vlan":21}]}]
+        q = {"net0":"virtio=02:00:00:00:00:01,bridge=vmbr0,tag=21"}
+        lxc = {"net0":"name=eth0,bridge=vmbr0,tag=21,type=veth"}
+        for config, kind in ((q,"qemu"),(lxc,"lxc")):
+            result = a._declared_vlan_observation(config, links, vlans, "101", kind)
+            self.assertEqual(result["rows"][0]["state"], "DECLARED_TAG_MEMBERSHIP_OBSERVED")
+            self.assertFalse(result["effective_attachment_verified"])
+            self.assertFalse(result["reachability_verified"])
+            bad = {"net0":config["net0"].replace("tag=21","tag=23")}
+            self.assertEqual(a._declared_vlan_observation(bad,links,vlans,"101",kind)["rows"][0]["state"],
+                             "DECLARED_TAG_NOT_IN_OBSERVED_RANGES")
+        self.assertEqual(a._declared_vlan_observation(q,links,None,"101","qemu")["rows"][0]["state"],
+                         "PASSIVE_SOURCE_UNAVAILABLE")
+        self.assertEqual(a._declared_vlan_observation(q,links,[{"ifname":"tap101i0","vlans":[{"vlan":0}]}],
+                         "101","qemu")["rows"][0]["state"], "PASSIVE_SOURCE_UNAVAILABLE")
+        self.assertEqual(a._declared_vlan_observation(q,links,[],"101","qemu")["rows"][0]["state"],
+                         "PORT_VLAN_NOT_OBSERVED")
+        self.assertEqual(a._declared_vlan_observation(
+            {"net0":q["net0"]+",trunks=30"},links,vlans,"101","qemu")["rows"][0]["state"],
+            "TRUNK_RELATION_NOT_REVIEWED")
+        self.assertEqual(a._declared_vlan_observation(q,[links[0],{**links[1],"master":"other"}],
+                         vlans,"101","qemu")["rows"][0]["state"],"PORT_RELATION_UNQUALIFIED")
+
     def test_storage_mount_observation_independent_oracle(self):
         stores = [{'storage': 'local', 'type': 'dir', 'path': '/PRIVATE-DIR/sub'},
                   {'storage': 'exact', 'type': 'dir', 'path': '/PRIVATE-DIR'},
@@ -1574,6 +1626,9 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(detail['node_status']['logical_cpus'],8)
         control = detail['observations']['control']
         self.assertEqual(control['storage'][0]['plugin'],'pbs')
+        self.assertEqual(control['storage_backing_labels'], [])
+        self.assertEqual(detail['live_route_limits']['device_health'], 'NO_REVIEWED_POWER_SAFE_LIVE_ROUTE')
+        self.assertEqual(detail['live_route_limits']['backup_artifacts'], 'NO_REVIEWED_LIVE_BACKING_OR_POWER_ROUTE')
         self.assertTrue(detail['storage_mount_observation']['mount_inventory_qualified'])
         self.assertEqual([r['state'] for r in control['storage_mount_rows']], ['UNSUPPORTED_BACKEND_ROUTE','EXPECTED_FILESYSTEM_MOUNT_OBSERVED'])
         self.assertNotIn('PRIVATE-MOUNT',json.dumps(detail)); self.assertNotIn('PRIVATE-SOURCE',json.dumps(detail))

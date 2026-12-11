@@ -25,3 +25,7 @@ Baseline: 3e84e8a42a30c66d2b6d6b3d629ee07d813473cd. This narrows the new Univers
 ## Execution boundaries
 
 This amendment authorizes simplification of future Local source work and acceptance procedure. It does not authorize a real PVE/PBS audit, physical-device access from this development session, production signing/key creation, installation, main merge, automated deployment, or changing repository visibility. Existing installed version and Legacy remain unchanged. STEP10 remains BLOCKED pending revised practical acceptance; STEP11 remains NOT_AUTHORIZED until operator launch authorization, STEP12 NOT_STARTED, production HOLD, automatic deployment DISABLED. Current completion flags remain false until supported by actual evidence. User can later separately authorize a local operator-run acceptance. Preserve all past records and append future findings under this policy.
+
+## 2026-12-11 — UC-R2 implementation and residual overlay
+
+The [UC-R2 Local residual and acceptance overlay](UNIVERSAL_LOCAL_UC_R2_RESIDUAL_2026-12-11.md) and its 34-row register apply the above practical exit scope. They preserve all historical evidence and do not promote any completion flag or authorize operations.

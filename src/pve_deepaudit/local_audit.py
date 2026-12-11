@@ -2688,6 +2688,64 @@ def _storage_mount_observations(stores, text):
             "rows": rows}
 
 
+def _storage_backing_label_observation(stores, block, mount_text):
+    """Passive configured VG/dataset label correlation, not membership or access."""
+    stores = _control_rows(stores, "storage", 1024)
+    volumes = None
+    if _validated_block_tree(block):
+        volumes = set()
+        todo = list(block["blockdevices"])
+        while todo:
+            item = todo.pop()
+            todo.extend(item.get("children", []))
+            if item["type"] == "lvm":
+                volumes.add(item["name"])
+    mounts = _mount_relation_index(mount_text)
+    datasets = None if mounts is None else {
+        source for rows in mounts.values() if len(rows) == 1
+        for _, root, fs, source in rows
+        if fs == "zfs" and root == "/" and re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)*", source)}
+    rows = []
+    name = r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,126}"
+    for store in stores or ():
+        _check_derived_deadline()
+        plugin = store.get("type")
+        if plugin not in ("lvm", "lvmthin", "zfspool"):
+            continue
+        row = {"storage": store["storage"], "plugin": plugin,
+               "state": "DECLARATION_UNQUALIFIED", "observed_label_count": None,
+               "thinpool_label_observed": None, "backend_membership_verified": False,
+               "physical_backing_verified": False,
+               "evidence_ids": ["pve-storage-config", "host-mountinfo" if plugin == "zfspool" else "host-block-transport"]}
+        rows.append(row)
+        if plugin == "zfspool":
+            pool = store.get("pool")
+            if (type(pool) is not str or len(pool) > 240 or
+                    not all(re.fullmatch(name, part) for part in pool.split("/"))):
+                continue
+            matches = None if datasets is None else {
+                value for value in datasets if value == pool or value.startswith(pool + "/")}
+        else:
+            vg, thin = store.get("vgname"), store.get("thinpool")
+            if type(vg) is not str or not re.fullmatch(name, vg):
+                continue
+            if plugin == "lvmthin" and (type(thin) is not str or not re.fullmatch(name, thin)):
+                continue
+            prefix = vg.replace("-", "--") + "-"
+            matches = None if volumes is None else {
+                value for value in volumes if value.startswith(prefix) and
+                re.fullmatch(r"[A-Za-z0-9_.+](?:[A-Za-z0-9_.+]|--)*", value[len(prefix):])}
+            if matches is not None and plugin == "lvmthin":
+                row["thinpool_label_observed"] = prefix + thin.replace("-", "--") in matches
+        if matches is None:
+            row["state"] = "PASSIVE_SOURCE_UNAVAILABLE"
+        else:
+            row.update(state="REPORTED_LABELS_OBSERVED" if matches else "NO_MATCHING_LABEL_OBSERVED",
+                       observed_label_count=len(matches))
+    return rows
+
+
 def _storage_artifact_targets(stores, text, window):
     """Qualify only sealed, already-mounted, memory-backed dir storage.
 
@@ -3524,6 +3582,7 @@ def _host_control_detail(fd, verdict):
             "observations": {"control": {"nodes": [{"node": row["node"], "state": row.get("status") if row.get("status") in ("online", "offline") else "unknown"} for row in nodes] if nodes is not None else [],
                                          "storage": storage_rows, "backup_jobs": backup_rows, "reported_disks": disks,
                                          "storage_mount_rows": mount_rows,
+                                         "storage_backing_labels": _storage_backing_label_observation(stores, block, mount_text),
                                          "device_probe_candidates": candidates}},
             "physical_identity_verified": False, "storage_activation_verified": False,
             "backup_restore_verified": False, "full_inventory_verified": False}
@@ -3582,6 +3641,13 @@ def _analyze_local(path):
                 sample, detail_rows = _task_detail_observations(fd, verdict)
                 control_detail["backup_task_detail"] = sample
                 control_detail["observations"]["control"]["backup_task_details"] = detail_rows
+            control_detail["live_route_limits"] = {
+                "device_health": "NO_REVIEWED_POWER_SAFE_LIVE_ROUTE",
+                "backup_artifacts": ("SEALED_ARTIFACT_PLAN_PRESENT" if
+                    _host_artifact_plan([op for op, _ in verdict["outcomes"]]) else
+                    "NO_REVIEWED_LIVE_BACKING_OR_POWER_ROUTE"),
+                "remote_backend": "NOT_REQUESTED_BY_LOCAL_PROFILE",
+                "scope": "coverage-limits-not-negative-health-or-backup-findings"}
             if _host_artifact_plan([op for op, _ in verdict["outcomes"]]):
                 summary, artifact_rows = _storage_artifact_report(fd, verdict)
                 control_detail["backup_artifact_inventory"] = summary
@@ -6167,7 +6233,92 @@ def _lxc_network_relations(config, host_links, guest_text, vmid):
     return result
 
 
-def _sealed_lxc_network_relations(guest_fd, gv, guest_report, host_links):
+def _declared_vlan_observation(config, host_links, host_vlan, vmid, kind):
+    """Compare a declared single VLAN tag to prior reported bridge-port membership."""
+    from .network_topology import _name
+    from .bridge_vlan_runtime import project_bridge_vlans
+    result = {"scope": "prior-host-vlan-membership-not-guest-tagging-or-reachability",
+              "effective_attachment_verified": False, "reachability_verified": False, "rows": []}
+    if (type(config) is not dict or len(config) > 1024 or type(vmid) is not str or
+            not re.fullmatch(r"[1-9][0-9]{2,8}", vmid) or kind not in ("qemu", "lxc")):
+        return result
+    host = None
+    if type(host_links) is list and len(host_links) <= 512:
+        names, ids = {}, set()
+        for item in host_links:
+            if (type(item) is not dict or _name(item.get("ifname")) is None or
+                    type(item.get("ifindex")) is not int or not 0 < item["ifindex"] < 2**31 or
+                    item["ifname"] in names or item["ifindex"] in ids):
+                break
+            names[item["ifname"]] = item
+            ids.add(item["ifindex"])
+        else:
+            host = names
+    membership = None
+    if type(host_vlan) is list and len(host_vlan) <= 512:
+        projected = project_bridge_vlans(json.dumps(host_vlan, allow_nan=False))
+        if projected is not None:
+            membership = {row["name"]: row["vlan_ranges"] for row in json.loads(projected)["interfaces"]}
+    slots = sorted(key for key in config if re.fullmatch(r"net(?:0|[1-9][0-9]{0,2})", key))
+    if len(slots) > 128:
+        return {**result, "state": "DEFERRED_SIZE_LIMIT"}
+    for slot in slots:
+        value = config[slot]
+        if type(value) is not str or not 0 < len(value) <= 4096:
+            continue
+        fields = [part.partition("=") for part in value.split(",")]
+        if not any(key in ("tag", "trunks") for key, _, _ in fields):
+            continue
+        row = {"slot": slot, "state": "UNQUALIFIED_SELECTOR", "declared_tag": None,
+               "reported_membership_observed": None}
+        result["rows"].append(row)
+        if (any(not sep or not key or not val for key, sep, val in fields) or
+                len({key for key, _, _ in fields}) != len(fields)):
+            continue
+        opts = {key: val for key, _, val in fields}
+        if "trunks" in opts:
+            row["state"] = "TRUNK_RELATION_NOT_REVIEWED"
+            continue
+        tag, bridge = opts.get("tag"), _name(opts.get("bridge"))
+        if (type(tag) is not str or not re.fullmatch(r"[1-9][0-9]{0,3}", tag) or
+                not 1 <= int(tag) <= 4094 or bridge is None or opts.get("firewall", "0") not in ("0", "1") or
+                opts.get("link_down", "0") != "0" or (kind == "lxc" and opts.get("type", "veth") != "veth") or
+                (kind == "qemu" and fields[0][0] not in ("virtio", "e1000", "e1000e", "rtl8139", "vmxnet3"))):
+            continue
+        row["declared_tag"] = int(tag)
+        if host is None or membership is None:
+            row["state"] = "PASSIVE_SOURCE_UNAVAILABLE"
+            continue
+        port = ("tap" if kind == "qemu" else "veth") + vmid + "i" + slot[3:]
+        if len(port) > 15 or port not in host or bridge not in host:
+            row["state"] = "EXPECTED_PORT_NOT_OBSERVED"
+            continue
+        pinfo, binfo = host[port].get("linkinfo"), host[bridge].get("linkinfo")
+        pdata = pinfo.get("info_data") if type(pinfo) is dict else None
+        if (type(pinfo) is not dict or type(binfo) is not dict or binfo.get("info_kind") != "bridge" or
+                (kind == "lxc" and pinfo.get("info_kind") != "veth") or
+                (kind == "qemu" and (pinfo.get("info_kind") != "tun" or type(pdata) is not dict or pdata.get("type") != "tap"))):
+            row["state"] = "PORT_RELATION_UNQUALIFIED"
+            continue
+        if opts.get("firewall") == "1":
+            if _firewall_bridge_chain(host, port, bridge, vmid, slot[3:]) != "REPORTED_FIREWALL_CHAIN_AGREES":
+                row["state"] = "PORT_RELATION_UNQUALIFIED"
+                continue
+            port = "fwpr" + vmid + "p" + slot[3:]
+        elif host[port].get("master") != bridge:
+            row["state"] = "PORT_RELATION_UNQUALIFIED"
+            continue
+        ranges = membership.get(port)
+        if ranges is None:
+            row["state"] = "PORT_VLAN_NOT_OBSERVED"
+            continue
+        match = any(low <= int(tag) <= high for low, high in ranges)
+        row.update(state="DECLARED_TAG_MEMBERSHIP_OBSERVED" if match else "DECLARED_TAG_NOT_IN_OBSERVED_RANGES",
+                   reported_membership_observed=match)
+    return result
+
+
+def _sealed_lxc_network_relations(guest_fd, gv, guest_report, host_links, host_vlan=None):
     plan, size = gv["guest_plan"], gv["segment_bytes"]
     selected = {t["vmid"]: (i, t) for i, t in enumerate(_guest_selected(plan))}
     result = {}
@@ -6187,6 +6338,10 @@ def _sealed_lxc_network_relations(guest_fd, gv, guest_report, host_links):
         if state != "OBSERVED" or type(before) is not dict or before != after:
             continue
         entry = _lxc_network_relations(before, host_links, text, row["vmid"])
+        vlan = _declared_vlan_observation(before, host_links, host_vlan, row["vmid"], "lxc")
+        if vlan["rows"] or "state" in vlan:
+            vlan["evidence_operations"] = (["bridge-vlan-runtime"] if host_vlan is not None else []) + (["ip-links"] if host_links is not None else []) + [prefix + "-" + phase for phase in GUEST_PHASES]
+            entry["declared_vlan_observation"] = vlan
         entry["evidence_operations"] = (["ip-links"] if host_links is not None else []) + [prefix + "-" + phase for phase in GUEST_PHASES]
         result[row["vmid"]] = entry
     return result
@@ -6312,7 +6467,7 @@ def _qemu_network_relations(config, host_links, guest_text, vmid):
     return result
 
 
-def _sealed_qemu_network_relations(guest_fd, gv, guest_report, host_links):
+def _sealed_qemu_network_relations(guest_fd, gv, guest_report, host_links, host_vlan=None):
     plan, size = gv["guest_plan"], gv["segment_bytes"]
     selected = {t["vmid"]: (i, t) for i, t in enumerate(_guest_selected(plan))}
     result = {}
@@ -6332,6 +6487,10 @@ def _sealed_qemu_network_relations(guest_fd, gv, guest_report, host_links):
         if state != "OBSERVED" or type(before) is not dict or before != after:
             continue
         entry = _qemu_network_relations(before, host_links, text, row["vmid"])
+        vlan = _declared_vlan_observation(before, host_links, host_vlan, row["vmid"], "qemu")
+        if vlan["rows"] or "state" in vlan:
+            vlan["evidence_operations"] = (["bridge-vlan-runtime"] if host_vlan is not None else []) + (["ip-links"] if host_links is not None else []) + [prefix + "-" + phase for phase in GUEST_PHASES]
+            entry["declared_vlan_observation"] = vlan
         entry["evidence_operations"] = (["ip-links"] if host_links is not None else []) + [prefix + "-" + phase for phase in GUEST_PHASES]
         result[row["vmid"]] = entry
     return result
@@ -6410,8 +6569,9 @@ def _analyze_local_combined(host_run, guest_run):
             guest_fd = _private_dir(guest_run)
             try:
                 mounts = _sealed_lxc_mount_relations(fd, guest_fd, hv, gv, guest)
-                networks = _sealed_lxc_network_relations(guest_fd, gv, guest, links)
-                qemu_networks = _sealed_qemu_network_relations(guest_fd, gv, guest, links)
+                vlans = _host_json(fd, hv, "bridge-vlan-runtime")
+                networks = _sealed_lxc_network_relations(guest_fd, gv, guest, links, vlans)
+                qemu_networks = _sealed_qemu_network_relations(guest_fd, gv, guest, links, vlans)
             finally:
                 os.close(guest_fd)
             for row in detail["declared_attachment_correlation"]["rows"]:
