@@ -1516,6 +1516,39 @@ class LocalAuditTests(unittest.TestCase):
         self.assertIsNone(a._normalize_bound_health_payload('ATA_SAT_SMART', bytes(ata)))
         self.assertIsNone(a._normalize_bound_health_payload('USB_BRIDGE', bytes(ata)))
 
+    def test_personal_v2_pbs_guest_package_gate_and_replay(self):
+        resources=[{"vmid":101,"type":"lxc","node":"fixture","status":"running"},
+                   {"vmid":102,"type":"lxc","node":"fixture","status":"stopped"}]
+        def alter(op,payload):
+            if op.endswith("-packages-read"):
+                return "proxmox-backup-server\t4.1.0-1\tamd64\tii \t\nprocps\t1\tamd64\tii \t\n"
+            if op.endswith("-pbs-datastores-read"):
+                return json.dumps([{"name":"teststore","path":"/srv/PRIVATE-DATA","comment":"PRIVATE-COMMENT"}])
+            if op.endswith("-pbs-tasks-read"):
+                return json.dumps([{"status":"OK"},{"status":"ERROR: failed"}])
+            return payload
+        host,guest,calls=self.guest_fixture(resources,alter,metadata=True,qga_metadata=True,guest_runtime_paths=True,
+                                            maximum_host=True,personal_extended=True)
+        self.assertEqual(calls["g000-pbs-datastores-read"],("/usr/sbin/pct","exec","101","--",*a.GUEST_APPLIANCE_REGISTRY["pbs-datastores"]))
+        self.assertNotIn("g000-app-docker-unit-read",calls)
+        self.assertNotIn("g001-pbs-datastores-read",calls)
+        self.assertTrue(a.verify_guest_origin(guest,host))
+        report=a.analyze_guest_local(guest)
+        detail=report["guests"][0]["personal_appliance"]["pbs"]
+        self.assertEqual(detail["datastores"]["visible_count"],1)
+        self.assertEqual(detail["history"]["failure"],1)
+        self.assertEqual(detail["datastore_paths"][0]["configured_path"],"/srv/PRIVATE-DATA")
+        self.assertNotIn("PRIVATE-COMMENT",json.dumps(detail))
+        out=self.base/"out";out.mkdir(mode=0o700)
+        with patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline only")):
+            private=a.write_local_guest_report(guest,out)
+            self.assertTrue(a.verify_local_guest_report(private,guest)["integrity_verified"])
+            safe=a.write_local_safe_bundle(guest,out)
+            self.assertTrue(a.verify_local_safe_bundle(safe))
+        doc=json.loads((safe/"guest-safe.json").read_text())
+        self.assertEqual(doc["schema"],a.GUEST_SAFE_SCHEMA_V5)
+        self.assertNotIn("PRIVATE-DATA",json.dumps(doc))
+
     def test_personal_v2_kernel_backend_and_usb_admission(self):
         ops = (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,
                *a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.HOST_RUNTIME_REGISTRY,
@@ -2919,7 +2952,7 @@ class LocalAuditTests(unittest.TestCase):
 
     # UC guest route fixtures: the production argv is derived and checked but
     # only a fixed synthetic Python child is ever launched on the test runner.
-    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False, control_host=False, maximum_host=False, real_ops=(), guest_runtime_paths=False, identity_host=False):
+    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False, control_host=False, maximum_host=False, real_ops=(), guest_runtime_paths=False, identity_host=False, personal_extended=False):
         if real_ops:
             self.assertFalse(local_mode or real)
         if resources is None:
@@ -2932,6 +2965,7 @@ class LocalAuditTests(unittest.TestCase):
                    *(a.HOST_CONTROL_REGISTRY if control_host or maximum_host else ()),
                    *(a.HOST_IDENTITY_REGISTRY if maximum_host else ()),
                    *(a.HOST_RUNTIME_REGISTRY if maximum_host else ()),
+                   *((*a.HOST_PERSONAL_REGISTRY, *a.PERSONAL_HEALTH_IDS, *a.HOST_PERSONAL_EXTENDED_REGISTRY) if personal_extended else ()),
                    *a.PAGE_IDS, *a.TASK_DETAIL_IDS, *a.ADAPTIVE_PAGE_IDS[5:]) if maximum_host else (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,
                    *(a.HOST_INVENTORY_REGISTRY if control_host else ()), *(a.HOST_CONTROL_REGISTRY if control_host else ()),*(a.HOST_IDENTITY_REGISTRY if identity_host else ()),*a.PAGE_IDS)
             programs = {op: programs.get(op, 'print("[]")') for op in ops}
@@ -2967,7 +3001,7 @@ class LocalAuditTests(unittest.TestCase):
                            "get-fsinfo": [{"name":"PRIVATE-DISK", "mountpoint":"PRIVATE-MOUNT", "type":"ntfs", "disk":[]}],
                            "get-vcpus": [{"logical-id":0,"online":True}, {"logical-id":1,"online":False}]}[argv[-1]]
             else:
-                probe = next(p for p in (*a.GUEST_PROBES, *a.DEB_PAGES, *a.GUEST_METADATA_PROBES, a.GUEST_RUNTIME_PROBE) if op.endswith("-" + p + "-read"))
+                probe = next(p for p in (*a.GUEST_PROBES, *a.DEB_PAGES, *a.GUEST_METADATA_PROBES, a.GUEST_RUNTIME_PROBE, *a.GUEST_APPLIANCE_REGISTRY) if op.endswith("-" + p + "-read"))
                 payload = {"kernel": "Linux 6.8.0 amd64\n", "os": 'ID=debian\nVERSION_ID="12"\n',
                            "packages": "bash\t5.2\tamd64\tii \tlibc6\n",
                            "service-files": "ssh.service enabled\n", "service-units": "ssh.service loaded active running\n",
@@ -2977,6 +3011,7 @@ class LocalAuditTests(unittest.TestCase):
                            "interfaces": '[{"ifindex":1,"ifname":"PRIVATE-META"}]',
                            "listeners": "tcp LISTEN 0 128 192.0.2.5:22 0.0.0.0:*\n",
                            "mountinfo": "24 1 8:1 / /private-mount rw - ext4 /dev/sda1 rw\n",
+                           **{key:"[]" for key in a.GUEST_APPLIANCE_REGISTRY},
                            **{page: a.DEB_GROUPS[i][0] + "fixture\t1\tamd64\tii \t\n" for i, page in enumerate(a.DEB_PAGES)}}[probe]
                 if argv[0] == "/usr/sbin/qm":
                     payload = {"exited": 1, "exitcode": 0, "out-data": payload,

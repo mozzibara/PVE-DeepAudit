@@ -309,6 +309,17 @@ GUEST_METADATA_PROBES = ("process-names", "interfaces", "listeners", "mountinfo"
 GUEST_RUNTIME_PROFILE = "linux-executable-path-v1"
 GUEST_RUNTIME_PROBE = "process-executables"
 GUEST_RUNTIME_ARGV = ("/usr/bin/ps", "-ww", "-e", "-o", "pid=", "-o", "exe=")
+GUEST_APPLIANCE_PROFILE = "personal-appliance-v1"
+GUEST_APPLIANCE_REGISTRY = MappingProxyType({
+    "pbs-datastores": ("/usr/sbin/proxmox-backup-manager","datastore","list","--output-format","json"),
+    "pbs-tasks": ("/usr/sbin/proxmox-backup-manager","task","list","--all","true","--limit","64","--output-format","json"),
+    "pbs-verify": ("/usr/sbin/proxmox-backup-manager","verify-job","list","--output-format","json"),
+    "pbs-prune": ("/usr/sbin/proxmox-backup-manager","prune-job","list","--output-format","json"),
+    "pbs-gc": ("/usr/sbin/proxmox-backup-manager","garbage-collection","list","--output-format","json"),
+    "pbs-sync": ("/usr/sbin/proxmox-backup-manager","sync-job","list","--output-format","json"),
+    "app-docker-unit": ("/usr/bin/systemctl","show","--no-pager","--all","--property="+PERSONAL_SERVICE_PROPERTIES,"docker.service"),
+    "app-pbs-unit": ("/usr/bin/systemctl","show","--no-pager","--all","--property="+PERSONAL_SERVICE_PROPERTIES,"proxmox-backup-proxy.service"),
+})
 QGA_DIRECT_PROFILE = "qga-native-metadata-v1"
 QGA_DIRECT_PROBES = ("qga-get-osinfo", "qga-network-get-interfaces", "qga-get-fsinfo", "qga-get-vcpus")
 GUEST_PHASES = ("pre-config", "pre-status", "read", "post-config", "post-status")
@@ -1205,7 +1216,7 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, guest_dynamic=False, host_identity=False, host_runtime=False, qga_metadata=False, adaptive_pages=False, task_details=False, guest_runtime=False, host_artifacts=False, host_personal=False, personal_backup=False, personal_extended=False, personal_usb=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, guest_dynamic=False, host_identity=False, host_runtime=False, qga_metadata=False, adaptive_pages=False, task_details=False, guest_runtime=False, host_artifacts=False, host_personal=False, personal_backup=False, personal_extended=False, personal_usb=False, guest_appliance=False):
     contract = dict(REGISTRY)
     if host_domains:
         contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
@@ -1228,6 +1239,8 @@ def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=Fal
         contract["personal-host-extended-v2"] = dict(HOST_PERSONAL_EXTENDED_REGISTRY)
     if personal_usb:
         contract["personal-usb-opt-in-v1"] = [PERSONAL_USB_IDS, PERSONAL_USB_PROGRAM, "explicit-opt-in-may-wake"]
+    if guest_appliance:
+        contract["guest-appliance-v1"] = [dict(GUEST_APPLIANCE_REGISTRY), "debian-package-gated-fixed-local-metadata"]
     if personal_backup:
         contract["personal-mounted-backup-v1"] = [PERSONAL_BACKUP_IDS, BACKUP_ARTIFACT_NAME,
             BACKUP_ARTIFACT_LIMIT, BACKUP_ARTIFACT_PROGRAM, "explicit-opt-in-mounted-local-filesystem-metadata-may-wake"]
@@ -1461,7 +1474,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                     adaptive_pages=_backup_page_ids(operations) == ADAPTIVE_PAGE_IDS,
                     task_details=_task_detail_plan(operations), host_artifacts=_host_artifact_plan(operations),
                     host_personal=_host_personal_plan(operations), personal_backup=_personal_backup_plan(operations),
-                    personal_extended=_personal_extended_plan(operations), personal_usb=_personal_usb_plan(operations)),
+                    personal_extended=_personal_extended_plan(operations), personal_usb=_personal_usb_plan(operations),
+                    guest_appliance=bool(guest_plan and guest_plan.get("appliance_profile"))),
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
@@ -1955,7 +1969,8 @@ def verify_local(path):
                     adaptive_pages=_backup_page_ids(plan.get("operations")) == ADAPTIVE_PAGE_IDS,
                     task_details=_task_detail_plan(plan.get("operations")), host_artifacts=_host_artifact_plan(plan.get("operations")),
                     host_personal=_host_personal_plan(plan.get("operations")), personal_backup=_personal_backup_plan(plan.get("operations")),
-                    personal_extended=_personal_extended_plan(plan.get("operations")), personal_usb=_personal_usb_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
+                    personal_extended=_personal_extended_plan(plan.get("operations")), personal_usb=_personal_usb_plan(plan.get("operations")),
+                    guest_appliance=bool(guest and type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("appliance_profile"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
         host_contract = "host_argv_contract" in plan
         if ((host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1")) or
@@ -4375,7 +4390,7 @@ def verify_local_safe_bundle(path):
         if set(snapshot) != {"safe-coverage.json"} or Path(path).name.startswith("pending-"):
             raise LocalAuditError("Unexpected safe export layout")
         doc = _meta(fd, "safe-coverage.json")
-        if type(doc) is dict and doc.get("schema") in (GUEST_SAFE_SCHEMA, GUEST_SAFE_SCHEMA_V2, GUEST_SAFE_SCHEMA_V3, GUEST_SAFE_SCHEMA_V4):
+        if type(doc) is dict and doc.get("schema") in (GUEST_SAFE_SCHEMA, GUEST_SAFE_SCHEMA_V2, GUEST_SAFE_SCHEMA_V3, GUEST_SAFE_SCHEMA_V4, GUEST_SAFE_SCHEMA_V5):
             _validate_guest_safe(doc)
         else:
             _validate_safe_coverage(doc)
@@ -4465,6 +4480,7 @@ GUEST_SAFE_SCHEMA = "pve-deepaudit-local-guest-safe-v1"
 GUEST_SAFE_SCHEMA_V2 = "pve-deepaudit-local-guest-safe-v2"
 GUEST_SAFE_SCHEMA_V3 = "pve-deepaudit-local-guest-safe-v3"
 GUEST_SAFE_SCHEMA_V4 = "pve-deepaudit-local-guest-safe-v4"
+GUEST_SAFE_SCHEMA_V5 = "pve-deepaudit-local-guest-safe-v5"
 GUEST_OBSERVATION_STATES = frozenset({"OBSERVED", "PARTIAL", "UNKNOWN", "NOT_ATTEMPTED",
     "GUEST_STOPPED", "ACCESS_UNAVAILABLE", "DEFERRED_TARGET_LIMIT", "TARGET_CHANGED", "NOT_APPLICABLE",
     "GUEST_OUTPUT_TRUNCATED", "OUTPUT_TRUNCATED", "DEFERRED_SIZE_LIMIT", "COMMAND_FAILED",
@@ -4473,7 +4489,7 @@ GUEST_OBSERVATION_STATES = frozenset({"OBSERVED", "PARTIAL", "UNKNOWN", "NOT_ATT
 
 def _guest_routes(plan):
     from .admin_readonly_projection import plan_admin_routes
-    if (type(plan) is not dict or set(plan) - {"partition_profile", "metadata_profile", "schedule", "qga_metadata_profile", "runtime_profile"} !=
+    if (type(plan) is not dict or set(plan) - {"partition_profile", "metadata_profile", "schedule", "qga_metadata_profile", "runtime_profile", "appliance_profile"} !=
             {"node", "inventory", "origin_run", "origin_inventory_sha256"} or
             ("metadata_profile" in plan and plan["metadata_profile"] != GUEST_METADATA_PROFILE) or
             ("partition_profile" in plan and plan["partition_profile"] != PARTITION_PROFILE) or
@@ -4481,6 +4497,7 @@ def _guest_routes(plan):
                 plan.get("metadata_profile") != GUEST_METADATA_PROFILE)) or
             ("runtime_profile" in plan and (plan["runtime_profile"] != GUEST_RUNTIME_PROFILE or
                 plan.get("qga_metadata_profile") != QGA_DIRECT_PROFILE)) or
+            ("appliance_profile" in plan and (plan["appliance_profile"] != GUEST_APPLIANCE_PROFILE or plan.get("runtime_profile") != GUEST_RUNTIME_PROFILE)) or
             type(plan["node"]) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", plan["node"]) or
             type(plan["origin_run"]) is not str or not re.fullmatch(r"run-[0-9a-f]{32}", plan["origin_run"]) or
             not _is_sha(plan["origin_inventory_sha256"]) or type(plan["inventory"]) is not list or
@@ -4638,6 +4655,8 @@ def _guest_probes(plan, target):
     base = (*base, *GUEST_METADATA_PROBES) if plan.get("metadata_profile") == GUEST_METADATA_PROFILE else base
     if plan.get("runtime_profile") == GUEST_RUNTIME_PROFILE:
         base = (*base, GUEST_RUNTIME_PROBE)
+    if plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE and target["type"] == "lxc":
+        base = (*base, *GUEST_APPLIANCE_REGISTRY)
     return (*QGA_DIRECT_PROBES, *base) if target["type"] == "qemu" and plan.get("qga_metadata_profile") == QGA_DIRECT_PROFILE else base
 
 
@@ -4715,7 +4734,8 @@ def _guest_source_plan(path, node, *, fixture=False, partition=False, metadata=F
                 **({"metadata_profile": GUEST_METADATA_PROFILE} if metadata else {}),
                 **({"schedule": schedule} if schedule is not None else {}),
                 **({"qga_metadata_profile": QGA_DIRECT_PROFILE} if qga_metadata else {}),
-                **({"runtime_profile": GUEST_RUNTIME_PROFILE} if guest_runtime_paths else {})}
+                **({"runtime_profile": GUEST_RUNTIME_PROFILE} if guest_runtime_paths else {}),
+                **({"appliance_profile": GUEST_APPLIANCE_PROFILE} if guest_runtime_paths and _personal_extended_plan([op for op, _ in verdict["outcomes"]]) else {})}
         _guest_routes(plan)
         check()
         return plan
@@ -4909,6 +4929,15 @@ def _guest_operation(fd, plan, target, prefix, probe, size):
         return Operation.DEB if partition else None
     if probe == "packages":
         return Operation("linux-" + manager) if manager and not partition else None
+    if probe in GUEST_APPLIANCE_REGISTRY:
+        if plan.get("appliance_profile") != GUEST_APPLIANCE_PROFILE or target["type"] != "lxc" or manager != "deb":
+            return None
+        packages = _guest_metadata_packages(fd, plan, target, prefix, size, partition)
+        if type(packages) is not dict or packages.get("status") != "observed":
+            return None
+        names = {row["name"].split(":",1)[0] for row in packages["packages"]}
+        required = {"docker-ce","docker.io","moby-engine"} if probe == "app-docker-unit" else {"proxmox-backup-server"}
+        return probe if names & required else None
     if probe in (*GUEST_METADATA_PROBES, GUEST_RUNTIME_PROBE):
         if probe == GUEST_RUNTIME_PROBE and plan.get("runtime_profile") != GUEST_RUNTIME_PROFILE:
             return None
@@ -4942,6 +4971,10 @@ def _registered_local_guest_argv(argv):
     if _registered_admin_argv(argv):
         return True
     if type(argv) is tuple:
+        if (len(argv) >= 5 and argv[:2] == ("/usr/sbin/pct","exec") and
+                type(argv[2]) is str and re.fullmatch(r"[1-9][0-9]{2,8}",argv[2]) and argv[3] == "--" and
+                argv[4:] in GUEST_APPLIANCE_REGISTRY.values()):
+            return True
         from .admin_readonly_runtime import COMMAND_SECONDS
         if (len(argv) == 4 + len(GUEST_RUNTIME_ARGV) and argv[:2] == ("/usr/sbin/pct", "exec") and
                 type(argv[2]) is str and re.fullmatch(r"[1-9][0-9]{2,8}", argv[2]) and
@@ -5041,7 +5074,11 @@ def _guest_expected_argv(fd, plan, op, size):
     if before is None or (previous is not None and not _guest_same(previous, before)):
         return None
     try:
-        if operation == GUEST_RUNTIME_PROBE:
+        if isinstance(operation, str) and operation in GUEST_APPLIANCE_REGISTRY:
+            if target["type"] != "lxc":
+                return None
+            argv = ("/usr/sbin/pct","exec",target["vmid"],"--",*GUEST_APPLIANCE_REGISTRY[operation])
+        elif operation == GUEST_RUNTIME_PROBE:
             # Local-only fixed vector; do not widen signed legacy _FIXED.
             from .admin_readonly_runtime import COMMAND_SECONDS
             if target["type"] == "lxc":
@@ -5594,6 +5631,8 @@ def _analyze_guest_local(path, *, verdict=None):
             if "runtime_executables" in accepted:
                 row["runtime_service_label_observation"] = _runtime_service_label_observation(
                     accepted["runtime_executables"], accepted.get("systemd"))
+            if plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE and target["type"] == "lxc":
+                row["personal_appliance"] = _personal_guest_appliance(values, accepted.get("packages"), prefix, plan["origin_inventory_sha256"])
             if any(row["operations"][probe] == "OBSERVED"
                    for section in accepted for probe in section_probes[section]):
                 row["state"] = "PARTIAL"  # bounded stage, not complete guest inventory
@@ -5629,6 +5668,48 @@ def _analyze_guest_local(path, *, verdict=None):
                 "not_attempted_operations": sum(state == "NOT_ATTEMPTED" for state in capture_states.values()),
                 "stop_reason": verdict["stop_reason"], "full_inventory_verified": False}}
                 if admission is not None else {})}
+
+
+def _personal_guest_appliance(values, packages, prefix, origin):
+    """Reuse the PBS job/task projector; private configured paths only."""
+    from .admin_readonly_projection import project_pbs_local
+    rows = packages.get("packages", []) if type(packages) is dict and packages.get("status") == "observed" else []
+    installed = next((row.get("version") for row in rows if row["name"].split(":",1)[0] == "proxmox-backup-server"), None)
+    def data(probe):
+        value, state = values.get(probe, (None,"unavailable"))
+        if state != "observed" or type(value) is not str or len(value) > PARSE_CAP:
+            return None
+        try:
+            obj = json.loads(value,object_pairs_hook=_unique_pairs,parse_constant=_invalid_constant,parse_float=_finite_float)
+            return obj if type(obj) is list else None
+        except (ValueError,TypeError,RecursionError):
+            return None
+    out = {"scope":"guarded-local-lxc-application-metadata-not-content-or-runtime-ownership",
+           "pbs":None,"services":[],"restore_verified":False}
+    if type(installed) is str:
+        # Deterministic private-only correlation key, not a Safe pseudonym.
+        secret = hashlib.sha256(("private-pbs:" + origin + ":" + prefix).encode()).digest()
+        ds = data("pbs-datastores")
+        try:
+            detail = project_pbs_local(installed,None,None,ds,data("pbs-verify"),data("pbs-prune"),
+                                       data("pbs-gc"),data("pbs-sync"),data("pbs-tasks"),secret=secret,detailed_jobs=True)
+            paths = []
+            if detail["datastores"]["visible_count"] is not None:
+                for row in ds:
+                    path = row.get("path")
+                    if type(path) is str and re.fullmatch(r"/[A-Za-z0-9_./+@:-]{1,511}",path) and all(p not in ("",".","..") for p in path[1:].split("/")):
+                        paths.append({"name":row["name"],"configured_path":path})
+            detail["datastore_paths"] = paths[:16]
+            detail["datastore_path_count"] = len(paths)
+            out["pbs"] = detail
+        except (ValueError,TypeError,KeyError,OverflowError,RecursionError):
+            out["pbs"] = {"status":"projection-rejected"}
+    executables, exe_state = values.get(GUEST_RUNTIME_PROBE,(None,"unavailable"))
+    for probe, unit in (("app-docker-unit","docker.service"),("app-pbs-unit","proxmox-backup-proxy.service")):
+        value, state = values.get(probe,(None,"unavailable"))
+        if state == "observed":
+            out["services"].append(_personal_unit_observation(value,unit,executables if exe_state == "observed" else None))
+    return out
 
 
 def _guest_report_pages(row, index):
@@ -5753,7 +5834,7 @@ def _guest_safe_document(raw, verdict, secret):
                      "packages_observed": _guest_safe_count(obs, "packages", "packages"),
                      "services_observed": _guest_safe_count(obs, "systemd", "installed", "unit_files_status"),
                      **({"configuration_state": row["pve_configuration"]["state"]} if expanded else {})})
-    doc = {"schema": GUEST_SAFE_SCHEMA_V4 if verdict["guest_plan"].get("runtime_profile") == GUEST_RUNTIME_PROFILE else GUEST_SAFE_SCHEMA_V3 if verdict["guest_plan"].get("qga_metadata_profile") == QGA_DIRECT_PROFILE else GUEST_SAFE_SCHEMA_V2 if expanded else GUEST_SAFE_SCHEMA, "run_ref": token(secret, "local-guest-run", Path(raw).name),
+    doc = {"schema": GUEST_SAFE_SCHEMA_V5 if verdict["guest_plan"].get("appliance_profile") == GUEST_APPLIANCE_PROFILE else GUEST_SAFE_SCHEMA_V4 if verdict["guest_plan"].get("runtime_profile") == GUEST_RUNTIME_PROFILE else GUEST_SAFE_SCHEMA_V3 if verdict["guest_plan"].get("qga_metadata_profile") == QGA_DIRECT_PROFILE else GUEST_SAFE_SCHEMA_V2 if expanded else GUEST_SAFE_SCHEMA, "run_ref": token(secret, "local-guest-run", Path(raw).name),
            "raw_included": False, "full_inventory_verified": False, "fresh_inventory_matched": report["fresh_inventory_matched"],
            "bounded_stage_complete": report["bounded_stage_complete"], "guests": rows}
     _validate_guest_safe(doc)
@@ -5764,14 +5845,14 @@ def _guest_safe_document(raw, verdict, secret):
 
 def _validate_guest_safe(doc):
     if (type(doc) is not dict or set(doc) != {"schema", "run_ref", "raw_included", "full_inventory_verified", "fresh_inventory_matched", "bounded_stage_complete", "guests"} or
-            doc["schema"] not in (GUEST_SAFE_SCHEMA, GUEST_SAFE_SCHEMA_V2, GUEST_SAFE_SCHEMA_V3, GUEST_SAFE_SCHEMA_V4) or doc["raw_included"] is not False or doc["full_inventory_verified"] is not False or
+            doc["schema"] not in (GUEST_SAFE_SCHEMA, GUEST_SAFE_SCHEMA_V2, GUEST_SAFE_SCHEMA_V3, GUEST_SAFE_SCHEMA_V4, GUEST_SAFE_SCHEMA_V5) or doc["raw_included"] is not False or doc["full_inventory_verified"] is not False or
             type(doc["fresh_inventory_matched"]) is not bool or type(doc["bounded_stage_complete"]) is not bool or
             (doc["bounded_stage_complete"] and not doc["fresh_inventory_matched"]) or
             type(doc["run_ref"]) is not str or not re.fullmatch(r"[0-9a-f]{32}", doc["run_ref"]) or
             type(doc["guests"]) is not list or len(doc["guests"]) > 256):
         raise LocalAuditError("Unsafe guest bundle")
     seen = set()
-    expanded = doc["schema"] in (GUEST_SAFE_SCHEMA_V2, GUEST_SAFE_SCHEMA_V3, GUEST_SAFE_SCHEMA_V4)
+    expanded = doc["schema"] in (GUEST_SAFE_SCHEMA_V2, GUEST_SAFE_SCHEMA_V3, GUEST_SAFE_SCHEMA_V4, GUEST_SAFE_SCHEMA_V5)
     for row in doc["guests"]:
         if (type(row) is not dict or set(row) != ({"guest_ref", "type", "state", "platform_observed", "packages_observed", "services_observed", "probe_states", "bounded_stage_complete"} |
                 ({"configuration_state"} if expanded else set())) or
@@ -5784,8 +5865,9 @@ def _validate_guest_safe(doc):
                 type(row["platform_observed"]) is not bool or type(row["bounded_stage_complete"]) is not bool or
                 type(row["probe_states"]) is not dict or set(row["probe_states"]) not in (set(), set(GUEST_PROBES +
                     (GUEST_METADATA_PROBES if expanded else ()) +
-                    (QGA_DIRECT_PROBES if doc["schema"] in (GUEST_SAFE_SCHEMA_V3, GUEST_SAFE_SCHEMA_V4) and row["type"] == "qemu" else ()) +
-                    ((GUEST_RUNTIME_PROBE,) if doc["schema"] == GUEST_SAFE_SCHEMA_V4 else ()))) or
+                    (QGA_DIRECT_PROBES if doc["schema"] in (GUEST_SAFE_SCHEMA_V3, GUEST_SAFE_SCHEMA_V4, GUEST_SAFE_SCHEMA_V5) and row["type"] == "qemu" else ()) +
+                    ((GUEST_RUNTIME_PROBE,) if doc["schema"] in (GUEST_SAFE_SCHEMA_V4, GUEST_SAFE_SCHEMA_V5) else ()) +
+                    (tuple(GUEST_APPLIANCE_REGISTRY) if doc["schema"] == GUEST_SAFE_SCHEMA_V5 and row["type"] == "lxc" else ()))) or
                 any(type(state) is not str or state not in GUEST_OBSERVATION_STATES for state in row["probe_states"].values()) or
                 (row["bounded_stage_complete"] and row["state"] not in ("PARTIAL", "GUEST_STOPPED")) or
                 (row["bounded_stage_complete"] and row["state"] == "PARTIAL" and (not row["platform_observed"] or row["packages_observed"] is None)) or
@@ -5810,8 +5892,8 @@ def _validate_guest_safe(doc):
             service_states = {probes.get(p) for p in GUEST_PROBES[3:]}
             if (any(probes.get(p) != "OBSERVED" for p in GUEST_PROBES[:3]) or
                     (expanded and any(probes.get(p) != "OBSERVED" for p in GUEST_METADATA_PROBES)) or
-                    (doc["schema"] == GUEST_SAFE_SCHEMA_V4 and probes.get(GUEST_RUNTIME_PROBE) != "OBSERVED") or
-                    (doc["schema"] in (GUEST_SAFE_SCHEMA_V3, GUEST_SAFE_SCHEMA_V4) and row["type"] == "qemu" and
+                    (doc["schema"] in (GUEST_SAFE_SCHEMA_V4, GUEST_SAFE_SCHEMA_V5) and probes.get(GUEST_RUNTIME_PROBE) != "OBSERVED") or
+                    (doc["schema"] in (GUEST_SAFE_SCHEMA_V3, GUEST_SAFE_SCHEMA_V4, GUEST_SAFE_SCHEMA_V5) and row["type"] == "qemu" and
                      any(probes.get(p) not in ("OBSERVED", "UNSUPPORTED") for p in QGA_DIRECT_PROBES)) or
                     not ((service_states == {"OBSERVED"} and row["services_observed"] is not None) or
                          (service_states == {"NOT_APPLICABLE"} and row["services_observed"] is None))):
@@ -5988,7 +6070,8 @@ def _preview_derive(result, report_output, safe_output, *, personal=False, mount
                 plan.get("partition_profile") != PARTITION_PROFILE or
                 plan.get("qga_metadata_profile") != QGA_DIRECT_PROFILE or
                 plan.get("schedule", {}).get("profile") != GUEST_DYNAMIC_PROFILE or
-                plan.get("runtime_profile") != GUEST_RUNTIME_PROFILE):
+                plan.get("runtime_profile") != GUEST_RUNTIME_PROFILE or
+                bool(plan.get("appliance_profile")) != extended):
             raise LocalAuditError("Preview guest profile mismatch")
         report = write_local_combined_report(host, guest, report_output)
         verify_local_combined_report(report, host, guest)
