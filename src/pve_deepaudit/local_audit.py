@@ -468,6 +468,7 @@ _BOUNDARY = ContextVar("local_audit_boundary", default=None)
 _LOCK_CHECK = ContextVar("local_audit_lock_check", default=None)
 _SESSION_RUNS = ContextVar("local_audit_session_runs", default=None)
 _DEADLINE = ContextVar("local_audit_deadline", default=math.inf)
+_DERIVED_DEADLINE = ContextVar("local_audit_derived_deadline", default=math.inf)
 _SESSION_CLOSURE = "session-closure.json"
 
 
@@ -1537,6 +1538,13 @@ def _check_path_binding(path, fd):
         os.close(fresh)
 
 
+def _check_derived_deadline():
+    # Cooperative boundary only: no claim to preempt a blocked syscall.
+    deadline = _DERIVED_DEADLINE.get()
+    if deadline != math.inf and time.monotonic() >= deadline:
+        raise LocalAuditError("Derived report deadline exhausted; sealed raw retained")
+
+
 def _finish_snapshot(path, fd, snapshot):
     _check_dir(fd, private=True)
     if _file_snapshot(fd) != snapshot:
@@ -1551,17 +1559,21 @@ def _raw_inputs(*runs, allow_active=False):
     This detects cooperative/concurrent drift, not hostile privileged mutation
     after the final check. Sealed and explicitly partial historic raw are readable.
     """
+    _check_derived_deadline()
     with ExitStack() as stack:
         held = []
         for path in map(Path, runs):
+            _check_derived_deadline()
             fd = _private_dir(path)
             stack.callback(os.close, fd)
             if not allow_active and _session_owns(path, fd):
                 raise LocalAuditError("Session teardown not yet confirmed")
             held.append((path, fd, _file_snapshot(fd)))
         def check():
+            _check_derived_deadline()
             for path, fd, snapshot in held:
                 _finish_snapshot(path, fd, snapshot)
+                _check_derived_deadline()
         check()
         yield check
 
@@ -1592,6 +1604,7 @@ def _seal_session_run(path, identity):
 
 
 def _read_blob(folder, name, cap, *, metadata=False):
+    _check_derived_deadline()
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
     try:
         before = os.fstat(fd)
@@ -1600,6 +1613,7 @@ def _read_blob(folder, name, cap, *, metadata=False):
             raise LocalAuditError("Unsafe or oversized evidence file")
         h, size, parts = hashlib.sha256(), 0, []
         while True:
+            _check_derived_deadline()
             data = os.read(fd, CHUNK)
             if not data:
                 break
@@ -1615,6 +1629,7 @@ def _read_blob(folder, name, cap, *, metadata=False):
             raise LocalAuditError("Evidence path changed during read")
         if size != before.st_size or _file_stamp(before) != _file_stamp(after):
             raise LocalAuditError("Evidence changed during read")
+        _check_derived_deadline()
         return b"".join(parts) if metadata else {"bytes": size, "sha256": h.hexdigest()}
     finally:
         os.close(fd)
@@ -1811,6 +1826,7 @@ def verify_local(path):
         prior_remaining_ns = plan["whole_timeout"] * 10**9
         windows = _guest_allocation_boundaries(plan.get("guest_plan"), ops)
         for index, op in enumerate(ops):
+            _check_derived_deadline()
             window = _allocation_window(ops, index, windows)
             start, result = op + ".start.json", op + ".result.json"
             streams = {s: op + "." + s + ".bin" for s in ("stdout", "stderr")}
@@ -5139,24 +5155,49 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
 def run_maximum_available_preview(base, report_output, *, safe_output=None, timeout=30, whole_timeout=1800,
                                   per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                                   reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES):
-    """One launch of all currently reviewed profiles; not the accepted default.
+    """One bounded preview launch, with cooperative derived-output deadlines.
 
-    Derived documents are generated only after the existing guarded collection
-    session returns. Collection budgets do not assert a deadline for offline
-    report verification. Safe export is explicit and local-only.
+    Raw survives deadline failure; independently invoked offline replay is not
+    subject to this launch budget. No hard I/O interruption guarantee.
     """
+    _limits(timeout, whole_timeout, per_command_bytes, total_bytes, reserve, v2=True)
+    _segment_policy(segment_bytes, per_command_bytes)
+    deadline = min(_DEADLINE.get(), time.monotonic() + whole_timeout)
+    token = _DEADLINE.set(deadline)
+    try:
+        return _preview_collect_and_report(base, report_output, safe_output=safe_output,
+            timeout=timeout, whole_timeout=whole_timeout, per_command_bytes=per_command_bytes,
+            total_bytes=total_bytes, reserve=reserve, segment_bytes=segment_bytes, deadline=deadline)
+    finally:
+        _DEADLINE.reset(token)
+
+
+def _preview_collect_and_report(base, report_output, *, safe_output, timeout, whole_timeout,
+                                per_command_bytes, total_bytes, reserve, segment_bytes, deadline):
     roots = [Path(base), Path(report_output)] + ([Path(safe_output)] if safe_output is not None else [])
     for index, path in enumerate(roots):
         _disjoint_output(path, *roots[:index])
         fd = _private_dir(path)
         os.close(fd)
+    if time.monotonic() >= deadline:
+        raise LocalAuditError("Preview deadline exhausted before collection")
     result = run_local_with_guests(base, timeout=timeout, whole_timeout=whole_timeout,
         per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve, segment_bytes=segment_bytes,
         host_domains=True, adaptive_backup_pages=True, guest_metadata=True,
         fair_guest_schedule=True, qga_package_pages=True, qga_metadata=True, backup_task_details=True,
         dynamic_guest_schedule=True, host_runtime_paths=True, guest_runtime_paths=True)
+    token = _DERIVED_DEADLINE.set(min(_DERIVED_DEADLINE.get(), deadline))
+    try:
+        _check_derived_deadline()
+        return _preview_derive(result, report_output, safe_output)
+    finally:
+        _DERIVED_DEADLINE.reset(token)
+
+
+def _preview_derive(result, report_output, safe_output):
     host, guest = Path(result["host_run"]), result["guest_run"]
     hv = verify_local(host)
+    _check_derived_deadline()
     expected = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY,
                 *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *HOST_RUNTIME_REGISTRY, *_host_page_operations(ADAPTIVE_PAGE_IDS, True))
     if tuple(op for op, _ in hv["outcomes"]) != expected:
@@ -5176,6 +5217,7 @@ def run_maximum_available_preview(base, report_output, *, safe_output=None, time
     else:
         report = write_local_report(host, report_output)
         verify_local_report(report, host)
+    _check_derived_deadline()
     safe = None
     if safe_output is not None and hv["integrity_verified"]:
         if guest is None:
@@ -5184,6 +5226,7 @@ def run_maximum_available_preview(base, report_output, *, safe_output=None, time
         else:
             safe = write_local_combined_safe(host, guest, safe_output)
             verify_local_combined_safe(safe)
+    _check_derived_deadline()
     return {**result, "profile": "maximum-available-preview-v5", "private_report": str(report),
             "safe_bundle": str(safe) if safe is not None else None,
             "safe_export_state": ("VERIFIED_LOCAL" if safe is not None else
@@ -5200,6 +5243,7 @@ COMPARE_SCHEMA_V2 = "pve-deepaudit-local-comparison-v2"
 
 
 def _write_local_documents(base, kind, documents, *, check_inputs=None):
+    _check_derived_deadline()
     if kind not in ("report", "safe", "comparison"):
         raise LocalAuditError("Unregistered document kind")
     base = Path(base)
@@ -5216,6 +5260,7 @@ def _write_local_documents(base, kind, documents, *, check_inputs=None):
                 _read_blob(folder, guard, 0)["bytes"] != 0):
             raise LocalAuditError("Unexpected initial publication layout")
         for filename, doc in documents:
+            _check_derived_deadline()
             if not re.fullmatch(r"[a-z0-9_-]{1,120}\.json", filename):
                 raise LocalAuditError("Unregistered document filename")
             _publish(folder, filename, doc)
@@ -5237,6 +5282,7 @@ def _write_local_documents(base, kind, documents, *, check_inputs=None):
             raise FileExistsError(name)
         # A partially published set always retains the guard, including when
         # the final directory rename succeeds but the parent fsync fails.
+        _check_derived_deadline()
         _rename_noreplace(parent, staging, name)
         os.fsync(parent)
         _check_binding(parent, name, folder)
@@ -5249,6 +5295,7 @@ def _write_local_documents(base, kind, documents, *, check_inputs=None):
         # a bounded check, not an atomic fence against a hostile writer.
         if _file_stamp(os.stat(guard, dir_fd=folder, follow_symlinks=False)) != guard_stamp:
             raise LocalAuditError("Derived publication guard changed before commit")
+        _check_derived_deadline()
         os.unlink(guard, dir_fd=folder)
         # Guard removal can itself interleave with a namespace change.
         _check_binding(parent, name, folder)
@@ -5425,7 +5472,67 @@ def _mount_relation_index(text):
     return rows if "/" in rows else None
 
 
-def _lxc_mount_relations(config, host_text, guest_text):
+def _lxc_named_volume_observation(selector, stores, identity, vmid, node):
+    """Compare only sealed storage declarations and guarded mount source labels.
+
+    No path access, activation or physical device identification. Names never
+    leave this function; backend membership is not inferred from a label match.
+    """
+    from .storage_detail_preview import volume_target
+    result = {"state": "STORAGE_CONFIG_UNAVAILABLE", "plugin": None,
+              "reported_source_agrees": None, "effective_attachment_verified": False,
+              "physical_backing_verified": False, "backend_membership_verified": False}
+    stores = _control_rows(stores, "storage", 1024)
+    parsed = volume_target(selector)
+    if stores is None:
+        return result
+    if parsed is None or type(vmid) is not str or not re.fullmatch(r"[1-9][0-9]{2,8}", vmid):
+        return {**result, "state": "UNQUALIFIED_VOLUME_SELECTOR"}
+    storage, volume = parsed
+    store = next((row for row in stores if row["storage"] == storage), None)
+    if store is None:
+        return {**result, "state": "STORAGE_DECLARATION_NOT_OBSERVED"}
+    plugin = store.get("type")
+    if plugin not in ("zfspool", "lvm", "lvmthin"):
+        return {**result, "state": "BACKEND_RELATION_NOT_REVIEWED"}
+    result["plugin"] = plugin
+    content, nodes = store.get("content"), store.get("nodes")
+    if (any(type(store.get(key, 0)) not in (int, str, bool) or store.get(key, 0) not in (0, "0", False)
+            for key in ("disable", "shared")) or type(content) is not str or
+            not {"rootdir", "ct-vol"}.intersection(content.split(",")) or
+            type(node) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}", node) or
+            (nodes is not None and (type(nodes) is not str or
+             not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}", n) for n in nodes.split(",")) or
+             node not in nodes.split(",")))):
+        return {**result, "state": "STORAGE_DECLARATION_UNQUALIFIED"}
+    name = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,126}"
+    if plugin == "zfspool":
+        pool = store.get("pool")
+        if (type(pool) is not str or len(pool) > 240 or not all(re.fullmatch(name, p) for p in pool.split("/")) or
+                not re.fullmatch(r"subvol-" + vmid + r"-disk-[0-9]{1,9}", volume)):
+            return {**result, "state": "UNQUALIFIED_VOLUME_SELECTOR"}
+        expected = {pool + "/" + volume}
+        filesystems = ("zfs",)
+    else:
+        vg, thin = store.get("vgname"), store.get("thinpool")
+        if (type(vg) is not str or not re.fullmatch(name, vg) or
+                (plugin == "lvmthin" and (type(thin) is not str or not re.fullmatch(name, thin))) or
+                not re.fullmatch(r"vm-" + vmid + r"-disk-[0-9]{1,9}", volume)):
+            return {**result, "state": "UNQUALIFIED_VOLUME_SELECTOR"}
+        expected = {"/dev/" + vg + "/" + volume,
+                    "/dev/mapper/" + vg.replace("-", "--") + "-" + volume.replace("-", "--")}
+        filesystems = ("ext4", "xfs")
+    if identity is None:
+        return {**result, "state": "GUARDED_MOUNT_SOURCE_UNAVAILABLE"}
+    device, root, fs, source = identity
+    if root != "/" or fs not in filesystems or (plugin != "zfspool" and int(device.split(":")[0]) == 0):
+        return {**result, "state": "MOUNT_SHAPE_UNQUALIFIED"}
+    agrees = source in expected
+    return {**result, "state": "REPORTED_VOLUME_SOURCE_AGREES" if agrees else "REPORTED_VOLUME_SOURCE_DIFFERS",
+            "reported_source_agrees": agrees}
+
+
+def _lxc_mount_relations(config, host_text, guest_text, *, stores=None, vmid=None, node=None):
     """Exact namespace mount observations; not physical or effective attachment proof."""
     from .storage_detail_preview import volume_target
     host, guest = _mount_relation_index(host_text), _mount_relation_index(guest_text)
@@ -5478,6 +5585,8 @@ def _lxc_mount_relations(config, host_text, guest_text):
         row["guest_mount_state"], guest_identity = exact(guest, target)
         if not bind:
             row["state"] = "GUEST_MOUNT_TARGET_ONLY"
+            if vmid is not None:
+                row["named_volume_observation"] = _lxc_named_volume_observation(source, stores, guest_identity, vmid, node)
             continue
         row["host_mount_state"], host_identity = exact(host, source)
         if host_identity is None or guest_identity is None:
@@ -5490,11 +5599,13 @@ def _lxc_mount_relations(config, host_text, guest_text):
             for row in matches:
                 row.update(state="AMBIGUOUS_CONFIGURED_TARGET", guest_mount_state=None,
                            host_mount_state=None, same_reported_mount_identity=None)
+                row.pop("named_volume_observation", None)
     return result
 
 
 def _sealed_lxc_mount_relations(host_fd, guest_fd, hv, gv, guest_report):
     plan, size = gv["guest_plan"], gv["segment_bytes"]
+    stores = _host_json(host_fd, hv, "pve-storage-config")
     host_text = None
     if dict(hv["outcomes"]).get("host-mountinfo") == "SUCCESS":
         info = hv["sealed_evidence"]["host-mountinfo"]["stdout"]
@@ -5520,8 +5631,8 @@ def _sealed_lxc_mount_relations(host_fd, guest_fd, hv, gv, guest_report):
         after = _guest_json(guest_fd, prefix + "-post-config", size)
         if state != "OBSERVED" or type(before) is not dict or before != after:
             continue
-        entry = _lxc_mount_relations(before, host_text, text)
-        entry["evidence_operations"] = (["host-mountinfo"] if host_text is not None else []) + [prefix + "-" + phase for phase in GUEST_PHASES]
+        entry = _lxc_mount_relations(before, host_text, text, stores=stores, vmid=target["vmid"], node=plan["node"])
+        entry["evidence_operations"] = (["pve-storage-config"] if stores is not None else []) + (["host-mountinfo"] if host_text is not None else []) + [prefix + "-" + phase for phase in GUEST_PHASES]
         result[row["vmid"]] = entry
     return result
 

@@ -221,6 +221,46 @@ class LocalAuditTests(unittest.TestCase):
             self.assertIsNone(result["guest_run"]);self.assertFalse(result["full_inventory_verified"])
             self.assertTrue(a.verify_local_report(result["private_report"],host)["projection_verified"])
 
+    def test_preview_deadline_exhaustion_preserves_raw_and_resets_context(self):
+        root = self.base
+        raw, out = root/'raw', root/'out'
+        raw.mkdir(mode=0o700); out.mkdir(mode=0o700)
+        self.base = raw
+        run = self.segmented()
+        before = a.verify_local(run)
+        now = [100.0]
+        def collect(*args, **kwargs):
+            self.assertEqual(a._DEADLINE.get(), 102.0)
+            now[0] = 102.0
+            return {'host_run':str(run),'guest_run':None,'state':'PARTIAL'}
+        with patch.object(a.time,'monotonic',side_effect=lambda:now[0]), \
+             patch.object(a,'run_local_with_guests',side_effect=collect), \
+             patch.object(a,'write_local_report',side_effect=AssertionError('expired report forbidden')):
+            with self.assertRaisesRegex(a.LocalAuditError,'Derived report deadline exhausted'):
+                a.run_maximum_available_preview(raw,out,whole_timeout=2)
+        self.assertEqual(list(out.iterdir()),[])
+        self.assertEqual(a._DEADLINE.get(),float('inf'))
+        self.assertEqual(a._DERIVED_DEADLINE.get(),float('inf'))
+        self.assertEqual(a.verify_local(run),before)
+        self.assertTrue(a.verify_local_report(a.write_local_report(run,out),run)['projection_verified'])
+
+    def test_derived_deadline_stops_publication_and_retains_pending_guard(self):
+        now = [1.0]
+        token = a._DERIVED_DEADLINE.set(2.0)
+        def documents():
+            yield 'one.json', {'value':1}
+            now[0] = 2.0
+            yield 'two.json', {'value':2}
+        try:
+            with patch.object(a.time,'monotonic',side_effect=lambda:now[0]):
+                with self.assertRaisesRegex(a.LocalAuditError,'Derived report deadline exhausted'):
+                    a._write_local_documents(self.base,'report',documents())
+        finally:
+            a._DERIVED_DEADLINE.reset(token)
+        pending, = self.base.iterdir()
+        self.assertTrue(pending.name.startswith('pending-report-'))
+        self.assertEqual({x.name for x in pending.iterdir()},{'publication.pending','one.json'})
+
     def test_maximum_available_preview_cli_is_explicit_and_nonaccepting(self):
         from contextlib import redirect_stdout,redirect_stderr
         from io import StringIO
@@ -287,6 +327,36 @@ class LocalAuditTests(unittest.TestCase):
         for malformed in (None,'',guest+guest,guest.replace('/mnt/PRIVATE-TARGET',r'/mnt/PRIVATE\040TARGET')):
             self.assertEqual(bind(host,malformed)['guest_mount_state'],'SOURCE_UNAVAILABLE')
 
+    def test_lxc_named_volume_labels_independent_oracle(self):
+        zfs = {'storage':'z','type':'zfspool','pool':'PRIVATE-POOL/PRIVATE-DATA','content':'rootdir','nodes':'fixture'}
+        lvm = {'storage':'l','type':'lvmthin','vgname':'PRIVATE-VG','thinpool':'PRIVATE-THIN','content':'ct-vol'}
+        config = {'rootfs':'z:subvol-101-disk-0','mp0':'l:vm-101-disk-1,mp=/mnt/PRIVATE-TARGET'}
+        guest = ('4 2 0:12 / / rw - zfs PRIVATE-POOL/PRIVATE-DATA/subvol-101-disk-0 rw\n'
+                 '5 4 253:7 / /mnt/PRIVATE-TARGET rw - ext4 /dev/mapper/PRIVATE--VG-vm--101--disk--1 rw\n')
+        def rows(stores=(zfs,lvm), text=guest, conf=config):
+            value = a._lxc_mount_relations(conf,None,text,stores=list(stores),vmid='101',node='fixture')
+            self.assertNotIn('PRIVATE-',json.dumps(value));self.assertFalse(value['effective_attachment_verified'])
+            return {r['slot']:r for r in value['rows']}
+        def observation(slot, **kwargs):
+            value=rows(**kwargs)[slot]['named_volume_observation']
+            self.assertFalse(value['physical_backing_verified']);self.assertFalse(value['backend_membership_verified'])
+            self.assertFalse(value['effective_attachment_verified'])
+            return value
+        for slot in ('rootfs','mp0'):
+            self.assertEqual(observation(slot)['state'],'REPORTED_VOLUME_SOURCE_AGREES')
+            self.assertIs(observation(slot)['reported_source_agrees'],True)
+        self.assertEqual(observation('rootfs',text=guest.replace('subvol-101','subvol-102'))['state'],'REPORTED_VOLUME_SOURCE_DIFFERS')
+        self.assertEqual(observation('rootfs',conf={**config,'rootfs':'z:subvol-102-disk-0'})['state'],'UNQUALIFIED_VOLUME_SELECTOR')
+        self.assertEqual(observation('rootfs',stores=({**zfs,'nodes':'other'},lvm))['state'],'STORAGE_DECLARATION_UNQUALIFIED')
+        self.assertEqual(observation('mp0',stores=(zfs,{**lvm,'disable':1}))['state'],'STORAGE_DECLARATION_UNQUALIFIED')
+        self.assertEqual(observation('mp0',stores=(zfs,{**lvm,'type':'pbs'}))['state'],'BACKEND_RELATION_NOT_REVIEWED')
+        self.assertEqual(observation('mp0',text=guest.replace('253:7 / /mnt','253:7 /sub /mnt'))['state'],'MOUNT_SHAPE_UNQUALIFIED')
+        self.assertEqual(observation('mp0',text=guest+guest.splitlines()[1].replace('5 4','6 4')+'\n')['state'],'GUARDED_MOUNT_SOURCE_UNAVAILABLE')
+        self.assertEqual(observation('mp0',stores=(zfs,lvm,lvm))['state'],'STORAGE_CONFIG_UNAVAILABLE')
+        ambiguous=rows(conf={**config,'mp1':config['mp0']})
+        self.assertNotIn('named_volume_observation',ambiguous['mp0'])
+        self.assertNotIn('named_volume_observation',ambiguous['mp1'])
+
     def test_lxc_network_relation_independent_oracle(self):
         host = [{'ifindex':2,'ifname':'vmbr0','linkinfo':{'info_kind':'bridge'}},
                 {'ifindex':3,'ifname':'veth101i0','link_index':8,'master':'vmbr0','linkinfo':{'info_kind':'veth'}}]
@@ -317,15 +387,15 @@ class LocalAuditTests(unittest.TestCase):
             if op == "g000-interfaces-read":
                 return [{"ifindex":8,"ifname":"eth0","link_index":3}]
             if op == "g000-mountinfo-read":
-                return "4 2 8:2 / / rw - ext4 PRIVATE-GUEST rw\n5 4 8:1 /sub /mnt/private rw - ext4 PRIVATE-DEVICE rw\n"
+                return "4 2 8:2 / / rw - ext4 PRIVATE-GUEST rw\n5 4 8:1 /sub /mnt/private rw - ext4 PRIVATE-DEVICE rw\n6 4 0:12 / /mnt/zfs rw - zfs PRIVATE-POOL/subvol-101-disk-1 rw\n"
             if op.endswith("-config") and op.startswith("g000-"):
-                return {**payload,"rootfs":"local:subvol-101-disk-0", "mp0":"/PRIVATE-BIND,mp=/mnt/private", "net0":"name=eth0,bridge=vmbr0,hwaddr=PRIVATE-MAC"}
+                return {**payload,"rootfs":"local:subvol-101-disk-0", "mp0":"/PRIVATE-BIND,mp=/mnt/private", "mp1":"z:subvol-101-disk-1,mp=/mnt/zfs", "net0":"name=eth0,bridge=vmbr0,hwaddr=PRIVATE-MAC"}
             if op == "e000-config":
                 return {**payload,"scsi0":"backup-store:vm-102-disk-0", "net0":"virtio=PRIVATE-MAC,bridge=missing-bridge", "unused0":"unknown-store:vm-102-disk-1"}
             if op == "g001-kernel-post-config":
                 return {**payload,"digest":"b"*40,"scsi0":"local:vm-103-disk-0"}
             return payload
-        programs = {"pve-storage-config":"print("+repr(json.dumps([{"storage":"local","type":"dir","content":"rootdir","disable":0},{"storage":"backup-store","type":"pbs","content":"backup","disable":1}]))+")",
+        programs = {"pve-storage-config":"print("+repr(json.dumps([{"storage":"local","type":"dir","content":"rootdir","disable":0},{"storage":"backup-store","type":"pbs","content":"backup","disable":1},{"storage":"z","type":"zfspool","pool":"PRIVATE-POOL","content":"rootdir"}]))+")",
                     "host-mountinfo":"print("+repr("1 2 0:1 / / rw - ext4 PRIVATE-ROOT rw\n3 1 8:1 /sub /PRIVATE-BIND rw - ext4 PRIVATE-DEVICE rw\n")+",end='')",
                     "ip-links":"print("+repr(json.dumps([{"ifindex":2,"ifname":"vmbr0","linkinfo":{"info_kind":"bridge"}},{"ifindex":3,"ifname":"veth101i0","link_index":8,"master":"vmbr0","linkinfo":{"info_kind":"veth"}}]))+")"}
         host,guest,_ = self.guest_fixture(resources,alter,metadata=True,host_programs=programs,control_host=True)
@@ -340,7 +410,11 @@ class LocalAuditTests(unittest.TestCase):
             refs={r['slot']:r for r in rows['101']['references']}
             mounts = rows['101']['lxc_mount_observation']
             self.assertEqual({r['slot']:r['state'] for r in mounts['rows']},
-                             {'mp0':'BIND_MOUNT_OBSERVATIONS_AGREE','rootfs':'GUEST_MOUNT_TARGET_ONLY'})
+                             {'mp0':'BIND_MOUNT_OBSERVATIONS_AGREE','mp1':'GUEST_MOUNT_TARGET_ONLY','rootfs':'GUEST_MOUNT_TARGET_ONLY'})
+            named = {r['slot']:r for r in mounts['rows']}['mp1']['named_volume_observation']
+            self.assertEqual(named['state'],'REPORTED_VOLUME_SOURCE_AGREES')
+            self.assertFalse(named['backend_membership_verified']);self.assertFalse(named['physical_backing_verified'])
+            self.assertIn('pve-storage-config',mounts['evidence_operations'])
             self.assertFalse(mounts['effective_attachment_verified'])
             network = rows['101']['lxc_network_observation']
             self.assertEqual(network['rows'], [{'slot':'net0','state':'DIRECT_VETH_BRIDGE_OBSERVATIONS_AGREE',
@@ -363,7 +437,7 @@ class LocalAuditTests(unittest.TestCase):
             safe=a.write_local_combined_safe(host,guest,out)
             self.assertTrue(a.verify_local_combined_safe(safe)['structure_verified'])
             for file in report.iterdir():
-                self.assertNotIn('PRIVATE-BIND',file.read_text());self.assertNotIn('PRIVATE-MAC',file.read_text())
+                self.assertNotIn('PRIVATE-BIND',file.read_text());self.assertNotIn('PRIVATE-MAC',file.read_text());self.assertNotIn('PRIVATE-POOL',file.read_text())
             for file in safe.iterdir():
                 for marker in ('backup-store','vmbr0','declared_references','declared_attachment_correlation','PRIVATE-'):
                     self.assertNotIn(marker,file.read_text())
@@ -996,6 +1070,21 @@ class LocalAuditTests(unittest.TestCase):
                 return path
         self.fail('No supported memory-backed fixture mount')
 
+    def _backup_fixture_command(self, argv):
+        # Product vector always requires the wrapper. The reviewed Worker
+        # rootfs deliberately omits it; exercise real absence and then run
+        # only this fixed synthetic child under the enclosing test sandbox.
+        self.assertEqual(tuple(argv[:len(a.RESOURCE_WRAPPER)]), a.RESOURCE_WRAPPER)
+        child = tuple(argv[len(a.RESOURCE_WRAPPER):])
+        self.assertEqual(child[:4], ('/usr/bin/python3', '-I', '-B', '-c'))
+        self.assertEqual(child[4], a.BACKUP_ARTIFACT_PROGRAM)
+        if not Path('/usr/bin/prlimit').is_file():
+            import subprocess
+            with self.assertRaises(FileNotFoundError):
+                subprocess.run(argv, capture_output=True, check=True, timeout=10)
+            return child
+        return argv
+
     def test_backup_artifact_sealed_metadata_actual_child_and_replay(self):
         with tempfile.TemporaryDirectory(dir=self._memory_backup_fixture_base()) as fixture:
             store = Path(fixture); dump = store / 'dump'; dump.mkdir()
@@ -1019,7 +1108,7 @@ class LocalAuditTests(unittest.TestCase):
                 return a._fixed_host_vectors(op,v2=True,window=window)[0]
             def fixture_capture(fd,op,argv,**kwargs):
                 if op in a.BACKUP_ARTIFACT_IDS:
-                    calls.append(op); return capture(fd,op,argv,**kwargs)
+                    calls.append(op); return capture(fd,op,self._backup_fixture_command(argv),**kwargs)
                 return capture(fd,op,(sys.executable,'-I','-B','-c','import sys; sys.stdout.write('+repr(payload.get(op,'[]'))+')'),**kwargs)
             with patch.object(a,'_capture',side_effect=fixture_capture):
                 raw=a._run(self.base,ops,resolver,timeout=10,whole_timeout=180,per_command_bytes=262144,total_bytes=16*1024*1024,reserve=0,segment_bytes=4096,page_window=window,execution_mode='LOCAL_HOST',host_argv_contract=True)
@@ -1106,7 +1195,8 @@ class LocalAuditTests(unittest.TestCase):
             self.assertEqual(target['selection_state'],'SELECTED')
             def run(row):
                 payload=json.dumps([row['path'],row['mounts'],a.BACKUP_ARTIFACT_NAME,a.BACKUP_ARTIFACT_LIMIT])
-                result=subprocess.run((*a.RESOURCE_WRAPPER,'/usr/bin/python3','-I','-B','-c',a.BACKUP_ARTIFACT_PROGRAM,payload),capture_output=True,check=True,timeout=10)
+                argv=(*a.RESOURCE_WRAPPER,'/usr/bin/python3','-I','-B','-c',a.BACKUP_ARTIFACT_PROGRAM,payload)
+                result=subprocess.run(self._backup_fixture_command(argv),capture_output=True,check=True,timeout=10)
                 return json.loads(result.stdout)
             for i in range(a.BACKUP_ARTIFACT_LIMIT+1): (dump/str(i)).touch()
             observed=run(target); self.assertEqual((observed['state'],observed['examined']),('LIMIT_REACHED',256))
