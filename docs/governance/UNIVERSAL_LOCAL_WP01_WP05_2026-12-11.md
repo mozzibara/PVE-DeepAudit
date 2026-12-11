@@ -1,0 +1,27 @@
+# WP01-WP05 sealed relationship increment — 2026-12-11
+
+Parent eddc625ca3c4eaa82e1a19c4a29983e2ee455398 / dc37d0ea643f335eabeb212cea75e9db948b45e9. Main f79de1177bc085a9b3a4cc4d067968e12e7134b0; PR 158 OPEN DRAFT, not merged. No operational authorization, default promotion, or canonical gate/register closure.
+
+## Exact parent CI and artifact acceptance
+
+All 16 workflows, 23 jobs succeeded. Full Python 3.11/3.13: 2488 each, push and PR. Native regression: 2402 each. Local acceptance: 148 local + 3 AST each. Both fixed-suite and worker-runtime workflows and disabled bootstrap succeeded; prior five failures are resolved on this parent without relaxing the product resource or sandbox contract. Synthetic EIO, cgroup and ext4 crash replay are not real user device/PVE evidence.
+
+All seven archives independently reviewed: external digest/size, internal ZIP and CRC, member names, duplicates, traversal, symlinks, manifest coverage, source hash/size and Git object lineage. Native push/PR artifacts 16471768995, 16471664435, 16470944578, 16471507419 (133 manifest entries each, 532 total), Operator PR 16471348854 (663 entries, 655 mappings, 610 unique source files). Native source head is eddc625c, Operator source is synthetic PR merge 14c93d28711a86e25be7827ef71ff5e573102b0e. Acceptance push/PR 16472406197 / 16470609987: each 6568933 bytes, historical 484 and candidate 610 files with exact reconstructed Git trees; AST 272 source files per archive. Candidate inner archive SHA256 a8e65dc2c0d9ee47b7b8075db30df6085cf661ed20c7eed51afa558f15223efc. Synthetic merge raw parent objects, Windows POSIX modes and AST semantic closure are not independently proven by these checks. Exact parent acceptance is not inherited by this increment.
+
+## Actual product change
+
+WP01: qualify reported transport disposition only after the sealed two-snapshot kernel instance guard. Separate NVMe controller/power, SAT transport/power, USB media/bridge and unreviewed transport; retain execution_authorized=false, execution_bound=false and media_identity_verified=false. Fixed FD read primitives remain unregistered; no device opens or ioctls added to live paths.
+
+WP02: compare qualified sealed UPID-bound task log creation labels with independently qualified sealed local backup metadata paths, using anchored bounded canonical names and nonempty regular archive observations. Reject duplicate reported path labels across stores/tasks, malformed or traversal paths, absent sources. Return only counts and bounded states in Private; no path, task principal, content, integrity or restore proof. NO_MATCH_OBSERVED is not proof of absence. Explicit live backup artifact fence remains. Cooperative derived deadline checked during matching. The synthetic fixture preserves the mandatory resource wrapper on the task route; its initial omission correctly failed and was corrected.
+
+WP03: QEMU canonical declared disk-name owner label checks, including directory prefix contradiction, other owner, duplicate selector, unknown pattern and unqualified selector. No backend membership, actual LV/dataset or physical ownership proof. Existing LXC named volume relation retained. Private bounded slot labels; no new Safe fields.
+
+WP04: classic Linux bridge firewall chain for guarded LXC reciprocal veth and QEMU reported MAC/TAP: exact fwbr/fwln/fwpr names, bridge/veth kind, reciprocal peer indexes and master relation. Unavailable, unqualified, mismatch and positive reported-chain states; not effective attachment, firewall rules, VLAN, SDN, OVS or reachability proof. Direct bridge oracles retained. No new network queries.
+
+WP05: closed runtime executable/service label coexistence (docker, containerd, podman, crio, kubelet) from existing sealed and qualified host/guest process and systemd sources. Distinguish active unit label from co-observation; no PID, cgroup membership, executable identity, service binding, application/config/data path proof. No new runtime command or filesystem access.
+
+## Verification and limits
+
+Two new Local test methods; 150 total. Prior exact parent CI verified above; candidate local regression and changed integration fixtures cover positive/negative relations, raw replay, private/safe separation and no additional live calls. Seven static audits passed. Source blob 3aa004e3354dd0540d4134766a9e97e104b4bb9b; test blob 5cceecddca39934e2e072cb811545a745ba40763. Exact candidate hosted CI and seven artifacts required again. No new R32 per-ID or R33 per-pair closure. No scope expansion, new collection authority or change to approved default.
+
+Remaining mandatory implementation: power-safe discovery-to-FD authorization and sealed health collection; USB bridge/media binding; safe disk-backed backup directory and backend/task/volume correlation; actual ZFS/LVM and other reviewed backend membership; QEMU process/disk effective relationship and complex network sources; guest service-process/application/config/data path identity and additional OS coverage. WP01-WP05 remain PARTIAL. R32/R33 remaining semantics, G10-04 resource enforcement, cross-domain replay/privacy and exact acceptance also remain. G10-01/02 BLOCKED, G10-03..09 PARTIAL, G10-10 PENDING for new HEAD. STEP10 BLOCKED, STEP11 NOT_AUTHORIZED, STEP12 NOT_STARTED; production HOLD, auto deploy DISABLED. No real PVE/PBS, physical device, operational signing, credentials, install, update, deploy, merge or restart performed.

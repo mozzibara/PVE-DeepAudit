@@ -545,7 +545,7 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(observe(h=host+host)['state'],'LINK_SOURCE_UNAVAILABLE')
         self.assertEqual(observe(h=[host[0],{**host[1],'master':'other'}])['state'],'OTHER_MASTER_OBSERVED')
         self.assertEqual(observe(h=[host[0],{**host[1],'linkinfo':{'info_kind':'tun','info_data':{'type':'tun'}}}])['state'],'TAP_BRIDGE_RELATION_UNQUALIFIED')
-        self.assertEqual(observe(c={'net0':config['net0']+',firewall=1'})['state'],'UNQUALIFIED_SELECTOR')
+        self.assertEqual(observe(c={'net0':config['net0']+',firewall=1'})['state'],'FIREWALL_CHAIN_UNAVAILABLE')
         self.assertEqual(observe(c={'net0':config['net0']+',tag=10'})['state'],'UNQUALIFIED_SELECTOR')
         self.assertEqual(observe(c={**config,'net1':config['net0']})['state'],'AMBIGUOUS_CONFIGURED_MAC')
         result=a._qemu_network_relations(config,host,json.dumps(guest),'101')
@@ -553,18 +553,62 @@ class LocalAuditTests(unittest.TestCase):
         for marker in ('PRIVATE-NIC','02:11:22:33:44:55','tap101i0','vmbr0'):
             self.assertNotIn(marker,json.dumps(result))
 
+    def test_wp01_wp05_relation_oracles(self):
+        for family,transport,expected in [('USB_BRIDGE','usb','USB_MEDIA_AND_BRIDGE_UNVERIFIED'),('NVME_HEALTH','nvme','NVME_CONTROLLER_AND_POWER_UNVERIFIED'),('ATA_SCSI_SMART','sata','SAT_TRANSPORT_AND_POWER_UNVERIFIED'),('ATA_SCSI_SMART','sas','TRANSPORT_ROUTE_UNREVIEWED')]:
+            c={'candidate_family':family,'transport':transport}
+            self.assertEqual(a._health_route_disposition(c,'INSTANCE_MATCHED'),expected)
+            self.assertEqual(a._health_route_disposition(c,'IDENTITY_CHANGED'),'INSTANCE_UNQUALIFIED')
+        p='/PRIVATE/vzdump-qemu-101-2026_12_10-00_00_00.vma'
+        self.assertEqual(a._backup_archive_label_relation([p],[(p,1)])['state'],'REPORTED_LABEL_MATCH')
+        self.assertEqual(a._backup_archive_label_relation([p],[(p,0)])['state'],'NO_MATCH_OBSERVED')
+        self.assertEqual(a._backup_archive_label_relation([p,p],[(p,1)])['state'],'AMBIGUOUS_LABELS')
+        self.assertEqual(a._backup_archive_label_relation([p],[(p,1),(p,2)])['state'],'AMBIGUOUS_LABELS')
+        self.assertEqual(a._backup_archive_label_relation(None,[(p,1)])['state'],'SOURCE_UNAVAILABLE')
+        configs={'scsi0':'private:101/vm-101-disk-0.qcow2','scsi1':'private:vm-102-disk-0','virtio0':'private:102/vm-101-disk-1.raw','unused0':'private:vm-103-disk-1','unused1':'private:vm-103-disk-1','ide0':'none,media=cdrom'}
+        v=a._qemu_volume_label_owners(configs,'101')
+        self.assertEqual({r['slot']:r['state'] for r in v['rows']},{'scsi0':'OWNER_LABEL_AGREES','scsi1':'OTHER_OWNER_LABEL','virtio0':'CONTRADICTORY_OWNER_LABELS','unused0':'AMBIGUOUS_DECLARED_SELECTOR','unused1':'AMBIGUOUS_DECLARED_SELECTOR','ide0':'UNQUALIFIED_SELECTOR'})
+        self.assertFalse(v['backend_membership_verified']);self.assertNotIn('private',json.dumps(v))
+        e=a._process_executable_observation('1 /usr/bin/dockerd\n2 /usr/bin/podman\n')
+        svc={'runtime_status':'observed','status':'observed','malformed':0,'runtime':[{'unit':'docker.service','load':'loaded','active':'active'},{'unit':'containerd.service','load':'loaded','active':'inactive'}]}
+        r=a._runtime_service_label_observation(e,svc)
+        self.assertEqual([(x['runtime_label'],x['reported_executable_count'],x['active_unit_label_observed']) for x in r['rows']],[('docker',1,True),('containerd',0,False),('podman',1,False)])
+        self.assertFalse(r['service_process_binding_verified']);self.assertFalse(r['application_binding_verified'])
+        self.assertEqual(a._runtime_service_label_observation(e,{**svc,'malformed':1})['state'],'SOURCE_UNAVAILABLE')
+
+    def test_firewall_bridge_chain_independent_oracle(self):
+        host=[{'ifindex':2,'ifname':'vmbr0','linkinfo':{'info_kind':'bridge'}},
+              {'ifindex':3,'ifname':'tap101i0','master':'fwbr101i0','linkinfo':{'info_kind':'tun','info_data':{'type':'tap'}}},
+              {'ifindex':4,'ifname':'fwbr101i0','linkinfo':{'info_kind':'bridge'}},
+              {'ifindex':5,'ifname':'fwln101i0','master':'fwbr101i0','link_index':6,'linkinfo':{'info_kind':'veth'}},
+              {'ifindex':6,'ifname':'fwpr101p0','master':'vmbr0','link_index':5,'linkinfo':{'info_kind':'veth'}}]
+        q={'net0':'virtio=02:11:22:33:44:55,bridge=vmbr0,firewall=1'}
+        g=json.dumps([{'name':'PRIVATE-NIC','hardware-address':'02:11:22:33:44:55'}])
+        def state(h):return a._qemu_network_relations(q,h,g,'101')['rows'][0]['state']
+        self.assertEqual(state(host),'REPORTED_FIREWALL_CHAIN_AGREES')
+        self.assertEqual(state(host[:-1]),'FIREWALL_CHAIN_UNAVAILABLE')
+        self.assertEqual(state(host[:-1]+[{**host[-1],'link_index':4}]),'FIREWALL_PEER_INDEX_UNQUALIFIED')
+        self.assertEqual(state(host[:-1]+[{**host[-1],'master':'elsewhere'}]),'FIREWALL_MASTER_RELATION_DIFFERS')
+        self.assertEqual(state(host[:-1]+[{**host[-1],'linkinfo':{'info_kind':'bridge'}}]),'FIREWALL_CHAIN_UNQUALIFIED')
+        h=[host[0],{**host[1],'ifname':'veth101i0','link_index':8,'linkinfo':{'info_kind':'veth'}},*host[2:]]
+        l=a._lxc_network_relations({'net0':'name=eth0,bridge=vmbr0,firewall=1'},h,json.dumps([{'ifname':'eth0','ifindex':8,'link_index':3}]),'101')
+        self.assertEqual(l['rows'][0]['state'],'REPORTED_FIREWALL_CHAIN_AGREES')
+        self.assertFalse(l['reachability_verified']);self.assertNotIn('fwbr101i0',json.dumps(l))
+
     def test_qemu_network_relation_sealed_combined_and_safe(self):
         resources=[{'vmid':101,'type':'qemu','node':'fixture','status':'running'}]
         def alter(op,payload):
             if op.endswith('-config'):
-                return {'digest':'a'*40,'net0':'virtio=02:11:22:33:44:55,bridge=vmbr0'}
+                return {'digest':'a'*40,'net0':'virtio=02:11:22:33:44:55,bridge=vmbr0,firewall=1','scsi0':'private:101/vm-101-disk-0.qcow2'}
             if op.endswith('-capabilities'):
                 return {'supported_commands':[{'name':name,'enabled':True} for name in ('guest-get-osinfo','guest-network-get-interfaces')]}
             if op.endswith('qga-network-get-interfaces-read'):
                 return [{'name':'PRIVATE-NIC','hardware-address':'02:11:22:33:44:55'}]
             return payload
         links=[{'ifindex':2,'ifname':'vmbr0','linkinfo':{'info_kind':'bridge'}},
-               {'ifindex':3,'ifname':'tap101i0','master':'vmbr0','linkinfo':{'info_kind':'tun','info_data':{'type':'tap'}}}]
+               {'ifindex':3,'ifname':'tap101i0','master':'fwbr101i0','linkinfo':{'info_kind':'tun','info_data':{'type':'tap'}}},
+               {'ifindex':4,'ifname':'fwbr101i0','linkinfo':{'info_kind':'bridge'}},
+               {'ifindex':5,'ifname':'fwln101i0','master':'fwbr101i0','link_index':6,'linkinfo':{'info_kind':'veth'}},
+               {'ifindex':6,'ifname':'fwpr101p0','master':'vmbr0','link_index':5,'linkinfo':{'info_kind':'veth'}}]
         host,guest,_=self.guest_fixture(resources,alter,metadata=True,qga_metadata=True,control_host=True,
                                        host_programs={'ip-links':'print('+repr(json.dumps(links))+')'})
         before=(a.verify_local(host),a.verify_local(guest))
@@ -572,14 +616,16 @@ class LocalAuditTests(unittest.TestCase):
         with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline only')):
             combined=a.analyze_local_combined(host,guest)
             relation=combined['host_technical']['declared_attachment_correlation']['rows'][0]['qemu_network_observation']
-            self.assertEqual(relation['rows'][0]['state'],'REPORTED_MAC_AND_DIRECT_TAP_BRIDGE_AGREE')
+            self.assertEqual(relation['rows'][0]['state'],'REPORTED_FIREWALL_CHAIN_AGREES')
             self.assertFalse(relation['effective_attachment_verified'])
+            volume=combined['guest']['guests'][0]['pve_configuration']['detail']['volume_owner_labels']
+            self.assertEqual(volume['rows'][0]['state'],'OWNER_LABEL_AGREES');self.assertFalse(volume['backend_membership_verified'])
             report=a.write_local_combined_report(host,guest,out)
             self.assertTrue(a.verify_local_combined_report(report,host,guest)['integrity_verified'])
             safe=a.write_local_combined_safe(host,guest,out)
             self.assertTrue(a.verify_local_combined_safe(safe)['structure_verified'])
         for f in [*report.iterdir(),*safe.iterdir()]:
-            for marker in ('PRIVATE-NIC','02:11:22:33:44:55','tap101i0'):
+            for marker in ('PRIVATE-NIC','02:11:22:33:44:55','tap101i0','fwbr101i0','vm-101-disk-0.qcow2'):
                 self.assertNotIn(marker,f.read_text())
         self.assertEqual((a.verify_local(host),a.verify_local(guest)),before)
 
@@ -705,6 +751,7 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(detail['kernel_identity']['usb']['uas_interface_rows'],1)
         rows=detail['observations']['control']['kernel_identity_rows']
         self.assertEqual([r['state'] for r in rows],['INSTANCE_MATCHED','IDENTITY_CHANGED','IDENTITY_CHANGED'])
+        self.assertEqual([r['health_route_disposition'] for r in rows],['SAT_TRANSPORT_AND_POWER_UNVERIFIED','INSTANCE_UNQUALIFIED','INSTANCE_UNQUALIFIED'])
         self.assertFalse(any(r['execution_bound'] or r['media_identity_verified'] or r['execution_authorized'] for r in rows))
         out=self.base/'out';out.mkdir(mode=0o700)
         with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline only')):
@@ -1088,7 +1135,7 @@ class LocalAuditTests(unittest.TestCase):
     def test_backup_artifact_sealed_metadata_actual_child_and_replay(self):
         with tempfile.TemporaryDirectory(dir=self._memory_backup_fixture_base()) as fixture:
             store = Path(fixture); dump = store / 'dump'; dump.mkdir()
-            (dump / 'vzdump-qemu-101-2026_12_10-00_00_00.vma.zst').write_bytes(b'PRIVATE-CONTENT')
+            (dump / 'vzdump-qemu-101-2026_12_10-00_00_00.vma').write_bytes(b'PRIVATE-CONTENT')
             (dump / 'vzdump-lxc-102-2026_12_10-00_00_00.tar.gz').write_bytes(b'123')
             (dump / 'vzdump-qemu-103-2026_12_10-00_00_00.vma').symlink_to('/dev/null')
             (dump / 'vzdump-qemu-104-2026_12_10-00_00_00.tar').write_bytes(b'wrong-kind')
@@ -1099,10 +1146,18 @@ class LocalAuditTests(unittest.TestCase):
             self.assertEqual([r['selection_state'] for r in targets],['SELECTED','BACKEND_ROUTE_NOT_REVIEWED'])
             self.assertIsNone(a._storage_artifact_targets(stores,text,{**window,'node':None}))
             self.assertEqual(a._storage_artifact_targets(stores+[{'storage':'alias','type':'dir','path':str(store),'content':'backup'}],text,window)[0]['selection_state'],'AMBIGUOUS_CONFIGURED_PATH')
-            ops = (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,*a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.BACKUP_ARTIFACT_IDS,*a.PAGE_IDS)
+            ops = (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,*a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.BACKUP_ARTIFACT_IDS,*a.PAGE_IDS,*a.TASK_DETAIL_IDS,*a.ADAPTIVE_PAGE_IDS[5:])
             payload={'pve-storage-config':json.dumps(stores),'host-mountinfo':text}
+            task={'upid':f'UPID:fixture:00000001:00000002:{until-1:08X}:vzdump:101:PRIVATE-USER@pam:',
+                  'node':'fixture','type':'vzdump','starttime':until-1,'pid':1,'pstart':2}
+            payload.update({a.PAGE_IDS[0]:json.dumps([task]),
+                'backup-detail-0-pre':json.dumps({**task,'status':'running'}),
+                'backup-detail-0-log':json.dumps([{'n':1,'t':f"INFO: creating vzdump archive '{dump}/vzdump-qemu-101-2026_12_10-00_00_00.vma'"}]),
+                'backup-detail-0-post':json.dumps({**task,'status':'stopped','exitstatus':'OK'})})
             capture=a._capture; calls=[]
             def resolver(op,fd=None):
+                if op in a.TASK_DETAIL_IDS:
+                    return (*a.RESOURCE_WRAPPER,*a._task_detail_argv(fd,op,window,4096))
                 if op in a.BACKUP_ARTIFACT_IDS:
                     return a._storage_artifact_vectors(fd,op,window,4096)[0]
                 return a._fixed_host_vectors(op,v2=True,window=window)[0]
@@ -1117,13 +1172,18 @@ class LocalAuditTests(unittest.TestCase):
             row=detail['observations']['control']['backup_artifact_stores'][0]['observation']
             self.assertEqual((row['state'],row['regular_archive_files_observed'],row['bytes_observed'],row['unqualified_matching_entries']),('PARTIAL',2,18,1))
             self.assertFalse(row['content_integrity_verified']);self.assertFalse(row['restore_verified'])
+            relation=detail['observations']['control']['backup_archive_label_relations'][0]
+            self.assertEqual(relation['state'],'REPORTED_LABEL_MATCH')
+            self.assertEqual(relation['matching_nonempty_archive_labels'],1)
+            self.assertFalse(relation['task_creation_verified'])
             self.assertNotIn('PRIVATE-CONTENT',json.dumps(detail));self.assertNotIn(str(store),json.dumps(detail))
             out=self.base/'out';out.mkdir(mode=0o700)
             with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline replay only')):
                 self.assertTrue(a.verify_local_report(a.write_local_report(raw,out),raw)['projection_verified'])
                 safe=a.write_local_safe_bundle(raw,out); self.assertTrue(a.verify_local_safe_bundle(safe))
+            self.assertNotIn('backup_archive_label_relations',(safe/'safe-coverage.json').read_text())
             self.assertNotIn('local-memory',(safe/'safe-coverage.json').read_text()); self.assertEqual(a.verify_local(raw),verdict)
-            self.assertEqual((dump/'vzdump-qemu-101-2026_12_10-00_00_00.vma.zst').read_bytes(),b'PRIVATE-CONTENT')
+            self.assertEqual((dump/'vzdump-qemu-101-2026_12_10-00_00_00.vma').read_bytes(),b'PRIVATE-CONTENT')
 
     def test_nvme_bound_ioctl_primitive_offline(self):
         import ctypes, fcntl, struct
@@ -1425,6 +1485,8 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(a._fixed_host_vectors("host-process-executables",v2=True,window=None),((*a.RESOURCE_WRAPPER,*expected),))
         programs={op:'print("[]")' for op in ops}
         programs["host-process-executables"]='print("1 /opt/PRIVATE-PATH/node\\n2 /usr/bin/dockerd\\n3 -")'
+        for op,value in {"host-service-files":"docker.service enabled", "host-service-units":"docker.service loaded active running PRIVATE-DESC", "host-timer-files":"", "host-timer-units":""}.items():
+            programs[op]="print("+repr(value)+",end='')"
         raw=self.run_fixture(ops,programs,segment_bytes=4096,per_command_bytes=65536,
             page_window={"node":"fixture","since":1780000000-90*86400,"until":1780000000},whole_timeout=90)
         verdict=a.verify_local(raw)
@@ -1434,6 +1496,8 @@ class LocalAuditTests(unittest.TestCase):
             detail=a.analyze_local(raw)["host_inventory_detail"]["namespace_metadata"]["host-process-executables"]
             self.assertEqual(detail["state"],"PARTIAL")
             self.assertEqual(detail["observation"]["runtime_basename_counts"],{"node":1,"dockerd":1})
+            self.assertEqual(detail["service_label_observation"]["rows"],[{"runtime_label":"docker","reported_executable_count":1,"active_unit_label_observed":True,"both_labels_observed":True}])
+            self.assertFalse(detail["service_label_observation"]["service_process_binding_verified"])
             report=a.write_local_report(raw,out)
             self.assertTrue(a.verify_local_report(report,raw)["projection_verified"])
             safe=a.write_local_safe_bundle(raw,out)
@@ -2532,6 +2596,11 @@ class LocalAuditTests(unittest.TestCase):
             if op.endswith("-packages-read"):
                 packages = "procps\t1\tamd64\tii \t\n"
                 return {**payload, "out-data": packages} if isinstance(payload, dict) else packages
+            for suffix,value in (("service-files-read","docker.service enabled\n"),
+                                 ("service-units-read","docker.service loaded active running\n"),
+                                 ("process-executables-read","1 /usr/bin/python3\n2 /opt/PRIVATE-EXE\n3 /usr/bin/dockerd\n")):
+                if op.endswith(suffix):
+                    return {**payload,"out-data":value} if isinstance(payload,dict) else value
             return payload
         host, guest, calls = self.guest_fixture(resources, alter, metadata=True, qga_metadata=True,
             guest_runtime_paths=True, real_ops=("g000-process-executables-read", "g001-process-executables-read"))
@@ -2550,9 +2619,12 @@ class LocalAuditTests(unittest.TestCase):
         self.assertTrue(a.verify_guest_origin(guest, host))
         for row in a.analyze_guest_local(guest)["guests"]:
             self.assertEqual(row["observations"]["runtime_executables"], {
-                "state":"OBSERVED", "rows_observed":2,"qualified_paths":2,"unqualified_paths":0,
-                "path_categories":{"SYSTEM":1,"OPT":1},"runtime_basename_counts":{"python3":1},
+                "state":"OBSERVED", "rows_observed":3,"qualified_paths":3,"unqualified_paths":0,
+                "path_categories":{"SYSTEM":2,"OPT":1},"runtime_basename_counts":{"python3":1,"dockerd":1},
                 "process_identity_verified":False,"application_binding_verified":False,"complete_inventory_verified":False})
+            relation=row["runtime_service_label_observation"]
+            self.assertEqual(relation["rows"],[{"runtime_label":"docker","reported_executable_count":1,"active_unit_label_observed":True,"both_labels_observed":True}])
+            self.assertFalse(relation["service_process_binding_verified"])
         out = self.base / "out"; out.mkdir(mode=0o700)
         with patch.object(a.subprocess, "Popen", side_effect=AssertionError("offline only")):
             report = a.write_local_combined_report(host, guest, out)
@@ -2565,6 +2637,7 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(doc["schema"], "pve-deepaudit-local-guest-safe-v4")
         self.assertEqual(doc["guests"][0]["probe_states"]["process-executables"], "OBSERVED")
         self.assertNotIn("runtime_executables", json.dumps(doc))
+        self.assertNotIn("runtime_service_label_observation",json.dumps(doc))
         self.assertEqual(a.verify_local(guest), verdict)
 
     def test_guest_runtime_denied_without_package_and_postguard(self):

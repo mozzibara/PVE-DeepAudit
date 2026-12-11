@@ -2506,6 +2506,29 @@ def _process_executable_observation(text):
             "path_categories": counts, "runtime_basename_counts": runtime}
 
 
+def _runtime_service_label_observation(executables, services):
+    """Closed runtime basename/service labels; no PID, unit ownership or path access."""
+    result = {"state": "SOURCE_UNAVAILABLE", "rows": [], "service_process_binding_verified": False,
+              "application_binding_verified": False, "configuration_or_data_path_verified": False}
+    if (type(executables) is not dict or executables.get("state") not in ("OBSERVED", "PARTIAL") or
+            type(services) is not dict or services.get("runtime_status") != "observed" or
+            services.get("malformed") != 0 or services.get("status") == "partial:unit-cap"):
+        return result
+    labels = (("docker", "dockerd", "docker.service"), ("containerd", "containerd", "containerd.service"),
+              ("podman", "podman", "podman.service"), ("crio", "crio", "crio.service"),
+              ("kubelet", "kubelet", "kubelet.service"))
+    units = {row["unit"]: row for row in services["runtime"]}
+    for label, basename, unit in labels:
+        count = executables["runtime_basename_counts"].get(basename, 0)
+        row = units.get(unit)
+        if count or row is not None:
+            result["rows"].append({"runtime_label": label, "reported_executable_count": count,
+                "active_unit_label_observed": row is not None and row["load"] == "loaded" and row["active"] == "active",
+                "both_labels_observed": count > 0 and row is not None})
+    result["state"] = "OBSERVED" if executables["state"] == "OBSERVED" and services.get("status") == "observed" else "PARTIAL"
+    return result
+
+
 def _host_inventory_detail(fd, verdict):
     """Normalize sealed host package/service and namespace metadata only."""
     from .guest_readonly_collector import project_systemd_services
@@ -2576,7 +2599,8 @@ def _host_inventory_detail(fd, verdict):
                     state = "PARSE_FAILED"
         coverage[op] = state
         meta[op] = {"state": state, "observation": projection,
-                    "evidence_id": op if op in verdict["sealed_evidence"] else None}
+                    "evidence_id": op if op in verdict["sealed_evidence"] else None,
+                    "service_label_observation": _runtime_service_label_observation(projection, detail.get("systemd"))}
     return {"scope": "observed-host-packages-services-and-namespace-metadata",
             "source_states": coverage, "observations": detail, "namespace_metadata": meta,
             "effective_permissions_verified": False, "full_inventory_verified": False}
@@ -2819,6 +2843,71 @@ def _storage_artifact_report(fd, verdict):
     return {"inventory_qualified": targets is not None, "target_limit": len(BACKUP_ARTIFACT_IDS),
             "entry_limit_per_target": BACKUP_ARTIFACT_LIMIT, "full_inventory_verified": False,
             "scope": "memory-backed-directory-backup-metadata-only"}, rows
+
+
+def _backup_archive_label_relation(log_paths, artifacts):
+    """Compare exact reported archive paths; never open paths or infer creation.
+
+    Each argument is derived from an independently qualified sealed source.
+    Return only counts, never filenames, paths or task principals.
+    """
+    result = {"state": "SOURCE_UNAVAILABLE", "reported_archive_labels": None,
+              "matching_nonempty_archive_labels": None, "task_creation_verified": False,
+              "content_integrity_verified": False, "restore_verified": False}
+    if log_paths is None or artifacts is None:
+        return result
+    labels = set(log_paths)
+    # Duplicate paths across stores or logs are not qualified as unique matches.
+    if len(labels) != len(log_paths) or len({path for path, _ in artifacts}) != len(artifacts):
+        return {**result, "state": "AMBIGUOUS_LABELS"}
+    matches = sum(path in labels and size > 0 for path, size in artifacts)
+    return {**result, "state": "REPORTED_LABEL_MATCH" if matches else "NO_MATCH_OBSERVED",
+            "reported_archive_labels": len(labels), "matching_nonempty_archive_labels": matches}
+
+
+def _sealed_backup_archive_relations(fd, verdict, task_rows):
+    size, window = verdict["segment_bytes"], verdict["page_window"]
+    targets = _storage_artifact_inputs(fd, window, size)
+    states = dict(verdict["outcomes"])
+    artifacts = []
+    observed = False
+    for target in targets or ():
+        _check_derived_deadline()
+        op = target.get("operation")
+        if op is None or states.get(op) != "SUCCESS":
+            continue
+        value = _guest_json(fd, op, size)
+        projection = _storage_artifact_observation(value)
+        if projection is None or projection["state"] not in ("OBSERVED", "PARTIAL", "LIMIT_REACHED"):
+            continue
+        observed = True
+        artifacts.extend((target["path"] + "/" + name, count) for name, count, _ in value["artifacts"])
+    selected = {}
+    counts = {}
+    for row in task_rows:
+        _check_derived_deadline()
+        if not row["task_binding_verified"] or row["log_state"] != "OBSERVED":
+            continue
+        op = row["operations"][1]["operation"]
+        logs = _guest_json(fd, op, size)
+        if type(logs) is not list:
+            continue
+        paths = []
+        for line in logs:
+            match = re.fullmatch(r"(?:INFO: )?creating vzdump archive '(/[A-Za-z0-9_.@/-]{1,1023})'", line["t"])
+            if (match is not None and all(x not in ("", ".", "..") for x in match[1][1:].split("/")) and
+                    re.fullmatch(BACKUP_ARTIFACT_NAME, match[1].rsplit("/", 1)[-1])):
+                paths.append(match[1])
+                counts[match[1]] = counts.get(match[1], 0) + 1
+        selected[row["slot"]] = paths
+    result = []
+    for row in task_rows:
+        paths = selected.get(row["slot"])
+        relation = _backup_archive_label_relation(paths, artifacts if observed else None)
+        if paths is not None and any(counts[path] > 1 for path in paths):
+            relation = _backup_archive_label_relation(paths + paths, artifacts if observed else None)
+        result.append({"slot": row["slot"], **relation})
+    return result
 
 
 def _task_detail_candidates(fd, window, size):
@@ -3264,6 +3353,20 @@ def _usb_tree_observation(text):
             "disk_attachment_verified": False, "evidence_id": "usb-tree"}
 
 
+def _health_route_disposition(candidate, state):
+    """Reported transport is not an execution or power-safety permit."""
+    if state != "INSTANCE_MATCHED":
+        return "INSTANCE_UNQUALIFIED"
+    family, transport = candidate["candidate_family"], candidate["transport"]
+    if family == "USB_BRIDGE" and transport == "usb":
+        return "USB_MEDIA_AND_BRIDGE_UNVERIFIED"
+    if family == "NVME_HEALTH" and transport == "nvme":
+        return "NVME_CONTROLLER_AND_POWER_UNVERIFIED"
+    if family == "ATA_SCSI_SMART" and transport in ("ata", "sata"):
+        return "SAT_TRANSPORT_AND_POWER_UNVERIFIED"
+    return "TRANSPORT_ROUTE_UNREVIEWED"
+
+
 def _host_identity_detail(fd, verdict, candidates):
     states, coverage, values = dict(verdict["outcomes"]), {}, {}
     for op in HOST_IDENTITY_REGISTRY:
@@ -3307,7 +3410,8 @@ def _host_identity_detail(fd, verdict, candidates):
               left[2] == candidate["transport"] and candidate["state"] == "IDENTITY_GUARD_REQUIRED"):
             state = "INSTANCE_MATCHED"
         rows.append({"disk_row_index": candidate["disk_row_index"], "reported_name": name,
-                     "state": state, "media_identity_verified": False, "execution_bound": False,
+                     "state": state, "health_route_disposition": _health_route_disposition(candidate, state),
+                     "media_identity_verified": False, "execution_bound": False,
                      "execution_authorized": False,
                      "evidence_ids": ["host-block-transport", "device-boot-before", "device-instance-before",
                                       "device-instance-after", "device-boot-after"]})
@@ -3482,6 +3586,8 @@ def _analyze_local(path):
                 summary, artifact_rows = _storage_artifact_report(fd, verdict)
                 control_detail["backup_artifact_inventory"] = summary
                 control_detail["observations"]["control"]["backup_artifact_stores"] = artifact_rows
+                if _task_detail_plan([op for op, _ in verdict["outcomes"]]):
+                    control_detail["observations"]["control"]["backup_archive_label_relations"] = _sealed_backup_archive_relations(fd, verdict, detail_rows)
             if _host_identity_plan([op for op, _ in verdict["outcomes"]]):
                 identity = _host_identity_detail(fd, verdict, control_detail["observations"]["control"]["device_probe_candidates"])
                 control_detail["observations"]["control"]["kernel_identity_rows"] = identity.pop("instance_rows")
@@ -4582,6 +4688,46 @@ def _guest_declared_references(config, kind):
     return {"state": "OBSERVED", "rows": slots}
 
 
+def _qemu_volume_label_owners(config, vmid):
+    """Classify only explicit canonical disk-name owner labels, not LV ownership."""
+    from .storage_detail_preview import volume_target
+    result = {"state": "OBSERVED", "rows": [], "backend_membership_verified": False,
+              "effective_attachment_verified": False}
+    slots = sorted(k for k in config if re.fullmatch(r"(?:ide|sata|scsi|virtio|unused)[0-9]{1,3}|efidisk0|tpmstate0", k))
+    if len(slots) > 128:
+        return {**result, "state": "DEFERRED_SIZE_LIMIT"}
+    selectors = {}
+    for slot in slots:
+        row = {"slot": slot, "state": "UNQUALIFIED_SELECTOR", "owner_label_agrees": None}
+        result["rows"].append(row)
+        value = config[slot]
+        if type(value) is not str or not 0 < len(value) <= 4096:
+            continue
+        parts = value.split(",")
+        fields = [x.partition("=") for x in parts[1:]]
+        if any(not sep or not key or not val or key in ("file", "volume") for key, sep, val in fields) or len({k for k, _, _ in fields}) != len(fields):
+            continue
+        parsed = volume_target(parts[0].removeprefix("file="))
+        if parsed is None:
+            continue
+        selectors.setdefault(parsed, []).append(row)
+        volume = parsed[1]
+        match = re.fullmatch(r"(?:([1-9][0-9]{2,8})/)?vm-([1-9][0-9]{2,8})-disk-[0-9]{1,9}(?:\.(?:raw|qcow2|vmdk))?", volume)
+        if match is None:
+            row["state"] = "OWNER_LABEL_NOT_REVIEWED"
+            continue
+        if match[1] is not None and match[1] != match[2]:
+            row["state"] = "CONTRADICTORY_OWNER_LABELS"
+            continue
+        row["owner_label_agrees"] = match[2] == vmid
+        row["state"] = "OWNER_LABEL_AGREES" if row["owner_label_agrees"] else "OTHER_OWNER_LABEL"
+    for rows in selectors.values():
+        if len(rows) > 1:
+            for row in rows:
+                row.update(state="AMBIGUOUS_DECLARED_SELECTOR", owner_label_agrees=None)
+    return result
+
+
 def _guest_config_observation(fd, target, operations, size):
     """Bounded PVE declaration only. Never render source paths, names or secrets."""
     from .lxc_mount_assurance import inspect_lxc_config
@@ -4615,7 +4761,8 @@ def _guest_config_observation(fd, target, operations, size):
         disk_keys = [key for key in config if re.fullmatch(r"(?:ide|sata|scsi|virtio)[0-9]{1,2}", key)]
         passthrough_keys = [key for key in config if re.fullmatch(r"(?:hostpci|usb)[0-9]{1,2}", key)]
         result["detail"] = {"disk_slots_declared": len(disk_keys), "passthrough_slots_declared": len(passthrough_keys),
-                            "scope": "declared-slot-keys-only-not-effective-attachments"}
+                            "scope": "declared-slot-keys-only-not-effective-attachments",
+                            "volume_owner_labels": _qemu_volume_label_owners(config, target["vmid"])}
     result["declared_references"] = _guest_declared_references(config, target["type"])
     result["state"] = "OBSERVED"
     return result
@@ -4851,6 +4998,9 @@ def _analyze_guest_local(path, *, verdict=None):
             # Probe states still describe guarded capture, not normalization.
             # Only accepted sections can qualify a positive summary/count.
             accepted = row["observations"]
+            if "runtime_executables" in accepted:
+                row["runtime_service_label_observation"] = _runtime_service_label_observation(
+                    accepted["runtime_executables"], accepted.get("systemd"))
             if any(row["operations"][probe] == "OBSERVED"
                    for section in accepted for probe in section_probes[section]):
                 row["state"] = "PARTIAL"  # bounded stage, not complete guest inventory
@@ -5658,7 +5808,7 @@ def _lxc_network_relations(config, host_links, guest_text, vmid):
     except (ValueError, RecursionError):
         guest_links = None
     host, guest = index(host_links), index(guest_links)
-    result = {"scope": "guarded-lxc-veth-and-direct-host-bridge-observations", "host_link_inventory_qualified": host is not None,
+    result = {"scope": "guarded-lxc-veth-and-host-bridge-observations", "host_link_inventory_qualified": host is not None,
               "guest_link_inventory_qualified": guest is not None, "effective_attachment_verified": False,
               "reachability_verified": False, "rows": []}
     if type(config) is not dict or len(config) > 1024 or type(vmid) is not str or not re.fullmatch(r"[1-9][0-9]{2,8}", vmid):
@@ -5686,7 +5836,8 @@ def _lxc_network_relations(config, host_links, guest_text, vmid):
         opts = {k: v for k, _, v in fields}
         name, bridge = _name(opts.get("name")), _name(opts.get("bridge"))
         port = "veth" + vmid + "i" + slot[3:]
-        if name is None or bridge is None or len(port) > 15 or opts.get("type", "veth") != "veth":
+        if (name is None or bridge is None or len(port) > 15 or opts.get("type", "veth") != "veth" or
+                opts.get("firewall", "0") not in ("0", "1")):
             continue
         declared.setdefault(name, []).append(row)
         if host is None or guest is None:
@@ -5705,6 +5856,9 @@ def _lxc_network_relations(config, host_links, guest_text, vmid):
             continue
         if b is None or kind(b) != "bridge" or _name(h.get("master")) is None:
             row["state"] = "BRIDGE_RELATION_UNQUALIFIED"
+            continue
+        if opts.get("firewall") == "1":
+            row["state"] = _firewall_bridge_chain(host, port, bridge, vmid, slot[3:])
             continue
         row["direct_bridge_master_observed"] = h["master"] == bridge
         row["state"] = "DIRECT_VETH_BRIDGE_OBSERVATIONS_AGREE" if h["master"] == bridge else "OTHER_MASTER_OBSERVED"
@@ -5739,6 +5893,26 @@ def _sealed_lxc_network_relations(guest_fd, gv, guest_report, host_links):
         entry["evidence_operations"] = (["ip-links"] if host_links is not None else []) + [prefix + "-" + phase for phase in GUEST_PHASES]
         result[row["vmid"]] = entry
     return result
+
+
+def _firewall_bridge_chain(host, port, bridge, vmid, index):
+    """Reported classic Linux bridge firewall chain; not firewall rules or reachability."""
+    fwbr, fwln, fwpr = "fwbr" + vmid + "i" + index, "fwln" + vmid + "i" + index, "fwpr" + vmid + "p" + index
+    names = (port, fwbr, fwln, fwpr, bridge)
+    if len(set(names)) != 5 or any(len(name) > 15 or name not in host for name in names):
+        return "FIREWALL_CHAIN_UNAVAILABLE"
+    tap, inner, left, right, outer = (host[name] for name in names)
+    def kind(item):
+        info = item.get("linkinfo")
+        return info.get("info_kind") if type(info) is dict else None
+    if kind(inner) != "bridge" or kind(outer) != "bridge" or kind(left) != "veth" or kind(right) != "veth":
+        return "FIREWALL_CHAIN_UNQUALIFIED"
+    if (type(left.get("link_index")) is not int or type(right.get("link_index")) is not int or
+            left["link_index"] != right["ifindex"] or right["link_index"] != left["ifindex"]):
+        return "FIREWALL_PEER_INDEX_UNQUALIFIED"
+    if (tap.get("master"), left.get("master"), right.get("master")) != (fwbr, fwbr, bridge):
+        return "FIREWALL_MASTER_RELATION_DIFFERS"
+    return "REPORTED_FIREWALL_CHAIN_AGREES"
 
 
 def _qemu_network_relations(config, host_links, guest_text, vmid):
@@ -5781,7 +5955,7 @@ def _qemu_network_relations(config, host_links, guest_text, vmid):
                 counts[address] = counts.get(address, 0) + 1
         else:
             guest = counts
-    result = {"scope": "guarded-qemu-reported-mac-and-direct-host-tap-bridge-observations",
+    result = {"scope": "guarded-qemu-reported-mac-and-host-tap-bridge-observations",
               "host_link_inventory_qualified": host is not None, "guest_link_inventory_qualified": guest is not None,
               "effective_attachment_verified": False, "reachability_verified": False, "rows": []}
     if type(config) is not dict or len(config) > 1024 or type(vmid) is not str or not re.fullmatch(r"[1-9][0-9]{2,8}", vmid):
@@ -5808,7 +5982,7 @@ def _qemu_network_relations(config, host_links, guest_text, vmid):
         address, bridge = mac(fields[0][2]), _name(opts.get("bridge"))
         port = "tap" + vmid + "i" + slot[3:]
         if (model not in {"virtio", "e1000", "e1000e", "rtl8139", "vmxnet3"} or address is None or bridge is None or
-                len(port) > 15 or opts.get("firewall", "0") != "0" or opts.get("link_down", "0") != "0" or
+                len(port) > 15 or opts.get("firewall", "0") not in ("0", "1") or opts.get("link_down", "0") != "0" or
                 any(k in opts for k in ("model", "macaddr", "trunks", "tag"))):
             continue
         declared.setdefault(address, []).append(row)
@@ -5827,6 +6001,9 @@ def _qemu_network_relations(config, host_links, guest_text, vmid):
         if (type(hi) is not dict or hi.get("info_kind") != "tun" or type(hd) is not dict or hd.get("type") != "tap" or
                 type(bi) is not dict or bi.get("info_kind") != "bridge" or _name(h.get("master")) is None):
             row["state"] = "TAP_BRIDGE_RELATION_UNQUALIFIED"
+            continue
+        if opts.get("firewall") == "1":
+            row["state"] = _firewall_bridge_chain(host, port, bridge, vmid, slot[3:])
             continue
         row["direct_tap_bridge_master_observed"] = h["master"] == bridge
         row["state"] = "REPORTED_MAC_AND_DIRECT_TAP_BRIDGE_AGREE" if h["master"] == bridge else "OTHER_MASTER_OBSERVED"
