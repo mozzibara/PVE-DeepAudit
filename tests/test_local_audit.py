@@ -1516,6 +1516,66 @@ class LocalAuditTests(unittest.TestCase):
         self.assertIsNone(a._normalize_bound_health_payload('ATA_SAT_SMART', bytes(ata)))
         self.assertIsNone(a._normalize_bound_health_payload('USB_BRIDGE', bytes(ata)))
 
+    def test_personal_profile_plan_health_and_mount_policy(self):
+        ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY,
+               *a.HOST_INVENTORY_REGISTRY, *a.HOST_CONTROL_REGISTRY, *a.HOST_IDENTITY_REGISTRY,
+               *a.HOST_RUNTIME_REGISTRY, *a.HOST_PERSONAL_REGISTRY, *a.PERSONAL_HEALTH_IDS, *a.PAGE_IDS)
+        self.assertEqual(a._validate_plan(ops, v2=True), ops)
+        with self.assertRaises(a.LocalAuditError):
+            a._validate_plan((*ops[:-5], *a.BACKUP_ARTIFACT_IDS, *a.PAGE_IDS), v2=True)
+        with self.assertRaises(a.LocalAuditError):
+            a._validate_plan(tuple(op for op in ops if op != a.PERSONAL_HEALTH_IDS[0]), v2=True)
+        self.assertNotEqual(a._registry_digest(True,host_domains=True),
+                            a._registry_digest(True,host_domains=True,host_personal=True))
+        block = {"blockdevices":[{"name":"sda","type":"disk","tran":"sata","serial":"abc"},
+                                {"name":"sdb","type":"disk","tran":"usb","serial":"def"},
+                                {"name":"nvme0n1","type":"disk","tran":"nvme","serial":"ghi"}]}
+        snapshot = {"blockdevices":[{"name":name,"kname":name,"type":"disk","tran":tran,"maj:min":dev,"disk-seq":seq}
+                    for name,tran,dev,seq in (("sda","sata","8:0",1),("sdb","usb","8:16",2),("nvme0n1","nvme","259:0",3))]}
+        boot = "12345678-1234-1234-1234-123456789abc"
+        targets = a._personal_health_targets(block,snapshot,snapshot,boot,boot)
+        self.assertEqual([row["state"] for row in targets],["SELECTED","TRANSPORT_NOT_REVIEWED","SELECTED"])
+        self.assertEqual(targets[0]["selector"],["sda","8:0",1,boot,"sata"])
+        self.assertNotIn("operation",a._personal_health_targets(block,snapshot,snapshot,boot,None)[0])
+        changed = json.loads(json.dumps(snapshot))
+        changed["blockdevices"][0]["disk-seq"] = 99
+        self.assertEqual(a._personal_health_targets(block,snapshot,changed,boot,boot)[0]["state"],"TARGET_UNQUALIFIED")
+        stores = [{"storage":"local","type":"dir","path":"/var/lib/vz","content":"backup"}]
+        mount = "1 2 8:1 / / rw - ext4 /dev/sda1 rw\n"
+        window = {"node":"fixture"}
+        self.assertEqual(a._storage_artifact_targets(stores,mount,window)[0]["selection_state"],
+                         "BACKING_OR_POWER_POLICY_UNVERIFIED")
+        self.assertEqual(a._storage_artifact_targets(stores,mount,window,mounted_local=True)[0]["operation"],
+                         a.PERSONAL_BACKUP_IDS[0])
+        remote = "1 2 0:1 / / rw - nfs remote rw\n"
+        self.assertNotIn("operation",a._storage_artifact_targets(stores,remote,window,mounted_local=True)[0])
+        compile(a.PERSONAL_HEALTH_PROGRAM,"<fixed-health>","exec")
+
+    def test_personal_health_legacy_metrics_and_service_observations(self):
+        import base64
+        disk = {"name":"sda","type":"disk","tran":"sata","serial":"abc","size":1000}
+        raw = {"smartctl":{"exit_status":8},"device":{"protocol":"ATA"},"serial_number":"abc",
+               "smart_status":{"passed":False},"temperature":{"current":30}}
+        def envelope(obj,rc=8,state="CAPTURED"):
+            return {"state":state,"returncode":rc,"raw_b64":base64.b64encode(json.dumps(obj).encode()).decode()}
+        out = a._personal_health_result(envelope(raw),disk)
+        self.assertEqual(out["state"],"OBSERVED")
+        self.assertEqual(out["metrics"]["smart_status"],"failed")
+        self.assertTrue(any(f["rule"] == "SMART_FAILED" for f in out["findings"]))
+        self.assertFalse(out["no_wake_verified"])
+        self.assertEqual(a._personal_health_result(envelope({**raw,"serial_number":"other"}),disk)["state"],"REPORTED_IDENTITY_DIFFERS")
+        self.assertEqual(a._personal_health_result(envelope(raw,state="TARGET_CHANGED"),disk)["state"],"TARGET_CHANGED")
+        standby = {"smartctl":{"exit_status":3,"messages":[{"string":"Device is in STANDBY mode"}]}}
+        self.assertEqual(a._personal_health_result(envelope(standby,3),disk)["state"],"STANDBY_REPORTED")
+        nvme = {**disk,"name":"nvme0n1","tran":"nvme"}
+        obj = {**raw,"device":{"protocol":"NVMe"},"nvme_smart_health_information_log":{"media_errors":4,"percentage_used":5}}
+        self.assertEqual(a._personal_health_result(envelope(obj),nvme)["metrics"]["nvme"]["media_errors"],4)
+        show = "Id=pveproxy.service\nLoadState=loaded\nActiveState=active\nMainPID=42\nControlGroup=/system.slice/pveproxy.service\nFragmentPath=/usr/lib/systemd/system/pveproxy.service\n"
+        row = a._personal_unit_observation(show,"pveproxy.service","42 /usr/bin/perl\n")
+        self.assertEqual(row["reported_executable_path"],"/usr/bin/perl")
+        self.assertFalse(row["process_binding_verified"])
+        self.assertEqual(a._personal_unit_observation(show+"MainPID=43\n","pveproxy.service",None)["state"],"PARSE_FAILED")
+
     def test_uc_r2_passive_storage_backing_labels(self):
         stores = [
             {"storage": "z", "type": "zfspool", "pool": "tank/data"},

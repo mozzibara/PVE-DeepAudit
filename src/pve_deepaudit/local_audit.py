@@ -96,6 +96,77 @@ HOST_IDENTITY_REGISTRY = MappingProxyType({
 HOST_RUNTIME_REGISTRY = MappingProxyType({
     "host-process-executables": ("/usr/bin/ps", "-ww", "-e", "-o", "pid=", "-o", "exe="),
 })
+# UC-R2 additive personal candidate. Historical plan/digest remains unchanged.
+PERSONAL_UNITS = ("pveproxy.service", "pvedaemon.service", "pvestatd.service",
+                  "pve-cluster.service", "docker.service", "containerd.service",
+                  "proxmox-backup.service", "proxmox-backup-proxy.service",
+                  "pve-firewall.service", "proxmox-firewall.service")
+PERSONAL_SERVICE_PROPERTIES = "Id,LoadState,ActiveState,SubState,MainPID,ControlGroup,FragmentPath,InvocationID"
+HOST_PERSONAL_REGISTRY = MappingProxyType({
+    "personal-zpool-list": ("/usr/sbin/zpool", "list", "-H", "-o", "name,size,alloc,free,health"),
+    "personal-nft-tables": ("/usr/sbin/nft", "-j", "list", "tables"),
+    **{"personal-unit-" + str(i): ("/usr/bin/systemctl", "show", "--no-pager", "--all",
+        "--property=" + PERSONAL_SERVICE_PROPERTIES, unit) for i, unit in enumerate(PERSONAL_UNITS)}
+})
+PERSONAL_HEALTH_IDS = tuple("personal-health-" + str(i) for i in range(8))
+PERSONAL_BACKUP_IDS = tuple("personal-backup-" + str(i) for i in range(8))
+PERSONAL_SMART = "/usr/sbin/smartctl"
+# A fixed bounded helper, using the legacy smartctl JSON read and a stricter
+# explicit type/power guard. It cannot execute an arbitrary program or option.
+PERSONAL_HEALTH_PROGRAM = r'''import base64, json, os, re, stat, subprocess, sys
+name, dev, sequence, boot, transport = json.loads(sys.argv[1])
+result = {"state":"TARGET_UNQUALIFIED","returncode":None,"raw_b64":""}
+def read(path):
+    with open(path, "r", encoding="ascii") as f:
+        data = f.read(129)
+    if len(data) > 128:
+        raise ValueError("bounded sysfs field")
+    return data.strip()
+def identity():
+    path = "/sys/class/block/" + name
+    real = os.path.realpath(path)
+    if not real.startswith("/sys/devices/") or re.search(r"/usb[0-9]+(?:/|$)", real):
+        return False
+    st = os.lstat("/dev/" + name)
+    return (stat.S_ISBLK(st.st_mode) and
+            str(os.major(st.st_rdev)) + ":" + str(os.minor(st.st_rdev)) == dev and
+            read(path + "/dev") == dev and read(path + "/diskseq") == str(sequence) and
+            read("/proc/sys/kernel/random/boot_id") == boot)
+def power():
+    if transport == "nvme":
+        controller = re.match(r"nvme[0-9]+", name)[0]
+        root = "/sys/class/nvme/" + controller
+        return read(root + "/state") == "live" and read(root + "/device/power/runtime_status") == "active"
+    return read("/sys/class/block/" + name + "/device/power/runtime_status") == "active"
+try:
+    if not ((transport in ("ata","sata") and re.fullmatch(r"sd[a-z]+", name)) or
+            (transport == "nvme" and re.fullmatch(r"nvme[0-9]+n[0-9]+", name))):
+        raise ValueError("target")
+    if identity():
+        result["state"] = "POWER_STATE_UNQUALIFIED"
+        if power() and identity():
+            result["state"] = "TOOL_UNAVAILABLE"
+            opts = ["-j","-a","-d","nvme"] if transport == "nvme" else ["-j","-a","-d","sat","-n","standby,3,5"]
+            with subprocess.Popen(["/usr/sbin/smartctl", *opts, "/dev/" + name],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  close_fds=True) as proc:
+                raw = proc.stdout.read(524289)
+                if len(raw) > 524288:
+                    proc.kill()
+                    proc.wait()
+                    result["state"] = "OUTPUT_LIMIT"
+                else:
+                    result["returncode"] = proc.wait()
+                    result["state"] = "CAPTURED" if result["returncode"] >= 0 else "TOOL_SIGNALED"
+                result["raw_b64"] = base64.b64encode(raw[:524288]).decode("ascii")
+            if not identity():
+                result["state"] = "TARGET_CHANGED"
+except (OSError, ValueError, UnicodeError):
+    if result["state"] == "CAPTURED":
+        result["state"] = "TARGET_CHANGED"
+print(json.dumps(result,sort_keys=True,separators=(",",":")))
+'''
+
 # Bounded PVE directory-backup inventory. This is a fixed program, not a
 # shell or a caller-supplied command. The exact program is registry-pinned.
 BACKUP_ARTIFACT_IDS = tuple(f"backup-artifact-{i}" for i in range(8))
@@ -1005,6 +1076,15 @@ def _host_runtime_plan(operations):
         type(op) is str and op in HOST_RUNTIME_REGISTRY for op in operations)
 
 
+def _host_personal_plan(operations):
+    return type(operations) in (list, tuple) and any(type(op) is str and
+        (op in HOST_PERSONAL_REGISTRY or op in PERSONAL_HEALTH_IDS) for op in operations)
+
+
+def _personal_backup_plan(operations):
+    return type(operations) in (list, tuple) and any(type(op) is str and op in PERSONAL_BACKUP_IDS for op in operations)
+
+
 def _host_artifact_plan(operations):
     return type(operations) in (list, tuple) and any(type(op) is str and op in BACKUP_ARTIFACT_IDS for op in operations)
 
@@ -1038,6 +1118,11 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
         identity = _host_identity_plan(operations)
         runtime = _host_runtime_plan(operations)
         artifacts = _host_artifact_plan(operations)
+        personal = _host_personal_plan(operations)
+        mounted_backup = _personal_backup_plan(operations)
+        if (personal and (not identity or not runtime) or mounted_backup and not personal or
+                artifacts and personal):
+            raise LocalAuditError("Invalid personal host profile")
         if artifacts and not identity:
             raise LocalAuditError("Backup artifact plan requires current host profile")
         if runtime and not identity:
@@ -1055,7 +1140,9 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
                     *(HOST_INVENTORY_REGISTRY if inventory else ()),
                     *(HOST_CONTROL_REGISTRY if control else ()),
                     *(HOST_IDENTITY_REGISTRY if identity else ()), *(HOST_RUNTIME_REGISTRY if runtime else ()),
-                    *(BACKUP_ARTIFACT_IDS if artifacts else ()), *_host_page_operations(pages, details))
+                    *(BACKUP_ARTIFACT_IDS if artifacts else ()),
+                    *((*HOST_PERSONAL_REGISTRY, *PERSONAL_HEALTH_IDS) if personal else ()),
+                    *(PERSONAL_BACKUP_IDS if mounted_backup else ()), *_host_page_operations(pages, details))
         if not v2 or tuple(operations) != expected:
             raise LocalAuditError("Invalid fixed host domain plan")
         return tuple(operations)
@@ -1082,7 +1169,7 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, guest_dynamic=False, host_identity=False, host_runtime=False, qga_metadata=False, adaptive_pages=False, task_details=False, guest_runtime=False, host_artifacts=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, guest_dynamic=False, host_identity=False, host_runtime=False, qga_metadata=False, adaptive_pages=False, task_details=False, guest_runtime=False, host_artifacts=False, host_personal=False, personal_backup=False):
     contract = dict(REGISTRY)
     if host_domains:
         contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
@@ -1098,6 +1185,12 @@ def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=Fal
         contract["host-runtime-path-v1"] = dict(HOST_RUNTIME_REGISTRY)
     if host_artifacts:
         contract["host-backup-artifact-v1"] = [BACKUP_ARTIFACT_IDS, BACKUP_ARTIFACT_NAME, BACKUP_ARTIFACT_LIMIT, BACKUP_ARTIFACT_PROGRAM, "sealed-memory-backed-directory-no-activation"]
+    if host_personal:
+        contract["host-personal-v1"] = [dict(HOST_PERSONAL_REGISTRY), PERSONAL_HEALTH_IDS,
+            PERSONAL_SMART, PERSONAL_HEALTH_PROGRAM, "internal-sat-explicit-power-and-nvme-runtime-guard-v1"]
+    if personal_backup:
+        contract["personal-mounted-backup-v1"] = [PERSONAL_BACKUP_IDS, BACKUP_ARTIFACT_NAME,
+            BACKUP_ARTIFACT_LIMIT, BACKUP_ARTIFACT_PROGRAM, "explicit-opt-in-mounted-local-filesystem-metadata-may-wake"]
     if adaptive_pages:
         contract["adaptive-page-contract"] = [*ADAPTIVE_PAGE_IDS, PAGE_SIZE,
             "sealed-prefix-two-short-terminal-empty-no-duplicate-no-order-inversion-v1"]
@@ -1228,6 +1321,8 @@ def _fixed_host_vectors(op, *, v2, window):
     """Pure fixed host vectors, including the reviewed Debian ip alias."""
     if op in ADAPTIVE_PAGE_IDS:
         argv = _page_argv(op, window)
+    elif op in HOST_PERSONAL_REGISTRY:
+        argv = HOST_PERSONAL_REGISTRY[op]
     elif op in HOST_RUNTIME_REGISTRY:
         argv = HOST_RUNTIME_REGISTRY[op]
     elif op in HOST_IDENTITY_REGISTRY:
@@ -1322,7 +1417,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                     qga_metadata=bool(guest_plan and guest_plan.get("qga_metadata_profile")),
                     guest_runtime=bool(guest_plan and guest_plan.get("runtime_profile")),
                     adaptive_pages=_backup_page_ids(operations) == ADAPTIVE_PAGE_IDS,
-                    task_details=_task_detail_plan(operations), host_artifacts=_host_artifact_plan(operations)),
+                    task_details=_task_detail_plan(operations), host_artifacts=_host_artifact_plan(operations),
+                    host_personal=_host_personal_plan(operations), personal_backup=_personal_backup_plan(operations)),
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
@@ -1379,7 +1475,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
             try:
                 if guest and _dynamic_route_reason(folder, guest_plan, op) not in (None, "READMITTED"):
                     raise PermissionError("Dynamic guest budget admission denied")
-                argv = resolver(op, folder) if guest or op in TASK_DETAIL_IDS or op in BACKUP_ARTIFACT_IDS else resolver(op)
+                argv = resolver(op, folder) if guest or op in (*TASK_DETAIL_IDS, *BACKUP_ARTIFACT_IDS, *PERSONAL_BACKUP_IDS, *PERSONAL_HEALTH_IDS) else resolver(op)
             except (FileNotFoundError, PermissionError) as exc:
                 result = {"state": "TOOL_MISSING" if isinstance(exc, FileNotFoundError) else "ACCESS_UNAVAILABLE",
                           "returncode": None, "execution_uncertain": False, "streams": {}}
@@ -1391,7 +1487,14 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                         raise LocalAuditError("Task detail execution without qualified source") from exc
                     if host_argv_contract and tuple(argv) != (*RESOURCE_WRAPPER, *detail_argv):
                         raise LocalAuditError("Task detail command contradicts source")
-                elif op in BACKUP_ARTIFACT_IDS:
+                elif op in PERSONAL_HEALTH_IDS:
+                    try:
+                        vectors = _personal_health_vectors(folder, op, segment_bytes)
+                    except PermissionError as exc:
+                        raise LocalAuditError("Health execution without qualified source") from exc
+                    if host_argv_contract and tuple(argv) not in vectors:
+                        raise LocalAuditError("Health command contradicts sealed target")
+                elif op in (*BACKUP_ARTIFACT_IDS, *PERSONAL_BACKUP_IDS):
                     try:
                         vectors = _storage_artifact_vectors(folder, op, page_window, segment_bytes)
                     except PermissionError as exc:
@@ -1463,13 +1566,17 @@ def run_local(base, operations=None, *, timeout=30, whole_timeout=900,
 def run_segmented_local(base, *, timeout=30, whole_timeout=900,
                         per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                         reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, host_domains=False, adaptive_backup_pages=False,
-                        backup_task_details=False, host_runtime_paths=False, host_backup_artifacts=False):
+                        backup_task_details=False, host_runtime_paths=False, host_backup_artifacts=False,
+                        host_personal=False, mounted_backup_metadata=False):
     """Fixed host and bounded local backup-task window, not full inventory."""
     if (type(host_domains) is not bool or type(adaptive_backup_pages) is not bool or
             type(backup_task_details) is not bool or (adaptive_backup_pages and not host_domains) or
             (backup_task_details and not adaptive_backup_pages) or type(host_runtime_paths) is not bool or
             (host_runtime_paths and not host_domains) or type(host_backup_artifacts) is not bool or
-            (host_backup_artifacts and not host_domains)):
+            (host_backup_artifacts and not host_domains) or type(host_personal) is not bool or
+            type(mounted_backup_metadata) is not bool or
+            (host_personal and not (host_domains and host_runtime_paths)) or
+            (mounted_backup_metadata and not host_personal) or (host_personal and host_backup_artifacts)):
         raise LocalAuditError("Invalid host domain profile flag")
     # Fixture capture/replay is supported, but tmpfs and mount identity alone
     # do not prove absence of swap or ancestor lookup/device wake side effects.
@@ -1487,7 +1594,17 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
             if folder is None:
                 raise PermissionError("Missing sealed task index")
             return _resource_argv(_trusted_vector(_task_detail_argv(folder, op, window, segment_bytes)))
-        if op in BACKUP_ARTIFACT_IDS:
+        if op in PERSONAL_HEALTH_IDS:
+            if folder is None:
+                raise PermissionError("Missing sealed health target context")
+            vectors = _personal_health_vectors(folder, op, segment_bytes)
+            if _trusted_vector((PERSONAL_SMART,)) != (PERSONAL_SMART,):
+                raise PermissionError("Noncanonical smartctl executable")
+            trusted = _resource_argv(_trusted_vector(vectors[0][len(RESOURCE_WRAPPER):]))
+            if trusted not in vectors:
+                raise PermissionError("Noncanonical health interpreter")
+            return trusted
+        if op in (*BACKUP_ARTIFACT_IDS, *PERSONAL_BACKUP_IDS):
             if folder is None or window["node"] is None or _local_node() != window["node"]:
                 raise PermissionError("Missing local sealed artifact context")
             vectors = _storage_artifact_vectors(folder, op, window, segment_bytes)
@@ -1495,7 +1612,9 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
             if trusted not in vectors:
                 raise PermissionError("Noncanonical backup artifact interpreter")
             return trusted
-        if op in HOST_RUNTIME_REGISTRY:
+        if op in HOST_PERSONAL_REGISTRY:
+            argv = _trusted_vector(HOST_PERSONAL_REGISTRY[op])
+        elif op in HOST_RUNTIME_REGISTRY:
             argv = _trusted_vector(HOST_RUNTIME_REGISTRY[op])
         elif op in HOST_IDENTITY_REGISTRY:
             argv = _trusted_vector(HOST_IDENTITY_REGISTRY[op])
@@ -1513,7 +1632,7 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
         if trusted not in _fixed_host_vectors(op, v2=True, window=window):
             raise PermissionError("Noncanonical host executable path")
         return trusted
-    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *(HOST_RUNTIME_REGISTRY if host_runtime_paths else ()), *(BACKUP_ARTIFACT_IDS if host_backup_artifacts else ()), *_host_page_operations(ADAPTIVE_PAGE_IDS if adaptive_backup_pages else PAGE_IDS, backup_task_details)) if host_domains else (*REGISTRY, *PAGE_IDS)
+    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *(HOST_RUNTIME_REGISTRY if host_runtime_paths else ()), *(BACKUP_ARTIFACT_IDS if host_backup_artifacts else ()), *((*HOST_PERSONAL_REGISTRY, *PERSONAL_HEALTH_IDS) if host_personal else ()), *(PERSONAL_BACKUP_IDS if mounted_backup_metadata else ()), *_host_page_operations(ADAPTIVE_PAGE_IDS if adaptive_backup_pages else PAGE_IDS, backup_task_details)) if host_domains else (*REGISTRY, *PAGE_IDS)
     return _run(base, operations, resolver, timeout=timeout, whole_timeout=whole_timeout,
                 per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window, host_argv_contract=True)
@@ -1787,7 +1906,8 @@ def verify_local(path):
                     type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("qga_metadata_profile")),
                     guest_runtime=bool(guest and type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("runtime_profile")),
                     adaptive_pages=_backup_page_ids(plan.get("operations")) == ADAPTIVE_PAGE_IDS,
-                    task_details=_task_detail_plan(plan.get("operations")), host_artifacts=_host_artifact_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
+                    task_details=_task_detail_plan(plan.get("operations")), host_artifacts=_host_artifact_plan(plan.get("operations")),
+                    host_personal=_host_personal_plan(plan.get("operations")), personal_backup=_personal_backup_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
         host_contract = "host_argv_contract" in plan
         if ((host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1")) or
@@ -1911,7 +2031,14 @@ def verify_local(path):
                     raise LocalAuditError("Task detail execution without qualified source") from exc
                 if host_contract and doc["argv_sha256"] != _argv_digest((*RESOURCE_WRAPPER, *argv)):
                     raise LocalAuditError("Task detail argv contradicts sealed index or guard")
-            elif op in BACKUP_ARTIFACT_IDS and doc["argv_sha256"] is not None:
+            elif op in PERSONAL_HEALTH_IDS and doc["argv_sha256"] is not None:
+                try:
+                    vectors = _personal_health_vectors(fd, op, plan["segment_bytes"])
+                except PermissionError as exc:
+                    raise LocalAuditError("Health execution without qualified source") from exc
+                if host_contract and doc["argv_sha256"] not in {_argv_digest(argv) for argv in vectors}:
+                    raise LocalAuditError("Health argv contradicts sealed source")
+            elif op in (*BACKUP_ARTIFACT_IDS, *PERSONAL_BACKUP_IDS) and doc["argv_sha256"] is not None:
                 try:
                     vectors = _storage_artifact_vectors(fd, op, plan["page_window"], plan["segment_bytes"])
                 except PermissionError as exc:
@@ -2746,7 +2873,7 @@ def _storage_backing_label_observation(stores, block, mount_text):
     return rows
 
 
-def _storage_artifact_targets(stores, text, window):
+def _storage_artifact_targets(stores, text, window, *, mounted_local=False):
     """Qualify only sealed, already-mounted, memory-backed dir storage.
 
     Disk-backed, remote, custom content paths and alternate mount selectors
@@ -2810,7 +2937,12 @@ def _storage_artifact_targets(stores, text, window):
         if type(is_mountpoint) not in (bool, int, str) or (is_mountpoint not in (0, "0", "no", False) and (is_mountpoint not in (1, "1", "yes", True, path) or base != path)):
             row["selection_state"] = "REQUIRED_MOUNT_NOT_QUALIFIED"
             continue
-        if base == dump or chain[base][3] != "tmpfs" or any(
+        allowed_base = ("tmpfs", "ext4", "xfs", "btrfs", "zfs") if mounted_local else ("tmpfs",)
+        if (mounted_local and chain[base][3] in ("ext4", "xfs", "btrfs") and
+                not chain[base][4].startswith("/dev/")):
+            row["selection_state"] = "BACKING_OR_POWER_POLICY_UNVERIFIED"
+            continue
+        if base == dump or chain[base][3] not in allowed_base or any(
                 v[3] not in ("tmpfs", "devtmpfs", "ext4", "xfs", "btrfs", "zfs", "overlay") for v in chain.values()):
             row["selection_state"] = "BACKING_OR_POWER_POLICY_UNVERIFIED"
             continue
@@ -2820,17 +2952,18 @@ def _storage_artifact_targets(stores, text, window):
             for row in rows:
                 row["selection_state"] = "AMBIGUOUS_CONFIGURED_PATH"
     selected = 0
+    operation_ids = PERSONAL_BACKUP_IDS if mounted_local else BACKUP_ARTIFACT_IDS
     for row in candidates:
         if row["selection_state"] == "QUALIFIED":
-            if selected < len(BACKUP_ARTIFACT_IDS):
-                row.update(selection_state="SELECTED", operation=BACKUP_ARTIFACT_IDS[selected])
+            if selected < len(operation_ids):
+                row.update(selection_state="SELECTED", operation=operation_ids[selected])
                 selected += 1
             else:
                 row["selection_state"] = "TARGET_LIMIT"
     return candidates
 
 
-def _storage_artifact_inputs(fd, window, size):
+def _storage_artifact_inputs(fd, window, size, *, mounted_local=False):
     stores = _guest_json(fd, "pve-storage-config", size)
     state, raw = _guest_saved(fd, "host-mountinfo", size)
     if state != "SUCCESS":
@@ -2839,11 +2972,11 @@ def _storage_artifact_inputs(fd, window, size):
         text = raw.decode("utf-8", errors="strict")
     except UnicodeError:
         return None
-    return _storage_artifact_targets(stores, text, window)
+    return _storage_artifact_targets(stores, text, window, mounted_local=mounted_local)
 
 
 def _storage_artifact_vectors(fd, op, window, size):
-    targets = _storage_artifact_inputs(fd, window, size)
+    targets = _storage_artifact_inputs(fd, window, size, mounted_local=op in PERSONAL_BACKUP_IDS)
     row = next((r for r in targets or () if r.get("operation") == op), None)
     if row is None:
         raise PermissionError("No qualified sealed backup artifact target")
@@ -2884,7 +3017,8 @@ def _storage_artifact_observation(value):
 
 
 def _storage_artifact_report(fd, verdict):
-    targets = _storage_artifact_inputs(fd, verdict["page_window"], verdict["segment_bytes"])
+    mounted = _personal_backup_plan([op for op, _ in verdict["outcomes"]])
+    targets = _storage_artifact_inputs(fd, verdict["page_window"], verdict["segment_bytes"], mounted_local=mounted)
     rows = []
     states = dict(verdict["outcomes"])
     for target in targets or ():
@@ -2900,7 +3034,7 @@ def _storage_artifact_report(fd, verdict):
         rows.append(row)
     return {"inventory_qualified": targets is not None, "target_limit": len(BACKUP_ARTIFACT_IDS),
             "entry_limit_per_target": BACKUP_ARTIFACT_LIMIT, "full_inventory_verified": False,
-            "scope": "memory-backed-directory-backup-metadata-only"}, rows
+            "scope": "opt-in-mounted-local-directory-metadata-may-wake" if mounted else "memory-backed-directory-backup-metadata-only"}, rows
 
 
 def _backup_archive_label_relation(log_paths, artifacts):
@@ -2925,7 +3059,7 @@ def _backup_archive_label_relation(log_paths, artifacts):
 
 def _sealed_backup_archive_relations(fd, verdict, task_rows):
     size, window = verdict["segment_bytes"], verdict["page_window"]
-    targets = _storage_artifact_inputs(fd, window, size)
+    targets = _storage_artifact_inputs(fd, window, size, mounted_local=_personal_backup_plan([op for op, _ in verdict["outcomes"]]))
     states = dict(verdict["outcomes"])
     artifacts = []
     observed = False
@@ -3252,6 +3386,227 @@ def _kernel_disk_snapshot(value):
         numbers.add(number)
         sequences.add(sequence)
     return disks
+
+
+def _personal_health_targets(block, before, after, boot_before, boot_after):
+    """Only stable reported internal SATA/NVMe candidates, bounded to eight."""
+    candidates = _device_probe_candidates(block)
+    if candidates is None:
+        return None
+    left, right = _kernel_disk_snapshot(before), _kernel_disk_snapshot(after)
+    boot_ok = (type(boot_before) is str and re.fullmatch(
+        r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot_before) and
+        boot_before != "00000000-0000-0000-0000-000000000000" and boot_before == boot_after)
+    rows, selected = [], 0
+    for candidate in candidates:
+        name, transport = candidate["reported_name"], candidate["transport"]
+        row = {"reported_name": name, "transport": transport, "state": "TARGET_UNQUALIFIED"}
+        rows.append(row)
+        if transport not in ("ata", "sata", "nvme") or candidate["candidate_family"] not in ("ATA_SCSI_SMART", "NVME_HEALTH"):
+            row["state"] = "TRANSPORT_NOT_REVIEWED"
+            continue
+        instance = left.get(name) if left is not None else None
+        if (not boot_ok or instance is None or right is None or right.get(name) != instance or
+                instance[2] != transport or candidate["state"] != "IDENTITY_GUARD_REQUIRED"):
+            continue
+        if selected == len(PERSONAL_HEALTH_IDS):
+            row["state"] = "TARGET_LIMIT"
+            continue
+        row.update(state="SELECTED", operation=PERSONAL_HEALTH_IDS[selected],
+                   selector=[name, instance[0], instance[1], boot_before, transport])
+        selected += 1
+    return rows
+
+
+def _personal_health_inputs(fd, size):
+    def boot(op):
+        state, raw = _guest_saved(fd, op, size)
+        if state != "SUCCESS" or len(raw) > 64:
+            return None
+        try:
+            return raw.decode("ascii").strip()
+        except UnicodeError:
+            return None
+    return _personal_health_targets(_guest_json(fd, "host-block-transport", size),
+        _guest_json(fd, "device-instance-before", size), _guest_json(fd, "device-instance-after", size),
+        boot("device-boot-before"), boot("device-boot-after"))
+
+
+def _personal_health_vectors(fd, op, size):
+    row = next((row for row in _personal_health_inputs(fd, size) or () if row.get("operation") == op), None)
+    if row is None:
+        raise PermissionError("No qualified sealed health target")
+    payload = json.dumps(row["selector"], separators=(",", ":"))
+    return tuple((*RESOURCE_WRAPPER, executable, "-I", "-B", "-c", PERSONAL_HEALTH_PROGRAM, payload)
+                 for executable in ("/usr/bin/python3", "/usr/bin/python3.11", "/usr/bin/python3.13"))
+
+
+def _personal_health_result(value, device):
+    """Reuse Legacy SMART/NVMe metrics and findings from the fixed child envelope."""
+    from .metrics import disk_metrics, _canonical_wwn, _smart_wwn
+    from .health import smart_checks
+    from .smart_state import smart_exit_bits, is_explicit_standby
+    result = {"state": "PARSE_FAILED", "metrics": None, "findings": [],
+              "no_wake_verified": False, "physical_identity_verified": False}
+    allowed = ("TARGET_UNQUALIFIED", "POWER_STATE_UNQUALIFIED", "TOOL_UNAVAILABLE",
+               "OUTPUT_LIMIT", "CAPTURED", "TOOL_SIGNALED", "TARGET_CHANGED")
+    if (type(value) is not dict or set(value) != {"state", "returncode", "raw_b64"} or
+            value["state"] not in allowed or type(value["raw_b64"]) is not str or
+            len(value["raw_b64"]) > 699052):
+        return result
+    if value["state"] != "CAPTURED":
+        return {**result, "state": value["state"]}
+    rc = value["returncode"]
+    if type(rc) is not int or not 0 <= rc <= 255:
+        return result
+    try:
+        raw = base64.b64decode(value["raw_b64"], validate=True)
+        if len(raw) > 524288:
+            return result
+        text = raw.decode("utf-8", errors="strict")
+        obj = json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant,
+                         parse_float=_finite_float)
+        if type(obj) is not dict or type(obj.get("smartctl")) is not dict:
+            return result
+        if is_explicit_standby(obj):
+            return {**result, "state": "STANDBY_REPORTED"}
+        bits = smart_exit_bits(obj, rc)
+        if bits is None or bits & 0x03 or (rc == 5 and device["tran"] in ("ata", "sata")):
+            return {**result, "state": "SMART_QUERY_UNAVAILABLE"}
+        protocol = obj.get("device", {}).get("protocol") if type(obj.get("device")) is dict else None
+        if protocol != ("NVMe" if device["tran"] == "nvme" else "ATA"):
+            return {**result, "state": "PROTOCOL_UNQUALIFIED"}
+        serial, actual = device.get("serial"), obj.get("serial_number")
+        serial_agrees = (type(serial) is str and type(actual) is str and serial.strip() and
+                         serial.strip().casefold() == actual.strip().casefold())
+        expected_wwn, actual_wwn = _canonical_wwn(device.get("wwn")), _smart_wwn(obj)
+        if ((type(serial) is str and serial.strip() and type(actual) is str and actual.strip() and not serial_agrees) or
+                (expected_wwn and actual_wwn and expected_wwn != actual_wwn)):
+            return {**result, "state": "REPORTED_IDENTITY_DIFFERS"}
+        if not serial_agrees and not (expected_wwn and expected_wwn == actual_wwn):
+            return {**result, "state": "REPORTED_IDENTITY_UNQUALIFIED"}
+        if "smart_status" in obj and type(obj["smart_status"]) is not dict:
+            return result
+        key = "smart-" + device["name"]
+        records = {"lsblk": {"id": "host-block-transport", "status": "ok", "truncated": False,
+                            "_stdout": json.dumps({"blockdevices":[device]}, allow_nan=False)},
+                   key: {"id": "personal-health", "status": "ok" if rc == 0 else "error",
+                         "returncode": rc, "truncated": False, "_stdout": text}}
+        metrics = disk_metrics(records)
+        findings = smart_checks(records)
+        if len(metrics) != 1 or len(_metadata_bytes(metrics)) > 20000 or len(_metadata_bytes(findings)) > 20000:
+            return {**result, "state": "DEFERRED_SIZE_LIMIT"}
+        return {**result, "state": "OBSERVED" if metrics[0]["smart_status"] in ("passed", "failed") else "PARTIAL",
+                "metrics": metrics[0], "findings": findings}
+    except (ValueError, TypeError, KeyError, OverflowError, UnicodeError, RecursionError):
+        return result
+
+
+def _personal_unit_observation(text, unit, executables):
+    """Reported manager fields plus a prior PID/exe observation; no ownership proof."""
+    result = {"unit": unit, "state": "PARSE_FAILED", "main_pid": None, "active_state": None,
+              "load_state": None, "fragment_path": None, "control_group": None,
+              "reported_executable_path": None, "process_binding_verified": False}
+    if type(text) is not str or len(text) > 16384:
+        return result
+    fields = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key not in PERSONAL_SERVICE_PROPERTIES.split(",") or key in fields:
+            return result
+        fields[key] = value
+    if fields.get("Id") != unit or not re.fullmatch(r"(?:0|[1-9][0-9]{0,9})", fields.get("MainPID", "")):
+        return result
+    pid = int(fields["MainPID"])
+    if pid >= 2**31 or fields.get("ActiveState") not in ("active","inactive","failed","activating","deactivating","reloading","maintenance","refreshing") or fields.get("LoadState") not in ("loaded","not-found","masked","error","bad-setting","merged","stub"):
+        return result
+    def path(value):
+        return value if type(value) is str and re.fullmatch(r"/[A-Za-z0-9_./+@:-]{1,1023}", value) and all(p not in ("",".","..") for p in value[1:].split("/")) else None
+    fragment = path(fields.get("FragmentPath"))
+    if fragment is not None and not fragment.startswith(("/usr/lib/systemd/system/", "/lib/systemd/system/", "/etc/systemd/system/", "/run/systemd/system/")):
+        fragment = None
+    matches = []
+    if pid and type(executables) is str and len(executables) <= PARSE_CAP:
+        for line in executables.splitlines():
+            match = re.fullmatch(r" *([1-9][0-9]{0,9}) +(.+)", line)
+            if match is not None and int(match[1]) == pid:
+                matches.append(path(match[2]))
+    return {**result, "state":"OBSERVED", "main_pid":pid or None, "active_state":fields["ActiveState"],
+            "load_state":fields["LoadState"], "fragment_path":fragment, "control_group":path(fields.get("ControlGroup")),
+            "reported_executable_path":matches[0] if len(matches) == 1 else None}
+
+
+def _personal_host_detail(fd, verdict):
+    from .command import _safe_nft_tables
+    from .health import storage_checks
+    states = dict(verdict["outcomes"])
+    def text(op):
+        if states.get(op) != "SUCCESS":
+            return None
+        info = verdict["sealed_evidence"][op]["stdout"]
+        if info["bytes"] > PARSE_CAP:
+            return None
+        try:
+            return _verified_stdout(fd, op, info, verdict).decode("utf-8", errors="strict")
+        except UnicodeError:
+            return None
+    block = _host_json(fd, verdict, "host-block-transport")
+    devices = {row["name"]:row for row in block["blockdevices"]} if _validated_block_tree(block) else {}
+    targets = _personal_health_inputs(fd, verdict["segment_bytes"])
+    health, findings = [], []
+    for target in targets or ():
+        _check_derived_deadline()
+        row = {k:v for k,v in target.items() if k != "selector"}
+        op = target.get("operation")
+        if op is not None:
+            state = states.get(op, "NOT_ATTEMPTED")
+            observation = _personal_health_result(_host_json(fd, verdict, op), devices[target["reported_name"]]) if state == "SUCCESS" else {"state":state,"metrics":None,"findings":[],"no_wake_verified":False,"physical_identity_verified":False}
+            metrics = observation.pop("metrics")
+            if metrics is not None:
+                metrics["evidence_id"] = op
+            for finding in observation.pop("findings"):
+                finding["evidence_ids"] = [op]
+                findings.append(finding)
+            row.update(capture_state=state, observation=observation, metrics=metrics, evidence_id=op)
+        health.append(row)
+    pool_text = text("personal-zpool-list")
+    pools, seen = [], set()
+    pool_state = states.get("personal-zpool-list", "NOT_ATTEMPTED")
+    if pool_state == "SUCCESS":
+        pool_state = "PARSE_FAILED"
+        if pool_text is not None and len(pool_text) <= 65536 and len(pool_text.splitlines()) <= 128:
+            for line in pool_text.splitlines():
+                cols = line.split()
+                if (len(cols) != 5 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", cols[0]) or cols[0] in seen or
+                        not all(re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?[KMGTPEZY]?[B]?|-)", v) for v in cols[1:4]) or
+                        cols[4] not in ("ONLINE","DEGRADED","FAULTED","OFFLINE","UNAVAIL","SUSPENDED","REMOVED")):
+                    pools = []
+                    break
+                seen.add(cols[0])
+                pools.append(dict(zip(("pool","size","allocated","free","health"),cols)))
+            else:
+                pool_state = "OBSERVED"
+                findings.extend(storage_checks({"zpool-list":{"id":"personal-zpool-list","status":"ok","truncated":False,"_stdout":pool_text}}))
+    nft = _host_json(fd, verdict, "personal-nft-tables")
+    nft_projection = _safe_nft_tables(json.dumps(nft, allow_nan=False)) if nft is not None else None
+    nft_state = states.get("personal-nft-tables", "NOT_ATTEMPTED")
+    if nft_state == "SUCCESS":
+        nft_state = "OBSERVED" if nft_projection is not None else "PARSE_FAILED"
+    executables = text("host-process-executables")
+    services = []
+    for i, unit in enumerate(PERSONAL_UNITS):
+        op = "personal-unit-" + str(i)
+        row = _personal_unit_observation(text(op), unit, executables)
+        if states.get(op) != "SUCCESS":
+            row["state"] = states.get(op, "NOT_ATTEMPTED")
+        row["evidence_id"] = op
+        services.append(row)
+    return {"source_states": {"pools":pool_state,"nft":nft_state},
+            "device_inventory_qualified": targets is not None,
+            "nft_table_summary":json.loads(nft_projection) if nft_projection is not None else None,
+            "observations":{"personal":{"device_health":health,"health_findings":findings,"zfs_pools":pools,"services":services}},
+            "scope":"bounded-personal-host-observations-not-full-inventory",
+            "full_inventory_verified":False}
 
 
 # Offline transport primitive: deliberately NOT registered as a collector.
@@ -3641,14 +3996,18 @@ def _analyze_local(path):
                 sample, detail_rows = _task_detail_observations(fd, verdict)
                 control_detail["backup_task_detail"] = sample
                 control_detail["observations"]["control"]["backup_task_details"] = detail_rows
+            personal = _host_personal_plan([op for op, _ in verdict["outcomes"]])
+            mounted = _personal_backup_plan([op for op, _ in verdict["outcomes"]])
             control_detail["live_route_limits"] = {
-                "device_health": "NO_REVIEWED_POWER_SAFE_LIVE_ROUTE",
-                "backup_artifacts": ("SEALED_ARTIFACT_PLAN_PRESENT" if
+                "device_health": "GUARDED_INTERNAL_HEALTH_BEST_EFFORT" if personal else "NO_REVIEWED_POWER_SAFE_LIVE_ROUTE",
+                "backup_artifacts": ("OPT_IN_MOUNTED_METADATA_MAY_WAKE" if mounted else "SEALED_ARTIFACT_PLAN_PRESENT" if
                     _host_artifact_plan([op for op, _ in verdict["outcomes"]]) else
                     "NO_REVIEWED_LIVE_BACKING_OR_POWER_ROUTE"),
                 "remote_backend": "NOT_REQUESTED_BY_LOCAL_PROFILE",
                 "scope": "coverage-limits-not-negative-health-or-backup-findings"}
-            if _host_artifact_plan([op for op, _ in verdict["outcomes"]]):
+            if personal:
+                inventory_detail["personal_host"] = _personal_host_detail(fd, verdict)
+            if mounted or _host_artifact_plan([op for op, _ in verdict["outcomes"]]):
                 summary, artifact_rows = _storage_artifact_report(fd, verdict)
                 control_detail["backup_artifact_inventory"] = summary
                 control_detail["observations"]["control"]["backup_artifact_stores"] = artifact_rows
@@ -5325,7 +5684,8 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                           per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                           reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
                           host_domains=False, guest_metadata=False, fair_guest_schedule=False, qga_metadata=False, adaptive_backup_pages=False,
-                          backup_task_details=False, dynamic_guest_schedule=False, host_runtime_paths=False, guest_runtime_paths=False, host_backup_artifacts=False):
+                          backup_task_details=False, dynamic_guest_schedule=False, host_runtime_paths=False, guest_runtime_paths=False, host_backup_artifacts=False,
+                          host_personal=False, mounted_backup_metadata=False):
     """Single explicit launch, two sealed stages, one shared raw/time budget.
 
     The host stage receives at most half initially; unused raw/time budget is
@@ -5343,7 +5703,9 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                                **({"adaptive_backup_pages": True} if adaptive_backup_pages else {}),
                                **({"backup_task_details": True} if backup_task_details else {}),
                                **({"host_runtime_paths": True} if host_runtime_paths else {}),
-                               **({"host_backup_artifacts": True} if host_backup_artifacts else {}))
+                               **({"host_backup_artifacts": True} if host_backup_artifacts else {}),
+                               **({"host_personal": True} if host_personal else {}),
+                               **({"mounted_backup_metadata": True} if mounted_backup_metadata else {}))
     result = {"host_run": str(host), "guest_run": None, "state": "HOST_INVENTORY_UNAVAILABLE"}
     verdict = verify_local(host)
     if (not verdict["integrity_verified"] or verdict["stop_reason"] in {"UNCERTAIN_EXECUTION", "CPU_BUDGET"} or
@@ -5388,8 +5750,29 @@ def run_maximum_available_preview(base, report_output, *, safe_output=None, time
         _DEADLINE.reset(token)
 
 
+def run_personal_local_candidate(base, report_output, *, safe_output=None, timeout=30, whole_timeout=1800,
+                                 per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
+                                 reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES,
+                                 mounted_backup_metadata=False):
+    """UC-R2 one-launch candidate, not a promoted default or live authorization."""
+    if type(mounted_backup_metadata) is not bool:
+        raise LocalAuditError("Invalid mounted metadata flag")
+    _limits(timeout, whole_timeout, per_command_bytes, total_bytes, reserve, v2=True)
+    _segment_policy(segment_bytes, per_command_bytes)
+    deadline = min(_DEADLINE.get(), time.monotonic() + whole_timeout)
+    token = _DEADLINE.set(deadline)
+    try:
+        return _preview_collect_and_report(base, report_output, safe_output=safe_output,
+            timeout=timeout, whole_timeout=whole_timeout, per_command_bytes=per_command_bytes,
+            total_bytes=total_bytes, reserve=reserve, segment_bytes=segment_bytes, deadline=deadline,
+            personal=True, mounted_backup_metadata=mounted_backup_metadata)
+    finally:
+        _DEADLINE.reset(token)
+
+
 def _preview_collect_and_report(base, report_output, *, safe_output, timeout, whole_timeout,
-                                per_command_bytes, total_bytes, reserve, segment_bytes, deadline):
+                                per_command_bytes, total_bytes, reserve, segment_bytes, deadline,
+                                personal=False, mounted_backup_metadata=False):
     roots = [Path(base), Path(report_output)] + ([Path(safe_output)] if safe_output is not None else [])
     for index, path in enumerate(roots):
         _disjoint_output(path, *roots[:index])
@@ -5401,21 +5784,27 @@ def _preview_collect_and_report(base, report_output, *, safe_output, timeout, wh
         per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve, segment_bytes=segment_bytes,
         host_domains=True, adaptive_backup_pages=True, guest_metadata=True,
         fair_guest_schedule=True, qga_package_pages=True, qga_metadata=True, backup_task_details=True,
-        dynamic_guest_schedule=True, host_runtime_paths=True, guest_runtime_paths=True)
+        dynamic_guest_schedule=True, host_runtime_paths=True, guest_runtime_paths=True,
+        **({"host_personal": True} if personal else {}),
+        **({"mounted_backup_metadata": True} if mounted_backup_metadata else {}))
     token = _DERIVED_DEADLINE.set(min(_DERIVED_DEADLINE.get(), deadline))
     try:
         _check_derived_deadline()
-        return _preview_derive(result, report_output, safe_output)
+        return (_preview_derive(result, report_output, safe_output, personal=True,
+                                mounted_backup_metadata=mounted_backup_metadata) if personal else
+                _preview_derive(result, report_output, safe_output))
     finally:
         _DERIVED_DEADLINE.reset(token)
 
 
-def _preview_derive(result, report_output, safe_output):
+def _preview_derive(result, report_output, safe_output, *, personal=False, mounted_backup_metadata=False):
     host, guest = Path(result["host_run"]), result["guest_run"]
     hv = verify_local(host)
     _check_derived_deadline()
     expected = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY,
-                *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *HOST_RUNTIME_REGISTRY, *_host_page_operations(ADAPTIVE_PAGE_IDS, True))
+                *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *HOST_RUNTIME_REGISTRY,
+                *((*HOST_PERSONAL_REGISTRY, *PERSONAL_HEALTH_IDS) if personal else ()),
+                *(PERSONAL_BACKUP_IDS if mounted_backup_metadata else ()), *_host_page_operations(ADAPTIVE_PAGE_IDS, True))
     if tuple(op for op, _ in hv["outcomes"]) != expected:
         raise LocalAuditError("Preview host profile mismatch")
     if guest is not None:
@@ -5443,7 +5832,7 @@ def _preview_derive(result, report_output, safe_output):
             safe = write_local_combined_safe(host, guest, safe_output)
             verify_local_combined_safe(safe)
     _check_derived_deadline()
-    return {**result, "profile": "maximum-available-preview-v5", "private_report": str(report),
+    return {**result, "profile": "personal-local-candidate-v1" if personal else "maximum-available-preview-v5", "private_report": str(report),
             "safe_bundle": str(safe) if safe is not None else None,
             "safe_export_state": ("VERIFIED_LOCAL" if safe is not None else
                                   "NOT_REQUESTED" if safe_output is None else "UNSEALED_RAW"),
@@ -6640,6 +7029,15 @@ def _host_report_documents(report, filename="report.json"):
                 yield from _section_pages(name, rows)
                 indexes[section][field] = {"file": name + "-index.json", "count": len(rows)}
         document[key] = {**inventory, "observations": observations, "observation_indexes": indexes}
+        if key == "host_inventory_detail" and "personal_host" in inventory:
+            personal = inventory["personal_host"]
+            section_indexes = {}
+            for field, rows in personal["observations"]["personal"].items():
+                name = "host-personal-" + field
+                yield from _section_pages(name, rows)
+                section_indexes[field] = {"file": name + "-index.json", "count": len(rows)}
+            document[key]["personal_host"] = {**{k:v for k,v in personal.items() if k != "observations"},
+                                                  "observation_indexes": section_indexes}
     yield filename, document
 
 

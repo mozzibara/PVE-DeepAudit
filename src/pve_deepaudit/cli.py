@@ -857,9 +857,24 @@ def main(argv: list[str] | None = None) -> int:
     p_local_run.add_argument("--qga-metadata", action="store_true", help="Optional capability-guarded native QGA metadata reads")
     p_local_run.add_argument("--fair-guest-schedule", action="store_true", help="Opt-in budget-based guarded guest probe rounds")
     p_local_run.add_argument("--maximum-available-preview", action="store_true", help="All reviewed profiles in one launch; not STEP10 accepted")
-    p_local_run.add_argument("--report-output", type=Path, help="Separate private report base for preview")
+    p_local_run.add_argument("--personal-local-candidate", action="store_true", help="UC-R2 one-launch candidate; guarded internal disk health may change NVMe power state")
+    p_local_run.add_argument("--mounted-backup-metadata", action="store_true", help="Explicit opt-in: already-mounted local backup directory metadata may cause disk I/O/wake")
+    p_local_run.add_argument("--report-output", type=Path, help="Separate private report base for preview or personal candidate")
     p_local_run.add_argument("--safe-output", type=Path, help="Explicit separate local Safe Bundle base for preview")
     def do_local_run(a: argparse.Namespace) -> int:
+        if a.mounted_backup_metadata and not a.personal_local_candidate:
+            raise ValueError("Mounted backup metadata requires explicit personal candidate")
+        if a.personal_local_candidate:
+            if a.maximum_available_preview or a.report_output is None or any((a.include_guests, a.host_domains,
+                    a.adaptive_backup_pages, a.qga_package_pages, a.qga_metadata, a.fair_guest_schedule,
+                    a.backup_task_details, a.backup_artifacts)):
+                raise ValueError("Personal candidate requires separate report output and owns profile selection")
+            from .local_audit import run_personal_local_candidate
+            result = run_personal_local_candidate(a.output, a.report_output, safe_output=a.safe_output,
+                total_bytes=a.total_mib * 1024**2, per_command_bytes=a.per_command_mib * 1024**2,
+                reserve=a.reserve_mib * 1024**2, mounted_backup_metadata=a.mounted_backup_metadata)
+            print(json.dumps(result, sort_keys=True))
+            return 1  # Candidate is not yet an accepted default.
         if a.maximum_available_preview:
             if a.report_output is None or any((a.include_guests, a.host_domains, a.adaptive_backup_pages,
                     a.qga_package_pages, a.qga_metadata, a.fair_guest_schedule, a.backup_task_details, a.backup_artifacts)):
