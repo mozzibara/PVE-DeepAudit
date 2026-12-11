@@ -7497,6 +7497,21 @@ def _host_report_documents(report, filename="report.json"):
                 section_indexes[field] = {"file": name + "-index.json", "count": len(rows)}
             document[key]["personal_host"] = {**{k:v for k,v in personal.items() if k != "observations"},
                                                   "observation_indexes": section_indexes}
+    # Keep the existing inline representation when it fits, including historical
+    # reports. Expanded Personal Local plans can exceed META_CAP even when all
+    # individual observations fit. Page the unchanged operation evidence and
+    # allocation records rather than raising the cap or dropping provenance.
+    if len(_metadata_bytes(document)) > META_CAP:
+        sections = {"operations": document.pop("operations")}
+        if "allocations" in document:
+            sections["allocations"] = [{"operation": op, **allocation}
+                                       for op, allocation in sorted(document.pop("allocations").items())]
+        indexes = {}
+        for key, rows in sections.items():
+            section = "host-" + key
+            yield from _section_pages(section, rows)
+            indexes[key] = {"file": section + "-index.json", "count": len(rows)}
+        document["coverage_indexes"] = indexes
     yield filename, document
 
 

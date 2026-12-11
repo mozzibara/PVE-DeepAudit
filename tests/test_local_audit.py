@@ -1637,6 +1637,9 @@ class LocalAuditTests(unittest.TestCase):
         programs={op:"print("+repr(json.dumps(value))+")" for op,value in (
             ("cpu",{"lscpu":[]}),("block-devices",{"blockdevices":[]}),
             ("host-block-transport",{"blockdevices":[]}),("pve-storage-config",[]))}
+        # Real segmented fixture evidence makes the old inline host document
+        # exceed its cap deterministically, not just on slower runners.
+        programs["kernel"]="print('fixture kernel ' * 4000)"
         host, guest, _ = self.guest_fixture(resources, metadata=True,partition=True,qga_metadata=True,
             schedule=schedule,maximum_host=True,guest_runtime_paths=True,personal_extended=True,host_programs=programs)
         before=a.verify_local(host),a.verify_local(guest)
@@ -1652,7 +1655,45 @@ class LocalAuditTests(unittest.TestCase):
             self.assertFalse(result["full_inventory_verified"])
             self.assertEqual(result["exit_code"],1)
             self.assertEqual(result["safe_export_state"],"NOT_REQUESTED")
-            self.assertTrue(a.verify_local_combined_report(result["private_report"],host,guest)["integrity_verified"])
+            private=Path(result["private_report"])
+            self.assertTrue(a.verify_local_combined_report(private,host,guest)["integrity_verified"])
+            normalized=a.analyze_local(host)
+            def replay_pages(directory, filename):
+                doc=json.loads((directory/filename).read_text())
+                self.assertNotIn("operations",doc)
+                self.assertNotIn("allocations",doc)
+                self.assertEqual(set(doc["coverage_indexes"]),{"operations","allocations"})
+                recovered={}
+                for key,ref in doc["coverage_indexes"].items():
+                    index=json.loads((directory/ref["file"]).read_text())
+                    rows=[]
+                    for page in index["pages"]:
+                        self.assertEqual(page["offset"],len(rows))
+                        raw_page=(directory/page["file"]).read_bytes()
+                        self.assertEqual(len(raw_page),page["bytes"])
+                        self.assertEqual(a.hashlib.sha256(raw_page).hexdigest(),page["sha256"])
+                        rows.extend(json.loads(raw_page)["rows"])
+                    self.assertEqual(len(rows),ref["count"])
+                    recovered[key]=rows
+                self.assertEqual(recovered["operations"],normalized["operations"])
+                self.assertEqual(recovered["allocations"],[
+                    {"operation":op,**v} for op,v in sorted(normalized["allocations"].items())])
+                self.assertTrue(all(p.stat().st_size<=a.META_CAP for p in directory.iterdir()))
+            replay_pages(private,"host-report.json")
+            standalone=a.write_local_report(host,report)
+            replay_pages(standalone,"report.json")
+            self.assertTrue(a.verify_local_report(standalone,host)["projection_verified"])
+            page=private/"host-operations-0000.json"
+            original=page.read_bytes()
+            try:
+                doc=json.loads(original)
+                doc["rows"][0]["collection_state"]="NOT_ATTEMPTED"
+                page.write_bytes(a._metadata_bytes(doc))
+                with self.assertRaises(a.LocalAuditError):
+                    a.verify_local_combined_report(private,host,guest)
+            finally:
+                page.write_bytes(original)
+            self.assertTrue(a.verify_local_combined_report(private,host,guest)["integrity_verified"])
             with patch.object(a,"verify_local_combined_report",side_effect=a.LocalAuditError("tamper")):
                 with self.assertRaises(a.PersonalAuditError) as denied:
                     a.run_personal_local(raw,report)
