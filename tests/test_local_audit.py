@@ -1518,6 +1518,26 @@ class LocalAuditTests(unittest.TestCase):
         self.assertIsNone(a._normalize_bound_health_payload('ATA_SAT_SMART', bytes(ata)))
         self.assertIsNone(a._normalize_bound_health_payload('USB_BRIDGE', bytes(ata)))
 
+    def test_personal_runtime_private_paths_and_default_entrypoint(self):
+        from contextlib import redirect_stdout,redirect_stderr
+        from io import StringIO
+        from pve_deepaudit.cli import main
+        result=a._personal_runtime_paths("1 /usr/bin/python3\n2 /usr/bin/python3\n3 /opt/app/runner\n",
+            "1 2 8:1 / / rw - ext4 /dev/sda1 rw\n3 1 8:2 / /srv/data rw - ext4 /dev/sda2 rw\n")
+        self.assertEqual(result["process_paths"],[{"path":"/opt/app/runner","reported_process_count":1},
+                                                {"path":"/usr/bin/python3","reported_process_count":2}])
+        self.assertEqual(result["data_mount_paths"][0]["mountpoint"],"/srv/data")
+        self.assertFalse(result["application_ownership_verified"])
+        self.assertEqual(a._personal_runtime_paths("1 /usr/bin/a\n1 /usr/bin/b\n",None)["process_paths"],[])
+        with patch.object(a,"run_personal_local_candidate",return_value={"step10_complete":False}) as call, \
+                redirect_stdout(StringIO()),redirect_stderr(StringIO()):
+            self.assertEqual(main(["personal-audit","--output",str(self.base)]),2)
+            call.assert_not_called()
+            self.assertEqual(main(["personal-audit","--output",str(self.base),"--report-output",str(self.base)]),1)
+            self.assertIs(call.call_args.kwargs["extended"],True)
+            self.assertIs(call.call_args.kwargs["usb_smart"],False)
+            self.assertIs(call.call_args.kwargs["mounted_backup_metadata"],False)
+
     def test_personal_v2_pbs_guest_package_gate_and_replay(self):
         resources=[{"vmid":101,"type":"lxc","node":"fixture","status":"running"},
                    {"vmid":102,"type":"lxc","node":"fixture","status":"stopped"}]
@@ -1543,13 +1563,14 @@ class LocalAuditTests(unittest.TestCase):
         self.assertNotIn("PRIVATE-COMMENT",json.dumps(detail))
         out=self.base/"out";out.mkdir(mode=0o700)
         with patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline only")):
-            private=a.write_local_guest_report(guest,out)
+            private=a.write_local_report(guest,out)
             self.assertTrue(a.verify_local_guest_report(private,guest)["integrity_verified"])
             safe=a.write_local_safe_bundle(guest,out)
             self.assertTrue(a.verify_local_safe_bundle(safe))
         doc=json.loads((safe/"safe-coverage.json").read_text())
         self.assertEqual(doc["schema"],a.GUEST_SAFE_SCHEMA_V5)
         self.assertNotIn("PRIVATE-DATA",json.dumps(doc))
+        self.assertNotIn("personal_runtime_paths",json.dumps(doc))
 
     def test_personal_v2_kernel_backend_and_usb_admission(self):
         ops = (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,

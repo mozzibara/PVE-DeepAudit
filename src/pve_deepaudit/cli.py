@@ -924,6 +924,24 @@ def main(argv: list[str] | None = None) -> int:
         print(path)
         return 0 if verify_local(path)["complete"] else 1
     p_local_run.set_defaults(func=do_local_run)
+    p_personal = commands.add_parser("personal-audit", help="One-launch UC-R2 personal local profile (candidate pending final acceptance)")
+    p_personal.add_argument("--output", type=Path, required=True, help="Existing owner-only Raw output directory")
+    p_personal.add_argument("--report-output", type=Path, required=True, help="Existing separate owner-only report directory")
+    p_personal.add_argument("--safe-output", type=Path, help="Optional separate Safe output directory")
+    p_personal.add_argument("--total-mib", type=int, default=1024)
+    p_personal.add_argument("--per-command-mib", type=int, default=256)
+    p_personal.add_argument("--reserve-mib", type=int, default=64)
+    p_personal.add_argument("--usb-smart", action="store_true", help="Opt-in USB SAT health; may wake disk")
+    p_personal.add_argument("--mounted-backup-metadata", action="store_true", help="Opt-in already-mounted local backup directory metadata; may wake disk")
+    def do_personal(a: argparse.Namespace) -> int:
+        from .local_audit import run_personal_local_candidate
+        result = run_personal_local_candidate(a.output, a.report_output, safe_output=a.safe_output,
+            total_bytes=a.total_mib * 1024**2, per_command_bytes=a.per_command_mib * 1024**2,
+            reserve=a.reserve_mib * 1024**2, extended=True, usb_smart=a.usb_smart,
+            mounted_backup_metadata=a.mounted_backup_metadata)
+        print(json.dumps(result, sort_keys=True))
+        return 1  # Final acceptance has not yet been established.
+    p_personal.set_defaults(func=do_personal)
     p_local_guest = commands.add_parser("local-guest-audit", help="Candidate guarded guest stage from sealed local host run")
     p_local_guest.add_argument("host_run", type=Path)
     p_local_guest.add_argument("--output", type=Path, required=True)

@@ -3685,6 +3685,11 @@ def _personal_host_detail(fd, verdict):
         row["evidence_id"] = op
         services.append(row)
     extended = _personal_extended_host_detail(text, states) if _personal_extended_plan(list(states)) else {}
+    if extended:
+        runtime = _personal_runtime_paths(executables,text("host-mountinfo"))
+        extended["rows"]["runtime_paths"] = runtime.pop("process_paths")
+        extended["rows"]["data_mount_paths"] = runtime.pop("data_mount_paths")
+        extended["runtime_path_summary"] = runtime
     for row in extended.get("rows", {}).get("device_mapper_targets", []):
         if row["target"] != "thin-pool":
             continue
@@ -3696,6 +3701,7 @@ def _personal_host_detail(fd, verdict):
                                  "target":row["name"],"evidence_ids":["personal-dm-status"],"source":"native:deterministic"})
     return {"source_states": {"pools":pool_state,"nft":nft_state, **extended.get("source_states", {})},
             **({"usb_smart_power_policy":"EXPLICIT_OPT_IN_MAY_WAKE"} if _personal_usb_plan(list(states)) else {}),
+            **({"runtime_path_summary":extended["runtime_path_summary"]} if extended else {}),
             "device_inventory_qualified": targets is not None,
             "nft_table_summary":json.loads(nft_projection) if nft_projection is not None else None,
             "observations":{"personal":{"device_health":health,"health_findings":findings,"zfs_pools":pools,"services":services, **extended.get("rows", {})}},
@@ -5642,6 +5648,11 @@ def _analyze_guest_local(path, *, verdict=None):
             if "runtime_executables" in accepted:
                 row["runtime_service_label_observation"] = _runtime_service_label_observation(
                     accepted["runtime_executables"], accepted.get("systemd"))
+            if plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE:
+                exe, exe_state = values.get(GUEST_RUNTIME_PROBE,(None,"unavailable"))
+                mount, mount_state = values.get("mountinfo",(None,"unavailable"))
+                row["personal_runtime_paths"] = _personal_runtime_paths(
+                    exe if exe_state == "observed" else None, mount if mount_state == "observed" else None)
             if plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE and target["type"] == "lxc":
                 appliance = _personal_guest_appliance(values, accepted.get("packages"), prefix, plan["origin_inventory_sha256"])
                 row["personal_appliance"] = appliance
@@ -5690,6 +5701,37 @@ def _analyze_guest_local(path, *, verdict=None):
                 "not_attempted_operations": sum(state == "NOT_ATTEMPTED" for state in capture_states.values()),
                 "stop_reason": verdict["stop_reason"], "full_inventory_verified": False}}
                 if admission is not None else {})}
+
+
+def _personal_runtime_paths(executables, mount_text):
+    """Useful bounded private process/mount paths; no args, env, content or ownership."""
+    result = {"process_source_state":"UNAVAILABLE","mount_source_state":"UNAVAILABLE",
+              "process_paths":[],"data_mount_paths":[],"process_paths_observed":None,
+              "data_mount_paths_observed":None,"application_ownership_verified":False}
+    projection = _process_executable_observation(executables)
+    if projection["state"] in ("OBSERVED","PARTIAL"):
+        result["process_source_state"] = projection["state"]
+        counts = {}
+        for line in executables.splitlines():
+            match = re.fullmatch(r" *([1-9][0-9]{0,9}) +(/[A-Za-z0-9_./+@:-]{1,511})",line)
+            if match and all(p not in ("",".","..") for p in match[2][1:].split("/")):
+                counts[match[2]] = counts.get(match[2],0)+1
+        result["process_paths_observed"] = len(counts)
+        result["process_paths"] = [{"path":p,"reported_process_count":counts[p]} for p in sorted(counts)[:24]]
+        if len(counts)>24:
+            result["process_source_state"]="PARTIAL_SAMPLE_LIMIT"
+    mounts = _mount_relation_index(mount_text)
+    if mounts is not None:
+        selected=[]
+        for path, entries in sorted(mounts.items()):
+            if (len(entries)==1 and len(path)<=511 and
+                    any(path==root or path.startswith(root+"/") for root in ("/var/lib","/srv","/opt","/mnt","/media","/data"))):
+                selected.append({"mountpoint":path,"filesystem":entries[0][2],
+                                 "scope":"reported-mount-not-application-data-ownership"})
+        result["mount_source_state"]="OBSERVED" if len(selected)<=24 else "PARTIAL_SAMPLE_LIMIT"
+        result["data_mount_paths_observed"]=len(selected)
+        result["data_mount_paths"]=selected[:24]
+    return result
 
 
 def _personal_guest_appliance(values, packages, prefix, origin):
