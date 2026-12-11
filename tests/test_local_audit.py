@@ -1531,7 +1531,9 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(a._personal_runtime_paths("1 /usr/bin/a\n1 /usr/bin/b\n",None)["process_paths"],[])
         with patch.object(a,"run_personal_local_candidate",return_value={"step10_complete":False}) as call, \
                 redirect_stdout(StringIO()),redirect_stderr(StringIO()):
-            self.assertEqual(main(["personal-audit","--output",str(self.base)]),2)
+            with self.assertRaises(SystemExit) as denied:
+                main(["personal-audit","--output",str(self.base)])
+            self.assertEqual(denied.exception.code,2)
             call.assert_not_called()
             self.assertEqual(main(["personal-audit","--output",str(self.base),"--report-output",str(self.base)]),1)
             self.assertIs(call.call_args.kwargs["extended"],True)
