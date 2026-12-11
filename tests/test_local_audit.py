@@ -327,6 +327,107 @@ class LocalAuditTests(unittest.TestCase):
         for malformed in (None,'',guest+guest,guest.replace('/mnt/PRIVATE-TARGET',r'/mnt/PRIVATE\040TARGET')):
             self.assertEqual(bind(host,malformed)['guest_mount_state'],'SOURCE_UNAVAILABLE')
 
+    def test_lv_instance_relation_independent_oracle(self):
+        boot = '11111111-1111-1111-1111-111111111111'
+        row = {'type':'lvm','name':'PRIVATE--VG-vm--101--disk--1','kname':'dm-2','maj:min':'253:7','disk-seq':42,'tran':None}
+        def snapshot(*rows):return {'blockdevices':list(rows)}
+        def state(left, right, number='253:7', after_boot=boot):
+            return a._lv_mount_identity(row['name'],number,(boot,snapshot(*left),snapshot(*right),after_boot))
+        self.assertEqual(state([row],[row]),'PRIOR_HOST_LV_DEV_T_AGREES')
+        self.assertEqual(state([row],[row],number='253:8'),'GUEST_DEV_T_DIFFERS')
+        self.assertEqual(state([row],[{**row,'disk-seq':43}]),'HOST_LV_INSTANCE_CHANGED')
+        self.assertEqual(state([row],[{**row,'name':'other'}]),'HOST_LV_NOT_OBSERVED_IN_BOTH')
+        self.assertEqual(state([row],[row],after_boot='22222222-2222-2222-2222-222222222222'),'HOST_BOOT_CHANGED')
+        for malformed in ({**row,'disk-seq':True},{**row,'kname':'sda'},{**row,'maj:min':'0253:7'},{**row,'children':[]}):
+            self.assertEqual(state([row],[malformed]),'HOST_LV_SNAPSHOT_UNQUALIFIED')
+        self.assertEqual(state([row],[row,{**row,'name':'other','kname':'dm-3'}]),'HOST_LV_SNAPSHOT_UNQUALIFIED')
+        self.assertEqual(state([row],[row,{**row,'type':'disk'}]),'HOST_LV_SNAPSHOT_UNQUALIFIED')
+        self.assertEqual(a._lv_mount_identity(row['name'],'253:7',None),'HOST_INSTANCE_SOURCE_UNAVAILABLE')
+
+    def test_process_service_identity_independent_oracle(self):
+        # 49 fields after state: field 22 is 19th; comm includes ')' and whitespace.
+        fields=['0']*49;fields[18]='913'
+        text='731 (PRIVATE ) worker) S '+' '.join(fields)+'\n'
+        boot='11111111-1111-1111-1111-111111111111'
+        p={'boot':boot,'pidns':20,'cgroupns':30,'stat':text,'exe_dev':2049,'exe_ino':190,'cgroup':'/system.slice/docker.service'}
+        u={'unit':'docker.service','invocation':'a'*32,'main_pid':731,'control_group':p['cgroup'],'active':'active','boot':boot,'pidns':20,'cgroupns':30}
+        def relation(before=p,after=p,first=u,last=u):
+            r=a._service_instance_relation(before,after,first,last,'docker.service')
+            self.assertFalse(r['live_service_binding_verified']);self.assertFalse(r['application_binding_verified'])
+            self.assertNotIn('PRIVATE',json.dumps(r));self.assertNotIn('731',json.dumps(r));self.assertNotIn(boot,json.dumps(r))
+            return r['state']
+        self.assertEqual(a._process_stat_identity(text),(731,913))
+        self.assertEqual(relation(),'REPORTED_MAIN_PROCESS_INSTANCE_AGREES')
+        for patch_value in ({'stat':text.replace('913','914')},{'exe_ino':191},{'pidns':21},{'cgroupns':31},{'cgroup':'/other'},{'boot':'22222222-2222-2222-2222-222222222222'}):
+            self.assertEqual(relation(after={**p,**patch_value}),'PROCESS_INSTANCE_CHANGED')
+        self.assertEqual(relation(last={**u,'invocation':'b'*32}),'SERVICE_INSTANCE_CHANGED')
+        for changes in ({'main_pid':732},{'control_group':p['cgroup']+'-other'},{'pidns':21},{'cgroupns':31}):
+            changed={**u,**changes}
+            self.assertEqual(relation(first=changed,last=changed),'PROCESS_SERVICE_RELATION_DIFFERS')
+        for malformed in ({'stat':text.replace(') S ',') Z ')},{'stat':text.rstrip()},{'exe_ino':True},{'cgroup':'/system.slice/../docker.service'}):
+            self.assertEqual(relation(after={**p,**malformed}),'SOURCE_UNQUALIFIED')
+        self.assertEqual(relation(last={**u,'invocation':'0'*32}),'SOURCE_UNQUALIFIED')
+
+    def test_qemu_fd_identity_independent_oracle(self):
+        fields=['0']*49;fields[18]='913'
+        p={'boot':'11111111-1111-1111-1111-111111111111','pidns':20,'cgroupns':30,
+           'stat':'731 (PRIVATE-qemu) S '+' '.join(fields)+'\n','exe_dev':2049,'exe_ino':190,'cgroup':'/qemu.slice/101.scope'}
+        g=('a'*40,731,90);h=('a'*40,731,91)
+        for kind,key,other in (('block',(253,7,42),(253,7,43)),('file',(41,2049,190),(41,2049,191)),('tap',(40,9),(41,9))):
+            fd=(12,kind,key)
+            def check(after=p,last=h,expected=key,first_fd=fd,last_fd=fd):
+                r=a._qemu_fd_instance_relation(p,after,g,last,731,kind,expected,first_fd,last_fd)
+                self.assertFalse(r['effective_attachment_verified']);self.assertFalse(r['provenance_verified'])
+                self.assertNotIn('PRIVATE',json.dumps(r));return r['state']
+            self.assertEqual(check(),'REPORTED_FD_OBJECT_AGREES')
+            self.assertEqual(check(expected=other),'FD_OBJECT_DIFFERS')
+            self.assertEqual(check(last_fd=(12,kind,other)),'FD_OBJECT_CHANGED')
+            self.assertEqual(check(last_fd=(13,kind,key)),'FD_OBJECT_CHANGED')
+            self.assertEqual(check(after={**p,'exe_ino':191}),'PROCESS_INSTANCE_CHANGED')
+            self.assertEqual(check(last=('b'*40,731,91)),'TARGET_GUARD_DIFFERS')
+            self.assertEqual(check(last=('a'*40,731,89)),'TARGET_GUARD_DIFFERS')
+            self.assertEqual(check(last=('a'*40,732,91)),'TARGET_GUARD_DIFFERS')
+            self.assertEqual(check(last_fd=(True,kind,key)),'SOURCE_UNQUALIFIED')
+
+    def test_r32_systemd_reachable_literal_and_drift_oracle(self):
+        console='systemd-ask-password-console.service';wall='systemd-ask-password-wall.service'
+        def alter(op,payload):
+            return {'g000-service-files-read':f'{console} static\n{wall} static\n',
+                    'g000-service-units-read':f'{console} loaded inactive dead\n{wall} loaded failed failed\n',
+                    'g000-timer-files-read':'example.timer enabled\n',
+                    'g000-timer-units-read':'example.timer loaded active waiting\n'}.get(op,payload)
+        _,guest,_=self.guest_fixture(alter=alter)
+        expected={'status':'observed','malformed':0,'unit_files_status':'observed','runtime_status':'observed',
+                  'timer_files_status':'observed','timer_runtime_status':'observed',
+                  'installed':[{'unit':console,'state':'static'},{'unit':wall,'state':'static'}],
+                  'timers':[{'unit':'example.timer','state':'enabled'}],
+                  'runtime':[{'unit':console,'load':'loaded','active':'inactive','sub':'dead'},
+                             {'unit':wall,'load':'loaded','active':'failed','sub':'failed'}],
+                  'timer_runtime':[{'unit':'example.timer','load':'loaded','active':'active','sub':'waiting'}],
+                  'failed':[wall]}
+        with patch.object(a.subprocess,'Popen',side_effect=AssertionError('sealed replay only')):
+            report=a.analyze_guest_local(guest)
+            self.assertEqual(report['guests'][0]['observations']['systemd'],expected)
+            from pve_deepaudit.technical_reports import _admin_linux_detail
+            self.assertEqual(_admin_linux_detail({'systemd':expected}),{'systemd':expected})
+        def drift(op,payload):
+            if op=='g000-service-units-post-status':return {**payload,'pid':901}
+            return alter(op,payload)
+        _,changed,calls=self.guest_fixture(alter=drift)
+        row=a.analyze_guest_local(changed)['guests'][0]
+        self.assertEqual(row['state'],'TARGET_CHANGED');self.assertEqual(row['observations'],{})
+        self.assertNotIn('g000-timer-files-read',calls)
+
+    def test_process_stat_actual_self_child_fixture(self):
+        import subprocess
+        program="import os; print(os.getpid()); print(open('/proc/self/stat',encoding='utf-8').read(),end='')"
+        result=subprocess.run((sys.executable,'-I','-B','-c',program),capture_output=True,check=True,timeout=10,text=True)
+        pid_text,_,raw=result.stdout.partition('\n')
+        # Independent oracle uses rpartition and Linux stat field indexing.
+        suffix=raw.rpartition(') ')[2].split()
+        self.assertEqual(a._process_stat_identity(raw),(int(pid_text),int(suffix[19])))
+        self.assertGreater(int(suffix[19]),0)
+
     def test_lxc_named_volume_labels_independent_oracle(self):
         zfs = {'storage':'z','type':'zfspool','pool':'PRIVATE-POOL/PRIVATE-DATA','content':'rootdir','nodes':'fixture'}
         lvm = {'storage':'l','type':'lvmthin','vgname':'PRIVATE-VG','thinpool':'PRIVATE-THIN','content':'ct-vol'}
@@ -387,18 +488,22 @@ class LocalAuditTests(unittest.TestCase):
             if op == "g000-interfaces-read":
                 return [{"ifindex":8,"ifname":"eth0","link_index":3}]
             if op == "g000-mountinfo-read":
-                return "4 2 8:2 / / rw - ext4 PRIVATE-GUEST rw\n5 4 8:1 /sub /mnt/private rw - ext4 PRIVATE-DEVICE rw\n6 4 0:12 / /mnt/zfs rw - zfs PRIVATE-POOL/subvol-101-disk-1 rw\n"
+                return "4 2 8:2 / / rw - ext4 PRIVATE-GUEST rw\n5 4 8:1 /sub /mnt/private rw - ext4 PRIVATE-DEVICE rw\n6 4 0:12 / /mnt/zfs rw - zfs PRIVATE-POOL/subvol-101-disk-1 rw\n7 4 253:7 / /mnt/lv rw - ext4 /dev/mapper/PRIVATE--VG-vm--101--disk--2 rw\n"
             if op.endswith("-config") and op.startswith("g000-"):
-                return {**payload,"rootfs":"local:subvol-101-disk-0", "mp0":"/PRIVATE-BIND,mp=/mnt/private", "mp1":"z:subvol-101-disk-1,mp=/mnt/zfs", "net0":"name=eth0,bridge=vmbr0,hwaddr=PRIVATE-MAC"}
+                return {**payload,"rootfs":"local:subvol-101-disk-0", "mp0":"/PRIVATE-BIND,mp=/mnt/private", "mp1":"z:subvol-101-disk-1,mp=/mnt/zfs", "mp2":"l:vm-101-disk-2,mp=/mnt/lv", "net0":"name=eth0,bridge=vmbr0,hwaddr=PRIVATE-MAC"}
             if op == "e000-config":
                 return {**payload,"scsi0":"backup-store:vm-102-disk-0", "net0":"virtio=PRIVATE-MAC,bridge=missing-bridge", "unused0":"unknown-store:vm-102-disk-1"}
             if op == "g001-kernel-post-config":
                 return {**payload,"digest":"b"*40,"scsi0":"local:vm-103-disk-0"}
             return payload
-        programs = {"pve-storage-config":"print("+repr(json.dumps([{"storage":"local","type":"dir","content":"rootdir","disable":0},{"storage":"backup-store","type":"pbs","content":"backup","disable":1},{"storage":"z","type":"zfspool","pool":"PRIVATE-POOL","content":"rootdir"}]))+")",
+        programs = {"pve-storage-config":"print("+repr(json.dumps([{"storage":"local","type":"dir","content":"rootdir","disable":0},{"storage":"backup-store","type":"pbs","content":"backup","disable":1},{"storage":"z","type":"zfspool","pool":"PRIVATE-POOL","content":"rootdir"},{"storage":"l","type":"lvmthin","vgname":"PRIVATE-VG","thinpool":"PRIVATE-THIN","content":"rootdir"}]))+")",
                     "host-mountinfo":"print("+repr("1 2 0:1 / / rw - ext4 PRIVATE-ROOT rw\n3 1 8:1 /sub /PRIVATE-BIND rw - ext4 PRIVATE-DEVICE rw\n")+",end='')",
                     "ip-links":"print("+repr(json.dumps([{"ifindex":2,"ifname":"vmbr0","linkinfo":{"info_kind":"bridge"}},{"ifindex":3,"ifname":"veth101i0","link_index":8,"master":"vmbr0","linkinfo":{"info_kind":"veth"}}]))+")"}
-        host,guest,_ = self.guest_fixture(resources,alter,metadata=True,host_programs=programs,control_host=True)
+        lv = {'type':'lvm','name':'PRIVATE--VG-vm--101--disk--2','kname':'dm-2','maj:min':'253:7','disk-seq':42,'tran':None}
+        for phase in ('before','after'):
+            programs['device-boot-'+phase] = "print('11111111-1111-1111-1111-111111111111')"
+            programs['device-instance-'+phase] = "print("+repr(json.dumps({'blockdevices':[lv]}))+")"
+        host,guest,_ = self.guest_fixture(resources,alter,metadata=True,host_programs=programs,control_host=True,identity_host=True)
         before=(a.verify_local(host),a.verify_local(guest))
         out=self.base/'out';out.mkdir(mode=0o700)
         with patch.object(a.subprocess,'Popen',side_effect=AssertionError('offline only')):
@@ -410,11 +515,16 @@ class LocalAuditTests(unittest.TestCase):
             refs={r['slot']:r for r in rows['101']['references']}
             mounts = rows['101']['lxc_mount_observation']
             self.assertEqual({r['slot']:r['state'] for r in mounts['rows']},
-                             {'mp0':'BIND_MOUNT_OBSERVATIONS_AGREE','mp1':'GUEST_MOUNT_TARGET_ONLY','rootfs':'GUEST_MOUNT_TARGET_ONLY'})
+                             {'mp0':'BIND_MOUNT_OBSERVATIONS_AGREE','mp1':'GUEST_MOUNT_TARGET_ONLY','mp2':'GUEST_MOUNT_TARGET_ONLY','rootfs':'GUEST_MOUNT_TARGET_ONLY'})
             named = {r['slot']:r for r in mounts['rows']}['mp1']['named_volume_observation']
             self.assertEqual(named['state'],'REPORTED_VOLUME_SOURCE_AGREES')
             self.assertFalse(named['backend_membership_verified']);self.assertFalse(named['physical_backing_verified'])
             self.assertIn('pve-storage-config',mounts['evidence_operations'])
+            lv_relation = {r['slot']:r for r in mounts['rows']}['mp2']['named_volume_observation']
+            self.assertEqual(lv_relation['prior_host_lv_relation'],'PRIOR_HOST_LV_DEV_T_AGREES')
+            self.assertFalse(lv_relation['guest_time_bracketed']);self.assertFalse(lv_relation['backend_membership_verified'])
+            self.assertIn('device-instance-before',mounts['evidence_operations'])
+            self.assertIn('device-instance-after',mounts['evidence_operations'])
             self.assertFalse(mounts['effective_attachment_verified'])
             network = rows['101']['lxc_network_observation']
             self.assertEqual(network['rows'], [{'slot':'net0','state':'DIRECT_VETH_BRIDGE_OBSERVATIONS_AGREE',
@@ -437,7 +547,7 @@ class LocalAuditTests(unittest.TestCase):
             safe=a.write_local_combined_safe(host,guest,out)
             self.assertTrue(a.verify_local_combined_safe(safe)['structure_verified'])
             for file in report.iterdir():
-                self.assertNotIn('PRIVATE-BIND',file.read_text());self.assertNotIn('PRIVATE-MAC',file.read_text());self.assertNotIn('PRIVATE-POOL',file.read_text())
+                self.assertNotIn('PRIVATE-BIND',file.read_text());self.assertNotIn('PRIVATE-MAC',file.read_text());self.assertNotIn('PRIVATE-POOL',file.read_text());self.assertNotIn('PRIVATE-VG',file.read_text())
             for file in safe.iterdir():
                 for marker in ('backup-store','vmbr0','declared_references','declared_attachment_correlation','PRIVATE-'):
                     self.assertNotIn(marker,file.read_text())
@@ -2476,7 +2586,7 @@ class LocalAuditTests(unittest.TestCase):
 
     # UC guest route fixtures: the production argv is derived and checked but
     # only a fixed synthetic Python child is ever launched on the test runner.
-    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False, control_host=False, maximum_host=False, real_ops=(), guest_runtime_paths=False):
+    def guest_fixture(self, resources=None, alter=None, *, per=1024*1024, total=16*1024*1024, real=False, local_mode=False, partition=False, host_programs=None, extended_host=False, metadata=False, schedule=None, qga_metadata=False, control_host=False, maximum_host=False, real_ops=(), guest_runtime_paths=False, identity_host=False):
         if real_ops:
             self.assertFalse(local_mode or real)
         if resources is None:
@@ -2490,7 +2600,7 @@ class LocalAuditTests(unittest.TestCase):
                    *(a.HOST_IDENTITY_REGISTRY if maximum_host else ()),
                    *(a.HOST_RUNTIME_REGISTRY if maximum_host else ()),
                    *a.PAGE_IDS, *a.TASK_DETAIL_IDS, *a.ADAPTIVE_PAGE_IDS[5:]) if maximum_host else (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,
-                   *(a.HOST_INVENTORY_REGISTRY if control_host else ()), *(a.HOST_CONTROL_REGISTRY if control_host else ()),*a.PAGE_IDS)
+                   *(a.HOST_INVENTORY_REGISTRY if control_host else ()), *(a.HOST_CONTROL_REGISTRY if control_host else ()),*(a.HOST_IDENTITY_REGISTRY if identity_host else ()),*a.PAGE_IDS)
             programs = {op: programs.get(op, 'print("[]")') for op in ops}
             host = self.run_fixture(ops, programs, segment_bytes=4096, per_command_bytes=65536,
                                     page_window={"node": "fixture", "since": 1780000000-90*86400,

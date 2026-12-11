@@ -5622,7 +5622,156 @@ def _mount_relation_index(text):
     return rows if "/" in rows else None
 
 
-def _lxc_named_volume_observation(selector, stores, identity, vmid, node):
+def _lv_snapshot(value):
+    """Qualify flat lsblk LV identity rows, not VG or thin-pool membership."""
+    if type(value) is not dict or set(value) != {"blockdevices"}:
+        return None
+    rows = value["blockdevices"]
+    if type(rows) is not list or len(rows) > 1000:
+        return None
+    volumes, numbers, sequences = {}, set(), set()
+    for row in rows:
+        if type(row) is not dict or "children" in row or type(row.get("type")) is not str:
+            return None
+        number = row.get("maj:min")
+        if (type(number) is not str or not re.fullmatch(r"[1-9][0-9]{0,3}:(?:0|[1-9][0-9]{0,6})", number) or
+                int(number.split(":")[0]) >= 4096 or int(number.split(":")[1]) >= 2**20 or number in numbers):
+            return None
+        numbers.add(number)
+        if row["type"] != "lvm":
+            continue
+        name, kname, seq = row.get("name"), row.get("kname"), row.get("disk-seq")
+        if (type(name) is not str or not re.fullmatch(r"[A-Za-z0-9_.+-]{1,255}", name) or
+                type(kname) is not str or not re.fullmatch(r"dm-(?:0|[1-9][0-9]{0,9})", kname) or
+                type(seq) is not int or not 0 < seq < 2**64 or name in volumes or seq in sequences or
+                any(v[0] == kname for v in volumes.values())):
+            return None
+        volumes[name] = (kname, number, seq)
+        sequences.add(seq)
+    return volumes
+
+
+def _lv_mount_identity(expected, mount_number, snapshots):
+    """Prior host pair plus guest dev_t; not temporal bracketing of the guest."""
+    if snapshots is None:
+        return "HOST_INSTANCE_SOURCE_UNAVAILABLE"
+    boot_before, before, after, boot_after = snapshots
+    if (type(boot_before) is not str or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot_before) or
+            boot_before == "00000000-0000-0000-0000-000000000000" or type(boot_after) is not str):
+        return "HOST_BOOT_UNQUALIFIED"
+    if boot_before != boot_after:
+        return "HOST_BOOT_CHANGED"
+    left, right = _lv_snapshot(before), _lv_snapshot(after)
+    if left is None or right is None:
+        return "HOST_LV_SNAPSHOT_UNQUALIFIED"
+    if expected not in left or expected not in right:
+        return "HOST_LV_NOT_OBSERVED_IN_BOTH"
+    if left[expected] != right[expected]:
+        return "HOST_LV_INSTANCE_CHANGED"
+    return "PRIOR_HOST_LV_DEV_T_AGREES" if left[expected][1] == mount_number else "GUEST_DEV_T_DIFFERS"
+
+
+def _process_stat_identity(text):
+    """Parse Linux proc stat field 22 using the final comm delimiter."""
+    if type(text) is not str or not 0 < len(text) <= 8192 or "\x00" in text or not text.endswith("\n"):
+        return None
+    match = re.fullmatch(r"([1-9][0-9]{0,9}) \((.*)\) ([RSDTtXxZPIKW]) ([0-9 -]+)\n", text, re.DOTALL)
+    if match is None or match[3] in ("Z", "X", "x"):
+        return None
+    fields = match[4].split(" ")
+    if len(fields) != 49 or any(not re.fullmatch(r"-?(?:0|[1-9][0-9]{0,19})", f) for f in fields):
+        return None
+    pid, start = int(match[1]), int(fields[18])
+    return (pid, start) if 0 < pid < 2**31 and 0 < start < 2**64 else None
+
+
+def _process_instance_sample(sample):
+    """Offline normalized contract only; no proc access or collector admission."""
+    if type(sample) is not dict or set(sample) != {"boot", "pidns", "cgroupns", "stat", "exe_dev", "exe_ino", "cgroup"}:
+        return None
+    boot, group = sample["boot"], sample["cgroup"]
+    if (type(boot) is not str or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot) or
+            boot == "00000000-0000-0000-0000-000000000000" or
+            any(type(sample[k]) is not int or not 0 < sample[k] < 2**64 for k in ("pidns", "cgroupns", "exe_ino")) or
+            type(sample["exe_dev"]) is not int or not 0 <= sample["exe_dev"] < 2**64 or
+            type(group) is not str or not re.fullmatch(r"(?:/[A-Za-z0-9_.@:-]{1,255}){1,32}", group) or
+            any(p in (".", "..") for p in group.split("/"))):
+        return None
+    identity = _process_stat_identity(sample["stat"])
+    if identity is None:
+        return None
+    return (boot, sample["pidns"], sample["cgroupns"], *identity, sample["exe_dev"], sample["exe_ino"], group)
+
+
+def _service_instance_relation(before, after, unit_before, unit_after, expected_unit):
+    """Independent offline main-process binding predicate; never a live proof."""
+    result = {"state": "SOURCE_UNQUALIFIED", "reported_instance_agrees": None,
+              "live_service_binding_verified": False, "application_binding_verified": False}
+    if expected_unit not in ("docker.service", "containerd.service", "podman.service", "crio.service", "kubelet.service"):
+        return result
+    left, right = _process_instance_sample(before), _process_instance_sample(after)
+    if left is None or right is None:
+        return result
+    if left != right:
+        return {**result, "state": "PROCESS_INSTANCE_CHANGED", "reported_instance_agrees": False}
+    for unit in (unit_before, unit_after):
+        if (type(unit) is not dict or set(unit) != {"unit", "invocation", "main_pid", "control_group", "active", "boot", "pidns", "cgroupns"} or
+                unit["unit"] != expected_unit or unit["active"] != "active" or
+                type(unit["main_pid"]) is not int or not 0 < unit["main_pid"] < 2**31 or
+                type(unit["invocation"]) is not str or not re.fullmatch(r"[0-9a-f]{32}", unit["invocation"]) or unit["invocation"] == "0" * 32 or
+                type(unit["control_group"]) is not str or not 0 < len(unit["control_group"]) <= 8192 or
+                type(unit["boot"]) is not str or type(unit["pidns"]) is not int or type(unit["cgroupns"]) is not int):
+            return result
+    if unit_before != unit_after:
+        return {**result, "state": "SERVICE_INSTANCE_CHANGED", "reported_instance_agrees": False}
+    if (unit_before["boot"], unit_before["pidns"], unit_before["cgroupns"], unit_before["main_pid"], unit_before["control_group"]) != (*left[:4], left[-1]):
+        return {**result, "state": "PROCESS_SERVICE_RELATION_DIFFERS", "reported_instance_agrees": False}
+    return {**result, "state": "REPORTED_MAIN_PROCESS_INSTANCE_AGREES", "reported_instance_agrees": True}
+
+
+def _qemu_fd_instance_relation(before, after, guard_before, guard_after, expected_pid, kind, expected, fd_before, fd_after):
+    """Offline FD-identity predicate, not a collector or a proof of provenance.
+
+    Expected object must eventually come from an independent reviewed source.
+    Normalized object keys: block (major, minor, diskseq), file (mountns,
+    st_dev, inode), tap (netns, ifindex). No paths or fd numbers are exported.
+    """
+    result = {"state": "SOURCE_UNQUALIFIED", "reported_object_agrees": None,
+              "effective_attachment_verified": False, "provenance_verified": False}
+    if kind not in ("block", "file", "tap") or type(expected_pid) is not int or not 0 < expected_pid < 2**31:
+        return result
+    def object_key(key):
+        if type(key) is not tuple or len(key) != (2 if kind == "tap" else 3) or any(type(n) is not int for n in key):
+            return False
+        if kind == "block":
+            return 0 < key[0] < 4096 and 0 <= key[1] < 2**20 and 0 < key[2] < 2**64
+        if kind == "file":
+            return 0 < key[0] < 2**64 and 0 <= key[1] < 2**64 and 0 < key[2] < 2**64
+        return 0 < key[0] < 2**64 and 0 < key[1] < 2**31
+    if not object_key(expected):
+        return result
+    left, right = _process_instance_sample(before), _process_instance_sample(after)
+    if left is None or right is None:
+        return result
+    if left != right:
+        return {**result, "state": "PROCESS_INSTANCE_CHANGED", "reported_object_agrees": False}
+    for guard in (guard_before, guard_after):
+        if (type(guard) is not tuple or len(guard) != 3 or type(guard[0]) is not str or not re.fullmatch(r"[0-9a-f]{40}", guard[0]) or
+                type(guard[1]) is not int or type(guard[2]) is not int or guard[2] < 0):
+            return result
+    if not _guest_same(guard_before, guard_after) or guard_before[1] != expected_pid or left[3] != expected_pid:
+        return {**result, "state": "TARGET_GUARD_DIFFERS", "reported_object_agrees": False}
+    for observation in (fd_before, fd_after):
+        if (type(observation) is not tuple or len(observation) != 3 or type(observation[0]) is not int or
+                not 0 <= observation[0] < 2**31 or observation[1] != kind or not object_key(observation[2])):
+            return result
+    if fd_before != fd_after:
+        return {**result, "state": "FD_OBJECT_CHANGED", "reported_object_agrees": False}
+    agrees = fd_before[2] == expected
+    return {**result, "state": "REPORTED_FD_OBJECT_AGREES" if agrees else "FD_OBJECT_DIFFERS", "reported_object_agrees": agrees}
+
+
+def _lxc_named_volume_observation(selector, stores, identity, vmid, node, *, snapshots=None):
     """Compare only sealed storage declarations and guarded mount source labels.
 
     No path access, activation or physical device identification. Names never
@@ -5678,11 +5827,15 @@ def _lxc_named_volume_observation(selector, stores, identity, vmid, node):
     if root != "/" or fs not in filesystems or (plugin != "zfspool" and int(device.split(":")[0]) == 0):
         return {**result, "state": "MOUNT_SHAPE_UNQUALIFIED"}
     agrees = source in expected
+    if plugin in ("lvm", "lvmthin") and agrees:
+        mapper = vg.replace("-", "--") + "-" + volume.replace("-", "--")
+        result["prior_host_lv_relation"] = _lv_mount_identity(mapper, device, snapshots)
+        result["guest_time_bracketed"] = False
     return {**result, "state": "REPORTED_VOLUME_SOURCE_AGREES" if agrees else "REPORTED_VOLUME_SOURCE_DIFFERS",
             "reported_source_agrees": agrees}
 
 
-def _lxc_mount_relations(config, host_text, guest_text, *, stores=None, vmid=None, node=None):
+def _lxc_mount_relations(config, host_text, guest_text, *, stores=None, vmid=None, node=None, snapshots=None):
     """Exact namespace mount observations; not physical or effective attachment proof."""
     from .storage_detail_preview import volume_target
     host, guest = _mount_relation_index(host_text), _mount_relation_index(guest_text)
@@ -5736,7 +5889,7 @@ def _lxc_mount_relations(config, host_text, guest_text, *, stores=None, vmid=Non
         if not bind:
             row["state"] = "GUEST_MOUNT_TARGET_ONLY"
             if vmid is not None:
-                row["named_volume_observation"] = _lxc_named_volume_observation(source, stores, guest_identity, vmid, node)
+                row["named_volume_observation"] = _lxc_named_volume_observation(source, stores, guest_identity, vmid, node, snapshots=snapshots)
             continue
         row["host_mount_state"], host_identity = exact(host, source)
         if host_identity is None or guest_identity is None:
@@ -5756,6 +5909,18 @@ def _lxc_mount_relations(config, host_text, guest_text, *, stores=None, vmid=Non
 def _sealed_lxc_mount_relations(host_fd, guest_fd, hv, gv, guest_report):
     plan, size = gv["guest_plan"], gv["segment_bytes"]
     stores = _host_json(host_fd, hv, "pve-storage-config")
+    snapshots = None
+    identity_ops = ("device-boot-before", "device-instance-before", "device-instance-after", "device-boot-after")
+    if all(dict(hv["outcomes"]).get(op) == "SUCCESS" for op in identity_ops):
+        boots = []
+        for op in (identity_ops[0], identity_ops[3]):
+            info = hv["sealed_evidence"][op]["stdout"]
+            try:
+                boots.append(_verified_stdout(host_fd, op, info, hv).decode("ascii").strip() if info["bytes"] <= 64 else None)
+            except UnicodeError:
+                boots.append(None)
+        snapshots = (boots[0], _host_json(host_fd, hv, identity_ops[1]),
+                     _host_json(host_fd, hv, identity_ops[2]), boots[1])
     host_text = None
     if dict(hv["outcomes"]).get("host-mountinfo") == "SUCCESS":
         info = hv["sealed_evidence"]["host-mountinfo"]["stdout"]
@@ -5781,8 +5946,8 @@ def _sealed_lxc_mount_relations(host_fd, guest_fd, hv, gv, guest_report):
         after = _guest_json(guest_fd, prefix + "-post-config", size)
         if state != "OBSERVED" or type(before) is not dict or before != after:
             continue
-        entry = _lxc_mount_relations(before, host_text, text, stores=stores, vmid=target["vmid"], node=plan["node"])
-        entry["evidence_operations"] = (["pve-storage-config"] if stores is not None else []) + (["host-mountinfo"] if host_text is not None else []) + [prefix + "-" + phase for phase in GUEST_PHASES]
+        entry = _lxc_mount_relations(before, host_text, text, stores=stores, vmid=target["vmid"], node=plan["node"], snapshots=snapshots)
+        entry["evidence_operations"] = (["pve-storage-config"] if stores is not None else []) + (["host-mountinfo"] if host_text is not None else []) + (list(identity_ops) if snapshots is not None else []) + [prefix + "-" + phase for phase in GUEST_PHASES]
         result[row["vmid"]] = entry
     return result
 
