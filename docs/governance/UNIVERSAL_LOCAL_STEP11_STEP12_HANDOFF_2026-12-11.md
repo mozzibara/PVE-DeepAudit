@@ -88,3 +88,9 @@ F12-05: 최종 GitHub Ref/Tree/Blob/PR 상태, 제품과 문서 기준선, 실�
 정확한 GitHub 제품·문서·실제 설치 기준선, STEP11/12 Gate별 실제 결과, 실제 수집된 분야 및 한계, CLI exit/Raw/Report 검증, 기존 복구 경로, 변경 이력, 실제 필수 실패 및 수정, 최종 승인 여부, PR/Main 상태, Production/Auto Deploy 상태, 사용자 남은 필수 작업을 보고한다. 이미 검증된 동일 파일/Artifact를 반복 요구하지 않는다. 실제 도구 제한과 미확인 증거는 명시한다.
 
 현재 상태: STEP10 COMPLETE_UC_R2_OFFLINE / STEP11 NOT_AUTHORIZED / STEP12 NOT_STARTED / Production HOLD / Auto Deploy DISABLED. 이번 인계는 실제 환경 진입 승인이 아니다. 다음 채팅에서는 GitHub 최신 원격 기준선과 실행 경로를 먼저 검토하고 최소 승인안을 준비한다. STEP11/12 실제 종료는 근거 및 필요한 사용자 승인 없이 선언하지 않는다.
+
+## 8. 2026-12-11 — operator delivery convention and L11-01 observation disposition
+
+Operator-directed [GitHub direct execution and result retrieval](OPERATOR_GITHUB_DIRECT_EXECUTION.md) is the default for subsequent non-secret test scripts and source ZIPs. Use exact commit-pinned temporary artifacts and SHA-256; retrieve minimized results with existing authenticated SCP, not through public GitHub. No manual laptop-to-PVE transfer for these public test files by default. Existing signed installation/approval contracts remain intact.
+
+L11-01 separately authorized read-only operator observation returned and reviewed. Bounded preflight evidence supports existing signed Control/Release pair and retained recovery candidates; no actual recovery tested. Same-version activation restriction is applicable, and dedicated Local cgroup prerequisite needs separate approved setup. Personal Local integration and a newer signed release candidate remain necessary. Actual host-specific data and original result are retained outside the public repository. L11-01 observation complete with prerequisites outstanding; L11-02 preparation pending; no actual installation, signing, audit or Main merge authorized by this observation. STEP10 COMPLETE_UC_R2_OFFLINE; STEP11 live acceptance incomplete; STEP12 NOT_STARTED; Production HOLD; automatic deployment DISABLED; full_inventory_verified=false.
