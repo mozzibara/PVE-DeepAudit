@@ -155,11 +155,23 @@ def validate_admin_baseline(value):
     return dict(value)
 
 
-def make_plan(ob, *, allow_limited=False, admin_mode=False, admin_baseline=None):
+def make_plan(ob, *, allow_limited=False, admin_mode=False, admin_baseline=None, personal_local=False):
     enrolled=validate_observation(ob)
     require(type(allow_limited) is bool and type(admin_mode) is bool and ob["reviewed_commit"]!=ob["installed"]["commit"])
     require(not admin_mode or len(ob["guests"])<=256)
     require(admin_mode==(admin_baseline is not None))
+    require(type(personal_local) is bool and not (personal_local and admin_mode))
+    if personal_local:
+        # The signed update still binds the observed installation and plan.
+        # Local QGA/LXC/PBS eligibility is determined by the fixed Local engine;
+        # do not demand Legacy TLS/PBS registration or claim live access here.
+        require(allow_limited)
+        return {"schema": PLAN, "observation": ob, "allow_limited": allow_limited,
+                "guest_tls": False, "pbs_enabled": False,
+                "targets": [{**row, "action": "PERSONAL_LOCAL_ELIGIBILITY"}
+                            for row in sorted(ob["guests"], key=identity)],
+                "audit_profile": "personal-local-v2",
+                "provisioning_authorized": False, "automatic_deployment_enabled": False}
     if admin_mode:
         admin_baseline=validate_admin_baseline(admin_baseline)
     require(ob["guest_transport"]["status"]!="BLOCKED" and ob["pbs"]["status"]!="BLOCKED")
@@ -195,8 +207,9 @@ def make_plan(ob, *, allow_limited=False, admin_mode=False, admin_baseline=None)
 def plan_digest(plan):
     fields="schema observation allow_limited guest_tls pbs_enabled targets provisioning_authorized automatic_deployment_enabled"
     admin="admin_mode" in plan
-    exact(plan,fields+(" admin_mode admin_baseline" if admin else ""))
-    require(plan==make_plan(plan["observation"],allow_limited=plan["allow_limited"],admin_mode=admin,admin_baseline=plan.get("admin_baseline")))
+    personal="audit_profile" in plan
+    exact(plan,fields+(" admin_mode admin_baseline" if admin else "")+(" audit_profile" if personal else ""))
+    require(plan==make_plan(plan["observation"],allow_limited=plan["allow_limited"],admin_mode=admin,admin_baseline=plan.get("admin_baseline"),personal_local=personal))
     return kit.sha(kit.canonical(plan))
 
 
@@ -663,6 +676,7 @@ def main(argv=None):
             p.add_argument("--output",type=Path,required=True)
             p.add_argument("--allow-limited",action="store_true")
             p.add_argument("--admin-mode",action="store_true")
+            p.add_argument("--personal-local",action="store_true",help="Bind the Personal Local v2 profile into the signed update plan")
             p.add_argument("--baseline-run-id")
             p.add_argument("--baseline-report-sha256")
             p.add_argument("--baseline-register-sha256")
@@ -703,7 +717,7 @@ def main(argv=None):
             fields=(a.baseline_run_id,a.baseline_report_sha256,a.baseline_register_sha256)
             require(all(v is not None for v in fields) if a.admin_mode else all(v is None for v in fields))
             baseline=dict(zip(("run_id","report_sha256","register_sha256"),fields)) if a.admin_mode else None
-            plan=make_plan(ob,allow_limited=a.allow_limited,admin_mode=a.admin_mode,admin_baseline=baseline)
+            plan=make_plan(ob,allow_limited=a.allow_limited,admin_mode=a.admin_mode,admin_baseline=baseline,personal_local=a.personal_local)
             require(a.output.is_absolute() and not os.path.lexists(a.output)
                     and not any(p.is_symlink() for p in a.output.parents))
             a.output.mkdir(mode=0o700)
@@ -756,13 +770,21 @@ def main(argv=None):
                         reserve_attempt(folder,plan,a.bundle_approval_sha256,a.confirm)
                         result={"status":"RESERVED_NOT_APPLIED","commit":a.commit,"automatic_deployment_enabled":False}
                     else:
-                        require(a.confirm=="AUDIT:"+a.commit+":"+a.plan_sha256)
+                        personal=plan.get("audit_profile")=="personal-local-v2"
+                        require(a.confirm==("PERSONAL-AUDIT:" if personal else "AUDIT:")+a.commit+":"+a.plan_sha256)
+                        if personal:
+                            require(a.execution_mode=="DIRECT_ADMIN")
                         check_scope(plan,fresh,after=True)
                         require(fresh["installed"]["release_id"]==approval["release_id"])
                         for name in ("control","release"):
                             require(fresh["installed"][name+"_manifest"]==approval[name+"_manifest_sha256"])
                         admin_digest=stage_admin_approval(rm,a,plan,approval,folder,stage=False)
                         consume_audit(folder,plan,a.bundle_approval_sha256)
+                        if personal:
+                            require(admin_digest is None)
+                            result=op.accept_personal(rm,a.commit)
+                            print(json.dumps(result,sort_keys=True,allow_nan=False))
+                            return result["exit_code"]
                         if admin_digest is None:
                             result=op.accept(rm,a.commit,plan["guest_tls"],execution_mode=a.execution_mode)
                         else:

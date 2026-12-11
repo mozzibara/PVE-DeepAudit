@@ -670,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
     local_invocation = False
 
     def is_local_command(command: str) -> bool:
-        return command == "personal-audit" or command.startswith("local-")
+        return command in ("personal-audit", "native-personal-exec") or command.startswith("local-")
 
     class AuditArgumentParser(argparse.ArgumentParser):
         def error(self, message):
@@ -1252,6 +1252,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(native_exec(a.expected_commit,**kwargs)))
         return 0
     p_native.set_defaults(func=do_native_scan)
+    p_native_personal = commands.add_parser("native-personal-exec", help="Trusted local Control: execute signed active Personal Local release")
+    p_native_personal.add_argument("--expected-commit", required=True)
+    p_native_personal.add_argument("--confirm", required=True)
+    def do_native_personal(a):
+        from .release_management import native_personal_exec
+        result = native_personal_exec(a.expected_commit, a.confirm)
+        print(json.dumps(result, sort_keys=True))
+        return result["exit_code"]
+    p_native_personal.set_defaults(func=do_native_personal)
     p_session = commands.add_parser("native-session-stdio", help="Trusted local control, one inherited approved Unix connection")
     def do_native_session(a):
         from .release_management import native_session_stdio

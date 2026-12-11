@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 174
+EXPECTED_CALLSITES = 175
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -182,6 +182,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("operator-approved-control-retirement", "fixed exact signed retained sibling", "root-only", "installation"),
     ("release_management", "native_control_transition", "pending.rename"):
         ("operator-approved-control-replacement", "verified pending exact signed control", "root-only", "installation"),
+    ("release_management", "native_personal_exec", "subprocess.run"):
+        ("personal-local-signed-child", "exact active signed entrypoint and exclusive private Raw/Report roots", "existing Local limits and verified sealed replay", "local-operator"),
     ("release_management", "_run_native_child", "subprocess.Popen"):
         ("operator-approved-root-audit-child", "exact signed Native child/cgroup cancellation", "fixed argv/no shell/no raw output", "one scan"),
     ("release_management", "_run_native_child", "subprocess.run"):
