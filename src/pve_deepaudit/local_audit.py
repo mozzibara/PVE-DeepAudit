@@ -173,6 +173,25 @@ except (OSError, ValueError, UnicodeError):
 print(json.dumps(result,sort_keys=True,separators=(",",":")))
 '''
 
+# Additive v2 host profile; v1 registry and helper remain byte-identical.
+HOST_PERSONAL_EXTENDED_REGISTRY = MappingProxyType({
+    "personal-zpool-status": ("/usr/sbin/zpool", "status", "-P"),
+    "personal-zfs-list": ("/usr/sbin/zfs", "list", "-H", "-o", "name,used,avail,mountpoint"),
+    "personal-dm-info": ("/usr/sbin/dmsetup", "info", "-c", "--noheadings", "--separator", "|",
+                         "-o", "name,major,minor,uuid,attr"),
+    "personal-dm-status": ("/usr/sbin/dmsetup", "status", "--noflush"),
+    "personal-dm-deps": ("/usr/sbin/dmsetup", "deps"),
+    "personal-nft-ruleset": ("/usr/sbin/nft", "-j", "list", "ruleset"),
+})
+PERSONAL_USB_IDS = tuple("personal-usb-health-" + str(i) for i in range(8))
+# USB bridge power semantics remain uncertain. Separate opt-in slots only.
+PERSONAL_USB_PROGRAM = PERSONAL_HEALTH_PROGRAM.replace(
+    'or re.search(r"/usb[0-9]+(?:/|$)", real)',
+    'or not re.search(r"/usb[0-9]+(?:/|$)", real)').replace(
+    'transport in ("ata","sata")', 'transport == "usb"').replace(
+    'if transport == "usb" and not re.search(r"/ata[0-9]+/", real):',
+    'if transport != "usb":')
+
 # Bounded PVE directory-backup inventory. This is a fixed program, not a
 # shell or a caller-supplied command. The exact program is registry-pinned.
 BACKUP_ARTIFACT_IDS = tuple(f"backup-artifact-{i}" for i in range(8))
@@ -1087,6 +1106,14 @@ def _host_personal_plan(operations):
         (op in HOST_PERSONAL_REGISTRY or op in PERSONAL_HEALTH_IDS) for op in operations)
 
 
+def _personal_extended_plan(operations):
+    return type(operations) in (list, tuple) and any(type(op) is str and op in HOST_PERSONAL_EXTENDED_REGISTRY for op in operations)
+
+
+def _personal_usb_plan(operations):
+    return type(operations) in (list, tuple) and any(type(op) is str and op in PERSONAL_USB_IDS for op in operations)
+
+
 def _personal_backup_plan(operations):
     return type(operations) in (list, tuple) and any(type(op) is str and op in PERSONAL_BACKUP_IDS for op in operations)
 
@@ -1126,8 +1153,9 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
         artifacts = _host_artifact_plan(operations)
         personal = _host_personal_plan(operations)
         mounted_backup = _personal_backup_plan(operations)
+        extended, usb = _personal_extended_plan(operations), _personal_usb_plan(operations)
         if (personal and (not identity or not runtime) or mounted_backup and not personal or
-                artifacts and personal):
+                artifacts and personal or extended and not personal or usb and not extended):
             raise LocalAuditError("Invalid personal host profile")
         if artifacts and not identity:
             raise LocalAuditError("Backup artifact plan requires current host profile")
@@ -1148,6 +1176,8 @@ def _validate_plan(operations, *, v2=False, guest_plan=None):
                     *(HOST_IDENTITY_REGISTRY if identity else ()), *(HOST_RUNTIME_REGISTRY if runtime else ()),
                     *(BACKUP_ARTIFACT_IDS if artifacts else ()),
                     *((*HOST_PERSONAL_REGISTRY, *PERSONAL_HEALTH_IDS) if personal else ()),
+                    *(HOST_PERSONAL_EXTENDED_REGISTRY if extended else ()),
+                    *(PERSONAL_USB_IDS if usb else ()),
                     *(PERSONAL_BACKUP_IDS if mounted_backup else ()), *_host_page_operations(pages, details))
         if not v2 or tuple(operations) != expected:
             raise LocalAuditError("Invalid fixed host domain plan")
@@ -1175,7 +1205,7 @@ def _argv_digest(argv):
     return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
 
 
-def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, guest_dynamic=False, host_identity=False, host_runtime=False, qga_metadata=False, adaptive_pages=False, task_details=False, guest_runtime=False, host_artifacts=False, host_personal=False, personal_backup=False):
+def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=False, host_extra=False, guest_metadata=False, host_inventory=False, host_control=False, guest_fair=False, guest_dynamic=False, host_identity=False, host_runtime=False, qga_metadata=False, adaptive_pages=False, task_details=False, guest_runtime=False, host_artifacts=False, host_personal=False, personal_backup=False, personal_extended=False, personal_usb=False):
     contract = dict(REGISTRY)
     if host_domains:
         contract["host-domain-contract-v1"] = dict(HOST_DOMAIN_REGISTRY)
@@ -1194,6 +1224,10 @@ def _registry_digest(v2=False, guest=False, partition=False, *, host_domains=Fal
     if host_personal:
         contract["host-personal-v1"] = [dict(HOST_PERSONAL_REGISTRY), PERSONAL_HEALTH_IDS,
             PERSONAL_SMART, PERSONAL_HEALTH_PROGRAM, "internal-sat-explicit-power-and-nvme-runtime-guard-v1"]
+    if personal_extended:
+        contract["personal-host-extended-v2"] = dict(HOST_PERSONAL_EXTENDED_REGISTRY)
+    if personal_usb:
+        contract["personal-usb-opt-in-v1"] = [PERSONAL_USB_IDS, PERSONAL_USB_PROGRAM, "explicit-opt-in-may-wake"]
     if personal_backup:
         contract["personal-mounted-backup-v1"] = [PERSONAL_BACKUP_IDS, BACKUP_ARTIFACT_NAME,
             BACKUP_ARTIFACT_LIMIT, BACKUP_ARTIFACT_PROGRAM, "explicit-opt-in-mounted-local-filesystem-metadata-may-wake"]
@@ -1327,6 +1361,8 @@ def _fixed_host_vectors(op, *, v2, window):
     """Pure fixed host vectors, including the reviewed Debian ip alias."""
     if op in ADAPTIVE_PAGE_IDS:
         argv = _page_argv(op, window)
+    elif op in HOST_PERSONAL_EXTENDED_REGISTRY:
+        argv = HOST_PERSONAL_EXTENDED_REGISTRY[op]
     elif op in HOST_PERSONAL_REGISTRY:
         argv = HOST_PERSONAL_REGISTRY[op]
     elif op in HOST_RUNTIME_REGISTRY:
@@ -1424,7 +1460,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                     guest_runtime=bool(guest_plan and guest_plan.get("runtime_profile")),
                     adaptive_pages=_backup_page_ids(operations) == ADAPTIVE_PAGE_IDS,
                     task_details=_task_detail_plan(operations), host_artifacts=_host_artifact_plan(operations),
-                    host_personal=_host_personal_plan(operations), personal_backup=_personal_backup_plan(operations)),
+                    host_personal=_host_personal_plan(operations), personal_backup=_personal_backup_plan(operations),
+                    personal_extended=_personal_extended_plan(operations), personal_usb=_personal_usb_plan(operations)),
                  "source_observed_sha256": _source_digest(), "started_unix_ns": time.time_ns(),
                  **({"segment_bytes": segment_bytes, "page_window": page_window} if v2 else {}),
                  **({"guest_plan": guest_plan} if guest else {}),
@@ -1481,7 +1518,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
             try:
                 if guest and _dynamic_route_reason(folder, guest_plan, op) not in (None, "READMITTED"):
                     raise PermissionError("Dynamic guest budget admission denied")
-                argv = resolver(op, folder) if guest or op in (*TASK_DETAIL_IDS, *BACKUP_ARTIFACT_IDS, *PERSONAL_BACKUP_IDS, *PERSONAL_HEALTH_IDS) else resolver(op)
+                argv = resolver(op, folder) if guest or op in (*TASK_DETAIL_IDS, *BACKUP_ARTIFACT_IDS, *PERSONAL_BACKUP_IDS, *PERSONAL_HEALTH_IDS, *PERSONAL_USB_IDS) else resolver(op)
             except (FileNotFoundError, PermissionError) as exc:
                 result = {"state": "TOOL_MISSING" if isinstance(exc, FileNotFoundError) else "ACCESS_UNAVAILABLE",
                           "returncode": None, "execution_uncertain": False, "streams": {}}
@@ -1493,7 +1530,7 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
                         raise LocalAuditError("Task detail execution without qualified source") from exc
                     if host_argv_contract and tuple(argv) != (*RESOURCE_WRAPPER, *detail_argv):
                         raise LocalAuditError("Task detail command contradicts source")
-                elif op in PERSONAL_HEALTH_IDS:
+                elif op in (*PERSONAL_HEALTH_IDS, *PERSONAL_USB_IDS):
                     try:
                         vectors = _personal_health_vectors(folder, op, segment_bytes)
                     except PermissionError as exc:
@@ -1573,7 +1610,7 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
                         per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                         reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, host_domains=False, adaptive_backup_pages=False,
                         backup_task_details=False, host_runtime_paths=False, host_backup_artifacts=False,
-                        host_personal=False, mounted_backup_metadata=False):
+                        host_personal=False, mounted_backup_metadata=False, personal_extended=False, usb_smart=False):
     """Fixed host and bounded local backup-task window, not full inventory."""
     if (type(host_domains) is not bool or type(adaptive_backup_pages) is not bool or
             type(backup_task_details) is not bool or (adaptive_backup_pages and not host_domains) or
@@ -1582,7 +1619,9 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
             (host_backup_artifacts and not host_domains) or type(host_personal) is not bool or
             type(mounted_backup_metadata) is not bool or
             (host_personal and not (host_domains and host_runtime_paths)) or
-            (mounted_backup_metadata and not host_personal) or (host_personal and host_backup_artifacts)):
+            (mounted_backup_metadata and not host_personal) or (host_personal and host_backup_artifacts) or
+            type(personal_extended) is not bool or type(usb_smart) is not bool or
+            (personal_extended and not host_personal) or (usb_smart and not personal_extended)):
         raise LocalAuditError("Invalid host domain profile flag")
     # Fixture capture/replay is supported, but tmpfs and mount identity alone
     # do not prove absence of swap or ancestor lookup/device wake side effects.
@@ -1600,7 +1639,7 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
             if folder is None:
                 raise PermissionError("Missing sealed task index")
             return _resource_argv(_trusted_vector(_task_detail_argv(folder, op, window, segment_bytes)))
-        if op in PERSONAL_HEALTH_IDS:
+        if op in (*PERSONAL_HEALTH_IDS, *PERSONAL_USB_IDS):
             if folder is None:
                 raise PermissionError("Missing sealed health target context")
             vectors = _personal_health_vectors(folder, op, segment_bytes)
@@ -1618,7 +1657,9 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
             if trusted not in vectors:
                 raise PermissionError("Noncanonical backup artifact interpreter")
             return trusted
-        if op in HOST_PERSONAL_REGISTRY:
+        if op in HOST_PERSONAL_EXTENDED_REGISTRY:
+            argv = _trusted_vector(HOST_PERSONAL_EXTENDED_REGISTRY[op])
+        elif op in HOST_PERSONAL_REGISTRY:
             argv = _trusted_vector(HOST_PERSONAL_REGISTRY[op])
         elif op in HOST_RUNTIME_REGISTRY:
             argv = _trusted_vector(HOST_RUNTIME_REGISTRY[op])
@@ -1638,7 +1679,7 @@ def run_segmented_local(base, *, timeout=30, whole_timeout=900,
         if trusted not in _fixed_host_vectors(op, v2=True, window=window):
             raise PermissionError("Noncanonical host executable path")
         return trusted
-    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *(HOST_RUNTIME_REGISTRY if host_runtime_paths else ()), *(BACKUP_ARTIFACT_IDS if host_backup_artifacts else ()), *((*HOST_PERSONAL_REGISTRY, *PERSONAL_HEALTH_IDS) if host_personal else ()), *(PERSONAL_BACKUP_IDS if mounted_backup_metadata else ()), *_host_page_operations(ADAPTIVE_PAGE_IDS if adaptive_backup_pages else PAGE_IDS, backup_task_details)) if host_domains else (*REGISTRY, *PAGE_IDS)
+    operations = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY, *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *(HOST_RUNTIME_REGISTRY if host_runtime_paths else ()), *(BACKUP_ARTIFACT_IDS if host_backup_artifacts else ()), *((*HOST_PERSONAL_REGISTRY, *PERSONAL_HEALTH_IDS) if host_personal else ()), *(HOST_PERSONAL_EXTENDED_REGISTRY if personal_extended else ()), *(PERSONAL_USB_IDS if usb_smart else ()), *(PERSONAL_BACKUP_IDS if mounted_backup_metadata else ()), *_host_page_operations(ADAPTIVE_PAGE_IDS if adaptive_backup_pages else PAGE_IDS, backup_task_details)) if host_domains else (*REGISTRY, *PAGE_IDS)
     return _run(base, operations, resolver, timeout=timeout, whole_timeout=whole_timeout,
                 per_command_bytes=per_command_bytes, total_bytes=total_bytes, reserve=reserve,
                 execution_mode="LOCAL_HOST", segment_bytes=segment_bytes, page_window=window, host_argv_contract=True)
@@ -1913,7 +1954,8 @@ def verify_local(path):
                     guest_runtime=bool(guest and type(plan.get("guest_plan")) is dict and plan["guest_plan"].get("runtime_profile")),
                     adaptive_pages=_backup_page_ids(plan.get("operations")) == ADAPTIVE_PAGE_IDS,
                     task_details=_task_detail_plan(plan.get("operations")), host_artifacts=_host_artifact_plan(plan.get("operations")),
-                    host_personal=_host_personal_plan(plan.get("operations")), personal_backup=_personal_backup_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
+                    host_personal=_host_personal_plan(plan.get("operations")), personal_backup=_personal_backup_plan(plan.get("operations")),
+                    personal_extended=_personal_extended_plan(plan.get("operations")), personal_usb=_personal_usb_plan(plan.get("operations"))) or not _is_sha(plan.get("source_observed_sha256"))):
             raise LocalAuditError("Unknown manifest")
         host_contract = "host_argv_contract" in plan
         if ((host_contract and (guest or plan["execution_mode"] != "LOCAL_HOST" or plan["host_argv_contract"] != "fixed-canonical-v1")) or
@@ -2037,7 +2079,7 @@ def verify_local(path):
                     raise LocalAuditError("Task detail execution without qualified source") from exc
                 if host_contract and doc["argv_sha256"] != _argv_digest((*RESOURCE_WRAPPER, *argv)):
                     raise LocalAuditError("Task detail argv contradicts sealed index or guard")
-            elif op in PERSONAL_HEALTH_IDS and doc["argv_sha256"] is not None:
+            elif op in (*PERSONAL_HEALTH_IDS, *PERSONAL_USB_IDS) and doc["argv_sha256"] is not None:
                 try:
                     vectors = _personal_health_vectors(fd, op, plan["segment_bytes"])
                 except PermissionError as exc:
@@ -3400,7 +3442,7 @@ def _kernel_disk_snapshot(value):
     return disks
 
 
-def _personal_health_targets(block, before, after, boot_before, boot_after):
+def _personal_health_targets(block, before, after, boot_before, boot_after, *, usb=False):
     """Only stable reported internal SATA/NVMe candidates, bounded to eight."""
     candidates = _device_probe_candidates(block)
     if candidates is None:
@@ -3412,25 +3454,29 @@ def _personal_health_targets(block, before, after, boot_before, boot_after):
     rows, selected = [], 0
     for candidate in candidates:
         name, transport = candidate["reported_name"], candidate["transport"]
+        if usb and transport != "usb":
+            continue
         row = {"reported_name": name, "transport": transport, "state": "TARGET_UNQUALIFIED"}
         rows.append(row)
-        if transport not in ("ata", "sata", "nvme") or candidate["candidate_family"] not in ("ATA_SCSI_SMART", "NVME_HEALTH"):
+        if (usb and candidate["candidate_family"] != "USB_BRIDGE") or (not usb and (
+                transport not in ("ata", "sata", "nvme") or candidate["candidate_family"] not in ("ATA_SCSI_SMART", "NVME_HEALTH"))):
             row["state"] = "TRANSPORT_NOT_REVIEWED"
             continue
         instance = left.get(name) if left is not None else None
         if (not boot_ok or instance is None or right is None or right.get(name) != instance or
                 instance[2] != transport or candidate["state"] != "IDENTITY_GUARD_REQUIRED"):
             continue
-        if selected == len(PERSONAL_HEALTH_IDS):
+        ids = PERSONAL_USB_IDS if usb else PERSONAL_HEALTH_IDS
+        if selected == len(ids):
             row["state"] = "TARGET_LIMIT"
             continue
-        row.update(state="SELECTED", operation=PERSONAL_HEALTH_IDS[selected],
+        row.update(state="SELECTED", operation=ids[selected],
                    selector=[name, instance[0], instance[1], boot_before, transport])
         selected += 1
     return rows
 
 
-def _personal_health_inputs(fd, size):
+def _personal_health_inputs(fd, size, *, usb=False):
     def boot(op):
         state, raw = _guest_saved(fd, op, size)
         if state != "SUCCESS" or len(raw) > 64:
@@ -3441,15 +3487,16 @@ def _personal_health_inputs(fd, size):
             return None
     return _personal_health_targets(_guest_json(fd, "host-block-transport", size),
         _guest_json(fd, "device-instance-before", size), _guest_json(fd, "device-instance-after", size),
-        boot("device-boot-before"), boot("device-boot-after"))
+        boot("device-boot-before"), boot("device-boot-after"), usb=usb)
 
 
 def _personal_health_vectors(fd, op, size):
-    row = next((row for row in _personal_health_inputs(fd, size) or () if row.get("operation") == op), None)
+    usb = op in PERSONAL_USB_IDS
+    row = next((row for row in _personal_health_inputs(fd, size, usb=usb) or () if row.get("operation") == op), None)
     if row is None:
         raise PermissionError("No qualified sealed health target")
     payload = json.dumps(row["selector"], separators=(",", ":"))
-    return tuple((*RESOURCE_WRAPPER, executable, "-I", "-B", "-c", PERSONAL_HEALTH_PROGRAM, payload)
+    return tuple((*RESOURCE_WRAPPER, executable, "-I", "-B", "-c", PERSONAL_USB_PROGRAM if usb else PERSONAL_HEALTH_PROGRAM, payload)
                  for executable in ("/usr/bin/python3", "/usr/bin/python3.11", "/usr/bin/python3.13"))
 
 
@@ -3483,7 +3530,7 @@ def _personal_health_result(value, device):
         if is_explicit_standby(obj):
             return {**result, "state": "STANDBY_REPORTED"}
         bits = smart_exit_bits(obj, rc)
-        if bits is None or bits & 0x03 or (rc == 5 and device["tran"] in ("ata", "sata")):
+        if bits is None or bits & 0x03 or (rc == 5 and device["tran"] in ("ata", "sata", "usb")):
             return {**result, "state": "SMART_QUERY_UNAVAILABLE"}
         protocol = obj.get("device", {}).get("protocol") if type(obj.get("device")) is dict else None
         if protocol != ("NVMe" if device["tran"] == "nvme" else "ATA"):
@@ -3568,6 +3615,10 @@ def _personal_host_detail(fd, verdict):
     block = _host_json(fd, verdict, "host-block-transport")
     devices = {row["name"]:row for row in block["blockdevices"] if row["type"] == "disk"} if _validated_block_tree(block) else {}
     targets = _personal_health_inputs(fd, verdict["segment_bytes"])
+    if _personal_usb_plan(list(states)) and targets is not None:
+        extra_targets = _personal_health_inputs(fd, verdict["segment_bytes"], usb=True)
+        if extra_targets is not None:
+            targets = [row for row in targets if row["transport"] != "usb"] + extra_targets
     health, findings = [], []
     for target in targets or ():
         _check_derived_deadline()
@@ -3616,12 +3667,114 @@ def _personal_host_detail(fd, verdict):
             row["state"] = states.get(op, "NOT_ATTEMPTED")
         row["evidence_id"] = op
         services.append(row)
-    return {"source_states": {"pools":pool_state,"nft":nft_state},
+    extended = _personal_extended_host_detail(text, states) if _personal_extended_plan(list(states)) else {}
+    return {"source_states": {"pools":pool_state,"nft":nft_state, **extended.get("source_states", {})},
+            **({"usb_smart_power_policy":"EXPLICIT_OPT_IN_MAY_WAKE"} if _personal_usb_plan(list(states)) else {}),
             "device_inventory_qualified": targets is not None,
             "nft_table_summary":json.loads(nft_projection) if nft_projection is not None else None,
-            "observations":{"personal":{"device_health":health,"health_findings":findings,"zfs_pools":pools,"services":services}},
+            "observations":{"personal":{"device_health":health,"health_findings":findings,"zfs_pools":pools,"services":services, **extended.get("rows", {})}},
             "scope":"bounded-personal-host-observations-not-full-inventory",
             "full_inventory_verified":False}
+
+
+def _personal_extended_host_detail(text, states):
+    """Local kernel/backend metadata. No LVM disk scan or flush."""
+    from .command import _safe_nft_ruleset
+    from .storage_risk_assurance import _POOL, _VDEV
+    rows, coverage = {}, {}
+    def read(op, key, parse):
+        data = text(op)
+        state = states.get(op, "NOT_ATTEMPTED")
+        value = None
+        if state == "SUCCESS":
+            try:
+                value = parse(data) if type(data) is str and len(data) <= PARSE_CAP else None
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                value = None
+            state = "OBSERVED" if value is not None else "PARSE_FAILED"
+        coverage[op] = state
+        rows[key] = value if value is not None else []
+    name = r"[A-Za-z0-9_./+@:-]{1,512}"
+    def zpool(data):
+        if len(data) > 300000 or len(data.splitlines()) > 4000:
+            return None
+        pool, out = None, []
+        for line in data.splitlines():
+            match = _POOL.match(line)
+            if match:
+                pool = match[1]
+                if not re.fullmatch(name, pool):
+                    return None
+            match = _VDEV.match(line)
+            if match:
+                if pool is None or not re.fullmatch(name, match[1]) or len(out) >= 1024:
+                    return None
+                out.append({"pool":pool,"reported_vdev":match[1],"state":match[2],
+                            "read_errors":int(match[3]),"write_errors":int(match[4]),"checksum_errors":int(match[5]),
+                            "physical_membership_verified":False})
+        return out if out or data.strip() == "no pools available" else None
+    def datasets(data):
+        out, seen = [], set()
+        for line in data.splitlines():
+            parts = line.split("\t")
+            if (len(out) >= 1024 or len(parts) != 4 or not re.fullmatch(name,parts[0]) or parts[0] in seen or
+                    not all(re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?[KMGTPEZY]?|-)", v) for v in parts[1:3]) or
+                    not (parts[3] in ("none","legacy","-") or
+                         parts[3].startswith("/") and re.fullmatch(name, parts[3]))):
+                return None
+            seen.add(parts[0])
+            out.append(dict(zip(("dataset","used","available","mountpoint"),parts)))
+        return out
+    def dm_info(data):
+        out, seen = [], set()
+        for line in data.splitlines():
+            parts = [p.strip() for p in line.split("|")]
+            if (len(out) >= 1024 or len(parts) != 5 or not re.fullmatch(r"[A-Za-z0-9_.+-]{1,255}",parts[0]) or
+                    not all(re.fullmatch(r"[0-9]{1,10}",p) for p in parts[1:3]) or
+                    parts[0] in seen or not re.fullmatch(r"[A-Za-z0-9_.+-]{0,256}",parts[3]) or
+                    not re.fullmatch(r"[A-Za-z0-9-]{1,16}",parts[4])):
+                return None
+            seen.add(parts[0])
+            out.append({"name":parts[0],"major":int(parts[1]),"minor":int(parts[2]),
+                        "reported_lvm_uuid":parts[3] if parts[3].startswith("LVM-") else None,"attributes":parts[4]})
+        return out
+    def dm_status(data):
+        out = []
+        for line in data.splitlines():
+            match = re.fullmatch(r"([A-Za-z0-9_.+-]{1,255}): ([0-9]{1,20}) ([0-9]{1,20}) ([A-Za-z0-9_-]{1,64})(?: (.*))?",line)
+            if not match or len(out) >= 2048:
+                return None
+            row = {"name":match[1],"start_sector":int(match[2]),"sector_count":int(match[3]),"target":match[4]}
+            if match[4] == "thin-pool":
+                parts = (match[5] or "").split()
+                if len(parts) >= 3:
+                    for key, v in (("metadata_blocks",parts[1]),("data_blocks",parts[2])):
+                        m = re.fullmatch(r"([0-9]{1,20})/([0-9]{1,20})",v)
+                        if m and int(m[2]) > 0 and int(m[1]) <= int(m[2]):
+                            row[key] = [int(m[1]),int(m[2])]
+                row["reported_failure"] = any(p in ("Fail","Error","ro","out_of_data_space","needs_check") for p in parts)
+            out.append(row)
+        return out
+    def dm_deps(data):
+        out, seen = [], set()
+        for line in data.splitlines():
+            m = re.fullmatch(r"([A-Za-z0-9_.+-]{1,255}): ([0-9]{1,5}) dependencies\s*:\s*(.*)",line)
+            if not m or len(out) >= 1024 or m[1] in seen:
+                return None
+            seen.add(m[1])
+            pairs = re.findall(r"\(([0-9]{1,10}),\s*([0-9]{1,10})\)",m[3])
+            if len(pairs) != int(m[2]) or len(pairs) > 256 or re.sub(r"\([0-9]{1,10},\s*[0-9]{1,10}\)|\s+","",m[3]):
+                return None
+            out.append({"name":m[1],"reported_dependencies":[[int(a),int(b)] for a,b in pairs]})
+        return out
+    def nft(data):
+        projection = _safe_nft_ruleset(data)
+        return [json.loads(projection)] if projection is not None else None
+    for op,key,parser in (("personal-zpool-status","zfs_vdevs",zpool),("personal-zfs-list","zfs_datasets",datasets),
+                         ("personal-dm-info","device_mapper",dm_info),("personal-dm-status","device_mapper_targets",dm_status),
+                         ("personal-dm-deps","device_mapper_dependencies",dm_deps),("personal-nft-ruleset","nft_ruleset_summary",nft)):
+        read(op,key,parser)
+    return {"source_states":coverage,"rows":rows}
 
 
 # Offline transport primitive: deliberately NOT registered as a collector.
@@ -5700,7 +5853,7 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                           reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
                           host_domains=False, guest_metadata=False, fair_guest_schedule=False, qga_metadata=False, adaptive_backup_pages=False,
                           backup_task_details=False, dynamic_guest_schedule=False, host_runtime_paths=False, guest_runtime_paths=False, host_backup_artifacts=False,
-                          host_personal=False, mounted_backup_metadata=False):
+                          host_personal=False, mounted_backup_metadata=False, personal_extended=False, usb_smart=False):
     """Single explicit launch, two sealed stages, one shared raw/time budget.
 
     The host stage receives at most half initially; unused raw/time budget is
@@ -5720,7 +5873,9 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                                **({"host_runtime_paths": True} if host_runtime_paths else {}),
                                **({"host_backup_artifacts": True} if host_backup_artifacts else {}),
                                **({"host_personal": True} if host_personal else {}),
-                               **({"mounted_backup_metadata": True} if mounted_backup_metadata else {}))
+                               **({"mounted_backup_metadata": True} if mounted_backup_metadata else {}),
+                               **({"personal_extended": True} if personal_extended else {}),
+                               **({"usb_smart": True} if usb_smart else {}))
     result = {"host_run": str(host), "guest_run": None, "state": "HOST_INVENTORY_UNAVAILABLE"}
     verdict = verify_local(host)
     if (not verdict["integrity_verified"] or verdict["stop_reason"] in {"UNCERTAIN_EXECUTION", "CPU_BUDGET"} or
@@ -5768,10 +5923,10 @@ def run_maximum_available_preview(base, report_output, *, safe_output=None, time
 def run_personal_local_candidate(base, report_output, *, safe_output=None, timeout=30, whole_timeout=1800,
                                  per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
                                  reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES,
-                                 mounted_backup_metadata=False):
+                                 mounted_backup_metadata=False, extended=False, usb_smart=False):
     """UC-R2 one-launch candidate, not a promoted default or live authorization."""
-    if type(mounted_backup_metadata) is not bool:
-        raise LocalAuditError("Invalid mounted metadata flag")
+    if type(mounted_backup_metadata) is not bool or type(extended) is not bool or type(usb_smart) is not bool or (usb_smart and not extended):
+        raise LocalAuditError("Invalid personal profile flag")
     _limits(timeout, whole_timeout, per_command_bytes, total_bytes, reserve, v2=True)
     _segment_policy(segment_bytes, per_command_bytes)
     deadline = min(_DEADLINE.get(), time.monotonic() + whole_timeout)
@@ -5780,14 +5935,14 @@ def run_personal_local_candidate(base, report_output, *, safe_output=None, timeo
         return _preview_collect_and_report(base, report_output, safe_output=safe_output,
             timeout=timeout, whole_timeout=whole_timeout, per_command_bytes=per_command_bytes,
             total_bytes=total_bytes, reserve=reserve, segment_bytes=segment_bytes, deadline=deadline,
-            personal=True, mounted_backup_metadata=mounted_backup_metadata)
+            personal=True, mounted_backup_metadata=mounted_backup_metadata, extended=extended, usb_smart=usb_smart)
     finally:
         _DEADLINE.reset(token)
 
 
 def _preview_collect_and_report(base, report_output, *, safe_output, timeout, whole_timeout,
                                 per_command_bytes, total_bytes, reserve, segment_bytes, deadline,
-                                personal=False, mounted_backup_metadata=False):
+                                personal=False, mounted_backup_metadata=False, extended=False, usb_smart=False):
     roots = [Path(base), Path(report_output)] + ([Path(safe_output)] if safe_output is not None else [])
     for index, path in enumerate(roots):
         _disjoint_output(path, *roots[:index])
@@ -5801,24 +5956,27 @@ def _preview_collect_and_report(base, report_output, *, safe_output, timeout, wh
         fair_guest_schedule=True, qga_package_pages=True, qga_metadata=True, backup_task_details=True,
         dynamic_guest_schedule=True, host_runtime_paths=True, guest_runtime_paths=True,
         **({"host_personal": True} if personal else {}),
-        **({"mounted_backup_metadata": True} if mounted_backup_metadata else {}))
+        **({"mounted_backup_metadata": True} if mounted_backup_metadata else {}),
+        **({"personal_extended": True} if extended else {}),
+        **({"usb_smart": True} if usb_smart else {}))
     token = _DERIVED_DEADLINE.set(min(_DERIVED_DEADLINE.get(), deadline))
     try:
         _check_derived_deadline()
         return (_preview_derive(result, report_output, safe_output, personal=True,
-                                mounted_backup_metadata=mounted_backup_metadata) if personal else
+                                mounted_backup_metadata=mounted_backup_metadata, extended=extended, usb_smart=usb_smart) if personal else
                 _preview_derive(result, report_output, safe_output))
     finally:
         _DERIVED_DEADLINE.reset(token)
 
 
-def _preview_derive(result, report_output, safe_output, *, personal=False, mounted_backup_metadata=False):
+def _preview_derive(result, report_output, safe_output, *, personal=False, mounted_backup_metadata=False, extended=False, usb_smart=False):
     host, guest = Path(result["host_run"]), result["guest_run"]
     hv = verify_local(host)
     _check_derived_deadline()
     expected = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY,
                 *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *HOST_RUNTIME_REGISTRY,
                 *((*HOST_PERSONAL_REGISTRY, *PERSONAL_HEALTH_IDS) if personal else ()),
+                *(HOST_PERSONAL_EXTENDED_REGISTRY if extended else ()), *(PERSONAL_USB_IDS if usb_smart else ()),
                 *(PERSONAL_BACKUP_IDS if mounted_backup_metadata else ()), *_host_page_operations(ADAPTIVE_PAGE_IDS, True))
     if tuple(op for op, _ in hv["outcomes"]) != expected:
         raise LocalAuditError("Preview host profile mismatch")
@@ -5847,7 +6005,7 @@ def _preview_derive(result, report_output, safe_output, *, personal=False, mount
             safe = write_local_combined_safe(host, guest, safe_output)
             verify_local_combined_safe(safe)
     _check_derived_deadline()
-    return {**result, "profile": "personal-local-candidate-v1" if personal else "maximum-available-preview-v5", "private_report": str(report),
+    return {**result, "profile": "personal-local-candidate-v2" if extended else "personal-local-candidate-v1" if personal else "maximum-available-preview-v5", "private_report": str(report),
             "safe_bundle": str(safe) if safe is not None else None,
             "safe_export_state": ("VERIFIED_LOCAL" if safe is not None else
                                   "NOT_REQUESTED" if safe_output is None else "UNSEALED_RAW"),

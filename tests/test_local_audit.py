@@ -1516,6 +1516,34 @@ class LocalAuditTests(unittest.TestCase):
         self.assertIsNone(a._normalize_bound_health_payload('ATA_SAT_SMART', bytes(ata)))
         self.assertIsNone(a._normalize_bound_health_payload('USB_BRIDGE', bytes(ata)))
 
+    def test_personal_v2_kernel_backend_and_usb_admission(self):
+        ops = (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.HOST_INVENTORY_REGISTRY,
+               *a.HOST_CONTROL_REGISTRY,*a.HOST_IDENTITY_REGISTRY,*a.HOST_RUNTIME_REGISTRY,
+               *a.HOST_PERSONAL_REGISTRY,*a.PERSONAL_HEALTH_IDS,*a.HOST_PERSONAL_EXTENDED_REGISTRY,*a.PERSONAL_USB_IDS,*a.PAGE_IDS)
+        self.assertEqual(a._validate_plan(ops,v2=True),ops)
+        self.assertNotEqual(a._registry_digest(True,host_personal=True),a._registry_digest(True,host_personal=True,personal_extended=True))
+        compile(a.PERSONAL_USB_PROGRAM,"<fixed-usb>","exec")
+        block={"blockdevices":[{"name":"sdb","type":"disk","tran":"usb","serial":"serial"}]}
+        snap={"blockdevices":[{"name":"sdb","kname":"sdb","type":"disk","tran":"usb","maj:min":"8:16","disk-seq":3}]}
+        boot="12345678-1234-1234-1234-123456789abc"
+        self.assertNotIn("operation",a._personal_health_targets(block,snap,snap,boot,boot)[0])
+        selected=a._personal_health_targets(block,snap,snap,boot,boot,usb=True)
+        self.assertEqual(selected[0]["operation"],a.PERSONAL_USB_IDS[0])
+        self.assertEqual(a._personal_health_targets(block,snap,None,boot,boot,usb=True)[0]["state"],"TARGET_UNQUALIFIED")
+        data={"personal-zpool-status":"  pool: tank\n  tank ONLINE 0 0 0\n    /dev/sda ONLINE 0 0 2\n",
+              "personal-zfs-list":"tank/data\t1G\t2G\t/tank/data\n",
+              "personal-dm-info":"vg-thin|253|0|LVM-abc|L--w\n",
+              "personal-dm-status":"vg-thin: 0 1024 thin-pool 1 9/10 20/100 - rw discard_passdown queue_if_no_space\n",
+              "personal-dm-deps":"vg-thin: 1 dependencies : (8, 1)\n",
+              "personal-nft-ruleset":json.dumps({"nftables":[{"table":{"family":"inet","name":"proxmox-firewall"}}]})}
+        result=a._personal_extended_host_detail(data.get,{k:"SUCCESS" for k in data})
+        self.assertEqual(result["rows"]["zfs_vdevs"][1]["checksum_errors"],2)
+        self.assertEqual(result["rows"]["device_mapper_targets"][0]["metadata_blocks"],[9,10])
+        self.assertEqual(result["rows"]["device_mapper_dependencies"][0]["reported_dependencies"],[[8,1]])
+        self.assertEqual(result["rows"]["nft_ruleset_summary"][0]["proxmox_tables"],1)
+        data["personal-dm-deps"]="vg-thin: 2 dependencies : (8, 1)\n"
+        self.assertEqual(a._personal_extended_host_detail(data.get,{k:"SUCCESS" for k in data})["source_states"]["personal-dm-deps"],"PARSE_FAILED")
+
     def test_personal_sealed_host_routes_replay_private_and_safe(self):
         import base64
         ops = (*a.REGISTRY, *a.HOST_DOMAIN_REGISTRY, *a.HOST_EXTRA_REGISTRY,
