@@ -1165,3 +1165,8 @@ exact whitelist, HMAC privacy boundaries and limitations.
 
 
 **2026-12-10 current verification governance:** [UC-R1-2026-12-10](docs/governance/UNIVERSAL_LOCAL_GOVERNANCE_AMENDMENT_2026-12-10.md) applies to new Local source-development sequencing and acceptance. Existing UC safety, prior Legacy contracts and operational HOLD remain unchanged. STEP01-D/02 are still PARTIAL; STEP03 remains BLOCKED pending actual common acceptance.
+
+
+### Personal Local v2 (UC-R2)
+
+The standard personal-server CLI is `pve-deepaudit personal-audit --output <private-raw-base> --report-output <private-report-base>`. Use existing separate owner-only directories and Host Native root where required. It selects the reviewed bounded Host/Guest profile, preserves sealed Raw and verifies the derived private report. Default Raw budget 1024 MiB, per-command 256 MiB, reserve 64 MiB, 30 s per command and 1800 s total. `--usb-smart` and `--mounted-backup-metadata` are opt-in and may wake disks; `--safe-output` is optional and separate. Exit 0 means bounded successful observation, not all devices or a healthy server; 1 is explicit partial coverage; 2 invalid input/preflight; 3 required collection, execution or publication failure; 4 integrity/projection verification failure; 130 interruption. Inspect `audit_status`, `coverage_reasons`, and private reports. Existing `local-audit` and explicit candidate/Preview options retain their semantics. STEP10 acceptance is an external exact-baseline Register decision; this implementation increment is pending final CI and Kit acceptance and does not authorize installation or real audit.

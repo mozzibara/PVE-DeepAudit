@@ -1529,14 +1529,14 @@ class LocalAuditTests(unittest.TestCase):
         self.assertEqual(result["data_mount_paths"][0]["mountpoint"],"/srv/data")
         self.assertFalse(result["application_ownership_verified"])
         self.assertEqual(a._personal_runtime_paths("1 /usr/bin/a\n1 /usr/bin/b\n",None)["process_paths"],[])
-        with patch.object(a,"run_personal_local_candidate",return_value={"step10_complete":False}) as call, \
+        with patch.object(a,"run_personal_local",return_value={"exit_code":1}) as call, \
                 redirect_stdout(StringIO()),redirect_stderr(StringIO()):
             with self.assertRaises(SystemExit) as denied:
                 main(["personal-audit","--output",str(self.base)])
             self.assertEqual(denied.exception.code,2)
             call.assert_not_called()
             self.assertEqual(main(["personal-audit","--output",str(self.base),"--report-output",str(self.base)]),1)
-            self.assertIs(call.call_args.kwargs["extended"],True)
+            self.assertNotIn("extended",call.call_args.kwargs)
             self.assertIs(call.call_args.kwargs["usb_smart"],False)
             self.assertIs(call.call_args.kwargs["mounted_backup_metadata"],False)
 
@@ -1551,7 +1551,7 @@ class LocalAuditTests(unittest.TestCase):
                         args + [secret],
                         ["--" + secret] + args):
             with self.subTest(invalid=invalid), \
-                    patch.object(a, "run_personal_local_candidate") as collect, \
+                    patch.object(a, "run_personal_local") as collect, \
                     redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
                 with self.assertRaises(SystemExit) as denied:
                     main(invalid)
@@ -1560,18 +1560,104 @@ class LocalAuditTests(unittest.TestCase):
                 self.assertNotIn(secret, out.getvalue())
                 collect.assert_not_called()
         for exc, code, diagnostic in (
-                (OSError(13, secret, secret), 2, "ERROR: Local audit I/O failed (EACCES)\n"),
-                (ValueError(secret), 2, "ERROR: Local audit input or execution failed\n"),
-                (RuntimeError(secret), 2, "ERROR: Local audit input or execution failed\n"),
+                (OSError(13, secret, secret), 3, "ERROR: Local audit I/O failed (EACCES)\n"),
+                (ValueError(secret), 3, "ERROR: Local audit input or execution failed\n"),
+                (RuntimeError(secret), 3, "ERROR: Local audit input or execution failed\n"),
                 (KeyboardInterrupt(secret), 130, "ERROR: Local audit interrupted\n"),
-                (a.LocalAuditError("Fixed diagnostic"), 2, "ERROR: Fixed diagnostic\n")):
+                (a.LocalAuditError("Fixed diagnostic"), 3, "ERROR: Fixed diagnostic\n"),
+                (a.PersonalAuditError("Invalid input", 2), 2, "ERROR: Invalid input\n"),
+                (a.PersonalAuditError("Evidence verification failed", 4), 4, "ERROR: Evidence verification failed\n")):
             with self.subTest(error=type(exc).__name__), \
-                    patch.object(a, "run_personal_local_candidate", side_effect=exc) as collect, \
+                    patch.object(a, "run_personal_local", side_effect=exc) as collect, \
                     redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
                 self.assertEqual(main(args), code)
                 self.assertEqual(err.getvalue(), diagnostic)
                 self.assertNotIn(secret, out.getvalue())
                 collect.assert_called_once()
+
+    def test_personal_standard_coverage_contract(self):
+        import copy
+        ops = ("kernel", "cpu", "block-devices", "interfaces", "pve-version", "pve-guests")
+        host = {"integrity_verified":True, "stop_reason":a.PAGE_WINDOW_END,
+                "operations":[{"operation":op,"collection_state":"SUCCESS",
+                               "normalization_state":"OBSERVED"} for op in ops] + [
+                    {"operation":a.PERSONAL_HEALTH_IDS[0],"collection_state":"ACCESS_UNAVAILABLE","normalization_state":"UNKNOWN"},
+                    {"operation":a.ADAPTIVE_PAGE_IDS[-1],"collection_state":"NOT_ATTEMPTED","normalization_state":"UNKNOWN"}],
+                "pagination":{"status":"WINDOW_END_OBSERVED_NOT_SNAPSHOT"},
+                "host_domain_detail":{"source_states":{"mdstat":"VALIDATED_INPUT"}},
+                "host_control_detail":{"source_states":{"pve-storage-config":"OBSERVED","host-block-transport":"OBSERVED"},
+                                       "kernel_identity":{"source_states":{"device-boot-before":"OBSERVED"}},
+                                       "backup_task_detail":{"selected_count":0},
+                                       "observations":{"control":{"backup_task_details":[]}}},
+                "host_inventory_detail":{"source_states":{"host-packages":"OBSERVED"},"personal_host":{
+                    "source_states":{"pools":"OBSERVED"}, "device_inventory_qualified":True,
+                    "observations":{"personal":{"device_health":[],
+                                                "services":[{"state":"OBSERVED"}]}},
+                    "runtime_path_summary":{"process_source_state":"OBSERVED","mount_source_state":"OBSERVED"}}}}
+        guest = {"integrity_verified":True,"fresh_inventory_matched":True,"bounded_stage_complete":True,"guests":[]}
+        self.assertEqual(a._personal_audit_outcome(host,guest)["exit_code"],0)
+        self.assertEqual(a._personal_audit_outcome(host,None)["exit_code"],1)
+        bad = copy.deepcopy(host);bad["integrity_verified"]=False
+        self.assertEqual(a._personal_audit_outcome(bad,guest)["exit_code"],4)
+        bad = copy.deepcopy(host);bad["operations"][1]["normalization_state"]="PARSE_FAILED"
+        self.assertEqual(a._personal_audit_outcome(bad,guest)["exit_code"],3)
+        bad = copy.deepcopy(host);bad["pagination"]["status"]="PARTIAL"
+        self.assertEqual(a._personal_audit_outcome(bad,guest)["exit_code"],1)
+        bad = copy.deepcopy(host);bad["host_inventory_detail"]["personal_host"]["observations"]["personal"]["device_health"]=[
+            {"state":"SELECTED","observation":{"state":"STANDBY_REPORTED"}}]
+        self.assertEqual(a._personal_audit_outcome(bad,guest)["exit_code"],0)
+        bad["host_inventory_detail"]["personal_host"]["observations"]["personal"]["device_health"][0]["observation"]["state"]="TARGET_CHANGED"
+        self.assertEqual(a._personal_audit_outcome(bad,guest)["exit_code"],1)
+        self.assertEqual(a._personal_audit_outcome(host,{**guest,"integrity_verified":False})["exit_code"],4)
+        self.assertEqual(a._personal_audit_outcome(host,{**guest,"fresh_inventory_matched":False})["exit_code"],1)
+
+    def test_personal_standard_cli_status_and_preflight(self):
+        from contextlib import redirect_stdout, redirect_stderr
+        from io import StringIO
+        from pve_deepaudit.cli import main
+        args = ["personal-audit","--output",str(self.base),"--report-output",str(self.base)]
+        for code in (0,1,3,4):
+            with patch.object(a,"run_personal_local",return_value={"exit_code":code}) as collect, \
+                    redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                self.assertEqual(main(args),code)
+                self.assertEqual(collect.call_count,1)
+        with patch.object(a,"run_local_with_guests",side_effect=AssertionError("no collection")) as collect, \
+                redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            self.assertEqual(main(args),2)
+            self.assertEqual(main(args+["--total-mib","0"]),2)
+            collect.assert_not_called()
+
+    def test_personal_standard_sealed_combined_report(self):
+        root = self.base
+        raw, report = (root/name for name in ("raw","report"))
+        raw.mkdir(mode=0o700);report.mkdir(mode=0o700)
+        self.base = raw
+        resources=[{"vmid":101,"type":"lxc","node":"fixture","status":"running"}]
+        schedule={"profile":a.GUEST_DYNAMIC_PROFILE,"timeout":10,"whole_timeout":1800,"total_bytes":16*1024*1024}
+        programs={op:"print("+repr(json.dumps(value))+")" for op,value in (
+            ("cpu",{"lscpu":[]}),("block-devices",{"blockdevices":[]}),
+            ("host-block-transport",{"blockdevices":[]}),("pve-storage-config",[]))}
+        host, guest, _ = self.guest_fixture(resources, metadata=True,partition=True,qga_metadata=True,
+            schedule=schedule,maximum_host=True,guest_runtime_paths=True,personal_extended=True,host_programs=programs)
+        before=a.verify_local(host),a.verify_local(guest)
+        with patch.object(a,"run_local_with_guests",return_value={"host_run":str(host),"guest_run":str(guest),"state":"PARTIAL"}) as collect, \
+                patch.object(a.subprocess,"Popen",side_effect=AssertionError("offline only")):
+            result=a.run_personal_local(raw,report)
+            self.assertEqual(collect.call_count,1)
+            self.assertIs(collect.call_args.kwargs["personal_extended"],True)
+            self.assertNotIn("usb_smart",collect.call_args.kwargs)
+            self.assertNotIn("mounted_backup_metadata",collect.call_args.kwargs)
+            self.assertEqual(result["profile"],"personal-local-v2")
+            self.assertTrue(result["default_profile_promoted"])
+            self.assertFalse(result["full_inventory_verified"])
+            self.assertEqual(result["exit_code"],1)
+            self.assertEqual(result["safe_export_state"],"NOT_REQUESTED")
+            self.assertTrue(a.verify_local_combined_report(result["private_report"],host,guest)["integrity_verified"])
+            with patch.object(a,"verify_local_combined_report",side_effect=a.LocalAuditError("tamper")):
+                with self.assertRaises(a.PersonalAuditError) as denied:
+                    a.run_personal_local(raw,report)
+                self.assertEqual(denied.exception.exit_code,4)
+        self.assertEqual((a.verify_local(host),a.verify_local(guest)),before)
 
     def test_personal_v2_pbs_guest_package_gate_and_replay(self):
         resources=[{"vmid":101,"type":"lxc","node":"fixture","status":"running"},

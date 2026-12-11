@@ -356,6 +356,20 @@ class LocalAuditError(ValueError):
     pass
 
 
+class PersonalAuditError(LocalAuditError):
+    """Fixed public diagnostic and dedicated personal-audit exit status."""
+    def __init__(self, message, exit_code):
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
+def _personal_verify_call(func, *args, **kwargs):
+    try:
+        return func(*args, **kwargs)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise PersonalAuditError("Personal audit evidence verification failed", 4) from exc
+
+
 def _check_dir(fd, *, private):
     st = os.fstat(fd)
     owner = os.geteuid()
@@ -4248,7 +4262,7 @@ def write_local_report(path, output):
         return _write_local_documents(base, "report", _host_report_documents(report), check_inputs=check)
 
 
-def verify_local_report(path, raw):
+def verify_local_report(path, raw, *, personal_status=False):
     """Recompute a private host coverage report, including explicit partial raw."""
     with _raw_inputs(raw) as check:
         before = verify_local(raw)
@@ -4272,7 +4286,8 @@ def verify_local_report(path, raw):
             check()
             _finish_snapshot(path, fd, snapshot)
             return {"projection_verified": True, "raw_integrity_verified": before["integrity_verified"],
-                    "full_inventory_verified": False}
+                    "full_inventory_verified": False,
+                    **({"personal_outcome": _personal_audit_outcome(report, None)} if personal_status else {})}
         finally:
             os.close(fd)
 
@@ -5999,7 +6014,8 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                           reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES, qga_package_pages=False,
                           host_domains=False, guest_metadata=False, fair_guest_schedule=False, qga_metadata=False, adaptive_backup_pages=False,
                           backup_task_details=False, dynamic_guest_schedule=False, host_runtime_paths=False, guest_runtime_paths=False, host_backup_artifacts=False,
-                          host_personal=False, mounted_backup_metadata=False, personal_extended=False, usb_smart=False):
+                          host_personal=False, mounted_backup_metadata=False, personal_extended=False, usb_smart=False,
+                          personal_standard=False):
     """Single explicit launch, two sealed stages, one shared raw/time budget.
 
     The host stage receives at most half initially; unused raw/time budget is
@@ -6023,7 +6039,7 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                                **({"personal_extended": True} if personal_extended else {}),
                                **({"usb_smart": True} if usb_smart else {}))
     result = {"host_run": str(host), "guest_run": None, "state": "HOST_INVENTORY_UNAVAILABLE"}
-    verdict = verify_local(host)
+    verdict = _personal_verify_call(verify_local, host) if personal_standard else verify_local(host)
     if (not verdict["integrity_verified"] or verdict["stop_reason"] in {"UNCERTAIN_EXECUTION", "CPU_BUDGET"} or
             dict(verdict["outcomes"]).get("pve-guests") != "SUCCESS"):
         return result
@@ -6039,9 +6055,13 @@ def run_local_with_guests(base, *, timeout=30, whole_timeout=1800,
                             **({"dynamic_guest_schedule": True} if dynamic_guest_schedule else {}),
                            **({"qga_metadata": True} if qga_metadata else {}),
                             **({"guest_runtime_paths": True} if guest_runtime_paths else {}))
-    report = analyze_guest_local(guest)
+    report = _personal_verify_call(analyze_guest_local, guest) if personal_standard else analyze_guest_local(guest)
     if report["integrity_verified"]:
-        verify_guest_origin(guest, host)
+        if personal_standard:
+            if not _personal_verify_call(verify_guest_origin, guest, host):
+                raise PersonalAuditError("Personal audit guest origin unverified", 4)
+        else:
+            verify_guest_origin(guest, host)
     return {**result, "guest_run": str(guest), "state": "BOUNDED_STAGE_COMPLETE" if
             verdict["complete"] and report["bounded_stage_complete"] else "PARTIAL"}
 
@@ -6086,14 +6106,110 @@ def run_personal_local_candidate(base, report_output, *, safe_output=None, timeo
         _DEADLINE.reset(token)
 
 
+def _personal_audit_outcome(host, guest):
+    """Grade bounded, verified report coverage, never the health of the server."""
+    if host.get("integrity_verified") is not True or (guest is not None and guest.get("integrity_verified") is not True):
+        return {"audit_status": "INTEGRITY_UNVERIFIED", "exit_code": 4, "coverage_reasons": ["RAW_INTEGRITY_UNVERIFIED"]}
+    rows = {row["operation"]: row for row in host["operations"]}
+    control = host.get("host_control_detail", {})
+    inventory = host.get("host_inventory_detail", {})
+    personal = inventory.get("personal_host", {})
+    # Failure of the minimum Host/PVE inventory is not a normal partial audit.
+    required = ("kernel", "cpu", "block-devices", "interfaces", "pve-version", "pve-guests")
+    essential = [op for op in required if rows.get(op, {}).get("collection_state") != "SUCCESS" or
+                 (op in JSON_ROWS and rows.get(op, {}).get("normalization_state") != "OBSERVED")]
+    essential += [op for op in ("pve-storage-config", "host-block-transport")
+                  if control.get("source_states", {}).get(op) not in ("OBSERVED", "PARTIAL")]
+    if essential:
+        return {"audit_status": "REQUIRED_COLLECTION_FAILED", "exit_code": 3,
+                "coverage_reasons": ["REQUIRED:" + op for op in essential]}
+    reasons = []
+    if host.get("stop_reason") not in ("PLAN_EXHAUSTED", PAGE_WINDOW_END):
+        reasons.append("HOST_STAGE_STOPPED")
+    dynamic = {*PERSONAL_HEALTH_IDS, *PERSONAL_USB_IDS, *PERSONAL_BACKUP_IDS, *TASK_DETAIL_IDS, *ADAPTIVE_PAGE_IDS}
+    if any(row["collection_state"] != "SUCCESS" or row["normalization_state"] in ("PARSE_FAILED", "DEFERRED_SIZE_LIMIT")
+           for op, row in rows.items() if op not in dynamic):
+        reasons.append("HOST_COMMAND_OR_NORMALIZATION_PARTIAL")
+    for key, section in (("HOST_DOMAIN", host.get("host_domain_detail", {})),
+                         ("HOST_INVENTORY", inventory), ("HOST_CONTROL", control),
+                         ("HOST_IDENTITY", control.get("kernel_identity", {})), ("PERSONAL_HOST", personal)):
+        states = section.get("source_states")
+        if not states or any(state not in ("OBSERVED", "VALIDATED_INPUT") for state in states.values()):
+            reasons.append(key + "_PARTIAL")
+    if host.get("pagination", {}).get("status") != "WINDOW_END_OBSERVED_NOT_SNAPSHOT":
+        reasons.append("BACKUP_INDEX_PARTIAL")
+    observations = control.get("observations", {}).get("control", {})
+    details = observations.get("backup_task_details", [])
+    if control.get("backup_task_detail", {}).get("selected_count") is None or any(
+            row["selection_state"] == "SELECTED" and (not row["task_binding_verified"] or row["log_state"] != "OBSERVED")
+            for row in details):
+        reasons.append("BACKUP_DETAIL_PARTIAL")
+    health = personal.get("observations", {}).get("personal", {})
+    if personal.get("device_inventory_qualified") is not True or any(
+            row["state"] != "TRANSPORT_NOT_REVIEWED" and (
+                row["state"] != "SELECTED" or row.get("observation", {}).get("state") not in ("OBSERVED", "STANDBY_REPORTED"))
+            for row in health.get("device_health", [])):
+        reasons.append("DEVICE_HEALTH_PARTIAL")
+    if not health.get("services") or any(row["state"] != "OBSERVED" for row in health["services"]):
+        reasons.append("SERVICE_DETAIL_PARTIAL")
+    runtime = personal.get("runtime_path_summary", {})
+    if any(runtime.get(key) not in ("OBSERVED", "PARTIAL_SAMPLE_LIMIT") for key in ("process_source_state", "mount_source_state")):
+        reasons.append("RUNTIME_PATH_PARTIAL")
+    if "backup_artifact_inventory" in control and (
+            control["backup_artifact_inventory"]["inventory_qualified"] is not True or any(
+                row.get("selection_state") == "SELECTED" and (row.get("observation") or {}).get("state") != "OBSERVED"
+                for row in observations.get("backup_artifact_stores", []))):
+        reasons.append("BACKUP_METADATA_PARTIAL")
+    if guest is None or guest.get("fresh_inventory_matched") is not True or guest.get("bounded_stage_complete") is not True:
+        reasons.append("GUEST_STAGE_PARTIAL")
+    elif any(state not in ("OBSERVED", "NOT_APPLICABLE", "UNSUPPORTED")
+             for row in guest["guests"] if row["state"] != "GUEST_STOPPED"
+             for probe, state in row["operations"].items() if probe in GUEST_APPLIANCE_REGISTRY):
+        reasons.append("GUEST_APPLIANCE_PARTIAL")
+    return {"audit_status": "PARTIAL" if reasons else "BOUNDED_SUCCESS",
+            "exit_code": 1 if reasons else 0, "coverage_reasons": reasons}
+
+
+def run_personal_local(base, report_output, *, safe_output=None, timeout=30, whole_timeout=1800,
+                       per_command_bytes=256 * 1024 * 1024, total_bytes=MAX_RAW,
+                       reserve=64 * 1024 * 1024, segment_bytes=SEGMENT_BYTES,
+                       mounted_backup_metadata=False, usb_smart=False):
+    """Standard personal profile; no external release or live authorization claim."""
+    try:
+        if type(mounted_backup_metadata) is not bool or type(usb_smart) is not bool:
+            raise LocalAuditError("Invalid personal profile flag")
+        _limits(timeout, whole_timeout, per_command_bytes, total_bytes, reserve, v2=True)
+        _segment_policy(segment_bytes, per_command_bytes)
+        if total_bytes < 2 or whole_timeout < 2:
+            raise LocalAuditError("Insufficient two-stage budget")
+    except LocalAuditError as exc:
+        raise PersonalAuditError(str(exc), 2) from exc
+    deadline = min(_DEADLINE.get(), time.monotonic() + whole_timeout)
+    token = _DEADLINE.set(deadline)
+    try:
+        return _preview_collect_and_report(base, report_output, safe_output=safe_output,
+            timeout=timeout, whole_timeout=whole_timeout, per_command_bytes=per_command_bytes,
+            total_bytes=total_bytes, reserve=reserve, segment_bytes=segment_bytes, deadline=deadline,
+            personal=True, mounted_backup_metadata=mounted_backup_metadata, extended=True, usb_smart=usb_smart,
+            standard=True)
+    finally:
+        _DEADLINE.reset(token)
+
+
 def _preview_collect_and_report(base, report_output, *, safe_output, timeout, whole_timeout,
                                 per_command_bytes, total_bytes, reserve, segment_bytes, deadline,
-                                personal=False, mounted_backup_metadata=False, extended=False, usb_smart=False):
+                                personal=False, mounted_backup_metadata=False, extended=False, usb_smart=False,
+                                standard=False):
     roots = [Path(base), Path(report_output)] + ([Path(safe_output)] if safe_output is not None else [])
-    for index, path in enumerate(roots):
-        _disjoint_output(path, *roots[:index])
-        fd = _private_dir(path)
-        os.close(fd)
+    try:
+        for index, path in enumerate(roots):
+            _disjoint_output(path, *roots[:index])
+            fd = _private_dir(path)
+            os.close(fd)
+    except (OSError, LocalAuditError) as exc:
+        if standard:
+            raise PersonalAuditError("Invalid or inaccessible private output directory", 2) from exc
+        raise
     if time.monotonic() >= deadline:
         raise LocalAuditError("Preview deadline exhausted before collection")
     result = run_local_with_guests(base, timeout=timeout, whole_timeout=whole_timeout,
@@ -6104,20 +6220,22 @@ def _preview_collect_and_report(base, report_output, *, safe_output, timeout, wh
         **({"host_personal": True} if personal else {}),
         **({"mounted_backup_metadata": True} if mounted_backup_metadata else {}),
         **({"personal_extended": True} if extended else {}),
-        **({"usb_smart": True} if usb_smart else {}))
+        **({"usb_smart": True} if usb_smart else {}),
+        **({"personal_standard": True} if standard else {}))
     token = _DERIVED_DEADLINE.set(min(_DERIVED_DEADLINE.get(), deadline))
     try:
         _check_derived_deadline()
         return (_preview_derive(result, report_output, safe_output, personal=True,
-                                mounted_backup_metadata=mounted_backup_metadata, extended=extended, usb_smart=usb_smart) if personal else
+                                mounted_backup_metadata=mounted_backup_metadata, extended=extended, usb_smart=usb_smart,
+                                **({"standard": True} if standard else {})) if personal else
                 _preview_derive(result, report_output, safe_output))
     finally:
         _DERIVED_DEADLINE.reset(token)
 
 
-def _preview_derive(result, report_output, safe_output, *, personal=False, mounted_backup_metadata=False, extended=False, usb_smart=False):
+def _preview_derive(result, report_output, safe_output, *, personal=False, mounted_backup_metadata=False, extended=False, usb_smart=False, standard=False):
     host, guest = Path(result["host_run"]), result["guest_run"]
-    hv = verify_local(host)
+    hv = _personal_verify_call(verify_local, host) if standard else verify_local(host)
     _check_derived_deadline()
     expected = (*REGISTRY, *HOST_DOMAIN_REGISTRY, *HOST_EXTRA_REGISTRY, *HOST_INVENTORY_REGISTRY,
                 *HOST_CONTROL_REGISTRY, *HOST_IDENTITY_REGISTRY, *HOST_RUNTIME_REGISTRY,
@@ -6125,10 +6243,14 @@ def _preview_derive(result, report_output, safe_output, *, personal=False, mount
                 *(HOST_PERSONAL_EXTENDED_REGISTRY if extended else ()), *(PERSONAL_USB_IDS if usb_smart else ()),
                 *(PERSONAL_BACKUP_IDS if mounted_backup_metadata else ()), *_host_page_operations(ADAPTIVE_PAGE_IDS, True))
     if tuple(op for op, _ in hv["outcomes"]) != expected:
+        if standard:
+            raise PersonalAuditError("Personal audit host profile mismatch", 4)
         raise LocalAuditError("Preview host profile mismatch")
     if guest is not None:
         guest = Path(guest)
-        gv = verify_local(guest)
+        gv = _personal_verify_call(verify_local, guest) if standard else verify_local(guest)
+        if standard and (not hv["integrity_verified"] or not gv["integrity_verified"]):
+            raise PersonalAuditError("Personal audit linked Raw integrity unverified", 4)
         plan = gv.get("guest_plan", {})
         if (plan.get("metadata_profile") != GUEST_METADATA_PROFILE or
                 plan.get("partition_profile") != PARTITION_PROFILE or
@@ -6136,22 +6258,39 @@ def _preview_derive(result, report_output, safe_output, *, personal=False, mount
                 plan.get("schedule", {}).get("profile") != GUEST_DYNAMIC_PROFILE or
                 plan.get("runtime_profile") != GUEST_RUNTIME_PROFILE or
                 bool(plan.get("appliance_profile")) != extended):
+            if standard:
+                raise PersonalAuditError("Personal audit guest profile mismatch", 4)
             raise LocalAuditError("Preview guest profile mismatch")
         report = write_local_combined_report(host, guest, report_output)
-        verify_local_combined_report(report, host, guest)
+        verified = (_personal_verify_call(verify_local_combined_report, report, host, guest, personal_status=True) if standard else
+                    verify_local_combined_report(report, host, guest))
     else:
         report = write_local_report(host, report_output)
-        verify_local_report(report, host)
+        verified = (_personal_verify_call(verify_local_report, report, host, personal_status=True) if standard else
+                    verify_local_report(report, host))
     _check_derived_deadline()
     safe = None
     if safe_output is not None and hv["integrity_verified"]:
         if guest is None:
             safe = write_local_safe_bundle(host, safe_output)
-            verify_local_safe_bundle(safe)
+            if standard:
+                _personal_verify_call(verify_local_safe_bundle, safe)
+            else:
+                verify_local_safe_bundle(safe)
         else:
             safe = write_local_combined_safe(host, guest, safe_output)
-            verify_local_combined_safe(safe)
+            if standard:
+                _personal_verify_call(verify_local_combined_safe, safe)
+            else:
+                verify_local_combined_safe(safe)
     _check_derived_deadline()
+    if standard:
+        return {**result, **verified["personal_outcome"], "profile": "personal-local-v2",
+                "private_report": str(report), "safe_bundle": str(safe) if safe is not None else None,
+                "safe_export_state": "VERIFIED_LOCAL" if safe is not None else
+                    "NOT_REQUESTED" if safe_output is None else "UNSEALED_RAW",
+                "full_inventory_verified": False, "default_profile_promoted": True,
+                "step10_acceptance": "EXTERNAL_REGISTER"}
     return {**result, "profile": "personal-local-candidate-v2" if extended else "personal-local-candidate-v1" if personal else "maximum-available-preview-v5", "private_report": str(report),
             "safe_bundle": str(safe) if safe is not None else None,
             "safe_export_state": ("VERIFIED_LOCAL" if safe is not None else
@@ -7389,7 +7528,7 @@ def write_local_combined_report(host_run, guest_run, output):
         return _write_local_documents(output, "report", _combined_documents(report), check_inputs=check)
 
 
-def verify_local_combined_report(path, host_run, guest_run):
+def verify_local_combined_report(path, host_run, guest_run, *, personal_status=False):
     with _raw_inputs(host_run, guest_run) as check:
         before = (verify_local(host_run), verify_local(guest_run))
         report = analyze_local_combined(host_run, guest_run)
@@ -7408,7 +7547,8 @@ def verify_local_combined_report(path, host_run, guest_run):
                 raise LocalAuditError("Linked raw changed during combined report verification")
             check()
             _finish_snapshot(path, fd, snapshot)
-            return {"integrity_verified": True, "origin_cross_run_verified": True, "full_inventory_verified": False}
+            return {"integrity_verified": True, "origin_cross_run_verified": True, "full_inventory_verified": False,
+                    **({"personal_outcome": _personal_audit_outcome(report["host"], report["guest"])} if personal_status else {})}
         finally:
             os.close(fd)
 

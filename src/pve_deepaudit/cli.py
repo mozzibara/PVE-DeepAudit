@@ -927,7 +927,7 @@ def main(argv: list[str] | None = None) -> int:
         print(path)
         return 0 if verify_local(path)["complete"] else 1
     p_local_run.set_defaults(func=do_local_run)
-    p_personal = commands.add_parser("personal-audit", help="One-launch UC-R2 personal local profile (candidate pending final acceptance)")
+    p_personal = commands.add_parser("personal-audit", help="Standard one-launch UC-R2 Personal Local v2 profile")
     p_personal.add_argument("--output", type=Path, required=True, help="Existing owner-only Raw output directory")
     p_personal.add_argument("--report-output", type=Path, required=True, help="Existing separate owner-only report directory")
     p_personal.add_argument("--safe-output", type=Path, help="Optional separate Safe output directory")
@@ -937,13 +937,13 @@ def main(argv: list[str] | None = None) -> int:
     p_personal.add_argument("--usb-smart", action="store_true", help="Opt-in USB SAT health; may wake disk")
     p_personal.add_argument("--mounted-backup-metadata", action="store_true", help="Opt-in already-mounted local backup directory metadata; may wake disk")
     def do_personal(a: argparse.Namespace) -> int:
-        from .local_audit import run_personal_local_candidate
-        result = run_personal_local_candidate(a.output, a.report_output, safe_output=a.safe_output,
+        from .local_audit import run_personal_local
+        result = run_personal_local(a.output, a.report_output, safe_output=a.safe_output,
             total_bytes=a.total_mib * 1024**2, per_command_bytes=a.per_command_mib * 1024**2,
-            reserve=a.reserve_mib * 1024**2, extended=True, usb_smart=a.usb_smart,
+            reserve=a.reserve_mib * 1024**2, usb_smart=a.usb_smart,
             mounted_backup_metadata=a.mounted_backup_metadata)
         print(json.dumps(result, sort_keys=True))
-        return 1  # Final acceptance has not yet been established.
+        return result["exit_code"]
     p_personal.set_defaults(func=do_personal)
     p_local_guest = commands.add_parser("local-guest-audit", help="Candidate guarded guest stage from sealed local host run")
     p_local_guest.add_argument("host_run", type=Path)
@@ -1352,7 +1352,7 @@ def main(argv: list[str] | None = None) -> int:
             # Local raw paths and external exception arguments are private.
             # LocalAuditError messages are fixed product diagnostics, not raw
             # text; preserve those and the bounded OS error category only.
-            from .local_audit import LocalAuditError
+            from .local_audit import LocalAuditError, PersonalAuditError
             import errno
             if isinstance(exc, LocalAuditError):
                 message = str(exc)
@@ -1362,6 +1362,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 message = "Local audit input or execution failed"
             print(f"ERROR: {message}", file=sys.stderr)
+            if args.command == "personal-audit":
+                return exc.exit_code if isinstance(exc, PersonalAuditError) else 3
         else:
             # Keep the historical Legacy exception contract exactly.
             if not isinstance(exc, (OSError, ValueError, RuntimeError)):
