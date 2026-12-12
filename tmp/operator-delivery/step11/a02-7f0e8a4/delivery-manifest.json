@@ -1,0 +1,29 @@
+{
+  "schema": "pve-deepaudit-operator-delivery-v1",
+  "gate": "A02-OBSERVE-PLAN-7f0e8a4",
+  "product_commit": "7f0e8a469270cd7172f58c8bf8bd08154b305c77",
+  "product_tree": "e91c7ffdad7dadde7fae6df079cb5c03c541cff9",
+  "kit_manifest_sha256": "9c2cc78308e8d0d47f2b9fad1cef7382fa04d6124892689ef06799d8b7cf5422",
+  "kit_tree": "a741471062020c5599260e3361d46ac5183e8650",
+  "kit_files": 133,
+  "kit_bytes": 2684931,
+  "source_artifact": 16551594548,
+  "source_inner_zip_sha256": "127886d077cdfe12a58ff2d47d2f26263254a3b804bf6c3790e1009a51deea0f",
+  "original_zip_stored": false,
+  "delivery_format": "EXACT_GIT_PAYLOAD_AND_MANIFEST",
+  "script": {
+    "path": "a02-run.py",
+    "size": 12623,
+    "blob": "ee591c15e17600dce749a7f75297cd4056c95297",
+    "sha256": "849b48d1dee206b1d037f454110aad60f2101692a40c67a191b51e5a564d1caa"
+  },
+  "test": {
+    "path": "test_a02.py",
+    "blob": "571cc5c7b0b3d9543d494e333de0872bcd34b99a",
+    "sha256": "a6d971066339e8d3802b1aa64f7db9b319c3647c202a42ebad4553d4f72a2afe",
+    "passed": 9
+  },
+  "live_execution_performed": false,
+  "installation_authorized": false,
+  "automatic_deployment_enabled": false
+}

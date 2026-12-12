@@ -1,0 +1,12 @@
+# REVIEW ONLY. Replace the dedicated nonroot user after operator review.
+# The corresponding template must be installed under its exact name.
+[Unit]
+Description=PVE DeepAudit approved Native gateway socket
+[Socket]
+ListenStream=/run/pve-deepaudit-native.sock
+Accept=yes
+Service=pve-deepaudit-native-session@.service
+SocketUser=OPERATOR_GATEWAY_USER
+SocketMode=0600
+MaxConnections=1
+RemoveOnStop=yes
