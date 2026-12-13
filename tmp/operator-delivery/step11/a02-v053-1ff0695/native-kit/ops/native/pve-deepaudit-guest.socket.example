@@ -1,0 +1,8 @@
+# REVIEW ONLY. Bind only to the operator-approved private IPv4 address.
+[Unit]
+Description=PVE DeepAudit guest mTLS endpoint
+[Socket]
+ListenStream=OPERATOR_GUEST_IPV4:9443
+Accept=yes
+Service=pve-deepaudit-guest@.service
+MaxConnections=1

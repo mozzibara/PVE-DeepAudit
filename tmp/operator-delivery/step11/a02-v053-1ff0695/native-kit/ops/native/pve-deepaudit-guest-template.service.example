@@ -1,0 +1,24 @@
+# Copy to pve-deepaudit-guest@.service only after explicit operator approval.
+# REVIEW ONLY: install no guest agent automatically.
+[Unit]
+Description=PVE DeepAudit nonroot guest inventory reply
+[Service]
+Type=oneshot
+User=OPERATOR_GUEST_USER
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+ExecStart=/usr/bin/python3 -I -B /opt/pve-deepaudit-guest/entrypoint.py guest-tls-stdio
+UMask=0077
+TimeoutStartSec=75
+TimeoutStopSec=5
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+SystemCallFilter=~@mount
+MemoryMax=512M
+TasksMax=32

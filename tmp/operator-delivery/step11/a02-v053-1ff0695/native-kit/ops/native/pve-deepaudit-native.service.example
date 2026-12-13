@@ -1,0 +1,32 @@
+# REVIEW ONLY. Do not install/enable until operator-approved Native acceptance.
+# Replace APPROVED_COMMIT after verifying exact release and independent control.
+# Preprovision owner-only audits and existing root lock; never let AI write control.
+[Unit]
+Description=PVE DeepAudit approved Native scan
+After=pve-cluster.service
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B /opt/pve-deepaudit-control/entrypoint.py native-exec --expected-commit APPROVED_COMMIT
+TimeoutStartSec=620
+TimeoutStopSec=15
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+# /run was writable in actual disposable CI despite ProtectSystem=strict.
+ReadOnlyPaths=/run
+SystemCallFilter=~@mount
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/pve-deepaudit/audits /opt/pve-deepaudit/.release-switch.lock
+MemoryMax=2G
+TasksMax=128
+CPUQuota=200%
+# Device visibility intentionally retained for read-only disk/SMART probes.
+# Capability, device and network compatibility must be verified on actual PVE.
+# No Install section and no automatic activation or periodic schedule.
