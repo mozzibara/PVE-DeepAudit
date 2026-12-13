@@ -1575,6 +1575,111 @@ class LocalAuditTests(unittest.TestCase):
                 self.assertNotIn(secret, out.getvalue())
                 collect.assert_called_once()
 
+    def test_r34_local_process_comm_count_only(self):
+        from pve_deepaudit.admin_readonly_projection import project_admin_linux_metadata
+        raw = "systemd\nkworker/0:1-events\n[worker/2:0]\nfixture name\n"
+        self.assertEqual(project_admin_linux_metadata("linux-process-names", raw)["status"], "unknown")
+        self.assertEqual(a._local_linux_metadata("linux-process-names", raw),
+                         {"status": "observed", "items_observed": 4})
+        for invalid in ("", "good\n\n", "a\x00b\n", "a\tb\n", "a\rb\n", "x"*129+"\n", "x\n"*1025):
+            self.assertEqual(a._local_linux_metadata("linux-process-names", invalid),
+                             {"status": "unknown", "items_observed": None})
+        self.assertEqual(a._local_linux_metadata("linux-listeners", ""),
+                         project_admin_linux_metadata("linux-listeners", ""))
+        # Production-shaped synthetic counts, never private process labels.
+        rows = (["systemd"]*375 + ["kworker/0:1"]*98 +
+                ["fixture name"]*7 + ["fixture:1"]*2)
+        self.assertEqual(a._local_linux_metadata("linux-process-names", "\n".join(rows)+"\n"),
+                         {"status":"observed","items_observed":482})
+
+    def test_r34_local_full_vlan_membership_bounded(self):
+        from pve_deepaudit.bridge_vlan_runtime import project_bridge_vlans
+        data = [{"ifname": "fixture"+str(i), "vlans": [{"vlan": v} for v in range(1,4095)]}
+                for i in range(10)]
+        text = json.dumps(data)
+        self.assertGreater(len(text), 480000)
+        self.assertIsNone(project_bridge_vlans(text))
+        membership = a._local_bridge_membership(data)
+        self.assertEqual(len(membership), 10)
+        self.assertEqual(membership["fixture0"][0], (1,1))
+        self.assertEqual(membership["fixture0"][-1], (4094,4094))
+        coverage = {}
+        detail, _ = a._host_extra_detail({"bridge-vlan-runtime":{"id":"bridge-vlan-runtime",
+            "status":"ok","truncated":False,"_stdout":text}}, coverage)
+        self.assertEqual(detail["bridge_vlans"]["interface_count"], 10)
+        self.assertEqual(detail["bridge_vlans"]["vlan_ranges_observed"], 40940)
+        self.assertEqual(coverage["bridge-vlan-runtime"], "VALIDATED_INPUT")
+        self.assertFalse(detail["bridge_vlans"]["packet_reachability_verified"])
+        self.assertNotIn("fixture0", json.dumps(detail))
+        for bad in (True, 0, 4095, "12"):
+            self.assertIsNone(a._local_bridge_membership([{"ifname":"fixture","vlans":[{"vlan":bad}]}]))
+        self.assertIsNone(a._local_bridge_membership([{"ifname":"fixture","vlans":[{"vlan":2,"vlanEnd":1}]}]))
+        self.assertIsNone(a._local_bridge_membership([{"ifname":"fixture","vlans":[{"vlan":1}]*4095}]))
+        for malformed in ('[{"ifname":"fixture","vlans":[{"vlan":1,"vlan":2}]}]', 'not-json'):
+            states = {}
+            result, _ = a._host_extra_detail({"bridge-vlan-runtime":{"_stdout":malformed}}, states)
+            self.assertIsNone(result["bridge_vlans"])
+            self.assertEqual(states["bridge-vlan-runtime"], "PARSE_FAILED")
+        # Exercise the sealed read and report path, not just the projector.
+        ops = (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.PAGE_IDS)
+        programs = {op:"print('[]')" for op in ops}
+        programs["bridge-vlan-runtime"] = ("import json;print(json.dumps("
+            "[{'ifname':'fixture'+str(i),'vlans':[{'vlan':v} for v in range(1,4095)]}"
+            " for i in range(10)]))")
+        raw = self.run_fixture(ops, programs, segment_bytes=4096, per_command_bytes=1048576,
+                               page_window={"node":"fixture","since":1780000000-90*86400,
+                                            "until":1780000000}, whole_timeout=90)
+        verdict = a.verify_local(raw)
+        self.assertTrue(verdict["integrity_verified"])
+        self.assertGreater(verdict["sealed_evidence"]["bridge-vlan-runtime"]["stdout"]["bytes"],480000)
+        host = a.analyze_local(raw)["host_domain_detail"]
+        self.assertEqual(host["source_states"]["bridge-vlan-runtime"],"VALIDATED_INPUT")
+        self.assertEqual(host["extended_observations"]["bridge_vlans"]["vlan_ranges_observed"],40940)
+        out = self.base/"r34-vlan-report";out.mkdir(mode=0o700)
+        self.assertTrue(a.verify_local_report(a.write_local_report(raw,out),raw)["projection_verified"])
+        self.assertEqual(a.verify_local(raw),verdict)
+
+    def test_r34_qga_optional_os_identity(self):
+        probe = "qga-get-osinfo"
+        self.assertEqual(a._qga_direct_projection(probe, '{"kernel-release":"fixture-private","name":"fixture"}'),
+                         {"status":"partial","reported_os_id":None})
+        self.assertEqual(a._qga_direct_projection(probe, '{}'), {"status":"unavailable","reported_os_id":None})
+        for invalid in ('{"id":null}', '{"name":1}', '{"arbitrary":"x"}', '{"id":"a","id":"b"}', '[]'):
+            self.assertEqual(a._qga_direct_projection(probe, invalid), {"status":"unknown","reported_os_id":None})
+        self.assertEqual(a._qga_direct_projection(probe, '{"result":{"id":"debian"}}'),
+                         {"status":"observed","reported_os_id":"debian"})
+
+    def test_r34_local_systemd_preserves_valid_rows_on_projection_rejection(self):
+        from pve_deepaudit.guest_readonly_collector import project_systemd_services
+        from pve_deepaudit.technical_reports import _admin_linux_detail
+        outputs = {
+            "service": (("example.service enabled\ncredential@fixture.service enabled\n", "observed"),
+                        ("example.service loaded failed failed\ncredential@fixture.service loaded failed failed\n", "observed")),
+            "timer": (("example.timer enabled\n", "observed"), ("example.timer loaded active waiting\n", "observed")),
+        }
+        original = project_systemd_services(outputs)
+        with self.assertRaises(ValueError):
+            _admin_linux_detail({"systemd": original})
+        qualified = a._qualify_local_systemd(project_systemd_services(outputs))
+        published = _admin_linux_detail({"systemd": qualified})["systemd"]
+        self.assertEqual(published["status"], "partial")
+        self.assertEqual(published["malformed"], 2)
+        self.assertEqual(published["unit_files_status"], "partial")
+        self.assertEqual(published["runtime_status"], "partial")
+        self.assertEqual(published["timer_files_status"], "observed")
+        self.assertEqual(published["timer_runtime_status"], "observed")
+        self.assertEqual(published["failed"], ["example.service"])
+        self.assertEqual(published["installed"], [{"unit": "example.service", "state": "enabled"}])
+        self.assertEqual(published["timers"], [{"unit": "example.timer", "state": "enabled"}])
+        self.assertNotIn("credential", json.dumps(published))
+        # Legacy validator stays strict. Duplicate identities remain ambiguous.
+        duplicate = project_systemd_services(outputs)
+        duplicate["installed"].append(duplicate["installed"][0].copy())
+        result = _admin_linux_detail({"systemd": a._qualify_local_systemd(duplicate)})["systemd"]
+        self.assertEqual(result["installed"], [])
+        self.assertEqual(result["malformed"], 4)
+        self.assertEqual(result["failed"], ["example.service"])
+
     def test_personal_standard_coverage_contract(self):
         import copy
         ops = ("kernel", "cpu", "block-devices", "interfaces", "pve-version", "pve-guests")
@@ -1597,6 +1702,19 @@ class LocalAuditTests(unittest.TestCase):
         guest = {"integrity_verified":True,"fresh_inventory_matched":True,"bounded_stage_complete":True,"guests":[]}
         self.assertEqual(a._personal_audit_outcome(host,guest)["exit_code"],0)
         self.assertEqual(a._personal_audit_outcome(host,None)["exit_code"],1)
+        log = copy.deepcopy(host)
+        log["operations"].append({"operation":"kernel-warnings","collection_state":"SUCCESS","normalization_state":"DEFERRED"})
+        log["host_domain_detail"]["source_states"]["kernel-warnings"] = "TEXT_OBSERVED"
+        self.assertEqual(a._personal_audit_outcome(log,guest)["exit_code"],0)
+        bad = copy.deepcopy(log)
+        bad["host_domain_detail"]["source_states"]["kernel-warnings"] = "UNKNOWN"
+        self.assertIn("HOST_DOMAIN_PARTIAL", a._personal_audit_outcome(bad,guest)["coverage_reasons"])
+        bad = copy.deepcopy(log)
+        bad["operations"][-1]["collection_state"] = "ACCESS_UNAVAILABLE"
+        self.assertEqual(a._personal_audit_outcome(bad,guest)["exit_code"],1)
+        bad = copy.deepcopy(log)
+        bad["host_domain_detail"]["source_states"]["mdstat"] = "TEXT_OBSERVED"
+        self.assertIn("HOST_DOMAIN_PARTIAL", a._personal_audit_outcome(bad,guest)["coverage_reasons"])
         bad = copy.deepcopy(host);bad["integrity_verified"]=False
         self.assertEqual(a._personal_audit_outcome(bad,guest)["exit_code"],4)
         bad = copy.deepcopy(host);bad["operations"][1]["normalization_state"]="PARSE_FAILED"
