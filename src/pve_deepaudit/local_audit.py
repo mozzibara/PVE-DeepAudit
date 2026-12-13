@@ -5280,8 +5280,14 @@ def _qualify_local_systemd(projection):
     # The fixed single-guest systemctl sources enumerate named units. Repeated
     # identifiers within one source are ambiguous, not additional units.
     # Preserve the sealed Raw and unaffected rows; do not modify Legacy parsing.
-    for rows_key, status_key in (("installed", "unit_files_status"), ("runtime", "runtime_status"),
-                                 ("timers", "timer_files_status"), ("timer_runtime", "timer_runtime_status")):
+    # Apply the existing technical-report row validator before section validation,
+    # so an unpublishable label cannot erase otherwise useful observations.
+    from .technical_reports import _entries
+    for rows_key, status_key, keys in (
+            ("installed", "unit_files_status", ("unit", "state")),
+            ("runtime", "runtime_status", ("unit", "load", "active", "sub")),
+            ("timers", "timer_files_status", ("unit", "state")),
+            ("timer_runtime", "timer_runtime_status", ("unit", "load", "active", "sub"))):
         rows = projection[rows_key]
         seen, duplicates = set(), set()
         for row in rows:
@@ -5289,8 +5295,15 @@ def _qualify_local_systemd(projection):
             if unit in seen:
                 duplicates.add(unit)
             seen.add(unit)
-        if duplicates:
-            valid = [row for row in rows if row["unit"] not in duplicates]
+        valid = []
+        for row in rows:
+            if row["unit"] in duplicates:
+                continue
+            try:
+                valid.extend(_entries([row], keys))
+            except ValueError:
+                continue
+        if len(valid) != len(rows):
             projection["malformed"] += len(rows) - len(valid)
             projection[rows_key] = valid
             if projection[status_key] == "observed":
@@ -6205,7 +6218,13 @@ def _personal_audit_outcome(host, guest):
                          ("HOST_INVENTORY", inventory), ("HOST_CONTROL", control),
                          ("HOST_IDENTITY", control.get("kernel_identity", {})), ("PERSONAL_HOST", personal)):
         states = section.get("source_states")
-        if not states or any(state not in ("OBSERVED", "VALIDATED_INPUT") for state in states.values()):
+        # A bounded kernel warning text window is an observation, not proof
+        # of complete history or absence of faults. Do not generalize this
+        # exception to other sources or unsuccessful captures.
+        if not states or any(state not in ("OBSERVED", "VALIDATED_INPUT") and not (
+                key == "HOST_DOMAIN" and op == "kernel-warnings" and state == "TEXT_OBSERVED"
+                and rows.get(op, {}).get("collection_state") == "SUCCESS")
+                for op, state in states.items()):
             reasons.append(key + "_PARTIAL")
     if host.get("pagination", {}).get("status") != "WINDOW_END_OBSERVED_NOT_SNAPSHOT":
         reasons.append("BACKUP_INDEX_PARTIAL")

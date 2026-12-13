@@ -1575,6 +1575,37 @@ class LocalAuditTests(unittest.TestCase):
                 self.assertNotIn(secret, out.getvalue())
                 collect.assert_called_once()
 
+    def test_r34_local_systemd_preserves_valid_rows_on_projection_rejection(self):
+        from pve_deepaudit.guest_readonly_collector import project_systemd_services
+        from pve_deepaudit.technical_reports import _admin_linux_detail
+        outputs = {
+            "service": (("example.service enabled\ncredential@fixture.service enabled\n", "observed"),
+                        ("example.service loaded failed failed\ncredential@fixture.service loaded failed failed\n", "observed")),
+            "timer": (("example.timer enabled\n", "observed"), ("example.timer loaded active waiting\n", "observed")),
+        }
+        original = project_systemd_services(outputs)
+        with self.assertRaises(ValueError):
+            _admin_linux_detail({"systemd": original})
+        qualified = a._qualify_local_systemd(project_systemd_services(outputs))
+        published = _admin_linux_detail({"systemd": qualified})["systemd"]
+        self.assertEqual(published["status"], "partial")
+        self.assertEqual(published["malformed"], 2)
+        self.assertEqual(published["unit_files_status"], "partial")
+        self.assertEqual(published["runtime_status"], "partial")
+        self.assertEqual(published["timer_files_status"], "observed")
+        self.assertEqual(published["timer_runtime_status"], "observed")
+        self.assertEqual(published["failed"], ["example.service"])
+        self.assertEqual(published["installed"], [{"unit": "example.service", "state": "enabled"}])
+        self.assertEqual(published["timers"], [{"unit": "example.timer", "state": "enabled"}])
+        self.assertNotIn("credential", json.dumps(published))
+        # Legacy validator stays strict. Duplicate identities remain ambiguous.
+        duplicate = project_systemd_services(outputs)
+        duplicate["installed"].append(duplicate["installed"][0].copy())
+        result = _admin_linux_detail({"systemd": a._qualify_local_systemd(duplicate)})["systemd"]
+        self.assertEqual(result["installed"], [])
+        self.assertEqual(result["malformed"], 4)
+        self.assertEqual(result["failed"], ["example.service"])
+
     def test_personal_standard_coverage_contract(self):
         import copy
         ops = ("kernel", "cpu", "block-devices", "interfaces", "pve-version", "pve-guests")
@@ -1597,6 +1628,19 @@ class LocalAuditTests(unittest.TestCase):
         guest = {"integrity_verified":True,"fresh_inventory_matched":True,"bounded_stage_complete":True,"guests":[]}
         self.assertEqual(a._personal_audit_outcome(host,guest)["exit_code"],0)
         self.assertEqual(a._personal_audit_outcome(host,None)["exit_code"],1)
+        log = copy.deepcopy(host)
+        log["operations"].append({"operation":"kernel-warnings","collection_state":"SUCCESS","normalization_state":"DEFERRED"})
+        log["host_domain_detail"]["source_states"]["kernel-warnings"] = "TEXT_OBSERVED"
+        self.assertEqual(a._personal_audit_outcome(log,guest)["exit_code"],0)
+        bad = copy.deepcopy(log)
+        bad["host_domain_detail"]["source_states"]["kernel-warnings"] = "UNKNOWN"
+        self.assertIn("HOST_DOMAIN_PARTIAL", a._personal_audit_outcome(bad,guest)["coverage_reasons"])
+        bad = copy.deepcopy(log)
+        bad["operations"][-1]["collection_state"] = "ACCESS_UNAVAILABLE"
+        self.assertEqual(a._personal_audit_outcome(bad,guest)["exit_code"],1)
+        bad = copy.deepcopy(log)
+        bad["host_domain_detail"]["source_states"]["mdstat"] = "TEXT_OBSERVED"
+        self.assertIn("HOST_DOMAIN_PARTIAL", a._personal_audit_outcome(bad,guest)["coverage_reasons"])
         bad = copy.deepcopy(host);bad["integrity_verified"]=False
         self.assertEqual(a._personal_audit_outcome(bad,guest)["exit_code"],4)
         bad = copy.deepcopy(host);bad["operations"][1]["normalization_state"]="PARSE_FAILED"
