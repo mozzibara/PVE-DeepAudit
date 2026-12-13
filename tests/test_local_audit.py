@@ -1586,6 +1586,11 @@ class LocalAuditTests(unittest.TestCase):
                              {"status": "unknown", "items_observed": None})
         self.assertEqual(a._local_linux_metadata("linux-listeners", ""),
                          project_admin_linux_metadata("linux-listeners", ""))
+        # Production-shaped synthetic counts, never private process labels.
+        rows = (["systemd"]*375 + ["kworker/0:1"]*98 +
+                ["fixture name"]*7 + ["fixture:1"]*2)
+        self.assertEqual(a._local_linux_metadata("linux-process-names", "\n".join(rows)+"\n"),
+                         {"status":"observed","items_observed":482})
 
     def test_r34_local_full_vlan_membership_bounded(self):
         from pve_deepaudit.bridge_vlan_runtime import project_bridge_vlans
@@ -1610,6 +1615,29 @@ class LocalAuditTests(unittest.TestCase):
             self.assertIsNone(a._local_bridge_membership([{"ifname":"fixture","vlans":[{"vlan":bad}]}]))
         self.assertIsNone(a._local_bridge_membership([{"ifname":"fixture","vlans":[{"vlan":2,"vlanEnd":1}]}]))
         self.assertIsNone(a._local_bridge_membership([{"ifname":"fixture","vlans":[{"vlan":1}]*4095}]))
+        for malformed in ('[{"ifname":"fixture","vlans":[{"vlan":1,"vlan":2}]}]', 'not-json'):
+            states = {}
+            result, _ = a._host_extra_detail({"bridge-vlan-runtime":{"_stdout":malformed}}, states)
+            self.assertIsNone(result["bridge_vlans"])
+            self.assertEqual(states["bridge-vlan-runtime"], "PARSE_FAILED")
+        # Exercise the sealed read and report path, not just the projector.
+        ops = (*a.REGISTRY,*a.HOST_DOMAIN_REGISTRY,*a.HOST_EXTRA_REGISTRY,*a.PAGE_IDS)
+        programs = {op:"print('[]')" for op in ops}
+        programs["bridge-vlan-runtime"] = ("import json;print(json.dumps("
+            "[{'ifname':'fixture'+str(i),'vlans':[{'vlan':v} for v in range(1,4095)]}"
+            " for i in range(10)]))")
+        raw = self.run_fixture(ops, programs, segment_bytes=4096, per_command_bytes=1048576,
+                               page_window={"node":"fixture","since":1780000000-90*86400,
+                                            "until":1780000000}, whole_timeout=90)
+        verdict = a.verify_local(raw)
+        self.assertTrue(verdict["integrity_verified"])
+        self.assertGreater(verdict["sealed_evidence"]["bridge-vlan-runtime"]["stdout"]["bytes"],480000)
+        host = a.analyze_local(raw)["host_domain_detail"]
+        self.assertEqual(host["source_states"]["bridge-vlan-runtime"],"VALIDATED_INPUT")
+        self.assertEqual(host["extended_observations"]["bridge_vlans"]["vlan_ranges_observed"],40940)
+        out = self.base/"r34-vlan-report";out.mkdir(mode=0o700)
+        self.assertTrue(a.verify_local_report(a.write_local_report(raw,out),raw)["projection_verified"])
+        self.assertEqual(a.verify_local(raw),verdict)
 
     def test_r34_qga_optional_os_identity(self):
         probe = "qga-get-osinfo"

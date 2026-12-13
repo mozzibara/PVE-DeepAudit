@@ -2602,8 +2602,13 @@ def _host_extra_detail(records, coverage):
     if "bridge-vlan-runtime" in records:
         # The caller has already strictly decoded and size-qualified the
         # sealed JSON. Never serialize the expanded membership into the report.
-        data = json.loads(records["bridge-vlan-runtime"]["_stdout"], object_pairs_hook=_unique_pairs,
-                          parse_constant=_invalid_constant, parse_float=_finite_float)
+        try:
+            text = records["bridge-vlan-runtime"]["_stdout"]
+            data = (json.loads(text, object_pairs_hook=_unique_pairs,
+                               parse_constant=_invalid_constant, parse_float=_finite_float)
+                    if type(text) is str and len(text) <= PARSE_CAP else None)
+        except (ValueError, RecursionError):
+            data = None
         membership = _local_bridge_membership(data)
         if membership is not None:
             bridge = {"interface_count": len(membership),
