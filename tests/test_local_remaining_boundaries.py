@@ -639,8 +639,18 @@ class RemainingBoundaryTests(unittest.TestCase):
             self.assertFalse(row['bounded_stage_complete'])
             self.assertEqual(row['observations']['platform']['distribution_id'], 'debian')
             self.assertEqual([p['name'] for p in row['observations']['packages']['packages']], ['bash'])
-            self.assertNotIn('systemd', row['observations'])
-            self.assertEqual(row['normalization_failures'], {'systemd': 'PROJECTION_REJECTED'})
+            services = row['observations']['systemd']
+            self.assertEqual(services['status'], 'partial')
+            self.assertEqual(services['malformed'], 2)
+            self.assertEqual(services['unit_files_status'], 'partial')
+            self.assertEqual(services['runtime_status'], 'partial')
+            self.assertEqual(services['installed'], [])
+            self.assertEqual(services['runtime'], [])
+            self.assertEqual(services['failed'], [])
+            self.assertEqual(services['timers'], [{'unit': 'apt-daily.timer', 'state': 'enabled'}])
+            self.assertEqual(services['timer_files_status'], 'observed')
+            self.assertNotIn('systemd', row.get('normalization_failures', {}))
+            self.assertNotIn('secret-agent', json.dumps(row['observations']))
             self.assertIn('g000-service-files-read', row['evidence_operations'])
             self.assertIn('g000-packages-read', row['evidence_operations'])
             report = a.write_local_report(guest, out)
@@ -654,6 +664,23 @@ class RemainingBoundaryTests(unittest.TestCase):
             combined = a.write_local_combined_safe(host, guest, out)
             self.assertTrue(a.verify_local_combined_safe(combined)['structure_verified'])
             self.assertEqual(a.verify_local(guest), verdict)
+            for document in report.glob('*.json'):
+                self.assertNotIn('secret-agent', document.read_text())
+            # A genuine whole-section validation failure still fails closed.
+            # The row-isolation repair must not suppress structural rejection.
+            from pve_deepaudit import technical_reports
+            validator = technical_reports._admin_linux_detail
+            def reject_systemd(observations):
+                if 'systemd' in observations:
+                    raise ValueError('synthetic whole-section rejection')
+                return validator(observations)
+            with patch.object(technical_reports, '_admin_linux_detail', side_effect=reject_systemd):
+                rejected = a.analyze_guest_local(guest)['guests'][0]
+                self.assertNotIn('systemd', rejected['observations'])
+                self.assertEqual(rejected['normalization_failures'], {'systemd': 'PROJECTION_REJECTED'})
+                self.assertEqual(rejected['observations']['platform']['distribution_id'], 'debian')
+                self.assertEqual([p['name'] for p in rejected['observations']['packages']['packages']], ['bash'])
+                self.assertFalse(rejected['bounded_stage_complete'])
 
     def test_public_safe_verifiers_reject_changed_identity_disguised_as_parse_failure(self):
         from contextlib import redirect_stderr, redirect_stdout
