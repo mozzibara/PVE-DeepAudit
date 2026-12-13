@@ -2566,18 +2566,48 @@ def _local_mdraid_qualify(raid, text):
     return raid
 
 
+def _local_bridge_membership(data):
+    """Bounded sealed Local membership, independent of Legacy export limits."""
+    if type(data) is not list or len(data) > 512:
+        return None
+    mapped, entries = {}, 0
+    for row in data:
+        if type(row) is not dict:
+            return None
+        name, vlans = row.get("ifname"), row.get("vlans")
+        if (type(name) is not str or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}", name)
+                or type(vlans) is not list or len(vlans) > 4094):
+            return None
+        entries += len(vlans)
+        if entries > 131072:
+            return None
+        bucket = mapped.setdefault(name, set())
+        for item in vlans:
+            if type(item) is not dict:
+                return None
+            low, high = item.get("vlan"), item.get("vlanEnd", item.get("vlan"))
+            if type(low) is not int or type(high) is not int or not 1 <= low <= high <= 4094:
+                return None
+            bucket.add((low, high))
+        if len(bucket) > 4094:
+            return None
+    return {name: sorted(ranges) for name, ranges in mapped.items()}
+
+
 def _host_extra_detail(records, coverage):
-    from .bridge_vlan_runtime import project_bridge_vlans
     from .health import runtime_checks
     memory = _local_memory(records["host-memory"]["_stdout"]) if "host-memory" in records else None
     counters = _local_network_counters(records)
     bridge = None
     if "bridge-vlan-runtime" in records:
-        projected = project_bridge_vlans(records["bridge-vlan-runtime"]["_stdout"])
-        if projected is not None:
-            data = json.loads(projected)
-            bridge = {"interface_count": data["interface_count"],
-                      "vlan_ranges_observed": sum(len(row["vlan_ranges"]) for row in data["interfaces"]),
+        # The caller has already strictly decoded and size-qualified the
+        # sealed JSON. Never serialize the expanded membership into the report.
+        data = json.loads(records["bridge-vlan-runtime"]["_stdout"], object_pairs_hook=_unique_pairs,
+                          parse_constant=_invalid_constant, parse_float=_finite_float)
+        membership = _local_bridge_membership(data)
+        if membership is not None:
+            bridge = {"interface_count": len(membership),
+                      "vlan_ranges_observed": sum(len(ranges) for ranges in membership.values()),
                       "packet_reachability_verified": False, "evidence_id": "bridge-vlan-runtime"}
     for op, observation in (("host-memory", memory), ("host-netdev", counters), ("bridge-vlan-runtime", bridge)):
         if op in records:
@@ -2605,7 +2635,9 @@ def _host_domain_detail(fd, verdict):
         if state != "SUCCESS":
             continue
         info = verdict["sealed_evidence"][op]["stdout"]
-        if info["bytes"] > 65536:
+        # A bridge may report every VLAN individually. Only this typed JSON
+        # source uses the existing Local parse budget, not the other domains.
+        if info["bytes"] > (PARSE_CAP if op == "bridge-vlan-runtime" else 65536):
             coverage[op] = "DEFERRED_SIZE_LIMIT"
             continue
         raw = _verified_stdout(fd, op, info, verdict)
@@ -2735,10 +2767,27 @@ def _runtime_service_label_observation(executables, services):
     return result
 
 
+def _local_linux_metadata(operation, raw):
+    """Count fixed ps comm rows without treating command names as identifiers."""
+    from .admin_readonly_projection import project_admin_linux_metadata, _bounded_text
+    if operation != "linux-process-names":
+        return project_admin_linux_metadata(operation, raw)
+    unknown = {"status": "unknown", "items_observed": None}
+    if not _bounded_text(raw):
+        return unknown
+    # Linux comm can contain spaces, slashes and punctuation. The Local
+    # projection publishes only a count; no name or executable is trusted.
+    rows = raw.split("\n")
+    if rows and rows[-1] == "":
+        rows.pop()
+    if not 1 <= len(rows) <= 1024 or any(not re.fullmatch(r"[ -~]{1,128}", row.strip(" ")) for row in rows):
+        return unknown
+    return {"status": "observed", "items_observed": len(rows)}
+
+
 def _host_inventory_detail(fd, verdict):
     """Normalize sealed host package/service and namespace metadata only."""
     from .guest_readonly_collector import project_systemd_services
-    from .admin_readonly_projection import project_admin_linux_metadata
     from .technical_reports import _admin_linux_detail
     states, values = dict(verdict["outcomes"]), {}
     coverage = {}
@@ -2784,7 +2833,7 @@ def _host_inventory_detail(fd, verdict):
     meta = {}
     for op in ("host-process-names", "host-listeners", "host-mountinfo"):
         value, state = values[op]
-        item = project_admin_linux_metadata("linux-" + op.removeprefix("host-"),
+        item = _local_linux_metadata("linux-" + op.removeprefix("host-"),
                                             value if state == "observed" else None)
         meta[op] = {**item, "evidence_id": op if op in verdict["sealed_evidence"] else None}
         if coverage[op] == "OBSERVED" and item["status"] != "observed":
@@ -5456,6 +5505,14 @@ def _qga_direct_projection(probe, value):
         return project_admin_qga_metadata(probe[4:], data)
     if type(data) is dict and set(data) in ({"data"}, {"result"}):
         data = next(iter(data.values()))
+    # QEMU GuestOSInfo declares id optional. Recognize an otherwise valid
+    # id-less response without inferring an OS or accepting an arbitrary dict.
+    if type(data) is dict and "id" not in data:
+        optional = {"kernel-release", "kernel-version", "machine", "name", "pretty-name",
+                    "version", "version-id", "variant", "variant-id"}
+        if set(data) <= optional and all(type(v) is str for v in data.values()):
+            return {"status": "partial" if any(v.strip() for v in data.values()) else "unavailable",
+                    "reported_os_id": None}
     identity = data.get("id") if type(data) is dict else None
     if type(identity) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", identity):
         return {"status": "unknown", "reported_os_id": None}
@@ -5582,7 +5639,6 @@ def _analyze_guest_local(path, *, verdict=None):
                             row["capture_states"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "DEADLINE_NOT_STARTED")):
                         row["operations"][probe] = "NOT_APPLICABLE"
             if plan.get("metadata_profile") == GUEST_METADATA_PROFILE:
-                from .admin_readonly_projection import project_admin_linux_metadata
                 metadata, reasons = {}, {}
                 for probe in GUEST_METADATA_PROBES:
                     eligibility = (_guest_metadata_eligibility(obs.get("packages"), probe)
@@ -5591,7 +5647,7 @@ def _analyze_guest_local(path, *, verdict=None):
                     # Never normalize unqualified or failed reads, even if a
                     # synthetic/old capture returned bytes for an ineligible route.
                     value, state = values[probe]
-                    metadata["linux-" + probe] = project_admin_linux_metadata(
+                    metadata["linux-" + probe] = _local_linux_metadata(
                         "linux-" + probe, value if eligibility == "ELIGIBLE" and state == "observed" else None)
                     if row["operations"][probe] == "OBSERVED" and metadata["linux-" + probe]["status"] != "observed":
                         row["operations"][probe] = "PARSE_FAILED"
@@ -5620,7 +5676,8 @@ def _analyze_guest_local(path, *, verdict=None):
                     projection = _qga_direct_projection(probe, value if state == "observed" else None)
                     obs["qga_metadata"][probe] = projection
                     if row["operations"][probe] == "OBSERVED" and projection["status"] != "observed":
-                        row["operations"][probe] = "PARSE_FAILED"
+                        row["operations"][probe] = {"partial": "PARTIAL", "unavailable": "UNKNOWN"}.get(
+                            projection["status"], "PARSE_FAILED")
                 # Capability absence is distinct from an attempted but failed read.
                 from .admin_readonly_runtime import project_qga_capabilities
                 caps = project_qga_capabilities(_guest_json(fd, prefix + "capabilities", size))
@@ -7174,7 +7231,6 @@ def _lxc_network_relations(config, host_links, guest_text, vmid):
 def _declared_vlan_observation(config, host_links, host_vlan, vmid, kind):
     """Compare a declared single VLAN tag to prior reported bridge-port membership."""
     from .network_topology import _name
-    from .bridge_vlan_runtime import project_bridge_vlans
     result = {"scope": "prior-host-vlan-membership-not-guest-tagging-or-reachability",
               "effective_attachment_verified": False, "reachability_verified": False, "rows": []}
     if (type(config) is not dict or len(config) > 1024 or type(vmid) is not str or
@@ -7192,11 +7248,7 @@ def _declared_vlan_observation(config, host_links, host_vlan, vmid, kind):
             ids.add(item["ifindex"])
         else:
             host = names
-    membership = None
-    if type(host_vlan) is list and len(host_vlan) <= 512:
-        projected = project_bridge_vlans(json.dumps(host_vlan, allow_nan=False))
-        if projected is not None:
-            membership = {row["name"]: row["vlan_ranges"] for row in json.loads(projected)["interfaces"]}
+    membership = _local_bridge_membership(host_vlan)
     slots = sorted(key for key in config if re.fullmatch(r"net(?:0|[1-9][0-9]{0,2})", key))
     if len(slots) > 128:
         return {**result, "state": "DEFERRED_SIZE_LIMIT"}

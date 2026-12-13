@@ -1575,6 +1575,52 @@ class LocalAuditTests(unittest.TestCase):
                 self.assertNotIn(secret, out.getvalue())
                 collect.assert_called_once()
 
+    def test_r34_local_process_comm_count_only(self):
+        from pve_deepaudit.admin_readonly_projection import project_admin_linux_metadata
+        raw = "systemd\nkworker/0:1-events\n[worker/2:0]\nfixture name\n"
+        self.assertEqual(project_admin_linux_metadata("linux-process-names", raw)["status"], "unknown")
+        self.assertEqual(a._local_linux_metadata("linux-process-names", raw),
+                         {"status": "observed", "items_observed": 4})
+        for invalid in ("", "good\n\n", "a\x00b\n", "a\tb\n", "a\rb\n", "x"*129+"\n", "x\n"*1025):
+            self.assertEqual(a._local_linux_metadata("linux-process-names", invalid),
+                             {"status": "unknown", "items_observed": None})
+        self.assertEqual(a._local_linux_metadata("linux-listeners", ""),
+                         project_admin_linux_metadata("linux-listeners", ""))
+
+    def test_r34_local_full_vlan_membership_bounded(self):
+        from pve_deepaudit.bridge_vlan_runtime import project_bridge_vlans
+        data = [{"ifname": "fixture"+str(i), "vlans": [{"vlan": v} for v in range(1,4095)]}
+                for i in range(10)]
+        text = json.dumps(data)
+        self.assertGreater(len(text), 480000)
+        self.assertIsNone(project_bridge_vlans(text))
+        membership = a._local_bridge_membership(data)
+        self.assertEqual(len(membership), 10)
+        self.assertEqual(membership["fixture0"][0], (1,1))
+        self.assertEqual(membership["fixture0"][-1], (4094,4094))
+        coverage = {}
+        detail, _ = a._host_extra_detail({"bridge-vlan-runtime":{"id":"bridge-vlan-runtime",
+            "status":"ok","truncated":False,"_stdout":text}}, coverage)
+        self.assertEqual(detail["bridge_vlans"]["interface_count"], 10)
+        self.assertEqual(detail["bridge_vlans"]["vlan_ranges_observed"], 40940)
+        self.assertEqual(coverage["bridge-vlan-runtime"], "VALIDATED_INPUT")
+        self.assertFalse(detail["bridge_vlans"]["packet_reachability_verified"])
+        self.assertNotIn("fixture0", json.dumps(detail))
+        for bad in (True, 0, 4095, "12"):
+            self.assertIsNone(a._local_bridge_membership([{"ifname":"fixture","vlans":[{"vlan":bad}]}]))
+        self.assertIsNone(a._local_bridge_membership([{"ifname":"fixture","vlans":[{"vlan":2,"vlanEnd":1}]}]))
+        self.assertIsNone(a._local_bridge_membership([{"ifname":"fixture","vlans":[{"vlan":1}]*4095}]))
+
+    def test_r34_qga_optional_os_identity(self):
+        probe = "qga-get-osinfo"
+        self.assertEqual(a._qga_direct_projection(probe, '{"kernel-release":"fixture-private","name":"fixture"}'),
+                         {"status":"partial","reported_os_id":None})
+        self.assertEqual(a._qga_direct_projection(probe, '{}'), {"status":"unavailable","reported_os_id":None})
+        for invalid in ('{"id":null}', '{"name":1}', '{"arbitrary":"x"}', '{"id":"a","id":"b"}', '[]'):
+            self.assertEqual(a._qga_direct_projection(probe, invalid), {"status":"unknown","reported_os_id":None})
+        self.assertEqual(a._qga_direct_projection(probe, '{"result":{"id":"debian"}}'),
+                         {"status":"observed","reported_os_id":"debian"})
+
     def test_r34_local_systemd_preserves_valid_rows_on_projection_rejection(self):
         from pve_deepaudit.guest_readonly_collector import project_systemd_services
         from pve_deepaudit.technical_reports import _admin_linux_detail
