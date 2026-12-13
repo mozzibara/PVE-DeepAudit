@@ -1,3 +1,7 @@
+## 2026-12-13 — current UC-R2 v0.5.53 freeze reference (candidate)
+
+STEP10 COMPLETE_UC_R2_OFFLINE; STEP11 COMPLETE_UC_R2_LIVE; A05 APPROVED; STEP12 NOT_COMPLETED pending separate F12-03 approval, F12-04 merge and F12-05 independent stored-state review. R34 five bounded actual corrections verified; actual PARTIAL / exit 1; full_inventory_verified=false; Production HOLD; Auto Deploy DISABLED. Current product commit 1ff0695db48bdb11b8c830d431eeb8c5f72829af and installed release v0.5.53-1ff0695db48b are distinct from document HEAD. See [current freeze record](UNIVERSAL_LOCAL_STEP12_FINAL_FREEZE_2026-12-13.md), [live acceptance](UNIVERSAL_LOCAL_STEP11_LIVE_ACCEPTANCE_2026-12-13.md), [operator manual](PERSONAL_LOCAL_OPERATOR_MANUAL_V053.md), [operator command defaults](OPERATOR_LOCAL_COMMAND_DEFAULTS_2026-12-13.md), and [current residual overlay](UNIVERSAL_LOCAL_UC_R2_RESIDUAL_2026-12-13.csv). All text below is preserved historical material where it describes earlier pending/unauthorized states; no new live action or Main merge authorized by this candidate.
+
 # UC-R2 Local essential-scope implementation overlay — 2026-12-11
 
 Baseline 5264f43216c56f859af0adb3099a8010eb552961 / tree 8000584b575f8daf1d7b16227a0771866ac891a2. Operator directed UC-R2 residual reclassification and implementation. This is an applicable Local-only exit overlay, not historical evidence or closure credit. Read with the Charter and UC-R2. No Main merge, installation, real device/guest/PBS access, or production authorization. Existing Legacy and installed controls remain.
