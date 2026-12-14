@@ -128,6 +128,27 @@ class ExecutionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 e._project_stdout(kind, payload, node="fixture")
 
+    def test_extended_projection_reuses_legacy_parser_inputs(self):
+        def project(kind, value):
+            return e._project_stdout(kind, json.dumps(value).encode(), node="fixture")
+        state, value = project("storage-config", [{"storage":"local","type":"dir","content":"backup,iso","password":"PRIVATE","path":"/private"}])
+        self.assertEqual(state, "SUCCESS")
+        self.assertEqual(json.loads(value), [{"storage":"local","type":"dir","content":"backup,iso"}])
+        state, value = project("node-status", {"cpuinfo":{"cpus":4,"model":"PRIVATE"},"uptime":10,"memory":{"total":100,"used":30},"secret":"PRIVATE"})
+        self.assertEqual(json.loads(value), {"cpuinfo":{"cpus":4},"uptime":10,"memory":{"total":100,"used":30}})
+        state, value = project("direct-vcpus", [{"logical-id":0,"online":True,"private":"PRIVATE"}])
+        self.assertEqual(json.loads(value), [{"logical-id":0,"online":True}])
+        state, value = project("direct-osinfo", {"id":"debian","pretty-name":"PRIVATE"})
+        self.assertEqual(json.loads(value), {"id":"debian"})
+        state, value = e._project_stdout("service-units", b"ssh.service loaded active running PRIVATE DESCRIPTION\n", node="fixture")
+        self.assertEqual(value, b"ssh.service loaded active running\n")
+        state, value = e._project_stdout("packages-deb", b"bash\t5.2\tamd64\tii \tlibc6 (>= 2.36)\n", node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        with self.assertRaises(ValueError):
+            e._project_stdout("packages-deb", b"bash\t5.2\tamd64\tii \thttps://secret\n", node="fixture")
+        with self.assertRaises(ValueError):
+            e._project_stdout("pressure-cpu", b"some avg10=1 avg10=2\n", node="fixture")
+
     def test_registered_worker_preparation_never_executes_pve(self):
         window = {"node": "fixture", "since": 1700000000, "until": 1700000000+90*86400}
         from pve_deepaudit import mvp02_collector as collector
@@ -139,7 +160,7 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(command[5:], dispatch.argv)
             self.assertEqual(command[1:4], ("-I", "-B", "-c"))
             denied, kind, command = e._prepare_registered_worker(None, node="fixture",
-                                                    window=window, operation="pve-storage-config")
+                                                    window=window, operation="kernel-warnings")
             self.assertIsNone(denied.argv)
             self.assertIsNone(command)
             self.assertIsNone(kind)

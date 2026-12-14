@@ -117,11 +117,25 @@ def production_dispatch(fd, *, node, window, operation, plan=None):
     Unreviewed routes retain an explicit unavailable disposition.
     """
     dispatch = fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan)
+    projection = projection_kind(dispatch)
+    return (dispatch if projection is not None else dispatch.denied(), projection)
+
+
+def projection_kind(dispatch):
+    """One projection registry for candidate transport and deterministic replay."""
+    operation = dispatch.operation
+    if dispatch.argv is None:
+        return None
     projection = None
     if dispatch.family == "discovery":
         projection = {"guest-nodes": "nodes", "guest-resources": "resources"}[operation]
     elif dispatch.family == "host":
-        projection = {"host-platform": "kernel", "host-os-release": "os-release"}.get(operation)
+        projection = {"host-platform": "kernel", "host-os-release": "os-release",
+                      "host-memory": "memory", "pve-node-status": "node-status",
+                      "pve-storage-config": "storage-config", "pve-backup-jobs": "backup-jobs",
+                      "cluster-status": "cluster-status", "host-packages": "packages-deb",
+                      **{p: p for p in ("pressure-cpu", "pressure-memory", "pressure-io")},
+                      **{"host-"+p: p for p in ("service-files", "service-units", "timer-files", "timer-units")}}.get(operation)
     elif dispatch.family == "guest" and dispatch.argv is not None:
         if re.fullmatch(r"g[0-9]{3}-.+-(?:pre|post)-config", operation):
             projection = "guard-config"
@@ -135,7 +149,26 @@ def production_dispatch(fd, *, node, window, operation, plan=None):
                 projection = "qga-" + kind
             elif dispatch.argv[:2] == ("/usr/sbin/pct", "exec"):
                 projection = kind
-    return (dispatch if projection is not None else dispatch.denied(), projection)
+        else:
+            match = re.fullmatch(r"g[0-9]{3}-(.+)-read", operation)
+            if match:
+                probe = match[1]
+                vector = dispatch.argv
+                remote = vector[:3] == ("/usr/sbin/qm", "guest", "exec")
+                if vector[:3] == ("/usr/sbin/qm", "guest", "cmd"):
+                    projection = {"qga-get-osinfo": "direct-osinfo", "qga-get-vcpus": "direct-vcpus"}.get(probe)
+                elif remote or vector[:2] == ("/usr/sbin/pct", "exec"):
+                    if probe == "packages" or probe in raw.DEB_PAGES:
+                        for tool, kind in (("/usr/bin/dpkg-query", "packages-deb"),
+                                           ("/usr/bin/rpm", "packages-rpm"), ("/sbin/apk", "packages-apk")):
+                            if tool in vector:
+                                projection = kind
+                                break
+                    elif probe in ("service-files", "service-units", "timer-files", "timer-units"):
+                        projection = probe
+                    if projection is not None and remote:
+                        projection = "qga-" + projection
+    return projection
 
 
 def _source_sha():

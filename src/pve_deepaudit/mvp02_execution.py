@@ -377,7 +377,146 @@ def _project_stdout(kind, data, *, node):
         if "ID" not in fields:
             raise ValueError("Missing distribution identity")
         return "SUCCESS", "".join(k+"="+fields[k]+"\n" for k in sorted(fields)).encode("ascii")
+    if kind == "memory":
+        text = data.decode("ascii", "strict")
+        if raw._local_memory(text) is None:
+            raise ValueError("Unqualified memory response")
+        return "SUCCESS", ("\n".join(" ".join(line.split()) for line in text.splitlines() if line.strip())+"\n").encode("ascii")
+    if kind.startswith("pressure-"):
+        from .pressure import pressure_metrics
+        text = data.decode("ascii", "strict")
+        rows = {}
+        for line in text.splitlines():
+            parts = line.split()
+            if not parts:
+                continue
+            if parts[0] not in ("some", "full") or parts[0] in rows:
+                raise ValueError("Unqualified pressure category")
+            fields = {}
+            for token in parts[1:]:
+                key, sep, val = token.partition("=")
+                if not sep or key in fields or key not in ("avg10", "avg60", "avg300", "total") or not re.fullmatch(r"[0-9]{1,20}(?:\.[0-9]{1,6})?", val):
+                    raise ValueError("Unqualified pressure field")
+                fields[key] = val
+            if "avg10" not in fields:
+                raise ValueError("Missing pressure average")
+            rows[parts[0]] = fields["avg10"]
+        projected = "".join(k+" avg10="+v+"\n" for k,v in sorted(rows.items()))
+        metrics = pressure_metrics({kind: {"status": "ok", "_stdout": projected}})
+        if next((m["status"] for m in metrics if "pressure-"+m["resource"] == kind), None) != "observed":
+            raise ValueError("Unqualified pressure observation")
+        return "SUCCESS", projected.encode("ascii")
+    if kind.startswith("packages-"):
+        manager = kind.removeprefix("packages-")
+        text = data.decode("ascii", "strict")
+        from .guest_readonly_collector import NAME, VERSION, MAX_PACKAGES
+        lines = text.splitlines()
+        if len(lines) > MAX_PACKAGES:
+            raise ValueError("Package projection cap")
+        # Preserve complete, strictly typed rows; never drop malformed rows
+        # and thereby promote an incomplete package inventory to observed.
+        for line in lines:
+            cells = line.split("\t")
+            if manager == "deb":
+                if (len(cells) != 5 or not NAME.fullmatch(cells[0]) or not VERSION.fullmatch(cells[1])
+                        or not NAME.fullmatch(cells[2]) or not re.fullmatch(r"[uihrp][ncHUFWti][ R]", cells[3])
+                        or not re.fullmatch(r"[A-Za-z0-9 .,+~:!()|<>=\[\]/-]{0,8192}", cells[4])
+                        or "/" in cells[4]):
+                    raise ValueError("Unqualified Debian package row")
+            elif manager == "rpm":
+                if len(cells) != 3 or not NAME.fullmatch(cells[0]) or not VERSION.fullmatch(cells[1]) or not NAME.fullmatch(cells[2]):
+                    raise ValueError("Unqualified RPM package row")
+            elif manager != "apk" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+_.-]*-[0-9][A-Za-z0-9_.+~:-]*-r[0-9]+", line):
+                raise ValueError("Unqualified APK package row")
+        qualified = raw._project_local_packages(manager, text, "observed")
+        if qualified["status"] != "observed":
+            raise ValueError("Incomplete package projection")
+        return "SUCCESS", ("\n".join(lines)+("\n" if lines else "")).encode("ascii")
+    if kind in ("service-files", "service-units", "timer-files", "timer-units"):
+        from .guest_readonly_collector import UNIT, NAME
+        family, mode = kind.split("-")
+        rows, seen = [], set()
+        for line in data.decode("utf-8", "strict").splitlines():
+            parts = line.lstrip("● ").split(maxsplit=4)
+            n = 2 if mode == "files" else 4
+            if (len(parts) < n or not UNIT.fullmatch(parts[0]) or not parts[0].endswith("."+family)
+                    or parts[0] in seen or any(not NAME.fullmatch(p) for p in parts[1:n]) or len(rows) >= 5000):
+                raise ValueError("Unqualified systemd row")
+            seen.add(parts[0])
+            # Descriptions and preset/free-form trailing data are not retained.
+            rows.append(" ".join(parts[:n]))
+        return "SUCCESS", ("\n".join(rows)+("\n" if rows else "")).encode("ascii")
     value = parsed()
+    if kind == "node-status":
+        if type(value) is not dict:
+            raise ValueError("Unqualified node status")
+        out = {}
+        cpu = value.get("cpuinfo")
+        if type(cpu) is dict and type(cpu.get("cpus")) is int and 0 < cpu["cpus"] < 1000000:
+            out["cpuinfo"] = {"cpus": cpu["cpus"]}
+        if type(value.get("uptime")) is int and 0 <= value["uptime"] < 2**63:
+            out["uptime"] = value["uptime"]
+        for key in ("memory", "swap", "rootfs"):
+            obj = value.get(key)
+            if type(obj) is dict and type(obj.get("total")) is int and type(obj.get("used")) is int and 0 <= obj["used"] <= obj["total"] < 2**63:
+                out[key] = {k: obj[k] for k in ("total", "used")}
+        if not out:
+            raise ValueError("No qualified node status")
+        return "SUCCESS", encoded(out)
+    if kind in ("storage-config", "backup-jobs"):
+        from .storage_plugin_assurance import TYPES, STORAGE
+        key = "storage" if kind == "storage-config" else "id"
+        rows = raw._control_rows(value, key, 1024 if key == "storage" else 500)
+        if rows is None:
+            raise ValueError("Unqualified control rows")
+        out = []
+        for row in rows:
+            item = {key: row[key]}
+            for field in (("disable", "shared") if key == "storage" else ("enabled", "all")):
+                v = row.get(field)
+                if type(v) in (bool,int,str) and v in (0,1,"0","1"):
+                    item[field] = v
+            if key == "storage":
+                if type(row.get("type")) is str and row["type"] in TYPES:
+                    item["type"] = row["type"]
+                content = row.get("content")
+                if type(content) is str and all(v.strip() in {"images","rootdir","vztmpl","iso","backup","snippets","import","none"} for v in content.split(",")):
+                    item["content"] = content
+            else:
+                if type(row.get("storage")) is str and STORAGE.fullmatch(row["storage"]):
+                    item["storage"] = row["storage"]
+                if type(row.get("schedule")) is str and re.fullmatch(r"[A-Za-z0-9 :.,*/+~-]{1,128}", row["schedule"]):
+                    item["schedule"] = row["schedule"]
+            out.append(item)
+        return "SUCCESS", encoded(out)
+    if kind == "cluster-status":
+        if type(value) is not list or any(type(row) is not dict for row in value):
+            raise ValueError("Unqualified cluster response")
+        rows = [row for row in value if row.get("type") == "cluster"]
+        if len(rows) > 1:
+            raise ValueError("Duplicate cluster record")
+        out = []
+        for row in rows:
+            q = row.get("quorate")
+            if type(q) not in (bool,int,str) or q not in (0,1,"0","1"):
+                raise ValueError("Unqualified quorum")
+            item = {"type": "cluster", "quorate": q}
+            if type(row.get("nodes")) is int and 0 < row["nodes"] < 1000:
+                item["nodes"] = row["nodes"]
+            out.append(item)
+        return "SUCCESS", encoded(out)
+    if kind in ("direct-osinfo", "direct-vcpus"):
+        from .admin_readonly_runtime import QGA_OS_IDENTITIES
+        from .admin_readonly_projection import project_admin_qga_metadata
+        if type(value) is dict and set(value) in ({"data"}, {"result"}):
+            value = next(iter(value.values()))
+        if kind == "direct-osinfo":
+            if type(value) is not dict or type(value.get("id")) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", value["id"]):
+                raise ValueError("Unqualified QGA OS identity")
+            return "SUCCESS", encoded({"id": value["id"] if value["id"] in QGA_OS_IDENTITIES | {"mswindows","windows"} else "other"})
+        if project_admin_qga_metadata("get-vcpus", value)["status"] != "observed":
+            raise ValueError("Unqualified QGA vCPU metadata")
+        return "SUCCESS", encoded([{"logical-id": row["logical-id"], "online": row["online"]} for row in value])
     if kind == "nodes":
         deep._c06_inventory(value, [], node)
         return "SUCCESS", encoded([{"node": node, "status": "online"}])
