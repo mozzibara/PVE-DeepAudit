@@ -671,6 +671,10 @@ def verify_fixture_session(path):
                 raise raw.LocalAuditError("Output cap exceeded")
             amount += unit_bytes
             if capture["state"] == "OBSERVED" and (rows[i][1] != "ok" or capture["reason"] != "COMMAND_COMPLETE" or capture["returncode"] != 0 or
+                    capture["released"] is not True or capture["unread_output_possible"] is not False or
+                    type(capture["discarded_bytes_lower_bound"]) is not int or capture["discarded_bytes_lower_bound"] != 0 or
+                    (accounted and capture["host_containment_verified"] is not True) or
+                    capture["streams"]["stdout"]["bytes"] != 8 or
                     capture["streams"]["stdout"]["sha256"] != hashlib.sha256(b"fixture\n").hexdigest() or capture["streams"]["stderr"]["bytes"] != 0):
                 raise raw.LocalAuditError("Unsupported observed fixture result")
             plan.settle(unit.key, capture["state"])

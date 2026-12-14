@@ -115,6 +115,25 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaises(raw.LocalAuditError):
             e.verify_fixture_session(path)
 
+    def test_t21_rechained_unreleased_observation_rejected(self):
+        path, _ = self.run_plan(self.tasks("ok"))
+        result_path = path / "unit-000000.result.json"
+        batch_path = path / "batch-000000.json"
+        closure_path = path / "closure.json"
+        terminal = json.loads(result_path.read_text())
+        batch = json.loads(batch_path.read_text())
+        closure = json.loads(closure_path.read_text())
+        # A valid stream digest and an internally consistent hash chain do
+        # not establish that the worker release actually happened.
+        terminal["capture"]["released"] = False
+        batch["record_chain"] = e._chain("0" * 64, terminal)
+        closure["record_chain"] = batch["record_chain"]
+        closure["checkpoint_chain"] = e._chain("0" * 64, batch)
+        for file, document in ((result_path, terminal), (batch_path, batch), (closure_path, closure)):
+            file.write_bytes(raw._metadata_bytes(document))
+        with self.assertRaises(raw.LocalAuditError):
+            e.verify_fixture_session(path)
+
     def test_t21_checkpoint_publication_guard(self):
         path, _ = self.run_plan(self.tasks("ok"))
         guard = path / ("closure.json" + raw._CHECKPOINT_SUFFIX)
