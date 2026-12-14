@@ -61,7 +61,7 @@ LOCAL_RAW_INFRASTRUCTURE = frozenset({"local_audit"})
 # Negative cases: test_mvp02_projection, test_mvp02_integration,
 # test_mvp02_scheduler, test_mvp02_execution and test_mvp02_v2_boundary.
 MVP02_OFFLINE_PROJECTIONS = frozenset({"mvp02_projection", "mvp02_local_audit"})
-MVP02_OFFLINE_EXECUTION = frozenset({"mvp02_scheduler", "mvp02_execution"})
+MVP02_OFFLINE_EXECUTION = frozenset({"mvp02_scheduler", "mvp02_execution", "mvp02_collector"})
 # Separate from production collectors: data-only, explicitly unverified imports.
 
 class UnknownScopeInventory(unittest.TestCase):
@@ -69,7 +69,7 @@ class UnknownScopeInventory(unittest.TestCase):
         src = Path(__file__).resolve().parents[1] / "src" / "pve_deepaudit"
         actual = {p.stem for p in src.glob("*.py")}
         groups = (DIRECT, UNTRUSTED_IMPORTS, CROSS_LAYER, INFRASTRUCTURE, OFFLINE_GUEST_ANALYZERS, GUEST_LOCAL_COLLECTORS, PROJECTED_WORKER_ADVISORS, ADMIN_READONLY_PROJECTORS, ADMIN_READONLY_REHEARSALS, LOCAL_RAW_INFRASTRUCTURE, MVP02_OFFLINE_PROJECTIONS, MVP02_OFFLINE_EXECUTION)
-        self.assertEqual(len(actual), 99)
+        self.assertEqual(len(actual), 100)
         self.assertEqual(actual, set().union(*groups))
         for i, group in enumerate(groups):
             for other in groups[i + 1:]:

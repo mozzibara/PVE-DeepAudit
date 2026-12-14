@@ -17,11 +17,13 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 190
+EXPECTED_CALLSITES = 191
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
 REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
+    ("mvp02_collector", "run_fixture", "fcntl.flock"):
+        ("fixture-session-lock", "private directory lock for new C06 fixture ledger", "0700/0600-private-local", "offline-fixture"),
     # MVP02 I04: disposable-only C06 supervisor. No PVE dispatch or arbitrary argv.
     ("mvp02_execution", "_write_control", "os.open"):
         ("fixture-cgroup-control", "owned leaf fixed controls only; no controller activation", "delegated-fixture-boundary", "offline-fixture"),

@@ -297,10 +297,14 @@ def _space(fd, policy, used):
                       policy.disk_cap - used - METADATA_RESERVE))
 
 
-def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, check, stored=0):
+def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, check, stored=0, payload=None):
     """Actual bounded subprocess with streamed Raw. Only fixed fixture modes."""
-    if mode not in PROGRAMS or not 0 < cap <= budget.policy.output_cap or duration_ns <= 0:
+    if (mode not in (*PROGRAMS, "payload") or not 0 < cap <= budget.policy.output_cap or duration_ns <= 0
+            or (mode == "payload" and (type(payload) is not bytes or len(payload) > 16384))
+            or (mode != "payload" and payload is not None)):
         raise ValueError("Invalid capture admission")
+    program = ("sys.stdout.buffer.write(" + repr(payload) + ")" if mode == "payload" else PROGRAMS[mode])
+    expected = payload if mode == "payload" else b"fixture\n"
     policy = budget.policy
     begin = _boottime_ns()
     hard_end = begin + budget.remaining()
@@ -319,7 +323,7 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
     try:
         check()
         boundary.check_limits(force=True)
-        proc = subprocess.Popen((sys.executable, "-I", "-B", "-c", GATE + PROGRAMS[mode]),
+        proc = subprocess.Popen((sys.executable, "-I", "-B", "-c", GATE + program),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             start_new_session=True, close_fds=True, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
         boundary.attach(proc)
@@ -397,7 +401,7 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
             finally:
                 sink.close()
     if reason == "COMMAND_COMPLETE":
-        state = "OBSERVED" if mode == "ok" and rc == 0 and counts["stdout"] == 8 and hashes["stdout"].hexdigest() == hashlib.sha256(b"fixture\n").hexdigest() and counts["stderr"] == 0 else "COMMAND_FAILED"
+        state = "OBSERVED" if mode in ("ok", "payload") and rc == 0 and counts["stdout"] == len(expected) and hashes["stdout"].hexdigest() == hashlib.sha256(expected).hexdigest() and counts["stderr"] == 0 else "COMMAND_FAILED"
         if boundary.enforced and not contained:
             state = "UNCERTAIN_EXECUTION"
     else:
@@ -756,7 +760,13 @@ REPLAY_PROGRAM = (GATE + "import json\nsys.path.insert(0, sys.argv[1])\n"
     "print(json.dumps({'integrity_verified':r['integrity_verified'],'result_sha256':_digest(r)},sort_keys=True))\n")
 
 
-def _bounded_replay(path, deadline, policy, boundary):
+COLLECTOR_REPLAY_PROGRAM = REPLAY_PROGRAM.replace(
+    "from pve_deepaudit.mvp02_execution import verify_fixture_session,_digest",
+    "from pve_deepaudit.mvp02_collector import verify_session as verify_fixture_session\n"
+    "from pve_deepaudit.mvp02_execution import _digest")
+
+
+def _bounded_replay(path, deadline, policy, boundary, *, collector=False):
     """Separate fixed verifier; no arbitrary command or unbounded output."""
     if boundary.populated():
         return {"state": "CONTAINMENT_UNCERTAIN", "integrity_verified": False}
@@ -768,7 +778,7 @@ def _bounded_replay(path, deadline, policy, boundary):
     result = {"state": "REPLAY_FAILED", "integrity_verified": False}
     try:
         boundary.check_limits(force=True)
-        proc = subprocess.Popen((sys.executable, "-I", "-B", "-c", REPLAY_PROGRAM,
+        proc = subprocess.Popen((sys.executable, "-I", "-B", "-c", COLLECTOR_REPLAY_PROGRAM if collector else REPLAY_PROGRAM,
                                  str(Path(__file__).resolve().parents[1]), str(path)),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             start_new_session=True, close_fds=True, env={"PATH": "/usr/bin:/bin", "LANG": "C"})

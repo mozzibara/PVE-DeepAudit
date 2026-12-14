@@ -226,6 +226,7 @@ REPORT_SCHEMA = 'pve-deepaudit-mvp02-coverage-v1'
 SCHEMA = 'pve-deepaudit-mvp02-raw-v1'
 SCHEMA_GUEST = 'pve-deepaudit-mvp02-guest-raw-v3'
 SCHEMA_V2 = 'pve-deepaudit-mvp02-raw-v2'
+C06_PLAN = "mvp02-c06-finite-plan-v1"
 
 def _capture(*args, **kwargs):
     """Fail closed until C06 supplies the reviewed execution supervisor."""
@@ -234,6 +235,8 @@ def _capture(*args, **kwargs):
 
 def _validate_plan(operations, *, v2=False, guest_plan=None):
     if guest_plan is not None:
+        if type(guest_plan) is dict and guest_plan.get("collector_profile") == C06_PLAN:
+            raise LocalAuditError("C06 plan requires the separate session ledger")
         expected = _guest_operations(guest_plan)
         if type(operations) not in (tuple, list) or tuple(operations) != expected:
             raise LocalAuditError("Invalid guest operation plan")
@@ -360,6 +363,8 @@ def _run(base, operations, resolver, *, timeout, whole_timeout, per_command_byte
          host_argv_contract=False):
     v2 = segment_bytes is not None
     guest = guest_plan is not None
+    if guest and type(guest_plan) is dict and guest_plan.get("collector_profile") == C06_PLAN:
+        raise LocalAuditError("C06 plan requires the separate session ledger")
     if guest and not v2:
         raise LocalAuditError("Guest run requires segmented storage")
     operations = _validate_plan(operations, v2=v2, guest_plan=guest_plan)
@@ -881,6 +886,8 @@ def verify_local(path):
         os.close(fd)
 
 def _verified_stdout(fd, op, info, verdict):
+    if verdict.get("collector_profile") == C06_PLAN:
+        op = {"pve-nodes": "guest-nodes", "pve-guests": "guest-resources"}.get(op, op)
     if verdict["schema"] in (SCHEMA_V2, SCHEMA_GUEST):
         return _read_segments(fd, op + ".stdout", info, verdict["segment_bytes"], PARSE_CAP, set(), materialize=True)
     data = _read_blob(fd, op + ".stdout.bin", PARSE_CAP, metadata=True)
@@ -1461,9 +1468,10 @@ def verify_local_report(path, raw, *, personal_status=False, coverage_summary=Fa
 
 def _guest_routes(plan):
     from .admin_readonly_projection import plan_admin_routes
-    if (type(plan) is not dict or set(plan) - {"partition_profile", "metadata_profile", "schedule", "qga_metadata_profile", "runtime_profile", "appliance_profile"} !=
+    if (type(plan) is not dict or set(plan) - {"partition_profile", "metadata_profile", "schedule", "qga_metadata_profile", "runtime_profile", "appliance_profile", "collector_profile"} !=
             {"node", "inventory", "origin_run", "origin_inventory_sha256", "projection_profile"} or
             plan.get("projection_profile") != PROFILE or
+            ("collector_profile" in plan and (plan["collector_profile"] != C06_PLAN or "schedule" in plan)) or
             ("metadata_profile" in plan and plan["metadata_profile"] != GUEST_METADATA_PROFILE) or
             ("partition_profile" in plan and plan["partition_profile"] != PARTITION_PROFILE) or
             ("qga_metadata_profile" in plan and (plan["qga_metadata_profile"] != QGA_DIRECT_PROFILE or
@@ -1491,6 +1499,8 @@ def _guest_routes(plan):
 
 def _guest_candidate_groups(plan):
     routes = _guest_routes(plan)
+    if plan.get("collector_profile") == C06_PLAN:
+        return [r for r in routes if r["reason"] == "candidate-only"], []
     if "schedule" not in plan:
         return [r for r in routes if r["reason"] == "candidate-only"][:GUEST_LIMIT], []
     initial, reasons = _fair_guest_admission(plan, routes)
@@ -1562,7 +1572,7 @@ def _guest_operations(plan):
     targets = [(i, target, _guest_probes(plan, target)) for i, target in enumerate(initial)]
     tail = [(i, target, probe) for i, target in enumerate(reserve, len(initial))
             for probe in _guest_probes(plan, target)]
-    if "schedule" in plan:
+    if "schedule" in plan or plan.get("collector_profile") == C06_PLAN:
         # Each read and its pre/post guards remain contiguous. Align rounds
         # by probe ordinal; never reorder dependencies within a target.
         order = ((i, target, probes[j]) for j in range(max((len(p) for _, _, p in targets), default=0))
@@ -1824,9 +1834,20 @@ def analyze_guest_local(path, *, verdict=None):
         return report
 
 def _analyze_guest_local(path, *, verdict=None):
+    verdict = verify_local(path) if verdict is None else verdict
+    fd = _private_dir(path)
+    try:
+        report = _project_guest_ledger(fd, verdict)
+    finally:
+        os.close(fd)
+    if verify_local(path) != verdict:
+        raise LocalAuditError("Guest run changed during analysis")
+    return report
+
+
+def _project_guest_ledger(fd, verdict, *, only=None):
     from .admin_readonly_runtime import LINUX_DISTRIBUTION_MANAGERS
     from .technical_reports import _admin_linux_detail
-    verdict = verify_local(path) if verdict is None else verdict
     if verdict["schema"] != SCHEMA_GUEST:
         raise LocalAuditError("Guest raw schema required")
     plan, size = verdict["guest_plan"], verdict["segment_bytes"]
@@ -1836,263 +1857,259 @@ def _analyze_guest_local(path, *, verdict=None):
     expanded = plan.get("metadata_profile") == GUEST_METADATA_PROFILE
     rows = []
     capture_states = dict(verdict["outcomes"])
-    fd = _private_dir(path)
-    try:
-        fresh = _guest_fresh(fd, plan, size)
-        for target in _guest_routes(plan):
-            row = {"vmid": target["vmid"], "type": target["type"], "inventory_state": target["state"],
-                   "state": "UNKNOWN", "observations": {}, "operations": {}, "capture_states": {},
-                   "bounded_stage_complete": False, "independent_incarnation_verified": False}
-            rows.append(row)
-            if admission is not None:
-                row["budget_admission_reason"] = admission.get(target["vmid"],
-                    "GUEST_STOPPED" if target["state"] == "stopped" else "TARGET_NOT_ELIGIBLE")
-            if expanded:
-                row["pve_configuration"] = _guest_config_observation(fd, target,
-                    [f"e{external[target['vmid']]:03d}-config"] if fresh and target["vmid"] in external else [], size)
-            if not fresh:
-                continue
-            if target["state"] == "stopped":
-                row["bounded_stage_complete"] = not expanded or row["pve_configuration"]["state"] == "OBSERVED"
-                row["state"] = "GUEST_STOPPED"
-                continue
-            if target["reason"] != "candidate-only":
-                row["state"] = "ACCESS_UNAVAILABLE"
-                continue
-            if target["vmid"] not in selected:
+    fresh = _guest_fresh(fd, plan, size)
+    for target in _guest_routes(plan):
+        if only is not None and only != target["type"] + ":" + target["vmid"]:
+            continue
+        row = {"vmid": target["vmid"], "type": target["type"], "inventory_state": target["state"],
+               "state": "UNKNOWN", "observations": {}, "operations": {}, "capture_states": {},
+               "bounded_stage_complete": False, "independent_incarnation_verified": False}
+        rows.append(row)
+        if admission is not None:
+            row["budget_admission_reason"] = admission.get(target["vmid"],
+                "GUEST_STOPPED" if target["state"] == "stopped" else "TARGET_NOT_ELIGIBLE")
+        if expanded:
+            row["pve_configuration"] = _guest_config_observation(fd, target,
+                [f"e{external[target['vmid']]:03d}-config"] if fresh and target["vmid"] in external else [], size)
+        if not fresh:
+            continue
+        if target["state"] == "stopped":
+            row["bounded_stage_complete"] = not expanded or row["pve_configuration"]["state"] == "OBSERVED"
+            row["state"] = "GUEST_STOPPED"
+            continue
+        if target["reason"] != "candidate-only":
+            row["state"] = "ACCESS_UNAVAILABLE"
+            continue
+        if target["vmid"] not in selected:
+            row["state"] = "DEFERRED_TARGET_LIMIT"
+            continue
+        prefix = f"g{selected[target['vmid']]:03d}-"
+        reentry = _dynamic_route_reason(fd, plan, prefix + _guest_probes(plan, target)[0] + "-pre-config")
+        if reentry is not None:
+            row["budget_admission_reason"] = admission[target["vmid"]] = reentry
+            if reentry != "READMITTED":
                 row["state"] = "DEFERRED_TARGET_LIMIT"
                 continue
-            prefix = f"g{selected[target['vmid']]:03d}-"
-            reentry = _dynamic_route_reason(fd, plan, prefix + _guest_probes(plan, target)[0] + "-pre-config")
-            if reentry is not None:
-                row["budget_admission_reason"] = admission[target["vmid"]] = reentry
-                if reentry != "READMITTED":
-                    row["state"] = "DEFERRED_TARGET_LIMIT"
-                    continue
-            allocation = [v for op, v in verdict["allocations"].items() if op.startswith(prefix)]
-            streams = [stream for op, evidence in verdict["sealed_evidence"].items() if op.startswith(prefix)
-                       for stream in evidence.values()]
-            row["budget"] = {"planned_operations": sum(op.startswith(prefix) for op in capture_states),
-                             "started_operations": len(allocation),
-                             "offered_bytes_sum": sum(v["allocated_bytes"] for v in allocation),
-                             "offered_ns_sum": sum(v["allocated_ns"] for v in allocation),
-                             "sealed_raw_bytes": sum(v["bytes"] for v in streams),
-                             "discarded_bytes_observed": sum(v["discarded_bytes"] for v in streams)}
-            obs = {}
-            values = {}
-            previous = None
-            last_known = [None, None, None]
-            changed = False
-            for probe in _guest_probes(plan, target):
-                p = prefix + probe
-                state, value = _guest_observation(fd, plan, target, p, size)
-                row["capture_states"][probe] = capture_states.get(p + "-read", "NOT_ATTEMPTED")
-                before = _guest_guard(fd, plan, target, p, "pre", size)
-                after = _guest_guard(fd, plan, target, p, "post", size)
-                if previous is not None and before is not None and not _guest_same(previous, before):
+        allocation = [v for op, v in verdict["allocations"].items() if op.startswith(prefix)]
+        streams = [stream for op, evidence in verdict["sealed_evidence"].items() if op.startswith(prefix)
+                   for stream in evidence.values()]
+        row["budget"] = {"planned_operations": sum(op.startswith(prefix) for op in capture_states),
+                         "started_operations": len(allocation),
+                         "offered_bytes_sum": sum(v["allocated_bytes"] for v in allocation),
+                         "offered_ns_sum": sum(v["allocated_ns"] for v in allocation),
+                         "sealed_raw_bytes": sum(v["bytes"] for v in streams),
+                         "discarded_bytes_observed": sum(v["discarded_bytes"] for v in streams)}
+        obs = {}
+        values = {}
+        previous = None
+        last_known = [None, None, None]
+        changed = False
+        for probe in _guest_probes(plan, target):
+            p = prefix + probe
+            state, value = _guest_observation(fd, plan, target, p, size)
+            row["capture_states"][probe] = capture_states.get(p + "-read", "NOT_ATTEMPTED")
+            before = _guest_guard(fd, plan, target, p, "pre", size)
+            after = _guest_guard(fd, plan, target, p, "post", size)
+            if previous is not None and before is not None and not _guest_same(previous, before):
+                state, value = "TARGET_CHANGED", None
+            if before is not None and after is not None:
+                if not _guest_same(before, after):
                     state, value = "TARGET_CHANGED", None
-                if before is not None and after is not None:
-                    if not _guest_same(before, after):
+                previous = after
+            # A missing digest must not hide a reported PID/uptime
+            # contradiction, nor may a missing status hide digest drift.
+            # This is negative evidence only; the full guard still gates
+            # execution and positive observation, unchanged.
+            for phase, sample in (("pre", before), ("post", after)):
+                parts = sample if sample is not None else _guest_guard_parts(fd, target, p, phase, size)
+                for index, current in enumerate(parts):
+                    if current is None:
+                        continue
+                    prior = last_known[index]
+                    if prior is not None and (current < prior if index == 2 else current != prior):
                         state, value = "TARGET_CHANGED", None
-                    previous = after
-                # A missing digest must not hide a reported PID/uptime
-                # contradiction, nor may a missing status hide digest drift.
-                # This is negative evidence only; the full guard still gates
-                # execution and positive observation, unchanged.
-                for phase, sample in (("pre", before), ("post", after)):
-                    parts = sample if sample is not None else _guest_guard_parts(fd, target, p, phase, size)
-                    for index, current in enumerate(parts):
-                        if current is None:
-                            continue
-                        prior = last_known[index]
-                        if prior is not None and (current < prior if index == 2 else current != prior):
-                            state, value = "TARGET_CHANGED", None
-                        last_known[index] = current
-                changed |= state == "TARGET_CHANGED"
-                if state not in GUEST_OBSERVATION_STATES:
-                    state = "UNKNOWN"
-                row["operations"][probe] = state
-                values[probe] = (value, {"OBSERVED": "observed", "TIMEOUT": "timeout",
-                    "OUTPUT_TRUNCATED": "truncated", "GUEST_OUTPUT_TRUNCATED": "truncated"}.get(state, "unavailable"))
-            from .admin_readonly_runtime import _platform
-            obs["platform"] = _platform(values["os"][0], values["kernel"][0])
-            manager = LINUX_DISTRIBUTION_MANAGERS.get(obs["platform"]["distribution_id"])
-            if manager:
-                if manager == "deb" and plan.get("partition_profile") == PARTITION_PROFILE and target["type"] == "qemu":
-                    obs["packages"], row["package_partitions"] = _merge_deb_partitions(values)
-                    row["package_partitions"]["page_observation_states"] = {page: row["operations"][page] for page in DEB_PAGES}
-                    # Retain an identity contradiction when individual page
-                    # probe states are collapsed into the package observation.
-                    row["operations"]["packages"] = ("TARGET_CHANGED" if any(row["operations"][page] == "TARGET_CHANGED" for page in DEB_PAGES)
-                                                     else "OBSERVED" if obs["packages"]["status"] == "observed" else "PARTIAL")
-                else:
-                    obs["packages"] = _qualify_local_packages(_project_local_packages(manager, *values["packages"]))
-                if manager in ("deb", "rpm"):
-                    obs["systemd"] = systemd_projection({
-                        "service": (values["service-files"], values["service-units"]),
-                        "timer": (values["timer-files"], values["timer-units"])})
-                    for probe, key in (("service-files", "unit_files_status"), ("service-units", "runtime_status"),
-                                       ("timer-files", "timer_files_status"), ("timer-units", "timer_runtime_status")):
-                        row["operations"][probe] = systemd_source_state(obs["systemd"], key, row["operations"][probe])
-            for page in DEB_PAGES:
-                row["operations"].pop(page, None)
-            if manager == "apk":
-                for probe in GUEST_PROBES[3:]:
-                    # The reviewed APK profile has no systemd probe. Keep the
-                    # raw capture state separately even if allocation stopped
-                    # before these inapplicable slots were visited.
-                    if (row["operations"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "UNKNOWN", "DEADLINE_NOT_STARTED") and
-                            row["capture_states"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "DEADLINE_NOT_STARTED")):
-                        row["operations"][probe] = "NOT_APPLICABLE"
-            if plan.get("metadata_profile") == GUEST_METADATA_PROFILE:
-                metadata, reasons = {}, {}
-                for probe in GUEST_METADATA_PROBES:
-                    eligibility = (_guest_metadata_eligibility(obs.get("packages"), probe)
-                                   if manager == "deb" else "PLATFORM_NOT_REVIEWED")
-                    reasons[probe] = eligibility
-                    # Never normalize unqualified or failed reads, even if a
-                    # synthetic/old capture returned bytes for an ineligible route.
-                    value, state = values[probe]
-                    metadata["linux-" + probe] = _local_linux_metadata(
-                        "linux-" + probe, value if eligibility == "ELIGIBLE" and state == "observed" else None)
-                    if row["operations"][probe] == "OBSERVED" and metadata["linux-" + probe]["status"] != "observed":
-                        row["operations"][probe] = "PARSE_FAILED"
-                    elif eligibility == "PLATFORM_NOT_REVIEWED" and row["operations"][probe] in (
-                            "ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "DEADLINE_NOT_STARTED"):
-                        row["operations"][probe] = "UNSUPPORTED"
-                row["metadata_eligibility"] = reasons
-                obs["linux_metadata"] = metadata
-            if plan.get("runtime_profile") == GUEST_RUNTIME_PROFILE:
-                probe = GUEST_RUNTIME_PROBE
+                    last_known[index] = current
+            changed |= state == "TARGET_CHANGED"
+            if state not in GUEST_OBSERVATION_STATES:
+                state = "UNKNOWN"
+            row["operations"][probe] = state
+            values[probe] = (value, {"OBSERVED": "observed", "TIMEOUT": "timeout",
+                "OUTPUT_TRUNCATED": "truncated", "GUEST_OUTPUT_TRUNCATED": "truncated"}.get(state, "unavailable"))
+        from .admin_readonly_runtime import _platform
+        obs["platform"] = _platform(values["os"][0], values["kernel"][0])
+        manager = LINUX_DISTRIBUTION_MANAGERS.get(obs["platform"]["distribution_id"])
+        if manager:
+            if manager == "deb" and plan.get("partition_profile") == PARTITION_PROFILE and target["type"] == "qemu":
+                obs["packages"], row["package_partitions"] = _merge_deb_partitions(values)
+                row["package_partitions"]["page_observation_states"] = {page: row["operations"][page] for page in DEB_PAGES}
+                # Retain an identity contradiction when individual page
+                # probe states are collapsed into the package observation.
+                row["operations"]["packages"] = ("TARGET_CHANGED" if any(row["operations"][page] == "TARGET_CHANGED" for page in DEB_PAGES)
+                                                 else "OBSERVED" if obs["packages"]["status"] == "observed" else "PARTIAL")
+            else:
+                obs["packages"] = _qualify_local_packages(_project_local_packages(manager, *values["packages"]))
+            if manager in ("deb", "rpm"):
+                obs["systemd"] = systemd_projection({
+                    "service": (values["service-files"], values["service-units"]),
+                    "timer": (values["timer-files"], values["timer-units"])})
+                for probe, key in (("service-files", "unit_files_status"), ("service-units", "runtime_status"),
+                                   ("timer-files", "timer_files_status"), ("timer-units", "timer_runtime_status")):
+                    row["operations"][probe] = systemd_source_state(obs["systemd"], key, row["operations"][probe])
+        for page in DEB_PAGES:
+            row["operations"].pop(page, None)
+        if manager == "apk":
+            for probe in GUEST_PROBES[3:]:
+                # The reviewed APK profile has no systemd probe. Keep the
+                # raw capture state separately even if allocation stopped
+                # before these inapplicable slots were visited.
+                if (row["operations"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "UNKNOWN", "DEADLINE_NOT_STARTED") and
+                        row["capture_states"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "DEADLINE_NOT_STARTED")):
+                    row["operations"][probe] = "NOT_APPLICABLE"
+        if plan.get("metadata_profile") == GUEST_METADATA_PROFILE:
+            metadata, reasons = {}, {}
+            for probe in GUEST_METADATA_PROBES:
                 eligibility = (_guest_metadata_eligibility(obs.get("packages"), probe)
                                if manager == "deb" else "PLATFORM_NOT_REVIEWED")
-                row["metadata_eligibility"][probe] = eligibility
+                reasons[probe] = eligibility
+                # Never normalize unqualified or failed reads, even if a
+                # synthetic/old capture returned bytes for an ineligible route.
                 value, state = values[probe]
-                projection = _process_executable_observation(value if eligibility == "ELIGIBLE" and state == "observed" else None)
-                if row["operations"][probe] == "OBSERVED":
-                    row["operations"][probe] = projection["state"]
-                else:
-                    projection = {**projection, "state": row["operations"][probe]}
-                obs["runtime_executables"] = projection
-            direct = plan.get("qga_metadata_profile") == QGA_DIRECT_PROFILE and target["type"] == "qemu"
-            if direct:
-                obs["qga_metadata"] = {}
-                for probe in QGA_DIRECT_PROBES:
-                    value, state = values[probe]
-                    projection = _qga_direct_projection(probe, value if state == "observed" else None)
-                    obs["qga_metadata"][probe] = projection
-                    if row["operations"][probe] == "OBSERVED" and projection["status"] != "observed":
-                        row["operations"][probe] = {"partial": "PARTIAL", "unavailable": "UNKNOWN"}.get(
-                            projection["status"], "PARSE_FAILED")
-                # Capability absence is distinct from an attempted but failed read.
-                from .admin_readonly_runtime import project_qga_capabilities
-                caps = project_qga_capabilities(_guest_json(fd, prefix + "capabilities", size))
-                for probe in (*QGA_DIRECT_PROBES, *GUEST_PROBES, *GUEST_METADATA_PROBES,
-                              *((GUEST_RUNTIME_PROBE,) if plan.get("runtime_profile") == GUEST_RUNTIME_PROFILE else ())):
-                    unsupported = ("guest-" + probe[4:] not in caps if probe in QGA_DIRECT_PROBES else
-                                   not {"guest-exec", "guest-exec-status"} <= caps)
-                    if unsupported and row["operations"].get(probe) == "ACCESS_UNAVAILABLE" and caps:
-                        row["operations"][probe] = "UNSUPPORTED"
-                if "runtime_executables" in obs:
-                    obs["runtime_executables"]["state"] = row["operations"][GUEST_RUNTIME_PROBE]
-            if expanded:
-                config_probe = next((p for p in QGA_DIRECT_PROBES if direct and
-                    capture_states.get(prefix + p + "-read") == "SUCCESS"), "kernel")
-                config = _guest_config_observation(fd, target,
-                    [prefix + config_probe + "-pre-config", prefix + config_probe + "-post-config"], size)
-                if changed or config["state"] == "TARGET_CHANGED":
-                    config.update(state="TARGET_CHANGED", detail=None, declared_references=None)
-                    changed = True
-                    row["operations"]["kernel"] = "TARGET_CHANGED"
-                row["pve_configuration"] = config
-            if changed:
-                # An incarnation contradiction takes precedence over detail
-                # validation. Never let a private label hide target change.
-                row["observations"] = {}
-                row["state"] = "TARGET_CHANGED"
-                row["evidence_operations"] = [op for op in verdict["sealed_evidence"] if op.startswith(prefix)]
-                continue
-            # The current Local Linux sections have independent sources and
-            # validation contracts. A rejected private label in one section
-            # must not erase other validated observations or their evidence.
-            # Keep the legacy validator unchanged; never publish rejected data.
-            section_probes = {"platform": GUEST_PROBES[:2],
-                              "packages": GUEST_PROBES[2:3],
-                              "systemd": GUEST_PROBES[3:], "linux_metadata": GUEST_METADATA_PROBES,
-                              "qga_metadata": QGA_DIRECT_PROBES, "runtime_executables": (GUEST_RUNTIME_PROBE,)}
-            failures = {}
-            for section, detail in obs.items():
-                if section not in section_probes:
-                    raise LocalAuditError("Unregistered local guest detail section")
-                if section in ("qga_metadata", "runtime_executables", "systemd"):
-                    # Each detail is a closed enum/count projection, not raw metadata.
-                    row["observations"][section] = detail
-                    continue
-                try:
-                    row["observations"].update(_admin_linux_detail({section: detail}))
-                except ValueError:
-                    failures[section] = "PROJECTION_REJECTED"
-            if failures:
-                row["normalization_failures"] = failures
-            # Probe states still describe guarded capture, not normalization.
-            # Only accepted sections can qualify a positive summary/count.
-            accepted = row["observations"]
-            if "systemd" in accepted:
-                row["systemd_coverage"] = systemd_coverage(service_files=row["operations"]["service-files"],
-                    service_units=row["operations"]["service-units"], timer_files=row["operations"]["timer-files"],
-                    timer_units=row["operations"]["timer-units"])
-            if "runtime_executables" in accepted:
-                row["runtime_service_label_observation"] = _runtime_service_label_observation(
-                    accepted["runtime_executables"], accepted.get("systemd"))
-            if plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE:
-                exe, exe_state = values.get(GUEST_RUNTIME_PROBE,(None,"unavailable"))
-                mount, mount_state = values.get("mountinfo",(None,"unavailable"))
-                row["personal_runtime_paths"] = _personal_runtime_paths(
-                    exe if exe_state == "observed" else None, mount if mount_state == "observed" else None)
-            if plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE and target["type"] == "lxc":
-                applicability = {}
-                for probe in GUEST_APPLIANCE_REGISTRY:
-                    state = application_route_state(accepted.get("packages"), probe, capture_state=row["operations"]["packages"])
-                    applicability[probe] = state
-                    # Only a resolver denial without argv or streams can be reclassified.
-                    # A launched failure or budget cutoff remains its actual disposition.
-                    if row["capture_states"][probe] == "ACCESS_UNAVAILABLE":
-                        read_doc = _meta(fd, prefix + probe + "-read.result.json")
-                        if read_doc.get("argv_sha256") is None and not read_doc.get("streams") and state in ("NOT_APPLICABLE", "UNKNOWN"):
-                            row["operations"][probe] = state
-                row["application_applicability"] = applicability
-                appliance = _personal_guest_appliance(values, accepted.get("packages"), prefix, plan["origin_inventory_sha256"])
-                row["personal_appliance"] = appliance
-                pbs = appliance.get("pbs")
-                for probe, field in (("pbs-datastores","datastores"),("pbs-tasks","history"),
-                                     ("pbs-verify","verify"),("pbs-prune","prune"),("pbs-gc","gc"),("pbs-sync","sync")):
-                    if row["operations"][probe] == "OBSERVED":
-                        detail = (pbs.get(field) if field in ("datastores","history") else pbs.get("jobs",{}).get(field)) if type(pbs) is dict else None
-                        if type(detail) is not dict or detail.get("visible_count") is None:
-                            row["operations"][probe] = "PARSE_FAILED"
-                for probe, unit in (("app-docker-unit","docker.service"),("app-pbs-unit","proxmox-backup-proxy.service")):
-                    if row["operations"][probe] == "OBSERVED" and not any(r["unit"] == unit and r["state"] == "OBSERVED" for r in appliance["services"]):
-                        row["operations"][probe] = "PARSE_FAILED"
-            if any(row["operations"][probe] == "OBSERVED"
-                   for section in accepted for probe in section_probes[section]):
-                row["state"] = "PARTIAL"  # bounded stage, not complete guest inventory
-                required = GUEST_PROBES if manager in ("deb", "rpm") else GUEST_PROBES[:3]
-                row["bounded_stage_complete"] = bool(not failures and manager and
-                    accepted.get("platform", {}).get("status") == "observed" and
-                    accepted.get("packages", {}).get("status") == "observed" and
-                    (manager == "apk" or accepted.get("systemd", {}).get("status") == "observed") and
-                    all(row["operations"][probe] == "OBSERVED" for probe in required) and
-                    (not expanded or (row["pve_configuration"]["state"] == "OBSERVED" and all(
-                        row["operations"][probe] == "OBSERVED" for probe in GUEST_METADATA_PROBES))) and
-                    (not direct or all(row["operations"][probe] in ("OBSERVED", "UNSUPPORTED") for probe in QGA_DIRECT_PROBES)) and
-                    (plan.get("runtime_profile") != GUEST_RUNTIME_PROFILE or row["operations"][GUEST_RUNTIME_PROBE] == "OBSERVED"))
+                metadata["linux-" + probe] = _local_linux_metadata(
+                    "linux-" + probe, value if eligibility == "ELIGIBLE" and state == "observed" else None)
+                if row["operations"][probe] == "OBSERVED" and metadata["linux-" + probe]["status"] != "observed":
+                    row["operations"][probe] = "PARSE_FAILED"
+                elif eligibility == "PLATFORM_NOT_REVIEWED" and row["operations"][probe] in (
+                        "ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "DEADLINE_NOT_STARTED"):
+                    row["operations"][probe] = "UNSUPPORTED"
+            row["metadata_eligibility"] = reasons
+            obs["linux_metadata"] = metadata
+        if plan.get("runtime_profile") == GUEST_RUNTIME_PROFILE:
+            probe = GUEST_RUNTIME_PROBE
+            eligibility = (_guest_metadata_eligibility(obs.get("packages"), probe)
+                           if manager == "deb" else "PLATFORM_NOT_REVIEWED")
+            row["metadata_eligibility"][probe] = eligibility
+            value, state = values[probe]
+            projection = _process_executable_observation(value if eligibility == "ELIGIBLE" and state == "observed" else None)
+            if row["operations"][probe] == "OBSERVED":
+                row["operations"][probe] = projection["state"]
             else:
-                row["state"] = "PARSE_FAILED" if failures else "UNKNOWN"
+                projection = {**projection, "state": row["operations"][probe]}
+            obs["runtime_executables"] = projection
+        direct = plan.get("qga_metadata_profile") == QGA_DIRECT_PROFILE and target["type"] == "qemu"
+        if direct:
+            obs["qga_metadata"] = {}
+            for probe in QGA_DIRECT_PROBES:
+                value, state = values[probe]
+                projection = _qga_direct_projection(probe, value if state == "observed" else None)
+                obs["qga_metadata"][probe] = projection
+                if row["operations"][probe] == "OBSERVED" and projection["status"] != "observed":
+                    row["operations"][probe] = {"partial": "PARTIAL", "unavailable": "UNKNOWN"}.get(
+                        projection["status"], "PARSE_FAILED")
+            # Capability absence is distinct from an attempted but failed read.
+            from .admin_readonly_runtime import project_qga_capabilities
+            caps = project_qga_capabilities(_guest_json(fd, prefix + "capabilities", size))
+            for probe in (*QGA_DIRECT_PROBES, *GUEST_PROBES, *GUEST_METADATA_PROBES,
+                          *((GUEST_RUNTIME_PROBE,) if plan.get("runtime_profile") == GUEST_RUNTIME_PROFILE else ())):
+                unsupported = ("guest-" + probe[4:] not in caps if probe in QGA_DIRECT_PROBES else
+                               not {"guest-exec", "guest-exec-status"} <= caps)
+                if unsupported and row["operations"].get(probe) == "ACCESS_UNAVAILABLE" and caps:
+                    row["operations"][probe] = "UNSUPPORTED"
+            if "runtime_executables" in obs:
+                obs["runtime_executables"]["state"] = row["operations"][GUEST_RUNTIME_PROBE]
+        if expanded:
+            config_probe = next((p for p in QGA_DIRECT_PROBES if direct and
+                capture_states.get(prefix + p + "-read") == "SUCCESS"), "kernel")
+            config = _guest_config_observation(fd, target,
+                [prefix + config_probe + "-pre-config", prefix + config_probe + "-post-config"], size)
+            if changed or config["state"] == "TARGET_CHANGED":
+                config.update(state="TARGET_CHANGED", detail=None, declared_references=None)
+                changed = True
+                row["operations"]["kernel"] = "TARGET_CHANGED"
+            row["pve_configuration"] = config
+        if changed:
+            # An incarnation contradiction takes precedence over detail
+            # validation. Never let a private label hide target change.
+            row["observations"] = {}
+            row["state"] = "TARGET_CHANGED"
             row["evidence_operations"] = [op for op in verdict["sealed_evidence"] if op.startswith(prefix)]
-    finally:
-        os.close(fd)
-    if verify_local(path) != verdict:
-        raise LocalAuditError("Guest run changed during analysis")
+            continue
+        # The current Local Linux sections have independent sources and
+        # validation contracts. A rejected private label in one section
+        # must not erase other validated observations or their evidence.
+        # Keep the legacy validator unchanged; never publish rejected data.
+        section_probes = {"platform": GUEST_PROBES[:2],
+                          "packages": GUEST_PROBES[2:3],
+                          "systemd": GUEST_PROBES[3:], "linux_metadata": GUEST_METADATA_PROBES,
+                          "qga_metadata": QGA_DIRECT_PROBES, "runtime_executables": (GUEST_RUNTIME_PROBE,)}
+        failures = {}
+        for section, detail in obs.items():
+            if section not in section_probes:
+                raise LocalAuditError("Unregistered local guest detail section")
+            if section in ("qga_metadata", "runtime_executables", "systemd"):
+                # Each detail is a closed enum/count projection, not raw metadata.
+                row["observations"][section] = detail
+                continue
+            try:
+                row["observations"].update(_admin_linux_detail({section: detail}))
+            except ValueError:
+                failures[section] = "PROJECTION_REJECTED"
+        if failures:
+            row["normalization_failures"] = failures
+        # Probe states still describe guarded capture, not normalization.
+        # Only accepted sections can qualify a positive summary/count.
+        accepted = row["observations"]
+        if "systemd" in accepted:
+            row["systemd_coverage"] = systemd_coverage(service_files=row["operations"]["service-files"],
+                service_units=row["operations"]["service-units"], timer_files=row["operations"]["timer-files"],
+                timer_units=row["operations"]["timer-units"])
+        if "runtime_executables" in accepted:
+            row["runtime_service_label_observation"] = _runtime_service_label_observation(
+                accepted["runtime_executables"], accepted.get("systemd"))
+        if plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE:
+            exe, exe_state = values.get(GUEST_RUNTIME_PROBE,(None,"unavailable"))
+            mount, mount_state = values.get("mountinfo",(None,"unavailable"))
+            row["personal_runtime_paths"] = _personal_runtime_paths(
+                exe if exe_state == "observed" else None, mount if mount_state == "observed" else None)
+        if plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE and target["type"] == "lxc":
+            applicability = {}
+            for probe in GUEST_APPLIANCE_REGISTRY:
+                state = application_route_state(accepted.get("packages"), probe, capture_state=row["operations"]["packages"])
+                applicability[probe] = state
+                # Only a resolver denial without argv or streams can be reclassified.
+                # A launched failure or budget cutoff remains its actual disposition.
+                if row["capture_states"][probe] == "ACCESS_UNAVAILABLE":
+                    read_doc = _meta(fd, prefix + probe + "-read.result.json")
+                    if read_doc.get("argv_sha256") is None and not read_doc.get("streams") and state in ("NOT_APPLICABLE", "UNKNOWN"):
+                        row["operations"][probe] = state
+            row["application_applicability"] = applicability
+            appliance = _personal_guest_appliance(values, accepted.get("packages"), prefix, plan["origin_inventory_sha256"])
+            row["personal_appliance"] = appliance
+            pbs = appliance.get("pbs")
+            for probe, field in (("pbs-datastores","datastores"),("pbs-tasks","history"),
+                                 ("pbs-verify","verify"),("pbs-prune","prune"),("pbs-gc","gc"),("pbs-sync","sync")):
+                if row["operations"][probe] == "OBSERVED":
+                    detail = (pbs.get(field) if field in ("datastores","history") else pbs.get("jobs",{}).get(field)) if type(pbs) is dict else None
+                    if type(detail) is not dict or detail.get("visible_count") is None:
+                        row["operations"][probe] = "PARSE_FAILED"
+            for probe, unit in (("app-docker-unit","docker.service"),("app-pbs-unit","proxmox-backup-proxy.service")):
+                if row["operations"][probe] == "OBSERVED" and not any(r["unit"] == unit and r["state"] == "OBSERVED" for r in appliance["services"]):
+                    row["operations"][probe] = "PARSE_FAILED"
+        if any(row["operations"][probe] == "OBSERVED"
+               for section in accepted for probe in section_probes[section]):
+            row["state"] = "PARTIAL"  # bounded stage, not complete guest inventory
+            required = GUEST_PROBES if manager in ("deb", "rpm") else GUEST_PROBES[:3]
+            row["bounded_stage_complete"] = bool(not failures and manager and
+                accepted.get("platform", {}).get("status") == "observed" and
+                accepted.get("packages", {}).get("status") == "observed" and
+                (manager == "apk" or accepted.get("systemd", {}).get("status") == "observed") and
+                all(row["operations"][probe] == "OBSERVED" for probe in required) and
+                (not expanded or (row["pve_configuration"]["state"] == "OBSERVED" and all(
+                    row["operations"][probe] == "OBSERVED" for probe in GUEST_METADATA_PROBES))) and
+                (not direct or all(row["operations"][probe] in ("OBSERVED", "UNSUPPORTED") for probe in QGA_DIRECT_PROBES)) and
+                (plan.get("runtime_profile") != GUEST_RUNTIME_PROFILE or row["operations"][GUEST_RUNTIME_PROBE] == "OBSERVED"))
+        else:
+            row["state"] = "PARSE_FAILED" if failures else "UNKNOWN"
+        row["evidence_operations"] = [op for op in verdict["sealed_evidence"] if op.startswith(prefix)]
     return {"schema": GUEST_REPORT_SCHEMA, "projection_profile": PROFILE, "private_only": True, "integrity_verified": verdict["integrity_verified"],
             "full_inventory_verified": False, "fresh_inventory_matched": fresh, "guests": rows,
             "bounded_stage_complete": verdict["integrity_verified"] and fresh and all(row["bounded_stage_complete"] for row in rows),
