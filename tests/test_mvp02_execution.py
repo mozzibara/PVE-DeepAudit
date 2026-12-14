@@ -45,9 +45,17 @@ class ExecutionTests(unittest.TestCase):
             boundary = e.FixtureGroup()
             budget = e.BatchBudget(SessionDeadline(), self.policy, boundary.usage())
             window = {"node": "fixture", "since": 1700000000, "until": 1700000000+90*86400}
-            result = e.capture_fixed_host_fixture(fd, "platform", "host-platform", window=window,
-                        boundary=boundary, budget=budget, duration_ns=self.policy.command_ns,
-                        cap=4096, check=lambda: None)
+            # The fixed Worker suite runs in a user namespace: host-root
+            # ownership is not an invariant of its stat view. Model only
+            # successful trusted-vector resolution in this unit test; the
+            # actual exact executable, gate and capture remain exercised.
+            # ci_local_cgroup.py exercises the unmocked host trust check.
+            vector = ("/usr/bin/uname", "-srm")
+            with patch.object(raw, "_trusted_vector", return_value=vector) as trusted:
+                result = e.capture_fixed_host_fixture(fd, "platform", "host-platform", window=window,
+                            boundary=boundary, budget=budget, duration_ns=self.policy.command_ns,
+                            cap=4096, check=lambda: None)
+            trusted.assert_called_once_with(vector)
             self.assertEqual(result["state"], "OBSERVED")
             self.assertTrue(result["released"])
             self.assertFalse(result["host_containment_verified"])
@@ -56,6 +64,24 @@ class ExecutionTests(unittest.TestCase):
                 e.capture_fixed_host_fixture(fd, "denied", "pve-version", window=window,
                         boundary=boundary, budget=budget, duration_ns=self.policy.command_ns,
                         cap=4096, check=lambda: None)
+        finally:
+            os.close(fd)
+
+    def test_fixed_host_dispatch_denies_untrusted_executable_before_worker(self):
+        fd = raw._private_dir(self.base)
+        try:
+            boundary = e.FixtureGroup()
+            budget = e.BatchBudget(SessionDeadline(), self.policy, boundary.usage())
+            window = {"node": "fixture", "since": 1700000000, "until": 1700000000+90*86400}
+            with patch.object(raw, "_trusted_vector", side_effect=PermissionError("Untrusted executable path")) as trusted, \
+                    patch.object(e, "_capture_worker") as worker:
+                with self.assertRaisesRegex(PermissionError, "Untrusted executable path"):
+                    e.capture_fixed_host_fixture(fd, "platform", "host-platform", window=window,
+                                boundary=boundary, budget=budget, duration_ns=self.policy.command_ns,
+                                cap=4096, check=lambda: None)
+            trusted.assert_called_once_with(("/usr/bin/uname", "-srm"))
+            worker.assert_not_called()
+            self.assertEqual(list(self.base.iterdir()), [])
         finally:
             os.close(fd)
 

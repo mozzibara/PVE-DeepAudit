@@ -274,7 +274,14 @@ class CollectorTests(unittest.TestCase):
 
     def test_integrated_fixed_platform_capture_and_replay(self):
         _, _, data = self.fixtures(0)
-        path = self.run_case(data, bounded=True, fixed_platform=True)
+        # Unit-test only: the pinned Worker user namespace need not expose
+        # host-root UID 0. Keep real gated execution of the exact reviewed
+        # vector and independent replay; hosted delegated acceptance covers
+        # the actual, unmocked trusted executable path check.
+        vector = ("/usr/bin/uname", "-srm")
+        with patch.object(raw, "_trusted_vector", return_value=vector) as trusted:
+            path = self.run_case(data, bounded=True, fixed_platform=True)
+        trusted.assert_called_once_with(vector)
         start = json.loads((path / "host-platform.start.json").read_text())
         result = json.loads((path / "host-platform.result.json").read_text())
         self.assertEqual(start["transport"], "fixed-platform-fixture")
@@ -287,6 +294,21 @@ class CollectorTests(unittest.TestCase):
         data[raw._fixed_host_vectors("host-platform", v2=False, window=self.window)[0]] = b"synthetic"
         with self.assertRaisesRegex(raw.LocalAuditError, "Ambiguous"):
             self.run_case(data, bounded=True, fixed_platform=True)
+
+    def test_fixed_platform_trust_failure_never_publishes_verification(self):
+        _, _, data = self.fixtures(0)
+        with patch.object(raw, "_trusted_vector", side_effect=PermissionError("Untrusted executable path")) as trusted:
+            with self.assertRaisesRegex(PermissionError, "Untrusted executable path"):
+                self.run_case(data, bounded=True, fixed_platform=True)
+        trusted.assert_called_once_with(("/usr/bin/uname", "-srm"))
+        sessions = list(self.base.glob("run-*"))
+        self.assertEqual(len(sessions), 1)
+        self.assertTrue(sessions[0].is_dir())
+        self.assertTrue((sessions[0] / "host-platform.start.json").is_file())
+        self.assertFalse((sessions[0] / "host-platform.result.json").exists())
+        self.assertFalse((self.base / (sessions[0].name + "-verification.json")).exists())
+        with self.assertRaises((raw.LocalAuditError, OSError)):
+            c.verify_session(sessions[0])
 
     def test_fixed_dispatch_denies_unknown_operation_and_unbound_guest(self):
         route = c.fixed_dispatch(None, node="fixture", window=self.window, operation="host-platform")
