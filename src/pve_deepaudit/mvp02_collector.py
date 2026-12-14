@@ -447,6 +447,8 @@ class Ledger:
             raise raw.LocalAuditError("Duplicate ledger record")
         charge = ((len(raw._metadata_bytes(doc)) + 4095) // 4096) * 4096 + 4096
         if self.stored + charge > ex.DISK_CAP:
+            if self.fixtures is not None:
+                raise ex.StorageInterrupted("C06 ledger storage limit during publication")
             raise raw.LocalAuditError("C06 ledger storage limit")
         if self.fixtures is None:
             if raw._metadata_bytes(raw._meta(self.fd, name)) != raw._metadata_bytes(doc):
@@ -455,7 +457,7 @@ class Ledger:
             fs = os.fstatvfs(self.fd)
             reserve = max(2 * 1024**3, fs.f_blocks * fs.f_frsize // 10)
             if raw._free(self.fd) - charge < reserve:
-                raise raw.LocalAuditError("C06 ledger storage limit")
+                raise ex.StorageInterrupted("C06 ledger reserve exhausted during publication")
             raw._publish(self.fd, name, doc)
         self.files.add(name)
         self.stored += charge
@@ -1190,6 +1192,7 @@ def inspect_interrupted_session(path):
                            "files_present": len(snapshot), "pending_or_guarded_files": sum(
                                n.endswith(".pending") or n.endswith(raw._CHECKPOINT_SUFFIX) for n in snapshot),
                            "replayed_results": 0, "replayed_checkpoints": 0, "checkpoint_chain": None,
+                           "checkpointed_operations": 0, "validated_uncheckpointed_results": 0,
                            "reason": "MISSING_OR_INVALID_MANIFEST"}
                 try:
                     manifest = _read_manifest(fd, path)
@@ -1215,6 +1218,8 @@ def inspect_interrupted_session(path):
                             receipt = raw._meta(parent, path.name+"-verification.json")
                         except FileNotFoundError:
                             pass
+                        except (raw.LocalAuditError, ValueError, TypeError, OSError):
+                            summary.update(reason="INVALID_OR_UNCOMMITTED_RECEIPT")
                         else:
                             if receipt == expected and raw._meta(parent, path.name+"-verification.json") == expected:
                                 summary.update(state="VERIFIED_RECEIPT", reason="VERIFIED",
@@ -1224,7 +1229,8 @@ def inspect_interrupted_session(path):
                     else:
                         summary["reason"] = "UNSEALED_OR_EXTRA_FILES"
                 summary.update(replayed_results=len(ledger.results), replayed_checkpoints=ledger.batch_count,
-                               checkpoint_chain=ledger.batch_chain)
+                               checkpoint_chain=ledger.batch_chain, checkpointed_operations=ledger.batch_first,
+                               validated_uncheckpointed_results=max(0,len(ledger.results)-ledger.batch_first))
                 raw._finish_snapshot(path, fd, snapshot)
                 check()
                 return summary

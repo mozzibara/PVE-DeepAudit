@@ -816,6 +816,14 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
     released = False
     reason = "COMMAND_COMPLETE"
     contained = False
+    interrupted = False
+    def append(sink, data):
+        try:
+            sink.append(data)
+        except OSError as exc:
+            # A failed short write/fsync (including EIO) cannot describe
+            # a complete segment, even if the process has already exited.
+            raise StorageInterrupted("C06 raw segment write interrupted") from exc
     try:
         check()
         boundary.check_limits(force=True)
@@ -879,7 +887,7 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
                     allowed = min(len(data), cap - sum(counts.values()), _space(fd, policy, stored + sum(counts.values()), reserve=reserve))
                     if allowed:
                         piece = data[:allowed]
-                        sinks[key.data].append(piece)
+                        append(sinks[key.data], piece)
                         hashes[key.data].update(piece)
                         counts[key.data] += allowed
                     if allowed < len(data):
@@ -901,7 +909,7 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
                     projected_state = "STORAGE_LIMIT"
                     reason = "STORAGE_LIMIT"
                 else:
-                    sinks["stdout"].append(qualified)
+                    append(sinks["stdout"], qualified)
                     hashes["stdout"].update(qualified)
                     counts["stdout"] = len(qualified)
         else:
@@ -909,6 +917,7 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
             boundary.check_limits(force=True)
     except BaseException as exc:
         storage_failed = _storage_interrupted(exc)
+        interrupted = storage_failed or not isinstance(exc, Exception)
         reason = ("STORAGE_LIMIT" if storage_failed else
                   "CGROUP_LIMIT_DRIFT" if isinstance(exc, SharedBoundaryError) else "SUPERVISOR_ERROR")
         if proc is not None and proc.returncode is None:
@@ -927,10 +936,16 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
             for pipe in (proc.stdin, proc.stdout, proc.stderr):
                 pipe.close()
         transient.clear()
-        for sink in sinks.values():
-            try:
-                sink.finish()
-            finally:
+        try:
+            # finish() describes the last complete part. Never call it
+            # after a failed write; close every descriptor, retain bytes.
+            if not interrupted:
+                for sink in sinks.values():
+                    sink.finish()
+        except OSError as exc:
+            raise StorageInterrupted("C06 raw segment finish interrupted") from exc
+        finally:
+            for sink in sinks.values():
                 sink.close()
     if reason == "COMMAND_COMPLETE":
         matched = (mode in ("ok", "payload") and counts["stdout"] == len(expected)
@@ -972,6 +987,7 @@ class ProgressWatch:
     def __init__(self, now, policy):
         self.heartbeat = self.progress = now
         self.wait_start = None
+        self.wait_used = 0
         self.policy = policy
         self.sequence = 0
 
@@ -982,12 +998,16 @@ class ProgressWatch:
             elif event == ord("P") and self.wait_start is None:
                 self.heartbeat = self.progress = now
                 self.sequence += 1
+                self.wait_used = 0
             elif event == ord("W") and self.wait_start is None:
+                if self.wait_used >= self.policy.pressure_ns + 15 * NS or now-self.progress >= self.policy.stale_ns:
+                    raise raw.LocalAuditError("C06 supervisor pressure wait admission denied")
                 self.heartbeat = self.wait_start = now
             elif event == ord("E") and self.wait_start is not None:
                 # Exclude a bounded, declared pressure wait, not arbitrary
                 # silence. Repeated heartbeats cannot extend its own limit.
-                if now - self.wait_start > self.policy.pressure_ns + 15 * NS:
+                self.wait_used += now - self.wait_start
+                if self.wait_used > self.policy.pressure_ns + 15 * NS:
                     raise raw.LocalAuditError("C06 supervisor pressure wait limit; unverified evidence retained")
                 self.progress = min(now, self.progress + now - self.wait_start)
                 self.heartbeat, self.wait_start = now, None
@@ -998,7 +1018,7 @@ class ProgressWatch:
         if now - self.heartbeat >= self.policy.stale_ns:
             raise raw.LocalAuditError("C06 supervisor stale heartbeat; unverified evidence retained")
         if self.wait_start is not None:
-            if now - self.wait_start >= self.policy.pressure_ns + 15 * NS:
+            if self.wait_used + now - self.wait_start >= self.policy.pressure_ns + 15 * NS:
                 raise raw.LocalAuditError("C06 supervisor pressure wait limit; unverified evidence retained")
         elif now - self.progress >= self.policy.stale_ns:
             raise raw.LocalAuditError("C06 supervisor no semantic progress; unverified evidence retained")
@@ -1645,10 +1665,22 @@ def _bounded_replay(path, deadline, policy, boundary, *, collector=False):
             if selector.get_map() or not _exited(proc):
                 result["state"] = "REPLAY_TIMEOUT"
                 return result
+        if _boottime_ns() >= end:
+            result["state"] = "REPLAY_TIMEOUT"
+            return result
         boundary.check_limits(force=True)
+        if _boottime_ns() >= end:
+            result["state"] = "REPLAY_TIMEOUT"
+            return result
         if boundary.populated() or proc.wait(timeout=.01) != 0:
             return result
+        if _boottime_ns() >= end:
+            result["state"] = "REPLAY_TIMEOUT"
+            return result
         doc = json.loads(data)
+        if _boottime_ns() >= end:
+            result["state"] = "REPLAY_TIMEOUT"
+            return result
         if (type(doc) is dict and set(doc) == {"integrity_verified", "result_sha256"} and
                 doc["integrity_verified"] is True and raw._is_sha(doc["result_sha256"])):
             result = {"state": "REPLAY_VERIFIED", **doc}

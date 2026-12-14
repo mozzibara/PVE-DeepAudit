@@ -239,6 +239,42 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises((raw.LocalAuditError,OSError)):
             c.verify_receipt(path)
 
+    def test_t21_crash_after_rename_retains_publication_guard(self):
+        _, _, data = self.fixtures(0)
+        rename = raw._rename_noreplace
+        def crash_after_rename(fd, source, destination):
+            rename(fd, source, destination)
+            if destination == "guest-resources.result.json":
+                os._exit(73)
+        with patch.object(raw,"_rename_noreplace",side_effect=crash_after_rename):
+            with self.assertRaisesRegex(raw.LocalAuditError,"child failed"):
+                ex._supervise_fixture(lambda:self.run_case(data,projected=True),
+                    boundary=ex.FixtureGroup(),deadline=SessionDeadline(),policy=ex.Policy())
+        path = next(self.base.glob("run-*"))
+        self.assertTrue((path/"guest-resources.result.json").exists())
+        self.assertTrue((path/("guest-resources.result.json"+raw._CHECKPOINT_SUFFIX)).exists())
+        before = {p.name:p.read_bytes() for p in path.iterdir()}
+        proof = c.inspect_interrupted_session(path)
+        self.assertEqual(proof["state"],"UNVERIFIED_INTERRUPTED")
+        self.assertEqual(proof["replayed_results"],1)
+        self.assertEqual(proof["checkpointed_operations"],0)
+        self.assertEqual(proof["validated_uncheckpointed_results"],1)
+        self.assertFalse(proof["resume_authorized"])
+        self.assertFalse((self.base/(path.name+"-verification.json")).exists())
+        self.assertEqual(before,{p.name:p.read_bytes() for p in path.iterdir()})
+
+    def test_t21_interrupted_inspection_denies_active_lock(self):
+        import fcntl
+        _, _, data = self.fixtures(0)
+        path = self.run_case(data,projected=True)
+        fd = raw._private_dir(self.base)
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                c.inspect_interrupted_session(path)
+        finally:
+            os.close(fd)
+
     def test_t17_collection_cutoff_seals_before_first_capture(self):
         _, _, data = self.fixtures(0)
         original = c.SessionDeadline

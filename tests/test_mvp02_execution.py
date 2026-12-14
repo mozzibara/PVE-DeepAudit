@@ -151,6 +151,52 @@ class ExecutionTests(unittest.TestCase):
                                  deadline=SessionDeadline(), policy=self.policy)
         self.assertLess(time.monotonic()-started, 3)
 
+    def test_t20_repeated_pressure_phases_cannot_renew_stall_budget(self):
+        watch = e.ProgressWatch(0, replace(self.policy, stale_ns=60*NS, pressure_ns=NS))
+        watch.accept(b"W",0)
+        watch.accept(b"E",10*NS)
+        watch.accept(b"W",10*NS)
+        with self.assertRaisesRegex(raw.LocalAuditError,"pressure wait limit"):
+            watch.check(16*NS)
+        watch = e.ProgressWatch(0, replace(self.policy, stale_ns=60*NS, pressure_ns=NS))
+        watch.accept(b"W",0)
+        watch.accept(b"E",10*NS)
+        watch.accept(b"P",10*NS)
+        watch.accept(b"W",10*NS)
+        watch.check(16*NS)
+
+    def test_t22_actual_partial_segment_write_never_finishes(self):
+        fd = raw._private_dir(self.base)
+        boundary = e.FixtureGroup()
+        budget = e.BatchBudget(SessionDeadline(), self.policy, boundary.usage())
+        def short_write(handle, data):
+            os.write(handle, data[:1])
+            raise OSError(errno.ENOSPC, "synthetic partial write")
+        try:
+            with patch.object(raw,"_write_all",side_effect=short_write), \
+                    patch.object(raw._SegmentSink,"finish",autospec=True) as finish:
+                with self.assertRaises(e.StorageInterrupted):
+                    e.capture_fixture(fd,"storage","ok",boundary=boundary,budget=budget,
+                                      duration_ns=self.policy.command_ns,cap=4096,check=lambda:None)
+                finish.assert_not_called()
+            self.assertEqual([p.read_bytes() for p in self.base.iterdir()],[b"f"])
+        finally:
+            os.close(fd)
+
+    def test_t20_replay_result_after_final_boundary_check_is_not_accepted(self):
+        class SlowFinalBoundary(e.FixtureGroup):
+            force_calls = 0
+            def check_limits(self, *, force=False):
+                if force:
+                    self.force_calls += 1
+                    if self.force_calls == 2:
+                        time.sleep(1.0)
+        policy = replace(self.policy,replay_ns=1_200_000_000)
+        program = e.GATE + "print('{\"integrity_verified\":true,\"result_sha256\":\"" + "a"*64 + "\"}')"
+        with patch.object(e,"REPLAY_PROGRAM",program):
+            result = e._bounded_replay(self.base,SessionDeadline(),policy,SlowFinalBoundary())
+        self.assertEqual(result,{"state":"REPLAY_TIMEOUT","integrity_verified":False})
+
     def test_t21_parent_reports_storage_interruption_without_success(self):
         def no_space():
             raise OSError(errno.ENOSPC, "synthetic")
