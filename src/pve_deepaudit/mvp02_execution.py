@@ -465,6 +465,55 @@ def _prepare_registered_worker(fd, *, node, window, operation, plan=None):
                                    GATE + "os.execv(sys.argv[1], sys.argv[1:])", *vector)
 
 
+def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary, budget,
+                                  duration_ns, cap, check, stored=0, reserve=0):
+    """Internal projected PVE/Guest transport candidate, not a live entrypoint.
+
+    The fixed dispatch is rebuilt from current saved evidence before launch.
+    The Native profile/approval handoff is not implemented yet. Fail closed
+    on PVE; only disposable non-PVE tests may exercise this adapter.
+    """
+    if Path("/etc/pve").exists():
+        raise raw.LocalAuditError("C06 signed Native admission required")
+    if (type(boundary) is not Leaf or not boundary.enforced or
+            not 0 < duration_ns <= budget.policy.command_ns or not 0 < cap <= budget.policy.output_cap):
+        raise raw.LocalAuditError("C06 projected candidate boundary required")
+    check()
+    boundary.check_limits(force=True)
+    from .mvp02_collector import production_dispatch
+    dispatch, projection = production_dispatch(fd, node=node, window=window,
+                                               operation=operation, plan=plan)
+    remote = dispatch.argv is not None and dispatch.argv[:3] == ("/usr/sbin/qm", "guest", "exec")
+    # No command or segments are created for unavailable, untrusted or
+    # unsupported routes. Permission and tool absence are known prelaunch
+    # outcomes, unlike a failure after releasing a remote request.
+    def unavailable(reason):
+        capture = {"state": "PARTIAL", "reason": reason, "returncode": None,
+                   "released": False, "host_containment_verified": False, "streams": {}}
+        return {"dispatch": dispatch, "projection_kind": projection, "capture": capture,
+                "outcome": production_failure(capture, family=dispatch.family, remote=remote)}
+    if dispatch.argv is None or projection is None:
+        return unavailable("ACCESS_UNAVAILABLE")
+    try:
+        checked, kind, command = _prepare_registered_worker(fd, node=node, window=window,
+                                                            operation=operation, plan=plan)
+    except FileNotFoundError:
+        return unavailable("TOOL_MISSING")
+    except PermissionError:
+        return unavailable("ACCESS_UNAVAILABLE")
+    if checked != dispatch or kind != projection or command is None:
+        raise raw.LocalAuditError("C06 fixed route changed before launch")
+    # A 30s operation may already have consumed part of its admission
+    # interval; the gated worker independently reserves TERM/KILL.
+    if duration_ns <= budget.policy.term_ns + budget.policy.kill_ns:
+        return unavailable("TIMEOUT_BEFORE_RELEASE")
+    capture = _capture_worker(fd, operation, command, mode="fixed-registered", expected=None,
+                              boundary=boundary, budget=budget, duration_ns=duration_ns, cap=cap,
+                              check=check, stored=stored, reserve=reserve, projection=kind, node=node)
+    return {"dispatch": dispatch, "projection_kind": kind, "capture": capture,
+            "outcome": production_failure(capture, family=dispatch.family, remote=remote)}
+
+
 def capture_fixed_host_fixture(fd, prefix, source, *, window, boundary, budget, duration_ns, cap, check, stored=0, reserve=0):
     """Exercise the real gated exec path on a disposable non-PVE Linux host.
 
@@ -623,7 +672,7 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
     if reason == "COMMAND_COMPLETE":
         matched = (mode in ("ok", "payload") and counts["stdout"] == len(expected)
                    and hashes["stdout"].hexdigest() == hashlib.sha256(expected).hexdigest()
-                   and counts["stderr"] == 0) if expected is not None else mode == "fixed-host-fixture"
+                   and counts["stderr"] == 0) if expected is not None else mode in ("fixed-host-fixture", "fixed-registered")
         state = "OBSERVED" if rc == 0 and matched else "COMMAND_FAILED"
         if boundary.enforced and not contained:
             state = "UNCERTAIN_EXECUTION"

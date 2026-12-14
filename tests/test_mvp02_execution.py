@@ -145,6 +145,27 @@ class ExecutionTests(unittest.TestCase):
             self.assertIsNone(kind)
             launch.assert_not_called()
 
+    def test_registered_candidate_maps_prelaunch_and_never_runs_on_pve(self):
+        window = {"node": "fixture", "since": 1700000000, "until": 1700000000+90*86400}
+        boundary = e.Leaf(None, lambda: None)
+        budget = SimpleNamespace(policy=self.policy)
+        args = dict(node="fixture", window=window, operation="guest-nodes", plan=None,
+                    boundary=boundary, budget=budget, duration_ns=self.policy.command_ns,
+                    cap=4096, check=lambda: None)
+        with patch.object(boundary, "check_limits"), \
+                patch.object(e, "_capture_worker") as worker, \
+                patch.object(raw, "_trusted_vector", side_effect=FileNotFoundError("missing")):
+            result = e._capture_registered_candidate(None, **args)
+            self.assertEqual(result["outcome"]["state"], "TOOL_MISSING")
+            self.assertEqual(result["outcome"]["stop_scope"], "session")
+            self.assertFalse(result["outcome"]["execution_uncertain"])
+            worker.assert_not_called()
+        with patch.object(e.Path, "exists", return_value=True), \
+                patch.object(e, "_capture_worker") as worker:
+            with self.assertRaisesRegex(raw.LocalAuditError, "signed Native admission"):
+                e._capture_registered_candidate(None, **args)
+            worker.assert_not_called()
+
     def test_production_failure_is_conservative_and_never_retries(self):
         capture = dict(state="OBSERVED", reason="COMMAND_COMPLETE", returncode=0,
                        released=True, host_containment_verified=True)

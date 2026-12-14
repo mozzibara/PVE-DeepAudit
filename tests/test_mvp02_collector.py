@@ -1,5 +1,6 @@
 """C06 source identity, round-first planning and sealed offline replay."""
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -313,6 +314,29 @@ class CollectorTests(unittest.TestCase):
         self.assertFalse((self.base / (sessions[0].name + "-verification.json")).exists())
         with self.assertRaises((raw.LocalAuditError, OSError)):
             c.verify_session(sessions[0])
+
+    def test_production_guest_route_reuses_sealed_generation_guards(self):
+        _, _, data = self.fixtures(1, 0)
+        path = self.run_case(data)
+        plan = json.loads((path / "inventory.json").read_text())
+        fd = raw._private_dir(path)
+        try:
+            for op, kind in (("g000-generation-pre-config", "guard-config"),
+                             ("g000-kernel-read", "kernel"),
+                             ("g000-os-read", "os-release")):
+                dispatch, projection = c.production_dispatch(fd, node="fixture", window=self.window,
+                                                              operation=op, plan=plan)
+                self.assertEqual(projection, kind)
+                self.assertIsNotNone(dispatch.argv)
+                self.assertTrue(raw._registered_local_guest_argv(dispatch.argv))
+            with patch.object(raw, "_trusted_vector", side_effect=lambda argv: argv):
+                dispatch, kind, command = ex._prepare_registered_worker(fd, node="fixture", window=self.window,
+                                                        operation="g000-kernel-read", plan=plan)
+            self.assertEqual(command[5:], dispatch.argv)
+            self.assertEqual(kind, "kernel")
+            self.assertEqual(dispatch.argv[:4], ("/usr/sbin/pct", "exec", "100", "--"))
+        finally:
+            os.close(fd)
 
     def test_production_dispatch_allowlist_and_denied_sensitive_routes(self):
         for op, kind in (("guest-nodes", "nodes"), ("guest-resources", "resources"),
