@@ -165,6 +165,26 @@ class CollectorTests(unittest.TestCase):
         self.assertFalse(json.loads((path / "pressure-000000.json").read_text())["kernel_readback_recorded"])
         self.assertEqual(json.loads((path / "pressure-000001.json").read_text())["requested_rate"], 0)
 
+    def test_kernel_pressure_admission_and_replay(self):
+        _, _, data = self.fixtures(0)
+        sample = dict(memory_kib=1024*1024, cpu_psi=0, memory_psi=0,
+                      io_psi=0, cpu_busy=0, load_per_cpu=0)
+        # Stub fixed summary observations; replay must never sample host.
+        with patch.object(ex.KernelPressureSampler, "sample", autospec=True,
+                          side_effect=lambda self, elapsed: (elapsed, sample)):
+            path = self.run_case(data, bounded=True, kernel_pressure=True)
+        report = c.verify_session(path)
+        self.assertTrue(report["integrity_verified"])
+        self.assertTrue(json.loads((path / "manifest.json").read_text())["kernel_pressure"])
+        observation = json.loads((path / "pressure-000000.json").read_text())
+        self.assertFalse(observation["synthetic_sample"])
+        self.assertEqual(observation["samples"][0]["sample"], sample)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        with self.assertRaises(raw.LocalAuditError):
+            self.run_case(data, kernel_pressure=True)
+        with self.assertRaises(raw.LocalAuditError):
+            self.run_case(data, bounded=True, kernel_pressure=True, pressure_samples={})
+
     def test_post_plan_pressure_stop_has_all_dispositions(self):
         _, _, data = self.fixtures(0)
         with patch.object(ex, "_memory_ready", side_effect=[True, True, False]):

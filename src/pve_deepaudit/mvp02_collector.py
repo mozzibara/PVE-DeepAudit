@@ -110,7 +110,7 @@ STOP_REASONS = frozenset({"STORAGE_LIMIT", "RESOURCE_PRESSURE", "COLLECTION_CUTO
 
 class Ledger:
     """Append-only private segmented capture, or strict read-only replay."""
-    def __init__(self, fd, fixtures=None, *, budget=None, boundary=None, check=None, deadline=None, pressure_samples=None, pressure_enabled=False, delegated=False):
+    def __init__(self, fd, fixtures=None, *, budget=None, boundary=None, check=None, deadline=None, pressure_samples=None, pressure_enabled=False, delegated=False, kernel_pressure=False):
         self.fd, self.fixtures, self.budget, self.boundary = fd, fixtures, budget, boundary
         self.check = check or (lambda: None)
         self.files, self.sequence, self.used, self.stored, self.chain = set(), 0, 0, 0, "0" * 64
@@ -126,6 +126,8 @@ class Ledger:
         self.active_sequence = 0
         self.pressure_samples, self.pressure_enabled = pressure_samples, pressure_enabled
         self.pressure_rate, self.delegated = PressureRate(), delegated
+        self.kernel_pressure = kernel_pressure
+        self.pressure_sampler = ex.KernelPressureSampler() if kernel_pressure and fixtures is not None else None
         self.stop_record = None
         if fixtures is None:
             try:
@@ -185,8 +187,60 @@ class Ledger:
                                 "record_chain": self.chain})
         raise CollectionStop(reason)
 
+    def kernel_admission(self, op, name):
+        # This runs only under the offline fixture API. During replay consume
+        # recorded normalized observations, not the verifier's own host.
+        trace = []
+        if self.fixtures is None:
+            try:
+                record = raw._meta(self.fd, name)
+            except FileNotFoundError:
+                return False
+            samples = record.get("samples")
+            if type(samples) is not list or not 1 <= len(samples) <= 61:
+                raise raw.LocalAuditError("Invalid kernel pressure trace")
+        else:
+            samples = None
+        start = None
+        for index in range(61):
+            if samples is None:
+                elapsed = self.deadline.elapsed_ns()
+                sampled_at, sample = self.pressure_sampler.sample(elapsed)
+            else:
+                if index >= len(samples):
+                    raise raw.LocalAuditError("Incomplete kernel pressure trace")
+                row = samples[index]
+                if type(row) is not dict:
+                    raise raw.LocalAuditError("Invalid kernel pressure row")
+                elapsed, sampled_at, sample = row.get("elapsed_ns"), row.get("sampled_at_ns"), row.get("sample")
+            if (type(elapsed) is not int or type(sampled_at) is not int or
+                    not 0 <= sampled_at <= elapsed <= 82_800 * ex.NS or elapsed-sampled_at >= 15 * ex.NS or
+                    (trace and elapsed - trace[-1]["elapsed_ns"] < 15 * ex.NS)):
+                raise raw.LocalAuditError("Kernel pressure timing mismatch")
+            if start is None:
+                start = elapsed
+            rate = self.pressure_rate.decide(sample, elapsed)
+            trace.append({"elapsed_ns": elapsed, "sampled_at_ns": sampled_at, "sample": sample,
+                          "requested_rate": rate})
+            remaining = min(ex.Policy().pressure_ns - (elapsed-start), 82_800 * ex.NS - elapsed)
+            if rate or remaining < 15 * ex.NS or index == 60:
+                break
+            if samples is None:
+                self.check()
+                ex.time.sleep(15)
+        expected = {"operation": op, "samples": trace, "requested_rate": rate,
+                    "kernel_readback_recorded": self.delegated and rate != 0, "synthetic_sample": False}
+        if self.fixtures is not None and rate and self.delegated:
+            self.boundary.set_rate(rate)
+        self.put(name, expected)
+        if not rate:
+            self.stop(op, "RESOURCE_PRESSURE")
+        return True
+
     def pressure(self, op):
         name = f"pressure-{self.sequence:06d}.json"
+        if self.kernel_pressure:
+            return self.kernel_admission(op, name)
         if self.fixtures is None:
             try:
                 doc = raw._meta(self.fd, name)
@@ -231,7 +285,7 @@ class Ledger:
             self.stop(op, "STORAGE_LIMIT")
         if self.budget is None or argv is None or self.fixtures.get(argv) is None:
             return None
-        if not ex._memory_ready():
+        if not self.kernel_pressure and not ex._memory_ready():
             self.stop(op, "RESOURCE_PRESSURE")
         if self.pressure_enabled:
             self.pressure(op)
@@ -591,10 +645,11 @@ def _collect(ledger, manifest, deadline):
     return report
 
 
-def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False, pressure_samples=None):
+def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False, pressure_samples=None, kernel_pressure=False):
     """Only synthetic data; explicitly request real disposable delegation or group-only workers."""
     if (Path("/etc/pve").exists() or type(fixtures) is not dict or type(bounded) is not bool
             or type(delegated) is not bool or (delegated and not bounded)
+            or type(kernel_pressure) is not bool or (kernel_pressure and (not bounded or pressure_samples is not None))
             or (pressure_samples is not None and (not bounded or type(pressure_samples) is not dict))):
         raise raw.LocalAuditError("C06 fixture admission denied")
     raw._page_window(window, PAGES)
@@ -616,7 +671,8 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False,
                 raise raw.LocalAuditError("C06 session identity or deadline lost")
         manifest = {"profile": PROFILE, "session": name, "boot": boot, "node": node, "window": window,
                     "source_sha256": _source_sha(), "fixture_only": True, "bounded_fixture": bounded,
-                    "delegated_fixture": delegated, "synthetic_pressure": pressure_samples is not None}
+                    "delegated_fixture": delegated, "synthetic_pressure": pressure_samples is not None,
+                    "kernel_pressure": kernel_pressure}
         boundary_context = ex.delegated_leaf if delegated else ex._fixture_group
         with boundary_context() as boundary:
             if boundary.enforced is not delegated:
@@ -624,7 +680,8 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False,
             boundary.check_limits(force=True)
             budget = ex.BatchBudget(deadline, ex.Policy(), boundary.usage()) if bounded else None
             ledger = Ledger(fd, fixtures, budget=budget, boundary=boundary, check=check, deadline=deadline,
-                            pressure_samples=pressure_samples, pressure_enabled=pressure_samples is not None, delegated=delegated)
+                            pressure_samples=pressure_samples, pressure_enabled=pressure_samples is not None or kernel_pressure,
+                            delegated=delegated, kernel_pressure=kernel_pressure)
             ledger.put("manifest.json", manifest)
             _drive(ledger, manifest, deadline)
             replay = ex._bounded_replay(path, deadline, ex.Policy(), boundary, collector=True)
@@ -652,17 +709,20 @@ def verify_session(path):
     try:
         snapshot = raw._file_snapshot(fd)
         manifest = raw._meta(fd, "manifest.json")
-        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture", "synthetic_pressure"}
+        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture", "synthetic_pressure", "kernel_pressure"}
                 or manifest["profile"] != PROFILE or manifest["session"] != Path(path).name or manifest["source_sha256"] != _source_sha()
                 or manifest["fixture_only"] is not True or type(manifest["bounded_fixture"]) is not bool
                 or type(manifest["delegated_fixture"]) is not bool
                 or type(manifest["synthetic_pressure"]) is not bool
-                or ((manifest["delegated_fixture"] or manifest["synthetic_pressure"]) and not manifest["bounded_fixture"])):
+                or type(manifest["kernel_pressure"]) is not bool
+                or (manifest["kernel_pressure"] and manifest["synthetic_pressure"])
+                or ((manifest["delegated_fixture"] or manifest["synthetic_pressure"] or manifest["kernel_pressure"]) and not manifest["bounded_fixture"])):
             raise raw.LocalAuditError("C06 manifest mismatch")
         raw._page_window(manifest["window"], PAGES)
         if manifest["window"]["node"] != manifest["node"]:
             raise raw.LocalAuditError("C06 node/window mismatch")
-        ledger = Ledger(fd, pressure_enabled=manifest["synthetic_pressure"], delegated=manifest["delegated_fixture"])
+        ledger = Ledger(fd, pressure_enabled=manifest["synthetic_pressure"] or manifest["kernel_pressure"],
+                        delegated=manifest["delegated_fixture"], kernel_pressure=manifest["kernel_pressure"])
         ledger.put("manifest.json", manifest)
         report = _drive(ledger, manifest, SessionDeadline(clock_ns=lambda: 0))
         if ledger.files != set(snapshot):

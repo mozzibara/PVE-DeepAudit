@@ -480,8 +480,16 @@ class KernelPressureSampler:
     """Fixed bounded Linux summary reader for the future approved dispatcher."""
     def __init__(self):
         self.previous = None
+        self.last_ns = None
+        self.normalized = None
 
-    def sample(self):
+    def sample(self, elapsed_ns):
+        if type(elapsed_ns) is not int or elapsed_ns < 0 or (self.last_ns is not None and elapsed_ns < self.last_ns):
+            raise ValueError("Invalid pressure sampling clock")
+        if self.last_ns is not None and elapsed_ns - self.last_ns < 15 * NS:
+            return self.last_ns, self.normalized
+        self.last_ns = elapsed_ns
+        self.normalized = None
         def read(path):
             with open(path, "r", encoding="ascii") as stream:
                 data = stream.read(65537)
@@ -491,14 +499,13 @@ class KernelPressureSampler:
         try:
             current = read("/proc/stat")
             before, self.previous = self.previous, current
-            if before is None:
-                return None
-            return _pressure_sample(read("/proc/meminfo"), read("/proc/pressure/cpu"),
-                                    read("/proc/pressure/memory"), read("/proc/pressure/io"),
-                                    read("/proc/loadavg"), before, current, os.cpu_count())
+            if before is not None:
+                self.normalized = _pressure_sample(read("/proc/meminfo"), read("/proc/pressure/cpu"),
+                                                   read("/proc/pressure/memory"), read("/proc/pressure/io"),
+                                                   read("/proc/loadavg"), before, current, os.cpu_count())
         except (OSError, ValueError):
             self.previous = None
-            return None
+        return self.last_ns, self.normalized
 
 
 def _memory_ready():
