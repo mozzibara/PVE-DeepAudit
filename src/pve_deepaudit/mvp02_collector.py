@@ -442,6 +442,10 @@ class Ledger:
                         capture = ex.capture_fixture(self.fd, op, "payload", boundary=self.boundary, budget=self.budget,
                             duration_ns=duration, cap=cap, check=self.check, stored=self.stored, payload=value,
                             reserve=self.finalization_reserve)
+                    if actual_platform and self.boundary.enforced:
+                        mapped = ex.production_failure(capture, family="host")
+                        if mapped["state"] != "SUCCESS" or mapped["execution_uncertain"]:
+                            raise raw.LocalAuditError("C06 fixed platform outcome not qualified")
                     if self.budget.sample(self.boundary.usage()) >= self.budget.policy.hard_usec:
                         raise raw.LocalAuditError("C06 hard CPU limit; unsealed capture retained")
                     if capture["state"] != "OBSERVED" or (self.boundary.enforced and not capture["host_containment_verified"]):
@@ -467,6 +471,22 @@ class Ledger:
         state, streams = result["state"], result["streams"]
         if actual_platform and state != "SUCCESS":
             raise raw.LocalAuditError("C06 fixed platform capture not verified")
+        if actual_platform:
+            projection = (raw._meta(self.fd, op + ".projection.json") if self.fixtures is None
+                          else capture["projection"])
+            if (type(projection) is not dict or set(projection) != {"kind", "state", "input_stdout_bytes",
+                    "input_stderr_bytes", "input_stdout_sha256", "projected_stdout_sha256", "source_bytes_retained"}
+                    or projection["kind"] != "kernel" or projection["state"] != "SUCCESS"
+                    or projection["source_bytes_retained"] is not False
+                    or any(type(projection[k]) is not int or projection[k] < 0
+                           for k in ("input_stdout_bytes", "input_stderr_bytes"))
+                    or not 0 < projection["input_stdout_bytes"] <= ex.PROJECTION_CAP
+                    or projection["input_stdout_bytes"] + projection["input_stderr_bytes"] > ex.PROJECTION_CAP
+                    or not raw._is_sha(projection["input_stdout_sha256"])
+                    or projection["projected_stdout_sha256"] != streams["stdout"]["sha256"]
+                    or streams["stderr"]["bytes"] != 0):
+                raise raw.LocalAuditError("C06 projection provenance mismatch")
+            self.put(op + ".projection.json", projection)
         if state == "ACCESS_UNAVAILABLE":
             if streams != {} or result["returncode"] is not None:
                 raise raw.LocalAuditError("C06 unavailable capture contradiction")

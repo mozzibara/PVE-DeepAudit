@@ -403,7 +403,7 @@ def _project_stdout(kind, data, *, node):
         for key in ("status", "qmpstatus"):
             if key in value:
                 v = value[key]
-                fields[key] = v if v in ("running", "stopped", "paused", "suspended") else "unknown"
+                fields[key] = v if v in ("running", "stopped", "paused", "suspended") or (key == "qmpstatus" and v is None) else "unknown"
         fields["lock"] = "locked" if value.get("lock") not in (None, "") else None
         return "SUCCESS", encoded(fields)
     if kind == "qga-capabilities":
@@ -446,6 +446,25 @@ def production_failure(capture, *, family, remote=False):
             "stop_scope": scope, "retry": False}
 
 
+def _prepare_registered_worker(fd, *, node, window, operation, plan=None):
+    """Prepare a fixed exec program from the current canonical route only.
+
+    Private adapter; resolving or preparing a command does not authorize
+    executing it. No public argv interface or new Native admission.
+    """
+    from .mvp02_collector import production_dispatch
+    dispatch, projection = production_dispatch(fd, node=node, window=window, operation=operation, plan=plan)
+    if dispatch.argv is None or projection is None:
+        return dispatch, None, None
+    vector = raw._trusted_vector(dispatch.argv)
+    # The trusted resolver may normalize a reviewed alias, but must preserve
+    # every fixed argument and must not add a shell or another command.
+    if type(vector) is not tuple or not vector or vector[1:] != dispatch.argv[1:]:
+        raise raw.LocalAuditError("Fixed worker arguments changed")
+    return dispatch, projection, (sys.executable, "-I", "-B", "-c",
+                                   GATE + "os.execv(sys.argv[1], sys.argv[1:])", *vector)
+
+
 def capture_fixed_host_fixture(fd, prefix, source, *, window, boundary, budget, duration_ns, cap, check, stored=0, reserve=0):
     """Exercise the real gated exec path on a disposable non-PVE Linux host.
 
@@ -457,13 +476,14 @@ def capture_fixed_host_fixture(fd, prefix, source, *, window, boundary, budget, 
         raise raw.LocalAuditError("Fixed host fixture dispatch denied")
     if not 0 < cap <= budget.policy.output_cap or not 0 < duration_ns <= budget.policy.command_ns:
         raise ValueError("Invalid fixed dispatch budget")
-    vector = raw._trusted_vector(raw._fixed_host_vectors(source, v2=False, window=window)[0])
-    # Exact executable and arguments remain data; no shell or input as code.
-    program = GATE + "os.execv(sys.argv[1], sys.argv[1:])"
-    return _capture_worker(fd, prefix, (sys.executable, "-I", "-B", "-c", program, *vector),
-                           mode="fixed-host-fixture", expected=None, boundary=boundary, budget=budget,
-                           duration_ns=duration_ns, cap=cap, check=check, stored=stored, reserve=reserve,
-                           projection="kernel", node=window["node"])
+    dispatch, projection, command = _prepare_registered_worker(fd, node=window["node"],
+                            window=window, operation=source)
+    if command is None or dispatch.family != "host" or projection != "kernel":
+        raise raw.LocalAuditError("Fixed platform preparation denied")
+    return _capture_worker(fd, prefix, command, mode="fixed-host-fixture", expected=None,
+                           boundary=boundary, budget=budget, duration_ns=duration_ns, cap=cap,
+                           check=check, stored=stored, reserve=reserve,
+                           projection=projection, node=window["node"])
 
 
 def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, duration_ns, cap, check, stored, reserve,
@@ -482,6 +502,9 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
     # Never write unqualified stdout or arbitrary stderr to a segment.
     transient = bytearray()
     input_bytes = 0
+    input_stderr = 0
+    source_hash = hashlib.sha256()
+    projected_state = "NOT_ATTEMPTED"
     discarded = 0
     proc = None
     rc = None
@@ -539,6 +562,9 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
                         input_bytes += allowed
                         if key.data == "stdout":
                             transient.extend(data[:allowed])
+                            source_hash.update(data[:allowed])
+                        else:
+                            input_stderr += allowed
                         if allowed < len(data):
                             discarded += len(data) - allowed
                             reason = "OUTPUT_LIMIT"
@@ -566,6 +592,7 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
                 if projected_state != "SUCCESS":
                     reason = "PROJECTION_REJECTED"
                 elif len(qualified) > min(cap, _space(fd, policy, stored, reserve=reserve)):
+                    projected_state = "STORAGE_LIMIT"
                     reason = "STORAGE_LIMIT"
                 else:
                     sinks["stdout"].append(qualified)
@@ -602,10 +629,20 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
             state = "UNCERTAIN_EXECUTION"
     else:
         state = "UNCERTAIN_EXECUTION" if not contained or reason in ("BATCH_CPU_HARD", "DESCENDANTS_UNCONFIRMED", "SUPERVISOR_ERROR", "CGROUP_LIMIT_DRIFT") else "PARTIAL"
-    return {"state": state, "reason": reason, "returncode": rc, "host_containment_verified": contained,
+    result = {"state": state, "reason": reason, "returncode": rc, "host_containment_verified": contained,
         "pid": proc.pid if proc is not None else None, "released": released,
         "discarded_bytes_lower_bound": discarded, "unread_output_possible": reason != "COMMAND_COMPLETE",
         "streams": {s: {"bytes": counts[s], "sha256": hashes[s].hexdigest(), "parts": sinks[s].parts} for s in sinks}}
+    if projection is not None:
+        result["projection"] = {"kind": projection, "state": projected_state,
+                                "input_stdout_bytes": input_bytes - input_stderr,
+                                "input_stderr_bytes": input_stderr,
+                                "input_stdout_sha256": source_hash.hexdigest(),
+                                "projected_stdout_sha256": hashes["stdout"].hexdigest(),
+                                "source_bytes_retained": False}
+        result["remote_completion_verified"] = (projection in ("qga-kernel", "qga-os-release")
+                                                  and projected_state == "SUCCESS" and reason == "COMMAND_COMPLETE")
+    return result
 
 
 def _supervise_fixture(run, *, boundary, deadline, policy):

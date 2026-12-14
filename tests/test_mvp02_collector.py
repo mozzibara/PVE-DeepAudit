@@ -287,6 +287,10 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(start["transport"], "fixed-platform-fixture")
         self.assertEqual(result["state"], "SUCCESS")
         self.assertGreater(result["streams"]["stdout"]["bytes"], 0)
+        projection = json.loads((path / "host-platform.projection.json").read_text())
+        self.assertEqual(projection["projected_stdout_sha256"], result["streams"]["stdout"]["sha256"])
+        self.assertFalse(projection["source_bytes_retained"])
+        self.assertEqual(result["streams"]["stderr"]["bytes"], 0)
         self.assertTrue(c.verify_session(path)["fixed_platform_fixture_recorded"])
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
         with self.assertRaises(raw.LocalAuditError):

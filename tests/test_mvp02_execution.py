@@ -128,6 +128,23 @@ class ExecutionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 e._project_stdout(kind, payload, node="fixture")
 
+    def test_registered_worker_preparation_never_executes_pve(self):
+        window = {"node": "fixture", "since": 1700000000, "until": 1700000000+90*86400}
+        from pve_deepaudit import mvp02_collector as collector
+        with patch.object(raw, "_trusted_vector", side_effect=lambda argv: argv), \
+                patch.object(e.subprocess, "Popen") as launch:
+            dispatch, kind, command = e._prepare_registered_worker(None, node="fixture",
+                                                    window=window, operation="guest-nodes")
+            self.assertEqual(kind, "nodes")
+            self.assertEqual(command[5:], dispatch.argv)
+            self.assertEqual(command[1:4], ("-I", "-B", "-c"))
+            denied, kind, command = e._prepare_registered_worker(None, node="fixture",
+                                                    window=window, operation="pve-storage-config")
+            self.assertIsNone(denied.argv)
+            self.assertIsNone(command)
+            self.assertIsNone(kind)
+            launch.assert_not_called()
+
     def test_production_failure_is_conservative_and_never_retries(self):
         capture = dict(state="OBSERVED", reason="COMMAND_COMPLETE", returncode=0,
                        released=True, host_containment_verified=True)
