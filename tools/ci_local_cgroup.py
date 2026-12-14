@@ -402,6 +402,23 @@ def _resource_case(dedicated,output,total,running):
           "replay_verified":True,"full_inventory_verified":False},sort_keys=True),flush=True)
 
 
+def _legacy_fixture_capture(raw, leaf, capture, fd, op, argv, **kwargs):
+    # A legacy SYNTHETIC_FIXTURE manifest cannot carry a LOCAL_HOST
+    # containment contract. Keep kernel attachment scoped to the actual
+    # capture; the external fixture records measured limits separately.
+    require(raw._BOUNDARY.get() is None and not leaf.exhausted() and not leaf.populated(),
+            "Legacy synthetic capture boundary unavailable")
+    token=raw._BOUNDARY.set(leaf)
+    try:
+        result=capture(fd,op,argv,**kwargs)
+        require(not leaf.populated() and not leaf.exhausted() and
+                result["state"]!="RESOURCE_LIMIT" and not result["execution_uncertain"],
+                "Legacy synthetic capture resource/containment failure")
+        return result
+    finally:
+        raw._BOUNDARY.reset(token)
+
+
 def _legacy_resource_case(dedicated,output):
     """Frozen v2 guest path on the identical 12/9 synthetic input, not TEST-01 replay."""
     from collections import Counter
@@ -422,18 +439,18 @@ def _legacy_resource_case(dedicated,output):
     with patch.object(raw,"CGROUP_PARENT",dedicated),raw._cgroup_session() as leaf:
         limit_values={k:raw._control_read(leaf.fd,k) for k in raw.CGROUP_LIMITS}
         def timed_capture(fd,op,argv,**kwargs):
-            if not re.fullmatch(r"g[0-9]+-.+-(?:pre|post)-(?:config|status)",op):
-                return original_capture(fd,op,argv,**kwargs)
+            is_guard=re.fullmatch(r"g[0-9]+-.+-(?:pre|post)-(?:config|status)",op)
             started,cpu=time.monotonic_ns(),leaf.usage()
-            result=original_capture(fd,op,argv,**kwargs)
-            guard["calls"]+=1
-            guard["successful_captures"]+=result["state"]=="SUCCESS"
-            guard["wall_ns"]+=time.monotonic_ns()-started
-            guard["worker_cpu_usec"]+=leaf.usage()-cpu
+            result=_legacy_fixture_capture(raw,leaf,original_capture,fd,op,argv,**kwargs)
+            if is_guard:
+                guard["calls"]+=1
+                guard["successful_captures"]+=result["state"]=="SUCCESS"
+                guard["wall_ns"]+=time.monotonic_ns()-started
+                guard["worker_cpu_usec"]+=leaf.usage()-cpu
             return result
-        token=raw._BOUNDARY.set(leaf)
-        try:
+        with patch.object(raw,"_capture",timed_capture):
             host=raw._run(Path(output),("pve-guests",),lambda op:payload(fixtures[_RESOURCES]),
+                          execution_mode="SYNTHETIC_FIXTURE",
                           **{k:v for k,v in limits.items() if k!="segment_bytes"})
             schedule={"profile":raw.GUEST_DYNAMIC_PROFILE,"timeout":limits["timeout"],
                       "whole_timeout":limits["whole_timeout"],"total_bytes":limits["total_bytes"]}
@@ -445,16 +462,21 @@ def _legacy_resource_case(dedicated,output):
                     raise PermissionError("Synthetic source unavailable")
                 require(raw._registered_local_guest_argv(argv),"Unregistered legacy fixture route")
                 return payload(fixtures[argv])
-            with patch.object(raw,"_capture",timed_capture):
-                guest=raw._run(Path(output),raw._guest_operations(plan),resolve,guest_plan=plan,**limits)
-            verdict=raw.verify_local(guest)
-            report=raw.analyze_guest_local(guest)
-            require(verdict["integrity_verified"] and raw.verify_guest_origin(guest,host),
-                    "Legacy fixture replay/origin failed")
-            require(not leaf.populated(),"Legacy fixture leaf populated")
-            measured=_resource_peak(raw,leaf)
-        finally:
-            raw._BOUNDARY.reset(token)
+            guest=raw._run(Path(output),raw._guest_operations(plan),resolve,guest_plan=plan,
+                           execution_mode="SYNTHETIC_FIXTURE",**limits)
+        verdict=raw.verify_local(guest)
+        report=raw.analyze_guest_local(guest)
+        require(verdict["integrity_verified"] and verdict["execution_mode"]=="SYNTHETIC_FIXTURE" and
+                "containment" not in verdict and raw.verify_guest_origin(guest,host),
+                "Legacy fixture replay/origin failed")
+        require(not leaf.populated() and raw._BOUNDARY.get() is None,"Legacy fixture leaf/context not clean")
+        measured=_resource_peak(raw,leaf)
+        require(limit_values==dict(raw.CGROUP_LIMITS) and
+                0<measured["worker_cpu_usec"]<raw.CPU_BUDGET_USEC and
+                0<measured["worker_memory_peak_bytes"]<=int(raw.CGROUP_LIMITS["memory.max"]) and
+                0<measured["worker_pids_peak"]<=int(raw.CGROUP_LIMITS["pids.max"]) and
+                measured["worker_memory_events"]["oom_kill"]==0 and measured["worker_pids_events"]["max"]==0,
+                "Legacy external fixture kernel bounds not verified")
     core,fields,packages=_resource_fields(report["guests"])
     states=Counter(state for op,state in verdict["outcomes"])
     operations=raw._guest_operations(plan)
@@ -464,12 +486,15 @@ def _legacy_resource_case(dedicated,output):
           "actual_pve":False,"fixture_only":True,"workload_sha256":_resource_input_hash(fixtures),
           "inventory_bytes":inventory_bytes,"legacy_scope":"guest path with sealed synthetic host discovery; not full historical audit",
           "legacy_schedule":schedule,"legacy_limits":limit_values,"planned_capture_operations":len(operations),
+          "external_capture_leaf_measured":True,"manifest_local_host_containment_claim":False,
+          "coordinator_inside_worker_leaf":False,
           "capture_state_counts":dict(states),"guest_normalized_operation_states":dict(normalized),
           "core_targets_observed":core,"platform_fields_observed":fields,"platform_fields_expected":36,
           "package_rows_observed":packages,"guard":dict(guard),"collection_and_replay_wall_ns":time.monotonic_ns()-start,
           "coordinator_cpu_usec":_resource_cpu(resource.RUSAGE_SELF)-before,
           "coordinator_peak_rss_bytes":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024,
-          "raw_bytes":verdict["raw_bytes_sealed"],"ledger_file_bytes":sum(p.stat().st_size for d in (host,guest) for p in d.iterdir()),
+          "raw_bytes":verdict["raw_bytes_sealed"],"host_discovery_raw_bytes":raw.verify_local(host)["raw_bytes_sealed"],
+          "ledger_file_bytes":sum(p.stat().st_size for d in (host,guest) for p in d.iterdir()),
           "kernel_metrics":measured,"replay_verified":True,"full_inventory_verified":False},sort_keys=True),flush=True)
 
 

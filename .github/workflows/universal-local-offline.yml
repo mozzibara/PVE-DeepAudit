@@ -44,17 +44,23 @@ jobs:
           set -o pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test ! -d /etc/pve
+          rc=0
           sudo /usr/bin/systemd-run --unit=pve-deepaudit-local-ci --wait --pipe --collect \
             --property=Delegate=yes --property=MemoryMax=1536M --property=TasksMax=100 --property=CPUQuota=100% --property=RuntimeMaxSec=1200 \
             --setenv=GITHUB_ACTIONS=true --setenv=RUNNER_ENVIRONMENT=github-hosted \
-            /usr/bin/python3 -I -B "$GITHUB_WORKSPACE/tools/ci_local_cgroup.py" | tee "$RUNNER_TEMP/cgroup-fixture.log"
-          grep -E '"status": "MVP02_C06_T(19_T25_(COLLECTION|RESOURCE)|25_LEGACY_COMPARISON)_METRICS"' "$RUNNER_TEMP/cgroup-fixture.log" > "$RUNNER_TEMP/universal-transition/c06-t19-t25-metrics.jsonl"
-          test "$(wc -l < "$RUNNER_TEMP/universal-transition/c06-t19-t25-metrics.jsonl")" -eq 5
+            /usr/bin/python3 -I -B "$GITHUB_WORKSPACE/tools/ci_local_cgroup.py" 2>&1 | tee "$RUNNER_TEMP/cgroup-fixture.log" || rc=$?
+          metrics="$RUNNER_TEMP/universal-transition/c06-t19-t25-metrics.jsonl"
+          grep -E '^\{.*"status": "MVP02_C06_T(19_T25_(COLLECTION|RESOURCE)|25_LEGACY_COMPARISON)_METRICS"' "$RUNNER_TEMP/cgroup-fixture.log" > "$metrics" || true
+          rows="$(wc -l < "$metrics")"
+          python -c 'import json,sys; r,n=int(sys.argv[1]),int(sys.argv[2]); print(json.dumps({"commit":sys.argv[3],"service_exit_code":r,"metric_rows":n,"expected_rows":5,"complete":r==0 and n==5},sort_keys=True))' "$rc" "$rows" "$(git rev-parse HEAD)" > "$RUNNER_TEMP/universal-transition/c06-t19-t25-run-status.json"
+          test "$rc" -eq 0
+          test "$rows" -eq 5
       - name: No weakened legacy sink or Native source boundary
         run: |
           python -B tools/audit_persistence_sinks.py --format summary
           python -B tools/audit_native_boundary.py --format summary
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: Universal-transition-exact-baseline-AST
           path: ${{ runner.temp }}/universal-transition/

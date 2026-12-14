@@ -40,6 +40,44 @@ class ExecutionTests(unittest.TestCase):
             path = e.run_fixture_session(self.base, tasks, policy=policy or self.policy, allow_uncontained_fixture=True)
         return path, e.verify_fixture_session(path)
 
+    def test_t25_legacy_fixture_scope_does_not_forge_containment(self):
+        import importlib.util
+        import sys
+        spec = importlib.util.spec_from_file_location("ci_local_cgroup_fixture",
+                    Path(__file__).resolve().parents[1] / "tools" / "ci_local_cgroup.py")
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        # No actual delegation in the unit test. Prove the historical
+        # manifest contract and capture-scoped context restoration.
+        leaf = SimpleNamespace(usage=lambda: 0, exhausted=lambda: False,
+                               populated=lambda: False, spawn_kwargs=lambda: None)
+        argv = (sys.executable, "-I", "-B", "-c", "print('[]')")
+        opts = dict(timeout=5, whole_timeout=10, per_command_bytes=4096,
+                    total_bytes=4096, reserve=0, execution_mode="SYNTHETIC_FIXTURE")
+        original = raw._capture
+        token = raw._BOUNDARY.set(leaf)
+        try:
+            invalid = raw._run(self.base, ("pve-guests",), lambda op: argv, **opts)
+        finally:
+            raw._BOUNDARY.reset(token)
+        with self.assertRaisesRegex(raw.LocalAuditError, "Unknown containment contract"):
+            raw.verify_local(invalid)
+        def scoped(fd, op, vector, **kwargs):
+            return harness._legacy_fixture_capture(raw, leaf, original, fd, op, vector, **kwargs)
+        with patch.object(raw, "_capture", scoped):
+            valid = raw._run(self.base, ("pve-guests",), lambda op: argv, **opts)
+        verdict = raw.verify_local(valid)
+        self.assertTrue(verdict["integrity_verified"])
+        self.assertEqual(verdict["execution_mode"], "SYNTHETIC_FIXTURE")
+        self.assertNotIn("containment", verdict)
+        self.assertIsNone(raw._BOUNDARY.get())
+        def fail(*args, **kwargs):
+            self.assertIs(raw._BOUNDARY.get(), leaf)
+            raise RuntimeError("synthetic capture failure")
+        with self.assertRaisesRegex(RuntimeError, "synthetic capture failure"):
+            harness._legacy_fixture_capture(raw, leaf, fail, None, "fixture", argv)
+        self.assertIsNone(raw._BOUNDARY.get())
+
     def test_t19_bounded_large_fixture_payload(self):
         payload = bytes(range(256)) * 256
         fd = raw._private_dir(self.base)
