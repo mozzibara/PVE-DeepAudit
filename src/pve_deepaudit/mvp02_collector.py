@@ -84,8 +84,9 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None):
     """
     if window["node"] != node:
         raise raw.LocalAuditError("C06 dispatch node mismatch")
-    if operation in raw.GUEST_DISCOVERY:
-        return Dispatch(operation, "discovery", (_NODES, _RESOURCES)[raw.GUEST_DISCOVERY.index(operation)])
+    if operation in (*raw.GUEST_DISCOVERY, "guest-nodes-final", "guest-resources-final"):
+        original = operation.removesuffix("-final")
+        return Dispatch(operation, "discovery", (_NODES, _RESOURCES)[raw.GUEST_DISCOVERY.index(original)])
     if operation in (*CORE, *DETAIL, *DEEP, *PAGES):
         try:
             vector = raw._fixed_host_vectors(operation, v2=False, window=window)[0]
@@ -130,7 +131,7 @@ def projection_kind(dispatch):
         return None
     projection = None
     if dispatch.family == "discovery":
-        projection = {"guest-nodes": "nodes", "guest-resources": "resources"}[operation]
+        projection = {"guest-nodes": "nodes", "guest-resources": "resources"}[operation.removesuffix("-final")]
     elif dispatch.family == "host":
         projection = {"host-platform": "kernel", "host-os-release": "os-release",
                       "host-memory": "memory", "pve-node-status": "node-status",
@@ -771,6 +772,7 @@ def _drive(ledger, manifest, deadline):
                   "state": "PARTIAL", "stop_reason": str(exc), "full_inventory_verified": False,
                   "planned": len(ledger.work), "plan_complete": bool(ledger.work),
                   "discovered": ledger.discovered,
+                  "inventory_drift_state": "NOT_VERIFIED",
                   "unplanned_target_state": None if ledger.work else "NOT_ATTEMPTED",
                   "unplanned_targets": [] if ledger.work else [
                       {"target": key, "state": "NOT_ATTEMPTED", "reason": str(exc)}
@@ -782,6 +784,46 @@ def _drive(ledger, manifest, deadline):
                   **({"projected_fixture_recorded": True} if ledger.projected else {})}
         ledger.put("partial-report.json", report)
         return report
+
+
+def _inventory_drift(ledger, route, inventory, node):
+    """Two bounded observations, not a snapshot or permission to re-admit."""
+    fd = ledger.fd
+    operations = ("guest-nodes-final", "guest-resources-final")
+    for op in operations:
+        ledger.call(route(op))
+    records = {op: {"state": ledger.results[op]["state"],
+                    "stdout_sha256": ledger.results[op]["streams"].get("stdout", {}).get("sha256")}
+               for op in (*raw.GUEST_DISCOVERY, *operations)}
+    final = None
+    if all(records[op]["state"] == "SUCCESS" for op in operations):
+        try:
+            final = deep._c06_inventory(raw._guest_json(fd, operations[0], ex.SEGMENT),
+                                        raw._guest_json(fd, operations[1], ex.SEGMENT), node)
+        except ValueError:
+            pass
+    before = {row["vmid"]: row for row in inventory}
+    after = {} if final is None else {row["vmid"]: row for row in final}
+    ids = sorted(before.keys() | after.keys(), key=int)
+    counts = Counter()
+    for first in range(0, len(ids), 128):
+        page = []
+        for vmid in ids[first:first+128]:
+            old, new = before.get(vmid), after.get(vmid)
+            state = ("FINAL_UNKNOWN" if final is None else "ADDED" if old is None else
+                     "REMOVED" if new is None else "TYPE_CHANGED" if old["type"] != new["type"] else
+                     "STATE_CHANGED" if old != new else "UNCHANGED")
+            counts[state] += 1
+            page.append({"vmid": vmid, "before": old, "after": new, "state": state,
+                         "new_work_admitted": False})
+        ledger.put(f"inventory-drift-page-{first//128:06d}.json",
+                   {"first": first, "end": first+len(page), "rows": page})
+    state = ("UNKNOWN" if final is None else "DRIFT_OBSERVED" if before != after else "ENDPOINTS_MATCH")
+    ledger.put("inventory-drift.json", {"state": state, "initial_count": len(before),
+               "final_count": None if final is None else len(after), "counts": dict(counts),
+               "pages": (len(ids)+127)//128, "evidence": records,
+               "snapshot_verified": False, "new_work_admitted": False})
+    return state
 
 
 def _collect(ledger, manifest, deadline):
@@ -799,21 +841,20 @@ def _collect(ledger, manifest, deadline):
     if type(resources) is list and len(resources) > deep.C06_TARGET_LIMIT:
         # Page the *captured* inventory, not a claimed upstream API cursor.
         # Validate all rows and global VMID uniqueness before publication.
-        pages, seen = [], set()
+        pages = []
+        source_sha = ledger.results["guest-resources"]["streams"]["stdout"]["sha256"]
         try:
-            for first in range(0, len(resources), 128):
-                rows = raw._guest_inventory(nodes, resources[first:first+128], node)
-                routes = plan_admin_routes(rows)
-                if seen.intersection(r["vmid"] for r in routes):
-                    raise ValueError("Cross-page duplicate VMID")
-                seen.update(r["vmid"] for r in routes)
-                pages.append({"first": first, "end": first + len(rows),
+            rows = deep._c06_inventory(nodes, resources, node)
+            for first in range(0, len(rows), 128):
+                routes = plan_admin_routes(rows[first:first+128])
+                pages.append({"first": first, "end": first + len(routes), "source_sha256": source_sha,
                               "rows": [{**r, "disposition": "NOT_ATTEMPTED", "reason": "ROUTE_BOUND"} for r in routes]})
         except ValueError as exc:
             raise raw.LocalAuditError("C06 paged discovery unverified") from exc
+        ledger.discovered = len(rows)
+        ledger.discovery_targets = tuple(r["type"] + ":" + r["vmid"] for r in rows)
         for i, page in enumerate(pages):
             ledger.put(f"discovery-page-{i:06d}.json", page)
-        ledger.discovered = len(resources)
         ledger.put("discovery-bound.json", {"rows_in_capture": len(resources), "route_limit": deep.C06_TARGET_LIMIT,
                    "pages": len(pages), "source_sha256": ledger.results["guest-resources"]["streams"]["stdout"]["sha256"],
                    "state": "PARTIAL", "full_inventory_verified": False})
@@ -945,6 +986,7 @@ def _collect(ledger, manifest, deadline):
         ledger.completed[unit.key] = (state, why)
         ledger.active = None
         count += 1
+    drift_state = _inventory_drift(ledger, route, inventory, node)
     ledger.checkpoint(force=True)
     dispositions = fair.dispositions()
     counts = Counter()
@@ -982,8 +1024,15 @@ def _collect(ledger, manifest, deadline):
                   "capture_state": ledger.results.get(op, {}).get("state", "NOT_ATTEMPTED"),
                   "stdout_sha256": ledger.results.get(op, {}).get("streams", {}).get("stdout", {}).get("sha256")}
                  for i, op in enumerate(PAGES)]
+    pagination = raw._assess_pages(pages, window, PAGES, "PLAN_EXHAUSTED")
+    for row, qualified_count in zip(page_rows, pagination["page_counts_observed"]):
+        row["qualified_row_count"] = qualified_count
     ledger.put("page-coverage.json", {"window": window, "pages": page_rows,
-               "all_fixed_pages_captured": len(pages) == len(PAGES), "full_history_verified": False})
+               "all_fixed_pages_captured": len(pages) == len(PAGES),
+               "all_fixed_pages_qualified": all(row["qualified_row_count"] is not None for row in page_rows),
+               "coverage": summary["coverage"], "pagination": pagination,
+               "duplicate_keys": summary["duplicate_keys"], "order_inversions_observed": summary["order_inversions_observed"],
+               "full_history_verified": False})
     host["host_control_detail"]["backup_task_index"] = summary
     host["host_control_detail"]["observations"]["control"]["backup_tasks"] = task_rows
     block = host["host_control_detail"]["observations"]["control"]["block_inventory"]
@@ -1013,7 +1062,8 @@ def _collect(ledger, manifest, deadline):
               "raw_bytes": ledger.used, "chain": ledger.chain, "full_inventory_verified": False,
               "host_report": "host-report.json", "guest_reports": len(targets),
               "checkpoint_chain": ledger.batch_chain, "batch_count": ledger.batch_count,
-              "page_coverage": "page-coverage.json", "state": "PARTIAL", "stop_reason": "PLAN_EXHAUSTED",
+              "page_coverage": "page-coverage.json", "inventory_drift": "inventory-drift.json",
+              "inventory_drift_state": drift_state, "state": "PARTIAL", "stop_reason": "PLAN_EXHAUSTED",
               "discovery_pages": (len(inventory)+127)//128,
               **({"projected_fixture_recorded": True} if ledger.projected else {})}
     ledger.put("report.json", report)

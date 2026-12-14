@@ -96,6 +96,51 @@ class CollectorTests(unittest.TestCase):
         self.assertIsNotNone(json.loads((path/"g001-kernel-read.start.json").read_text())["argv"])
         self.assertTrue((path/"backup-task-page-19.result.json").exists())
 
+    def test_t21_final_inventory_drift_is_evidence_not_readmission(self):
+        _, rows, data = self.fixtures(0, 3)
+        final = [dict(rows[0], status="running"), dict(rows[1], type="qemu"),
+                 dict(rows[2], vmid=103)]
+        data[_RESOURCES] = (blob(rows), blob(final))
+        path = self.run_case(data)
+        report = c.verify_session(path)
+        self.assertEqual(report["inventory_drift_state"], "DRIFT_OBSERVED")
+        drift = json.loads((path/"inventory-drift.json").read_text())
+        self.assertEqual(drift["counts"], {"STATE_CHANGED":1,"TYPE_CHANGED":1,"REMOVED":1,"ADDED":1})
+        self.assertFalse(drift["snapshot_verified"])
+        self.assertFalse(drift["new_work_admitted"])
+        self.assertEqual(report["eligible"], 0)
+        self.assertNotEqual(drift["evidence"]["guest-resources"]["stdout_sha256"],
+                            drift["evidence"]["guest-resources-final"]["stdout_sha256"])
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        page = path/"inventory-drift-page-000000.json"
+        doc = json.loads(page.read_text())
+        doc["rows"][0]["state"] = "UNCHANGED"
+        page.write_text(json.dumps(doc))
+        with self.assertRaises(raw.LocalAuditError):
+            c.verify_session(path)
+
+    def test_t21_missing_final_inventory_is_unknown(self):
+        _, rows, data = self.fixtures(0, 1)
+        data[_RESOURCES] = (blob(rows), None)
+        path = self.run_case(data)
+        self.assertEqual(c.verify_session(path)["inventory_drift_state"], "UNKNOWN")
+        drift = json.loads((path/"inventory-drift.json").read_text())
+        self.assertIsNone(drift["final_count"])
+        self.assertEqual(drift["counts"], {"FINAL_UNKNOWN":1})
+
+    def test_t22_successful_but_malformed_page_not_qualified(self):
+        _, _, data = self.fixtures(0)
+        for op in c.PAGES:
+            data[raw._fixed_host_vectors(op, v2=False, window=self.window)[0]] = blob([])
+        data[raw._fixed_host_vectors(c.PAGES[1], v2=False, window=self.window)[0]] = b"invalid"
+        path = self.run_case(data)
+        page = json.loads((path/"page-coverage.json").read_text())
+        self.assertTrue(page["all_fixed_pages_captured"])
+        self.assertFalse(page["all_fixed_pages_qualified"])
+        self.assertIsNone(page["pages"][1]["qualified_row_count"])
+        self.assertEqual(page["coverage"], "PARTIAL")
+        self.assertTrue(c.verify_session(path)["integrity_verified"])
+
     def test_bounded_i06_fixture_transport(self):
         _, _, data = self.fixtures(0)
         path = self.run_case(data, bounded=True)
@@ -326,6 +371,9 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual([(p["first"], p["end"]) for p in pages], [(0,128),(128,256),(256,384),(384,512),(512,513)])
         self.assertEqual(len({r["vmid"] for p in pages for r in p["rows"]}), 513)
         self.assertTrue(all(r["disposition"] == "NOT_ATTEMPTED" for p in pages for r in p["rows"]))
+        self.assertEqual(len(result["unplanned_targets"]), 513)
+        source = json.loads((path/"guest-resources.result.json").read_text())["streams"]["stdout"]["sha256"]
+        self.assertTrue(all(p["source_sha256"] == source for p in pages))
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
 
     def test_discovery_cross_page_duplicate_rejected(self):
