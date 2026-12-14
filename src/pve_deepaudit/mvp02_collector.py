@@ -215,13 +215,20 @@ class CollectionStop(raw.LocalAuditError):
 
 
 STOP_REASONS = frozenset({"STORAGE_LIMIT", "RESOURCE_PRESSURE", "COLLECTION_CUTOFF",
-                          "BATCH_ADMISSION_LIMIT", "INVENTORY_BOUND", "PLAN_STORAGE_LIMIT"})
+                          "BATCH_ADMISSION_LIMIT", "INVENTORY_BOUND", "PLAN_STORAGE_LIMIT",
+                          "CAPTURE_SESSION_STOP"})
+
+
+@dataclass(frozen=True)
+class ProjectedFixtureFailure:
+    """Synthetic outcome only, never a real worker or admission receipt."""
+    reason: str
 
 
 class Ledger:
     """Append-only private segmented capture, or strict read-only replay."""
     def __init__(self, fd, fixtures=None, *, budget=None, boundary=None, check=None, deadline=None, pressure_samples=None, pressure_enabled=False, delegated=False, kernel_pressure=False,
-                 fixed_platform=False, window=None):
+                 fixed_platform=False, window=None, projected=False):
         self.fd, self.fixtures, self.budget, self.boundary = fd, fixtures, budget, boundary
         self.check = check or (lambda: None)
         self.files, self.sequence, self.used, self.stored, self.chain = set(), 0, 0, 0, "0" * 64
@@ -239,6 +246,8 @@ class Ledger:
         self.pressure_rate, self.delegated = PressureRate(), delegated
         self.kernel_pressure = kernel_pressure
         self.fixed_platform, self.window = fixed_platform, window
+        self.projected, self.last_outcome = projected, None
+        self.active_terminal = None
         self.pressure_sampler = ex.KernelPressureSampler() if kernel_pressure and fixtures is not None else None
         self.stop_record = None
         if fixtures is None:
@@ -432,9 +441,165 @@ class Ledger:
         self.stored += charge
         self.chain = ex._chain(self.chain, doc)
 
+    def _projected_call(self, dispatch):
+        """Common candidate capture/result/stop ledger, with offline transports only.
+
+        Raw synthetic input is transient. The real registered adapter is
+        exercised solely for the exact non-PVE platform route in a delegated
+        fixture. No arbitrary PVE/guest command can run from this mode.
+        """
+        op, argv = dispatch.operation, dispatch.argv
+        kind = projection_kind(dispatch)
+        actual = self.fixed_platform and op == "host-platform" and argv is not None
+        remote = argv is not None and argv[:3] == ("/usr/sbin/qm", "guest", "exec")
+        duration = self.admission(op, argv)
+        start = {"operation": op, "sequence": self.sequence, "argv": list(argv) if argv is not None else None,
+                 "dispatch_family": dispatch.family, "timeout_seconds": dispatch.timeout_seconds,
+                 "transport": "registered-platform-fixture" if actual else "projected-synthetic-fixture",
+                 "projection_kind": kind}
+        self.put(op + ".start.json", start)
+        self.sequence += 1
+        if self.fixtures is None:
+            record = raw._meta(self.fd, op + ".capture.json")
+            result = raw._meta(self.fd, op + ".result.json")
+        else:
+            streams, provenance = {}, None
+            if actual:
+                if not duration or not self.boundary.enforced:
+                    raise raw.LocalAuditError("Registered fixture requires bounded delegation")
+                transport = ex._capture_registered_candidate(self.fd, node=self.window["node"], window=self.window,
+                    operation=op, plan=None, boundary=self.boundary, budget=self.budget, duration_ns=duration,
+                    cap=min(ex.OUTPUT_CAP, ex.RAW_CAP-self.used, self.available()), check=self.check,
+                    stored=self.stored, reserve=self.finalization_reserve)
+                capture = transport["capture"]
+                if transport["dispatch"] != dispatch or transport["projection_kind"] != kind:
+                    raise raw.LocalAuditError("Registered capture dispatch mismatch")
+                streams = {k: {**v, "discarded_bytes": 0} for k,v in capture["streams"].items()}
+                provenance = capture.get("projection")
+            else:
+                value = self.fixtures.get(argv) if argv is not None and kind is not None else None
+                if type(value) is tuple:
+                    i = self.calls[argv]
+                    value = value[min(i, len(value)-1)] if value else None
+                self.calls[argv] += 1
+                capture = {"state": "PARTIAL", "reason": "ACCESS_UNAVAILABLE", "returncode": None,
+                           "released": False, "host_containment_verified": False, "remote_completion_verified": False}
+                if type(value) is ProjectedFixtureFailure:
+                    reason = value.reason
+                    if reason not in ("TIMEOUT", "OUTPUT_LIMIT", "STORAGE_LIMIT", "CGROUP_LIMIT_DRIFT", "COMMAND_COMPLETE", "TOOL_MISSING"):
+                        raise ValueError("Unregistered synthetic failure")
+                    capture.update(reason=reason, released=reason != "TOOL_MISSING",
+                                   host_containment_verified=reason != "TOOL_MISSING",
+                                   returncode=7 if reason == "COMMAND_COMPLETE" else None,
+                                   state="COMMAND_FAILED" if reason == "COMMAND_COMPLETE" else "PARTIAL")
+                elif value is not None:
+                    if type(value) is not bytes:
+                        raise ValueError("Invalid projected fixture output")
+                    if len(value) > ex.PROJECTION_CAP:
+                        capture.update(reason="OUTPUT_LIMIT", released=True, host_containment_verified=True)
+                    else:
+                        try:
+                            state, qualified = ex._project_stdout(kind, value, node=self.window["node"])
+                        except (ValueError, UnicodeError, TypeError, RecursionError):
+                            state, qualified = "PARSE_FAILED", b""
+                        capture.update(reason="PROJECTION_REJECTED", released=True,
+                                       host_containment_verified=True, returncode=0)
+                        if state == "SUCCESS":
+                            cap = min(ex.OUTPUT_CAP, ex.RAW_CAP-self.used, self.available())
+                            if len(qualified) > cap:
+                                capture["reason"] = "STORAGE_LIMIT"
+                            else:
+                                capture.update(state="OBSERVED", reason="COMMAND_COMPLETE",
+                                               remote_completion_verified=remote)
+                                for name, data in (("stdout", qualified), ("stderr", b"")):
+                                    sink = raw._SegmentSink(self.fd, op+"."+name, ex.SEGMENT)
+                                    try:
+                                        sink.append(data)
+                                        sink.finish()
+                                    finally:
+                                        sink.close()
+                                    streams[name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                                                     "parts": sink.parts, "discarded_bytes": 0}
+                        provenance = {"kind": kind, "state": state, "input_stdout_bytes": len(value),
+                                      "input_stderr_bytes": 0, "input_stdout_sha256": hashlib.sha256(value).hexdigest(),
+                                      "projected_stdout_sha256": streams.get("stdout",{}).get("sha256", hashlib.sha256(b"").hexdigest()),
+                                      "source_bytes_retained": False}
+            keys = ("state", "reason", "returncode", "released", "host_containment_verified")
+            evidence = {k: capture[k] for k in keys}
+            evidence["remote_completion_verified"] = capture.get("remote_completion_verified", False)
+            outcome = ex.production_failure(evidence, family=dispatch.family, remote=remote)
+            record = {"fixture_only": True, "transport": start["transport"], "evidence": evidence,
+                      "projection": provenance, "outcome": outcome}
+            result = {"operation": op, "argv_sha256": raw._argv_digest(argv) if argv is not None else None,
+                      "state": outcome["state"], "returncode": evidence["returncode"],
+                      "execution_uncertain": outcome["execution_uncertain"], "streams": streams}
+        # Recompute mapping from the sealed fixture outcome, not a saved PASS
+        # label. This is not independent proof of unretained source bytes.
+        if (type(record) is not dict or set(record) != {"fixture_only","transport","evidence","projection","outcome"}
+                or record["fixture_only"] is not True or record["transport"] != start["transport"]):
+            raise raw.LocalAuditError("Projected capture record mismatch")
+        evidence = record["evidence"]
+        if (type(evidence) is not dict or set(evidence) != {"state","reason","returncode","released","host_containment_verified","remote_completion_verified"}
+                or evidence["state"] not in ("OBSERVED","COMMAND_FAILED","PARTIAL","UNCERTAIN_EXECUTION")
+                or any(type(evidence[k]) is not bool for k in ("released","host_containment_verified","remote_completion_verified"))
+                or (evidence["returncode"] is not None and type(evidence["returncode"]) is not int)
+                or (argv is None and evidence["released"])):
+            raise raw.LocalAuditError("Projected capture evidence mismatch")
+        outcome = ex.production_failure(evidence, family=dispatch.family, remote=remote)
+        if record["outcome"] != outcome:
+            raise raw.LocalAuditError("Projected outcome mismatch")
+        expected = {"operation": op, "argv_sha256": raw._argv_digest(argv) if argv is not None else None,
+                    "state": outcome["state"], "returncode": evidence["returncode"],
+                    "execution_uncertain": outcome["execution_uncertain"]}
+        if type(result) is not dict or set(result) != set(expected)|{"streams"} or any(result[k] != v for k,v in expected.items()):
+            raise raw.LocalAuditError("Projected result mismatch")
+        streams = result["streams"]
+        if type(streams) is not dict or set(streams) not in (set(), {"stdout","stderr"}):
+            raise raw.LocalAuditError("Projected streams mismatch")
+        stdout = b""
+        for name, info in streams.items():
+            if (type(info) is not dict or set(info) != {"bytes","sha256","parts","discarded_bytes"}
+                    or info["discarded_bytes"] != 0 or (name == "stderr" and info["bytes"] != 0)):
+                raise raw.LocalAuditError("Projected stream bounds")
+            data = raw._read_segments(self.fd, op+"."+name, info, ex.SEGMENT, ex.OUTPUT_CAP, self.files, materialize=True)
+            if name == "stdout":
+                stdout = data
+            self.used += info["bytes"]
+            self.stored += sum(((p["bytes"]+4095)//4096)*4096+4096 for p in info["parts"])
+        if self.used > ex.RAW_CAP or self.stored > ex.DISK_CAP:
+            raise raw.LocalAuditError("Projected raw limit")
+        provenance = record["projection"]
+        if provenance is not None:
+            if (type(provenance) is not dict or set(provenance) != {"kind","state","input_stdout_bytes","input_stderr_bytes","input_stdout_sha256","projected_stdout_sha256","source_bytes_retained"}
+                    or provenance["kind"] != kind or provenance["source_bytes_retained"] is not False
+                    or any(type(provenance[k]) is not int or provenance[k] < 0 for k in ("input_stdout_bytes","input_stderr_bytes"))
+                    or provenance["input_stdout_bytes"] + provenance["input_stderr_bytes"] > ex.PROJECTION_CAP
+                    or not raw._is_sha(provenance["input_stdout_sha256"])
+                    or provenance["projected_stdout_sha256"] != hashlib.sha256(stdout).hexdigest()):
+                raise raw.LocalAuditError("Projected provenance mismatch")
+        if outcome["state"] == "SUCCESS":
+            if kind is None or provenance is None or provenance["state"] != "SUCCESS" or set(streams) != {"stdout","stderr"}:
+                raise raw.LocalAuditError("Projected success lacks evidence")
+            if ex._project_stdout(kind, stdout, node=self.window["node"]) != ("SUCCESS", stdout):
+                raise raw.LocalAuditError("Projected stream not canonical")
+        elif stdout:
+            raise raw.LocalAuditError("Failed projection retained qualified stdout")
+        self.put(op + ".capture.json", record)
+        self.put(op + ".result.json", result)
+        self.results[op], self.last_outcome = result, outcome
+        if outcome["stop_scope"] == "session":
+            self.active_terminal = ("UNCERTAIN_EXECUTION" if outcome["execution_uncertain"] else "PARTIAL", outcome["state"])
+            self.stop(op, "CAPTURE_SESSION_STOP")
+        if self.sequence - self.batch_first >= ex.Policy().batch_units:
+            self.checkpoint(force=True)
+        return outcome["state"]
+
     def call(self, dispatch):
         if type(dispatch) is not Dispatch or dispatch.timeout_seconds != 30:
             raise raw.LocalAuditError("C06 typed dispatch required")
+        self.last_outcome = None
+        if self.projected:
+            return self._projected_call(dispatch)
         op, argv = dispatch.operation, dispatch.argv
         actual_platform = self.fixed_platform and op == "host-platform" and argv is not None
         if actual_platform and dispatch.family != "host":
@@ -560,7 +725,7 @@ def _drive(ledger, manifest, deadline):
         for i, w in enumerate(ledger.work):
             state, reason = ledger.completed.get(w.unit.key, ("NOT_ATTEMPTED", str(exc)))
             if w.unit.key == ledger.active and ledger.sequence > ledger.active_sequence:
-                state, reason = "UNCERTAIN_EXECUTION", "UNIT_INTERRUPTED_AFTER_CAPTURE"
+                state, reason = ledger.active_terminal or ("UNCERTAIN_EXECUTION", "UNIT_INTERRUPTED_AFTER_CAPTURE")
             counts[state] += 1
             ledger.put(f"disposition-{i:06d}.json", {"key": w.unit.key, "state": state, "reason": reason,
                        "source": w.source, "target": w.unit.target, "generation": w.unit.generation,
@@ -576,7 +741,8 @@ def _drive(ledger, manifest, deadline):
                   "counts": dict(counts), "completed_operations": ledger.sequence,
                   "raw_bytes": ledger.used, "checkpoint_chain": ledger.batch_chain,
                   "count_scope": "capture-dispositions-not-observed-fields", "fixed_platform_fixture_recorded": ledger.fixed_platform,
-                  "chain": ledger.chain}
+                  "chain": ledger.chain,
+                  **({"projected_fixture_recorded": True} if ledger.projected else {})}
         ledger.put("partial-report.json", report)
         return report
 
@@ -586,6 +752,8 @@ def _collect(ledger, manifest, deadline):
     if deadline.remaining_ns(collection=True) == 0:
         raise raw.LocalAuditError("C06 collection deadline")
     def route(operation, plan=None):
+        if ledger.projected:
+            return production_dispatch(fd, node=node, window=window, operation=operation, plan=plan)[0]
         return fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan)
     ledger.call(route("guest-nodes"))
     ledger.call(route("guest-resources"))
@@ -622,7 +790,7 @@ def _collect(ledger, manifest, deadline):
                 projection_profile=deep.PROFILE, collector_profile=PROFILE, metadata_profile=raw.GUEST_METADATA_PROFILE,
                 qga_metadata_profile=raw.QGA_DIRECT_PROFILE, runtime_profile=raw.GUEST_RUNTIME_PROFILE,
                 partition_profile=raw.PARTITION_PROFILE, appliance_profile=raw.GUEST_APPLIANCE_PROFILE)
-    generations, guards = {}, {}
+    generations, guards, initial_blocked = {}, {}, set()
     selected = deep._guest_selected(plan)
     targets = {t["type"]+":"+t["vmid"]: t for t in deep._guest_routes(plan)}
     ledger.discovered = len(inventory)
@@ -642,7 +810,10 @@ def _collect(ledger, manifest, deadline):
         slot = f"g{i:03d}-generation"
         for phase in ("config", "status"):
             ledger.call(route(slot + "-pre-" + phase, plan))
-        guard = deep._guest_guard(fd, plan, target, slot, "pre", ex.SEGMENT)
+            if ledger.last_outcome and ledger.last_outcome["stop_scope"] == "target":
+                initial_blocked.add(key)
+                break
+        guard = None if key in initial_blocked else deep._guest_guard(fd, plan, target, slot, "pre", ex.SEGMENT)
         guards[key] = guard
         generations[key] = ex._digest([generations[key], guard])
     ledger.put("inventory.json", plan)
@@ -668,10 +839,14 @@ def _collect(ledger, manifest, deadline):
         ledger.check()
         w = by_key[unit.key]
         ledger.active, ledger.active_sequence = unit.key, ledger.sequence
+        ledger.active_terminal = None
         state, why = "ACCESS_UNAVAILABLE", "ROUTE_UNAVAILABLE"
-        if unit.target == "host":
+        if unit.target in initial_blocked:
+            state, why = "UNCERTAIN_EXECUTION", "INITIAL_GUARD_EXECUTION_UNCERTAIN"
+        elif unit.target == "host":
             capture = ledger.call(route(w.slot))
-            state, why = ("OBSERVED", "CAPTURE_COMPLETE") if capture == "SUCCESS" else ("PARTIAL", capture)
+            state, why = ("OBSERVED", "CAPTURE_COMPLETE") if capture == "SUCCESS" else (
+                "UNCERTAIN_EXECUTION" if ledger.last_outcome and ledger.last_outcome["execution_uncertain"] else "PARTIAL", capture)
         elif w.source == "external-config":
             capture = ledger.call(route(w.slot, plan))
             state, why = ("OBSERVED", "CONFIG_CAPTURE_ONLY") if capture == "SUCCESS" else ("ACCESS_UNAVAILABLE", capture)
@@ -686,6 +861,9 @@ def _collect(ledger, manifest, deadline):
                     if not deep._guest_same(guards[unit.target], deep._guest_guard(fd, plan, target, w.slot, "pre", ex.SEGMENT)):
                         dispatch = dispatch.denied()
                     ledger.call(dispatch)
+                    if ledger.last_outcome and ledger.last_outcome["stop_scope"] == "target":
+                        state, why = "UNCERTAIN_EXECUTION", ledger.last_outcome["state"]
+                        break
                 op = w.slot + "-" + phase
                 dispatch = route(op, plan)
                 argv = dispatch.argv
@@ -698,6 +876,9 @@ def _collect(ledger, manifest, deadline):
                         state, why = "UNCERTAIN_EXECUTION", "TARGET_GENERATION_CHANGED_OR_UNKNOWN"
                     launched = dispatch.argv is not None
                 ledger.call(dispatch)
+                if ledger.last_outcome and ledger.last_outcome["stop_scope"] == "target":
+                    state, why = "UNCERTAIN_EXECUTION", ledger.last_outcome["state"]
+                    break
             if state != "UNCERTAIN_EXECUTION":
                 observed, _ = deep._guest_observation(fd, plan, target, w.slot, ex.SEGMENT)
                 after = deep._guest_guard(fd, plan, target, w.slot, "post", ex.SEGMENT)
@@ -787,16 +968,18 @@ def _collect(ledger, manifest, deadline):
               "host_report": "host-report.json", "guest_reports": len(targets),
               "checkpoint_chain": ledger.batch_chain, "batch_count": ledger.batch_count,
               "page_coverage": "page-coverage.json", "state": "PARTIAL", "stop_reason": "PLAN_EXHAUSTED",
-              "discovery_pages": (len(inventory)+127)//128}
+              "discovery_pages": (len(inventory)+127)//128,
+              **({"projected_fixture_recorded": True} if ledger.projected else {})}
     ledger.put("report.json", report)
     return report
 
 
-def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False, pressure_samples=None, kernel_pressure=False, fixed_platform=False):
+def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False, pressure_samples=None, kernel_pressure=False, fixed_platform=False, projected=False):
     """Only synthetic data; explicitly request real disposable delegation or group-only workers."""
     if (Path("/etc/pve").exists() or type(fixtures) is not dict or type(bounded) is not bool
             or type(delegated) is not bool or (delegated and not bounded)
             or type(fixed_platform) is not bool or (fixed_platform and not bounded)
+            or type(projected) is not bool or (projected and fixed_platform and not delegated)
             or type(kernel_pressure) is not bool or (kernel_pressure and (not bounded or pressure_samples is not None))
             or (pressure_samples is not None and (not bounded or type(pressure_samples) is not dict))):
         raise raw.LocalAuditError("C06 fixture admission denied")
@@ -823,7 +1006,7 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False,
                     "source_sha256": _source_sha(), "fixture_only": True, "bounded_fixture": bounded,
                     "delegated_fixture": delegated, "synthetic_pressure": pressure_samples is not None,
                     "kernel_pressure": kernel_pressure, "outer_supervisor_fixture": delegated,
-                    "fixed_platform_fixture": fixed_platform}
+                    "fixed_platform_fixture": fixed_platform, "projected_fixture": projected}
         boundary_context = ex.delegated_leaf if delegated else ex._fixture_group
         with boundary_context() as boundary:
             if boundary.enforced is not delegated:
@@ -834,7 +1017,7 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False,
                 ledger = Ledger(fd, fixtures, budget=budget, boundary=boundary, check=check, deadline=deadline,
                                 pressure_samples=pressure_samples, pressure_enabled=pressure_samples is not None or kernel_pressure,
                                 delegated=delegated, kernel_pressure=kernel_pressure,
-                                fixed_platform=fixed_platform, window=window)
+                                fixed_platform=fixed_platform, window=window, projected=projected)
                 ledger.put("manifest.json", manifest)
                 _drive(ledger, manifest, deadline)
                 replay = ex._bounded_replay(path, deadline, ex.Policy(), boundary, collector=True)
@@ -874,11 +1057,13 @@ def verify_session(path):
     try:
         snapshot = raw._file_snapshot(fd)
         manifest = raw._meta(fd, "manifest.json")
-        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture", "synthetic_pressure", "kernel_pressure", "outer_supervisor_fixture", "fixed_platform_fixture"}
+        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture", "synthetic_pressure", "kernel_pressure", "outer_supervisor_fixture", "fixed_platform_fixture", "projected_fixture"}
                 or manifest["profile"] != PROFILE or manifest["session"] != Path(path).name or manifest["source_sha256"] != _source_sha()
                 or manifest["fixture_only"] is not True or type(manifest["bounded_fixture"]) is not bool
                 or type(manifest["delegated_fixture"]) is not bool
                 or type(manifest["synthetic_pressure"]) is not bool
+                or type(manifest["projected_fixture"]) is not bool
+                or (manifest["projected_fixture"] and manifest["fixed_platform_fixture"] and not manifest["delegated_fixture"])
                 or type(manifest["fixed_platform_fixture"]) is not bool
                 or (manifest["fixed_platform_fixture"] and not manifest["bounded_fixture"])
                 or type(manifest["outer_supervisor_fixture"]) is not bool
@@ -892,7 +1077,7 @@ def verify_session(path):
             raise raw.LocalAuditError("C06 node/window mismatch")
         ledger = Ledger(fd, pressure_enabled=manifest["synthetic_pressure"] or manifest["kernel_pressure"],
                         delegated=manifest["delegated_fixture"], kernel_pressure=manifest["kernel_pressure"],
-                        fixed_platform=manifest["fixed_platform_fixture"], window=manifest["window"])
+                        fixed_platform=manifest["fixed_platform_fixture"], window=manifest["window"], projected=manifest["projected_fixture"])
         ledger.put("manifest.json", manifest)
         report = _drive(ledger, manifest, SessionDeadline(clock_ns=lambda: 0))
         if ledger.files != set(snapshot):

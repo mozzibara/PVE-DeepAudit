@@ -315,6 +315,37 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises((raw.LocalAuditError, OSError)):
             c.verify_session(sessions[0])
 
+    def test_projected_collector_failure_blocks_guest_and_replays(self):
+        _, _, data = self.fixtures(2)
+        first = {"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
+        data[fixed_lxc_argv(first, Operation.KERNEL)] = c.ProjectedFixtureFailure("TIMEOUT")
+        data[_target_path("fixture", first, "config")] = blob({"digest":"a"*40,"password":"PRIVATE_SENTINEL"})
+        path = self.run_case(data, projected=True)
+        report = c.verify_session(path)
+        self.assertTrue(report["projected_fixture_recorded"])
+        self.assertFalse(report["actual_pve"])
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        self.assertEqual(json.loads((path/"g000-kernel-read.result.json").read_text())["state"],"TIMEOUT")
+        self.assertFalse((path/"g000-os-read.start.json").exists())
+        self.assertTrue((path/"g001-kernel-read.result.json").exists())
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+        evidence = path/"g000-kernel-read.capture.json"
+        doc = json.loads(evidence.read_text())
+        doc["outcome"]["retry"] = True
+        evidence.write_text(json.dumps(doc))
+        with self.assertRaises(raw.LocalAuditError):
+            c.verify_session(path)
+
+    def test_projected_discovery_failure_seals_partial_without_guest_reads(self):
+        _, _, data = self.fixtures(1)
+        data[_NODES] = c.ProjectedFixtureFailure("TOOL_MISSING")
+        path = self.run_case(data, projected=True)
+        report = c.verify_session(path)
+        self.assertEqual(report["stop_reason"],"CAPTURE_SESSION_STOP")
+        self.assertTrue(report["integrity_verified"])
+        self.assertFalse((path/"guest-resources.start.json").exists())
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+
     def test_production_guest_route_reuses_sealed_generation_guards(self):
         _, _, data = self.fixtures(1, 0)
         path = self.run_case(data)
