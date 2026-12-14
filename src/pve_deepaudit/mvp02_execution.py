@@ -627,7 +627,12 @@ def _project_stdout(kind, data, *, node):
         digest = value.get("digest")
         if type(digest) is not str or not re.fullmatch(r"[0-9a-f]{40}", digest):
             raise ValueError("Unqualified guard digest")
-        return "SUCCESS", encoded({"digest": digest, "lock": "locked" if value.get("lock") not in (None, "") else None})
+        result = {"digest": digest, "lock": "locked" if value.get("lock") not in (None, "") else None}
+        if "vmid" in value:
+            if type(value["vmid"]) is not int or value["vmid"] <= 0:
+                raise ValueError("Unqualified guard VMID")
+            result["vmid"] = value["vmid"]
+        return "SUCCESS", encoded(result)
     if kind == "guard-status":
         fields = {}
         for key in ("pid", "uptime", "vmid"):
@@ -672,6 +677,8 @@ def production_failure(capture, *, family, remote=False):
                    "PROCESS_GROUP_UNCERTAIN")
     else:
         outcome = mapping.get(reason, "LAUNCH_UNCERTAIN")
+        if reason not in mapping:
+            shared = True
     uncertain = (outcome in raw.UNCERTAIN or (released and not contained) or
                  (remote and released and (outcome != "SUCCESS" or capture.get("remote_completion_verified") is not True)))
     if outcome == "SUCCESS" and uncertain:

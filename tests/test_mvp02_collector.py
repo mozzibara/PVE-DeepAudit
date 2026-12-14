@@ -327,7 +327,12 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
         self.assertEqual(json.loads((path/"g000-kernel-read.result.json").read_text())["state"],"TIMEOUT")
         self.assertFalse((path/"g000-os-read.start.json").exists())
-        self.assertTrue((path/"g001-kernel-read.result.json").exists())
+        self.assertEqual(json.loads((path/"g001-kernel-read.result.json").read_text())["state"],"SUCCESS")
+        other = json.loads((path/"guest-001.json").read_text())
+        self.assertEqual(other["observations"]["platform"]["distribution_id"],"debian")
+        self.assertEqual(other["pve_configuration"]["state"],"UNKNOWN")
+        self.assertIsNone(other["pve_configuration"]["detail"])
+        self.assertIsNone(other["pve_configuration"]["declared_references"])
         self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
         evidence = path/"g000-kernel-read.capture.json"
         doc = json.loads(evidence.read_text())
@@ -335,6 +340,16 @@ class CollectorTests(unittest.TestCase):
         evidence.write_text(json.dumps(doc))
         with self.assertRaises(raw.LocalAuditError):
             c.verify_session(path)
+
+    def test_projected_guard_wrong_vmid_never_qualifies_guest(self):
+        _, _, data = self.fixtures(1)
+        target = {"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
+        data[_target_path("fixture",target,"config")] = blob({"digest":"a"*40,"vmid":101})
+        path = self.run_case(data, projected=True)
+        result = json.loads((path/"g000-generation-pre-config.result.json").read_text())
+        self.assertEqual(result["state"],"COMMAND_FAILED")
+        self.assertFalse((path/"g000-kernel-read.start.json").exists())
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
 
     def test_projected_discovery_failure_seals_partial_without_guest_reads(self):
         _, _, data = self.fixtures(1)

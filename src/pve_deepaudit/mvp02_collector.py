@@ -257,7 +257,7 @@ class Ledger:
         self.pressure_rate, self.delegated = PressureRate(), delegated
         self.kernel_pressure = kernel_pressure
         self.fixed_platform, self.window = fixed_platform, window
-        self.projected, self.last_outcome = projected, None
+        self.projected, self.last_outcome, self.last_evidence = projected, None, None
         self.active_terminal = None
         self.pressure_sampler = ex.KernelPressureSampler() if kernel_pressure and fixtures is not None else None
         self.stop_record = None
@@ -511,6 +511,11 @@ class Ledger:
                     else:
                         try:
                             state, qualified = ex._project_stdout(kind, value, node=self.window["node"])
+                            if state == "SUCCESS" and kind in ("guard-config","guard-status"):
+                                target = re.fullmatch(r"/nodes/[^/]+/(?:lxc|qemu)/([1-9][0-9]{2,8})/(?:config|status/current)", argv[2])
+                                doc = json.loads(qualified)
+                                if target is None or ("vmid" in doc and doc["vmid"] != int(target[1])):
+                                    raise ValueError("Projected guard target mismatch")
                         except (ValueError, UnicodeError, TypeError, RecursionError):
                             state, qualified = "PARSE_FAILED", b""
                         capture.update(reason="PROJECTION_REJECTED", released=True,
@@ -541,7 +546,7 @@ class Ledger:
             outcome = ex.production_failure(evidence, family=dispatch.family, remote=remote)
             record = {"fixture_only": True, "transport": start["transport"], "evidence": evidence,
                       "projection": provenance, "outcome": outcome}
-            result = {"operation": op, "argv_sha256": raw._argv_digest(argv) if argv is not None else None,
+            result = {"operation": op, "argv_sha256": raw._argv_digest(argv) if argv is not None and evidence["released"] else None,
                       "state": outcome["state"], "returncode": evidence["returncode"],
                       "execution_uncertain": outcome["execution_uncertain"], "streams": streams}
         # Recompute mapping from the sealed fixture outcome, not a saved PASS
@@ -560,7 +565,7 @@ class Ledger:
         if (record["outcome"] != outcome or
                 (dispatch.unavailable_reason is not None and evidence["reason"] != dispatch.unavailable_reason)):
             raise raw.LocalAuditError("Projected outcome mismatch")
-        expected = {"operation": op, "argv_sha256": raw._argv_digest(argv) if argv is not None else None,
+        expected = {"operation": op, "argv_sha256": raw._argv_digest(argv) if argv is not None and evidence["released"] else None,
                     "state": outcome["state"], "returncode": evidence["returncode"],
                     "execution_uncertain": outcome["execution_uncertain"]}
         if type(result) is not dict or set(result) != set(expected)|{"streams"} or any(result[k] != v for k,v in expected.items()):
@@ -594,11 +599,16 @@ class Ledger:
                 raise raw.LocalAuditError("Projected success lacks evidence")
             if not ex._verify_projected_stdout(kind, stdout, node=self.window["node"]):
                 raise raw.LocalAuditError("Projected stream not canonical")
+            if kind in ("guard-config","guard-status"):
+                target = re.fullmatch(r"/nodes/[^/]+/(?:lxc|qemu)/([1-9][0-9]{2,8})/(?:config|status/current)", argv[2])
+                doc = json.loads(stdout)
+                if target is None or ("vmid" in doc and doc["vmid"] != int(target[1])):
+                    raise raw.LocalAuditError("Projected guard target mismatch")
         elif stdout:
             raise raw.LocalAuditError("Failed projection retained qualified stdout")
         self.put(op + ".capture.json", record)
         self.put(op + ".result.json", result)
-        self.results[op], self.last_outcome = result, outcome
+        self.results[op], self.last_outcome, self.last_evidence = result, outcome, evidence
         if outcome["stop_scope"] == "session":
             self.active_terminal = ("UNCERTAIN_EXECUTION" if outcome["execution_uncertain"] else "PARTIAL", outcome["state"])
             self.stop(op, "CAPTURE_SESSION_STOP")
@@ -609,7 +619,7 @@ class Ledger:
     def call(self, dispatch):
         if type(dispatch) is not Dispatch or dispatch.timeout_seconds != 30:
             raise raw.LocalAuditError("C06 typed dispatch required")
-        self.last_outcome = None
+        self.last_outcome, self.last_evidence = None, None
         if self.projected:
             return self._projected_call(dispatch)
         op, argv = dispatch.operation, dispatch.argv
@@ -862,11 +872,14 @@ def _collect(ledger, manifest, deadline):
                 ledger.last_outcome["reason"] if ledger.last_outcome else capture)
         elif w.source == "external-config":
             capture = ledger.call(route(w.slot, plan))
-            state, why = ("OBSERVED", "CONFIG_CAPTURE_ONLY") if capture == "SUCCESS" else ("ACCESS_UNAVAILABLE", capture)
+            state, why = ("OBSERVED", "CONFIG_CAPTURE_ONLY") if capture == "SUCCESS" else (
+                "UNCERTAIN_EXECUTION" if ledger.last_outcome and ledger.last_outcome["execution_uncertain"] else "ACCESS_UNAVAILABLE",
+                ledger.last_outcome["reason"] if ledger.last_outcome else capture)
         elif guards[unit.target] is not None:
             target = targets[unit.target]
             pre_attempted = False
             launched = False
+            read_reason = None
             for phase in raw.GUEST_PHASES:
                 if phase == "read" and target["type"] == "qemu" and w.source == raw._guest_probes(plan, target)[0]:
                     op = w.slot[:5] + "capabilities"
@@ -888,7 +901,12 @@ def _collect(ledger, manifest, deadline):
                         dispatch = dispatch.denied()
                         state, why = "UNCERTAIN_EXECUTION", "TARGET_GENERATION_CHANGED_OR_UNKNOWN"
                     launched = dispatch.argv is not None
+                if ledger.projected and phase.startswith("post-") and not launched:
+                    dispatch = dispatch.denied()
                 ledger.call(dispatch)
+                if ledger.projected and phase == "read":
+                    launched = ledger.last_evidence["released"]
+                    read_reason = ledger.last_outcome["reason"]
                 if ledger.last_outcome and ledger.last_outcome["stop_scope"] == "target":
                     state, why = "UNCERTAIN_EXECUTION", ledger.last_outcome["state"]
                     break
@@ -903,7 +921,7 @@ def _collect(ledger, manifest, deadline):
                 elif launched and (after is None or (target["type"] == "qemu" and observed == "UNKNOWN")):
                     state, why = "UNCERTAIN_EXECUTION", "POST_GUARD_OR_REMOTE_COMPLETION_UNVERIFIED"
                 else:
-                    state, why = "PARTIAL", observed
+                    state, why = "PARTIAL", read_reason if read_reason == "PROJECTION_UNREVIEWED" else observed
         fair.settle(unit.key, state)
         if state == "UNCERTAIN_EXECUTION":
             blocked.add(unit.target)

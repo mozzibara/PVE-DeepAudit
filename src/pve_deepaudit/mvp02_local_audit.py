@@ -1294,7 +1294,7 @@ def _host_control_detail(fd, verdict):
                     "schedule": row["schedule"] if type(row.get("schedule")) is str and re.fullmatch(r"[A-Za-z0-9 :.,*/+~-]{1,128}", row["schedule"]) else None,
                     "inclusion_or_restore_verified": False} for row in jobs] if jobs is not None else []
     mount_text = None
-    if states.get("host-mountinfo") == "SUCCESS":
+    if verdict.get("projected_fixture") is not True and states.get("host-mountinfo") == "SUCCESS":
         info = verdict["sealed_evidence"]["host-mountinfo"]["stdout"]
         if info["bytes"] <= PARSE_CAP:
             try:
@@ -2082,6 +2082,10 @@ def _project_guest_ledger(fd, verdict, *, only=None):
                 config.update(state="TARGET_CHANGED", detail=None, declared_references=None)
                 changed = True
                 row["operations"]["kernel"] = "TARGET_CHANGED"
+            if verdict.get("projected_fixture") is True and config["state"] == "OBSERVED":
+                # The projected guard carries only identity/digest/lock.
+                # It cannot prove that any omitted device or declaration is absent.
+                config.update(state="UNKNOWN", detail=None, declared_references=None)
             row["pve_configuration"] = config
         if changed:
             # An incarnation contradiction takes precedence over detail
@@ -2126,7 +2130,8 @@ def _project_guest_ledger(fd, verdict, *, only=None):
             exe, exe_state = values.get(GUEST_RUNTIME_PROBE,(None,"unavailable"))
             mount, mount_state = values.get("mountinfo",(None,"unavailable"))
             row["personal_runtime_paths"] = _personal_runtime_paths(
-                exe if exe_state == "observed" else None, mount if mount_state == "observed" else None)
+                exe if exe_state == "observed" else None,
+                mount if mount_state == "observed" and verdict.get("projected_fixture") is not True else None)
         if plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE and target["type"] == "lxc":
             applicability = {}
             for probe in GUEST_APPLIANCE_REGISTRY:
