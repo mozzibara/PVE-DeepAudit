@@ -125,7 +125,7 @@ from .local_audit import (
     _fixed_host_vectors,
     _free,
     _guest_config_observation,
-    _guest_fresh,
+    _guest_fresh as _legacy_guest_fresh,
     _guest_guard,
     _guest_guard_parts,
     _guest_inventory,
@@ -227,6 +227,8 @@ SCHEMA = 'pve-deepaudit-mvp02-raw-v1'
 SCHEMA_GUEST = 'pve-deepaudit-mvp02-guest-raw-v3'
 SCHEMA_V2 = 'pve-deepaudit-mvp02-raw-v2'
 C06_PLAN = "mvp02-c06-finite-plan-v1"
+# Existing 64 KiB metadata and three-digit slots remain finite; never truncate.
+C06_TARGET_LIMIT = 512
 
 def _capture(*args, **kwargs):
     """Fail closed until C06 supplies the reviewed execution supervisor."""
@@ -1466,6 +1468,32 @@ def verify_local_report(path, raw, *, personal_status=False, coverage_summary=Fa
         finally:
             os.close(fd)
 
+def _c06_inventory(nodes, resources, node):
+    """Validate each captured page using the frozen authoritative parser."""
+    if type(resources) is not list:
+        return _guest_inventory(nodes, resources, node)
+    rows, seen = [], set()
+    for first in range(0, max(1, len(resources)), 128):
+        page = _guest_inventory(nodes, resources[first:first+128], node)
+        ids = {r["vmid"] for r in page}
+        if seen.intersection(ids):
+            raise ValueError("Cross-page duplicate VMID")
+        seen.update(ids)
+        rows.extend(page)
+    return sorted(rows, key=lambda row: int(row["vmid"]))
+
+
+def _guest_fresh(fd, plan, size):
+    if plan.get("collector_profile") != C06_PLAN:
+        return _legacy_guest_fresh(fd, plan, size)
+    try:
+        return _c06_inventory(_guest_json(fd, GUEST_DISCOVERY[0], size),
+                              _guest_json(fd, GUEST_DISCOVERY[1], size),
+                              plan["node"]) == plan["inventory"]
+    except ValueError:
+        return False
+
+
 def _guest_routes(plan):
     from .admin_readonly_projection import plan_admin_routes
     if (type(plan) is not dict or set(plan) - {"partition_profile", "metadata_profile", "schedule", "qga_metadata_profile", "runtime_profile", "appliance_profile", "collector_profile"} !=
@@ -1482,7 +1510,7 @@ def _guest_routes(plan):
             type(plan["node"]) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", plan["node"]) or
             type(plan["origin_run"]) is not str or not re.fullmatch(r"run-[0-9a-f]{32}", plan["origin_run"]) or
             not _is_sha(plan["origin_inventory_sha256"]) or type(plan["inventory"]) is not list or
-            len(plan["inventory"]) > 256):
+            len(plan["inventory"]) > (C06_TARGET_LIMIT if plan.get("collector_profile") == C06_PLAN else 256)):
         raise LocalAuditError("Invalid guest inventory plan")
     if "schedule" in plan:
         _validate_guest_schedule(plan)
@@ -1495,6 +1523,16 @@ def _guest_routes(plan):
             raise LocalAuditError("Invalid guest inventory row")
     if plan["inventory"] != sorted(plan["inventory"], key=lambda row: int(row["vmid"])):
         raise LocalAuditError("Unordered guest inventory")
+    if plan.get("collector_profile") == C06_PLAN:
+        routes, seen = [], set()
+        for first in range(0, len(plan["inventory"]), 128):
+            page = plan_admin_routes(plan["inventory"][first:first+128])
+            ids = {r["vmid"] for r in page}
+            if seen.intersection(ids):
+                raise LocalAuditError("Cross-page duplicate VMID")
+            seen.update(ids)
+            routes.extend(page)
+        return routes
     return plan_admin_routes(plan["inventory"])
 
 def _guest_candidate_groups(plan):

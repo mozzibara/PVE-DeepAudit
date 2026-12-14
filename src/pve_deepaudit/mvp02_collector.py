@@ -105,7 +105,7 @@ class CollectionStop(raw.LocalAuditError):
 
 
 STOP_REASONS = frozenset({"STORAGE_LIMIT", "RESOURCE_PRESSURE", "COLLECTION_CUTOFF",
-                          "BATCH_ADMISSION_LIMIT", "INVENTORY_BOUND"})
+                          "BATCH_ADMISSION_LIMIT", "INVENTORY_BOUND", "PLAN_STORAGE_LIMIT"})
 
 
 class Ledger:
@@ -122,6 +122,7 @@ class Ledger:
         self.work, self.completed, self.active = (), {}, None
         self.discovered = None
         self.discovery_targets = ()
+        self.finalization_reserve = 0
         self.active_sequence = 0
         self.pressure_samples, self.pressure_enabled = pressure_samples, pressure_enabled
         self.pressure_rate, self.delegated = PressureRate(), delegated
@@ -208,6 +209,11 @@ class Ledger:
             self.stop(op, "RESOURCE_PRESSURE")
         return True
 
+    def available(self):
+        # Keep a separate conservative budget for plan/disposition metadata
+        # and the partial-report receipt; never consume it as raw output.
+        return ex._space(self.fd, ex.Policy(), self.stored, reserve=self.finalization_reserve)
+
     def admission(self, op, argv):
         if self.fixtures is None:
             pressure_recorded = self.pressure(op)
@@ -221,7 +227,7 @@ class Ledger:
             return None
         if self.deadline.remaining_ns(collection=True) == 0:
             self.stop(op, "COLLECTION_CUTOFF")
-        if self.used >= ex.RAW_CAP or ex._space(self.fd, ex.Policy(), self.stored) <= 0:
+        if self.used >= ex.RAW_CAP or self.available() <= 0:
             self.stop(op, "STORAGE_LIMIT")
         if self.budget is None or argv is None or self.fixtures.get(argv) is None:
             return None
@@ -281,14 +287,15 @@ class Ledger:
                 result = dict(state="ACCESS_UNAVAILABLE", returncode=None, execution_uncertain=False, streams={})
             else:
                 self.check()
-                cap = min(ex.OUTPUT_CAP, ex.RAW_CAP-self.used, ex._space(self.fd, ex.Policy(), self.stored))
+                cap = min(ex.OUTPUT_CAP, ex.RAW_CAP-self.used, self.available())
                 if cap <= 0:
                     raise raw.LocalAuditError("C06 capture storage limit")
                 if self.budget is not None:
                     if not duration:
                         raise raw.LocalAuditError("C06 capture admission denied")
                     capture = ex.capture_fixture(self.fd, op, "payload", boundary=self.boundary, budget=self.budget,
-                        duration_ns=duration, cap=cap, check=self.check, stored=self.stored, payload=value)
+                        duration_ns=duration, cap=cap, check=self.check, stored=self.stored, payload=value,
+                        reserve=self.finalization_reserve)
                     if self.budget.sample(self.boundary.usage()) >= self.budget.policy.hard_usec:
                         raise raw.LocalAuditError("C06 hard CPU limit; unsealed capture retained")
                     if capture["state"] != "OBSERVED" or (self.boundary.enforced and not capture["host_containment_verified"]):
@@ -380,7 +387,7 @@ def _collect(ledger, manifest, deadline):
     ledger.call("guest-resources", _RESOURCES)
     nodes = raw._guest_json(fd, "guest-nodes", ex.SEGMENT)
     resources = raw._guest_json(fd, "guest-resources", ex.SEGMENT)
-    if type(resources) is list and len(resources) > 256:
+    if type(resources) is list and len(resources) > deep.C06_TARGET_LIMIT:
         # Page the *captured* inventory, not a claimed upstream API cursor.
         # Validate all rows and global VMID uniqueness before publication.
         pages, seen = [], set()
@@ -398,12 +405,12 @@ def _collect(ledger, manifest, deadline):
         for i, page in enumerate(pages):
             ledger.put(f"discovery-page-{i:06d}.json", page)
         ledger.discovered = len(resources)
-        ledger.put("discovery-bound.json", {"rows_in_capture": len(resources), "route_limit": 256,
+        ledger.put("discovery-bound.json", {"rows_in_capture": len(resources), "route_limit": deep.C06_TARGET_LIMIT,
                    "pages": len(pages), "source_sha256": ledger.results["guest-resources"]["streams"]["stdout"]["sha256"],
                    "state": "PARTIAL", "full_inventory_verified": False})
         ledger.stop("guest-inventory", "INVENTORY_BOUND")
     try:
-        inventory = raw._guest_inventory(nodes, resources, node)
+        inventory = deep._c06_inventory(nodes, resources, node)
     except ValueError as exc:
         raise raw.LocalAuditError("C06 authoritative inventory unverified") from exc
     info = raw._meta(fd, "guest-resources.result.json")["streams"]["stdout"]
@@ -437,6 +444,15 @@ def _collect(ledger, manifest, deadline):
     ledger.put("inventory.json", plan)
     work = build_plan(plan, generations, ex._digest([manifest["boot"], node, window]))
     by_key = {w.unit.key: w for w in work}
+    # A plan record and a terminal disposition each have bounded metadata
+    # and block rounding. Reserve one additional MiB for closure/checkpoints.
+    # This is a conservative admission estimate, not an ENOSPC guarantee.
+    final_reserve = 1024**2 + len(work) * 16384
+    if ledger.fixtures is not None and ledger.available() < final_reserve + len(work) * 8192:
+        ledger.stop("guest-inventory", "PLAN_STORAGE_LIMIT")
+    if ledger.fixtures is None and ledger.stop_record is not None and ledger.stop_record.get("operation") == "guest-inventory" and ledger.stop_record.get("reason") == "PLAN_STORAGE_LIMIT":
+        ledger.stop("guest-inventory", "PLAN_STORAGE_LIMIT")
+    ledger.finalization_reserve = final_reserve
     for i, w in enumerate(work):
         ledger.put(f"plan-{i:06d}.json", asdict(w))
     ledger.work = work

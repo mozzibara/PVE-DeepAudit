@@ -178,6 +178,28 @@ class ExecutionTests(unittest.TestCase):
             path = e.run_fixture_session(self.base, self.tasks("ok"), policy=replace(self.policy, pressure_ns=40_000_000, cooldown_ns=10_000_000), allow_uncontained_fixture=True)
         self.assertEqual(e.verify_fixture_session(path)["dispositions"]["work-0"], ("NOT_ATTEMPTED", "RESOURCE_PRESSURE"))
 
+    def test_t19_fixed_kernel_pressure_normalization(self):
+        psi = "some avg10=20.25 avg60=0.00 avg300=0.00 total=123\n"
+        mem = "MemAvailable: 1048576 kB\n"
+        before = "cpu 100 0 100 800 0 0 0 0 0 0\n"
+        after = "cpu 120 0 110 870 0 0 0 0 0 0\n"
+        sample = e._pressure_sample(mem, psi, psi, psi, "2.00 0.00 0.00 1/1 1", before, after, 4)
+        self.assertEqual(sample, dict(memory_kib=1048576, cpu_psi=2025, memory_psi=2025,
+                                     io_psi=2025, cpu_busy=3000, load_per_cpu=5000))
+        self.assertIsNone(e._pressure_sample(mem, psi, psi, psi, "2.00", after, before, 4))
+        self.assertIsNone(e._pressure_sample(mem, "invalid", psi, psi, "2.00", before, after, 4))
+        self.assertIsNone(e._pressure_sample(mem, psi, psi, psi, "2.00", before, before, 4))
+
+    def test_t22_finalization_reserve_is_not_raw_capacity(self):
+        fd = raw._private_dir(self.base)
+        try:
+            available = e._space(fd, e.Policy(), 0)
+            self.assertGreater(available, 1024**2)
+            self.assertEqual(e._space(fd, e.Policy(), 0, reserve=1024**2), available-1024**2)
+            self.assertEqual(e._space(fd, e.Policy(), 0, reserve=available), 0)
+        finally:
+            os.close(fd)
+
     def test_t22_real_reserve_calculation_rejects_256mib_geometry(self):
         with patch.object(e.os, "fstatvfs", return_value=SimpleNamespace(
                 f_blocks=65536, f_bavail=65000, f_frsize=4096)):

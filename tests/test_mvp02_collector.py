@@ -206,14 +206,14 @@ class CollectorTests(unittest.TestCase):
             c.verify_session(path)
 
     def test_large_discovery_retains_all_target_dispositions(self):
-        _, _, data = self.fixtures(257)
+        _, _, data = self.fixtures(deep.C06_TARGET_LIMIT + 1)
         path = self.run_case(data)
         result = c.verify_session(path)
         self.assertEqual(result["stop_reason"], "INVENTORY_BOUND")
         self.assertFalse(result["plan_complete"])
         pages = [json.loads(p.read_text()) for p in sorted(path.glob("discovery-page-*.json"))]
-        self.assertEqual([(p["first"], p["end"]) for p in pages], [(0,128),(128,256),(256,257)])
-        self.assertEqual(len({r["vmid"] for p in pages for r in p["rows"]}), 257)
+        self.assertEqual([(p["first"], p["end"]) for p in pages], [(0,128),(128,256),(256,384),(384,512),(512,513)])
+        self.assertEqual(len({r["vmid"] for p in pages for r in p["rows"]}), 513)
         self.assertTrue(all(r["disposition"] == "NOT_ATTEMPTED" for p in pages for r in p["rows"]))
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
 
@@ -221,11 +221,36 @@ class CollectorTests(unittest.TestCase):
         _, rows, data = self.fixtures(257)
         rows[-1]["vmid"] = rows[0]["vmid"]
         data[_RESOURCES] = blob(rows)
-        with self.assertRaisesRegex(raw.LocalAuditError, "paged discovery unverified"):
+        with self.assertRaisesRegex(raw.LocalAuditError, "authoritative inventory unverified"):
             self.run_case(data)
         path = next(self.base.glob("run-*"))
         self.assertFalse((path / "partial-report.json").exists())
         self.assertFalse(list(path.glob("discovery-page-*.json")))
+
+    def test_c06_large_route_plan_keeps_legacy_bound(self):
+        nodes, rows, _ = self.fixtures(257)
+        inventory = deep._c06_inventory(nodes, rows, "fixture")
+        plan = dict(node="fixture", inventory=inventory, origin_run="run-"+"0"*32,
+                    origin_inventory_sha256="a"*64, projection_profile=deep.PROFILE,
+                    collector_profile=c.PROFILE)
+        self.assertEqual(len(deep._guest_selected(plan)), 257)
+        self.assertEqual(deep._guest_selected(plan)[-1]["vmid"], "356")
+        generations = {"lxc:" + row["vmid"]: "generation" for row in inventory}
+        work = c.build_plan(plan, generations, "host")
+        self.assertTrue(any(w.slot == "g256-kernel" for w in work))
+        with self.assertRaises(raw.LocalAuditError):
+            deep._guest_routes({k: v for k, v in plan.items() if k != "collector_profile"})
+
+    def test_c06_plan_space_stop_retains_inventory(self):
+        _, _, data = self.fixtures(0)
+        # Enough for the small discovery captures, not the full plan reserve.
+        with patch.object(ex, "_space", return_value=128*1024):
+            path = self.run_case(data)
+        report = c.verify_session(path)
+        self.assertEqual(report["stop_reason"], "PLAN_STORAGE_LIMIT")
+        self.assertFalse(report["plan_complete"])
+        self.assertEqual(report["completed_operations"], 2)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
 
     def test_i03_old_raw_entry_does_not_accept_new_plan(self):
         with self.assertRaisesRegex(raw.LocalAuditError, "separate session ledger"):

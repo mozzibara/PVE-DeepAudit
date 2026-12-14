@@ -12,6 +12,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import selectors
 import signal
@@ -304,14 +305,16 @@ def _terminate(proc, boundary, hard_end, policy, *, immediate=False):
     return proc.wait(timeout=.01), boundary.enforced and not boundary.populated()
 
 
-def _space(fd, policy, used):
+def _space(fd, policy, used, *, reserve=0):
     fs = os.fstatvfs(fd)
-    reserve = max(2 * 1024**3, fs.f_blocks * fs.f_frsize // 10)
-    return max(0, min(fs.f_bavail * fs.f_frsize - reserve - METADATA_RESERVE,
-                      policy.disk_cap - used - METADATA_RESERVE))
+    filesystem_reserve = max(2 * 1024**3, fs.f_blocks * fs.f_frsize // 10)
+    if type(reserve) is not int or reserve < 0:
+        raise ValueError("Invalid finalization reserve")
+    return max(0, min(fs.f_bavail * fs.f_frsize - filesystem_reserve - METADATA_RESERVE - reserve,
+                      policy.disk_cap - used - METADATA_RESERVE - reserve))
 
 
-def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, check, stored=0, payload=None):
+def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, check, stored=0, payload=None, reserve=0):
     """Actual bounded subprocess with streamed Raw. Only fixed fixture modes."""
     if (mode not in (*PROGRAMS, "payload") or not 0 < cap <= budget.policy.output_cap or duration_ns <= 0
             or (mode == "payload" and (type(payload) is not bytes or len(payload) > 16384))
@@ -379,7 +382,7 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
                     if not data:
                         selector.unregister(key.fileobj)
                         continue
-                    allowed = min(len(data), cap - sum(counts.values()), _space(fd, policy, stored + sum(counts.values())))
+                    allowed = min(len(data), cap - sum(counts.values()), _space(fd, policy, stored + sum(counts.values()), reserve=reserve))
                     if allowed:
                         piece = data[:allowed]
                         sinks[key.data].append(piece)
@@ -428,6 +431,74 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
 
 def _boot_id():
     return str(uuid.UUID(Path("/proc/sys/kernel/random/boot_id").read_text().strip()))
+
+
+def _pressure_sample(meminfo, cpu_pressure, memory_pressure, io_pressure, loadavg, before, after, logical_cpus):
+    """Normalize fixed procfs summaries to the existing PressureRate units.
+
+    Invalid, missing or regressed counters fail closed; do not infer idle
+    CPU from the first sample. No PVE or guest queries are made.
+    """
+    try:
+        if type(logical_cpus) is not int or logical_cpus <= 0:
+            return None
+        def one(pattern, data):
+            matches = re.findall(pattern, data, re.MULTILINE)
+            if len(matches) != 1:
+                raise ValueError("Missing or ambiguous kernel counter")
+            return matches[0]
+        def hundredths(value):
+            whole, dot, fraction = value.partition(".")
+            if not whole.isdecimal() or (dot and (not fraction.isdecimal() or len(fraction) > 2)):
+                raise ValueError("Invalid decimal")
+            return int(whole) * 100 + int(fraction.ljust(2, "0") or 0)
+        def psi(data):
+            value = hundredths(one(r"^some avg10=([0-9]+(?:\.[0-9]{1,2})?) avg60=", data))
+            if value > 10000:
+                raise ValueError("Invalid PSI")
+            return value
+        def cpu(data):
+            fields = one(r"^cpu +([0-9 ]+)$", data).split()
+            if not 8 <= len(fields) <= 10:
+                raise ValueError("Invalid CPU counters")
+            # guest and guest_nice are already included in user/nice.
+            return tuple(int(v) for v in fields[:8])
+        old, new = cpu(before), cpu(after)
+        delta = tuple(b - a for a, b in zip(old, new))
+        if min(delta) < 0 or sum(delta) <= 0:
+            return None
+        load = hundredths(loadavg.split()[0]) * 100 // logical_cpus
+        return {"memory_kib": int(one(r"^MemAvailable:\s+([0-9]+) kB$", meminfo)),
+                "cpu_psi": psi(cpu_pressure), "memory_psi": psi(memory_pressure), "io_psi": psi(io_pressure),
+                "cpu_busy": (sum(delta) - delta[3] - delta[4]) * 10000 // sum(delta),
+                "load_per_cpu": load}
+    except (ValueError, TypeError, AttributeError, IndexError):
+        return None
+
+
+class KernelPressureSampler:
+    """Fixed bounded Linux summary reader for the future approved dispatcher."""
+    def __init__(self):
+        self.previous = None
+
+    def sample(self):
+        def read(path):
+            with open(path, "r", encoding="ascii") as stream:
+                data = stream.read(65537)
+            if len(data) > 65536:
+                raise ValueError("Kernel summary exceeds bound")
+            return data
+        try:
+            current = read("/proc/stat")
+            before, self.previous = self.previous, current
+            if before is None:
+                return None
+            return _pressure_sample(read("/proc/meminfo"), read("/proc/pressure/cpu"),
+                                    read("/proc/pressure/memory"), read("/proc/pressure/io"),
+                                    read("/proc/loadavg"), before, current, os.cpu_count())
+        except (OSError, ValueError):
+            self.previous = None
+            return None
 
 
 def _memory_ready():
