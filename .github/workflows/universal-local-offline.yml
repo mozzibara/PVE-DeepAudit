@@ -9,7 +9,7 @@ permissions:
 jobs:
   local-offline:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -41,12 +41,15 @@ jobs:
           python -B -m unittest discover -s tests -p 'test_universal_transition_ast.py' -v
       - name: Actual delegated cgroup isolation (disposable hosted fixture only)
         run: |
+          set -o pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test ! -d /etc/pve
           sudo /usr/bin/systemd-run --unit=pve-deepaudit-local-ci --wait --pipe --collect \
-            --property=Delegate=yes --property=MemoryMax=1536M --property=TasksMax=100 --property=CPUQuota=100% \
+            --property=Delegate=yes --property=MemoryMax=1536M --property=TasksMax=100 --property=CPUQuota=100% --property=RuntimeMaxSec=1200 \
             --setenv=GITHUB_ACTIONS=true --setenv=RUNNER_ENVIRONMENT=github-hosted \
-            /usr/bin/python3 -I -B "$GITHUB_WORKSPACE/tools/ci_local_cgroup.py"
+            /usr/bin/python3 -I -B "$GITHUB_WORKSPACE/tools/ci_local_cgroup.py" | tee "$RUNNER_TEMP/cgroup-fixture.log"
+          grep -E '"status": "MVP02_C06_T(19_T25_(COLLECTION|RESOURCE)|25_LEGACY_COMPARISON)_METRICS"' "$RUNNER_TEMP/cgroup-fixture.log" > "$RUNNER_TEMP/universal-transition/c06-t19-t25-metrics.jsonl"
+          test "$(wc -l < "$RUNNER_TEMP/universal-transition/c06-t19-t25-metrics.jsonl")" -eq 5
       - name: No weakened legacy sink or Native source boundary
         run: |
           python -B tools/audit_persistence_sinks.py --format summary

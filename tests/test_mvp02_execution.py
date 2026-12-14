@@ -40,6 +40,44 @@ class ExecutionTests(unittest.TestCase):
             path = e.run_fixture_session(self.base, tasks, policy=policy or self.policy, allow_uncontained_fixture=True)
         return path, e.verify_fixture_session(path)
 
+    def test_t19_bounded_large_fixture_payload(self):
+        payload = bytes(range(256)) * 256
+        fd = raw._private_dir(self.base)
+        try:
+            boundary = e.FixtureGroup()
+            policy = replace(self.policy, output_cap=e.FIXTURE_PAYLOAD_CAP)
+            budget = e.BatchBudget(SessionDeadline(), policy, boundary.usage())
+            args = dict(boundary=boundary, budget=budget, duration_ns=policy.command_ns,
+                        cap=policy.output_cap, check=lambda: None)
+            result = e.capture_fixture(fd, "large", "payload", payload=payload, **args)
+            self.assertEqual(result["state"], "OBSERVED")
+            self.assertEqual(result["streams"]["stdout"]["sha256"], hashlib.sha256(payload).hexdigest())
+            self.assertEqual(result["streams"]["stdout"]["bytes"], len(payload))
+            self.assertFalse(result["host_containment_verified"])
+            with self.assertRaisesRegex(ValueError, "Invalid capture admission"):
+                e.capture_fixture(fd, "too-large", "payload", payload=payload+b"x", **args)
+            self.assertFalse(list(self.base.glob("too-large*")))
+        finally:
+            os.close(fd)
+
+    def test_t19_accelerated_multi_batch_cpu_and_absolute_cutoff(self):
+        clock = [0]
+        deadline = SessionDeadline(clock_ns=lambda: clock[0])
+        budget = e.BatchBudget(deadline, e.Policy(), 0)
+        for i in range(6):
+            self.assertEqual(budget.admit(i*60_000_000), 30*NS)
+            clock[0] += 240*NS
+            self.assertEqual(budget.admit((i+1)*60_000_000), 0)
+            budget.rollover((i+1)*60_000_000)
+        self.assertEqual(budget.total_usec, 360_000_000)
+        self.assertEqual(budget.sequence, 6)
+        self.assertEqual(budget.admit(360_000_000), 30*NS)
+        clock[0] = 82_800*NS
+        self.assertEqual(budget.admit(360_000_000), 0)
+        self.assertEqual(deadline.remaining_ns(), 3600*NS)
+        clock[0] = 86_400*NS
+        self.assertEqual(deadline.remaining_ns(), 0)
+
     def test_fixed_host_dispatch_uses_shared_gated_capture(self):
         fd = raw._private_dir(self.base)
         try:

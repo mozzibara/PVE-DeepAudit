@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+import base64
 import errno
 import fcntl
 import hashlib
@@ -38,6 +39,8 @@ SEGMENT = 4 * 1024**2
 RAW_CAP = 4 * 1024**3
 DISK_CAP = 6 * 1024**3
 OUTPUT_CAP = 16 * 1024**2
+# Fixture-only encoded argv stays below Linux's 128 KiB per-argument bound.
+FIXTURE_PAYLOAD_CAP = 64 * 1024
 METADATA_RESERVE = 512 * 1024
 PARENT = Path("/sys/fs/cgroup/pve-deepaudit-local")
 FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -328,10 +331,11 @@ def _space(fd, policy, used, *, reserve=0):
 def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, check, stored=0, payload=None, reserve=0):
     """Actual bounded subprocess with streamed Raw. Only fixed fixture modes."""
     if (mode not in (*PROGRAMS, "payload") or not 0 < cap <= budget.policy.output_cap or duration_ns <= 0
-            or (mode == "payload" and (type(payload) is not bytes or len(payload) > 16384))
+            or (mode == "payload" and (type(payload) is not bytes or len(payload) > FIXTURE_PAYLOAD_CAP))
             or (mode != "payload" and payload is not None)):
         raise ValueError("Invalid capture admission")
-    program = ("sys.stdout.buffer.write(" + repr(payload) + ")" if mode == "payload" else PROGRAMS[mode])
+    program = ("import base64; sys.stdout.buffer.write(base64.b64decode(" +
+               repr(base64.b64encode(payload)) + ", validate=True))" if mode == "payload" else PROGRAMS[mode])
     expected = payload if mode == "payload" else b"fixture\n"
     return _capture_worker(fd, prefix, (sys.executable, "-I", "-B", "-c", GATE + program),
                            mode=mode, expected=expected, boundary=boundary, budget=budget,
