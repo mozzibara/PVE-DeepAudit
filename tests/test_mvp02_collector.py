@@ -119,6 +119,98 @@ class CollectorTests(unittest.TestCase):
         self.assertFalse((path / "report.json").exists())
         self.assertEqual(json.loads((path / "guest-resources.result.json").read_text())["state"], "ACCESS_UNAVAILABLE")
 
+    def test_checkpoint_receipt_and_page_evidence(self):
+        _, _, data = self.fixtures(0)
+        path = self.run_case(data)
+        result = c.verify_session(path)
+        self.assertGreater(result["batch_count"], 1)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        page = json.loads((path / "page-coverage.json").read_text())
+        self.assertEqual(len(page["pages"]), len(c.PAGES))
+        self.assertFalse(page["full_history_verified"])
+        self.assertFalse(page["all_fixed_pages_captured"])
+        records = [json.loads(p.read_text()) for p in path.glob("disposition-*.json")]
+        row = next(r for r in records if r["source"] == "host-block-transport")
+        self.assertEqual(row["evidence"][0]["sha256"], ex._digest(json.loads((path / row["evidence"][0]["record"]).read_text())))
+        checkpoint = next(path.glob("batch-*.json"))
+        doc = json.loads(checkpoint.read_text())
+        doc["previous_checkpoint"] = "f" * 64
+        checkpoint.write_text(json.dumps(doc))
+        with self.assertRaises(raw.LocalAuditError):
+            c.verify_session(path)
+
+    def test_pressure_policy_cooldown_and_fail_closed(self):
+        sample = dict(memory_kib=1024*1024, cpu_psi=0, memory_psi=0, io_psi=0, cpu_busy=0, load_per_cpu=0)
+        controller = c.PressureRate()
+        self.assertEqual(controller.decide({**sample, "cpu_psi": 2000}, 0), 10)
+        for second in (1, 15, 30):
+            self.assertEqual(controller.decide(sample, second * ex.NS), 10)
+        self.assertEqual(controller.decide(sample, 31 * ex.NS), 25)
+        self.assertEqual(controller.decide({**sample, "memory_kib": 1}, 32 * ex.NS), 0)
+        self.assertEqual(controller.decide(None, 33 * ex.NS), 0)
+        with self.assertRaises(raw.LocalAuditError):
+            controller.decide(sample, 0)
+
+    def test_pressure_stop_seals_prefix_without_retry(self):
+        _, _, data = self.fixtures(0)
+        sample = dict(memory_kib=1024*1024, cpu_psi=2000, memory_psi=0, io_psi=0, cpu_busy=0, load_per_cpu=0)
+        path = self.run_case(data, bounded=True, pressure_samples={0: sample})
+        result = c.verify_session(path)
+        self.assertEqual(result["stop_reason"], "RESOURCE_PRESSURE")
+        self.assertEqual(result["completed_operations"], 1)
+        self.assertFalse((path / "guest-resources.start.json").exists())
+        self.assertFalse((path / "report.json").exists())
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        self.assertEqual(json.loads((path / "pressure-000000.json").read_text())["requested_rate"], 10)
+        self.assertFalse(json.loads((path / "pressure-000000.json").read_text())["kernel_readback_recorded"])
+        self.assertEqual(json.loads((path / "pressure-000001.json").read_text())["requested_rate"], 0)
+
+    def test_post_plan_pressure_stop_has_all_dispositions(self):
+        _, _, data = self.fixtures(0)
+        with patch.object(ex, "_memory_ready", side_effect=[True, True, False]):
+            path = c.run_fixture(self.base, node="fixture", window=self.window, fixtures=data, bounded=True)
+        report = c.verify_session(path)
+        self.assertEqual(report["stop_reason"], "RESOURCE_PRESSURE")
+        self.assertTrue(report["plan_complete"])
+        self.assertEqual(sum(report["counts"].values()), report["planned"])
+        self.assertEqual(len(list(path.glob("disposition-*.json"))), report["planned"])
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+
+    def test_storage_admission_stop_and_unsealed_extra_rejected(self):
+        _, _, data = self.fixtures(0)
+        with patch.object(ex, "_space", return_value=0):
+            path = self.run_case(data)
+        report = c.verify_session(path)
+        self.assertEqual(report["stop_reason"], "STORAGE_LIMIT")
+        self.assertEqual(report["completed_operations"], 0)
+        self.assertFalse((path / "guest-nodes.start.json").exists())
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        (path / "unexpected.pending").write_bytes(b"interrupted")
+        with self.assertRaises(raw.LocalAuditError):
+            c.verify_session(path)
+
+    def test_large_discovery_retains_all_target_dispositions(self):
+        _, _, data = self.fixtures(257)
+        path = self.run_case(data)
+        result = c.verify_session(path)
+        self.assertEqual(result["stop_reason"], "INVENTORY_BOUND")
+        self.assertFalse(result["plan_complete"])
+        pages = [json.loads(p.read_text()) for p in sorted(path.glob("discovery-page-*.json"))]
+        self.assertEqual([(p["first"], p["end"]) for p in pages], [(0,128),(128,256),(256,257)])
+        self.assertEqual(len({r["vmid"] for p in pages for r in p["rows"]}), 257)
+        self.assertTrue(all(r["disposition"] == "NOT_ATTEMPTED" for p in pages for r in p["rows"]))
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+
+    def test_discovery_cross_page_duplicate_rejected(self):
+        _, rows, data = self.fixtures(257)
+        rows[-1]["vmid"] = rows[0]["vmid"]
+        data[_RESOURCES] = blob(rows)
+        with self.assertRaisesRegex(raw.LocalAuditError, "paged discovery unverified"):
+            self.run_case(data)
+        path = next(self.base.glob("run-*"))
+        self.assertFalse((path / "partial-report.json").exists())
+        self.assertFalse(list(path.glob("discovery-page-*.json")))
+
     def test_i03_old_raw_entry_does_not_accept_new_plan(self):
         with self.assertRaisesRegex(raw.LocalAuditError, "separate session ledger"):
             deep._run(self.base, (), None, timeout=1, whole_timeout=1, per_command_bytes=4096,

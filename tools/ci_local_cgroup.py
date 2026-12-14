@@ -157,6 +157,24 @@ def mvp02_fixture(dedicated, output):
     require(not any(p.is_dir() for p in dedicated.iterdir()), "Integrated collector leaf not cleaned")
     print(json.dumps({"status": "MVP02_C06_INTEGRATED_DELEGATED_FIXTURE_VERIFIED", "actual_pve": False,
                       "limits": dict(e.LIMITS), "replay": True, "block_rows": result["block_rows"]}, sort_keys=True))
+    require(collector.verify_receipt(path)["replay"]["integrity_verified"], "C06 independent receipt mismatch")
+    with patch.object(e, "PARENT", dedicated), e.delegated_leaf() as leaf:
+        leaf.set_rate(10)
+        require(raw._control_read(leaf.fd, "cpu.max") == "10000 100000", "Actual reduced rate mismatch")
+        leaf.set_rate(25)
+        require(raw._control_read(leaf.fd, "cpu.max") == "25000 100000", "Actual restored rate mismatch")
+    sample = dict(memory_kib=1024*1024, cpu_psi=2000, memory_psi=0, io_psi=0, cpu_busy=0, load_per_cpu=0)
+    with patch.object(e, "PARENT", dedicated):
+        partial = collector.run_fixture(Path(output), node="fixture", window=window,
+                                        fixtures=fixtures, bounded=True, delegated=True, pressure_samples={0: sample})
+    proof = collector.verify_session(partial)
+    pressure = json.loads((partial / "pressure-000000.json").read_text())
+    require(proof["stop_reason"] == "RESOURCE_PRESSURE" and proof["completed_operations"] == 1 and
+            pressure["requested_rate"] == 10 and pressure["kernel_readback_recorded"] and
+            collector.verify_receipt(partial)["replay"]["integrity_verified"] and
+            not any(p.is_dir() for p in dedicated.iterdir()), "Actual pressure partial fixture failed")
+    print(json.dumps({"status": "MVP02_C06_DYNAMIC_RATE_PARTIAL_FIXTURE_VERIFIED", "actual_pve": False,
+                      "synthetic_pressure": True, "rate_transition_readback": True, "partial_replay": True}, sort_keys=True))
 
 
 def main():

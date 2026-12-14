@@ -252,6 +252,27 @@ class ExecutionTests(unittest.TestCase):
             with self.assertRaises(e.SharedBoundaryError):
                 leaf.check_limits(force=True)
 
+    def test_dynamic_rate_only_owned_empty_leaf_and_readback(self):
+        controls = dict(e.LIMITS)
+        leaf = e.Leaf(-1, lambda: None)
+        with patch.object(raw, "_control_read", side_effect=lambda fd, key: controls[key]), \
+                patch.object(leaf, "populated", return_value=False), \
+                patch.object(e, "_write_control", side_effect=lambda fd, key, value, **kw: controls.update({key: value})):
+            leaf.set_rate(10)
+            self.assertEqual(controls["cpu.max"], "10000 100000")
+            leaf.set_rate(25)
+            self.assertEqual(controls["cpu.max"], "25000 100000")
+            with self.assertRaises(e.SharedBoundaryError):
+                leaf.set_rate(50)
+            with patch.object(leaf, "populated", return_value=True):
+                with self.assertRaises(e.SharedBoundaryError):
+                    leaf.set_rate(10)
+            with patch.object(e, "_write_control", return_value=None):
+                with self.assertRaises(e.SharedBoundaryError):
+                    leaf.set_rate(10)
+        with self.assertRaises(raw.LocalAuditError):
+            e._write_control(-1, "cpu.max", "10000 100000")
+
     def test_t19_shared_error_stops_other_targets_even_after_cleanup(self):
         # Simulated cgroup boundary; the actual subprocess is the harmless
         # fixed Linux worker. No kernel enforcement is asserted by this test.

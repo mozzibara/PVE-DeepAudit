@@ -106,9 +106,10 @@ class BatchBudget:
         return self.last - self.origin
 
 
-def _write_control(fd, name, value):
+def _write_control(fd, name, value, *, dynamic_cpu=False):
     if (name not in LIMITS and name not in ("cgroup.kill", "cgroup.procs")) or (
-            name in LIMITS and LIMITS[name] != value) or (name == "cgroup.kill" and value != "1") or (
+            name in LIMITS and LIMITS[name] != value and not
+            (dynamic_cpu is True and name == "cpu.max" and value == "10000 100000")) or (name == "cgroup.kill" and value != "1") or (
             name == "cgroup.procs" and not (value.isascii() and value.isdigit() and int(value) > 1)):
         raise raw.LocalAuditError("Unregistered C06 control")
     handle = os.open(name, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
@@ -130,6 +131,18 @@ class Leaf:
     def __init__(self, fd, validate):
         self.fd, self.validate = fd, validate
         self._last_limit_check = None
+        self.rate = 25
+
+    def set_rate(self, rate):
+        if type(rate) is not int or rate not in (10, 25):
+            raise SharedBoundaryError("Unregistered CPU rate")
+        self.check_limits(force=True)
+        if self.populated():
+            raise SharedBoundaryError("CPU rate change requires empty owned leaf")
+        if rate != self.rate:
+            _write_control(self.fd, "cpu.max", f"{rate * 1000} 100000", dynamic_cpu=True)
+            self.rate = rate
+        self.check_limits(force=True)
 
     def check_limits(self, *, force=False):
         # Bound readback overhead; force checks on both sides of each unit.
@@ -139,7 +152,8 @@ class Leaf:
             return
         try:
             self.validate()
-            if any(raw._control_read(self.fd, key) != value for key, value in LIMITS.items()):
+            if any(raw._control_read(self.fd, key) != (f"{self.rate * 1000} 100000" if key == "cpu.max" else value)
+                   for key, value in LIMITS.items()):
                 raise SharedBoundaryError("Cgroup limits changed")
         except (OSError, raw.LocalAuditError) as exc:
             raise SharedBoundaryError("Cgroup resource boundary unverified") from exc

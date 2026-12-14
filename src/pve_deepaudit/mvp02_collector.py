@@ -17,6 +17,7 @@ import uuid
 
 from . import local_audit as raw, mvp02_local_audit as deep, mvp02_execution as ex
 from .admin_readonly_runtime import _NODES, _RESOURCES, _target_path
+from .admin_readonly_projection import plan_admin_routes
 from .mvp02_scheduler import FairPlan, SessionDeadline, Unit
 
 PROFILE = deep.C06_PLAN
@@ -66,13 +67,176 @@ def _source_sha():
           for n in ("admin_readonly_runtime.py", "admin_readonly_projection.py", "command.py")]])
 
 
+class PressureRate:
+    """Conservative candidate policy for normalized synthetic pressure samples.
+
+    Percent values are basis points; load is per logical CPU. No kernel
+    sampling or production threshold calibration is implied by this class.
+    """
+    fields = frozenset({"memory_kib", "cpu_psi", "memory_psi", "io_psi", "cpu_busy", "load_per_cpu"})
+
+    def __init__(self):
+        self.rate, self.low_since, self.last = 25, None, None
+
+    def decide(self, sample, elapsed):
+        if type(elapsed) is not int or elapsed < 0 or (self.last is not None and elapsed < self.last):
+            raise raw.LocalAuditError("C06 pressure clock invalid")
+        if self.last is not None and elapsed - self.last > 15 * ex.NS:
+            self.low_since = None
+        self.last = elapsed
+        if (type(sample) is not dict or set(sample) != self.fields or
+                any(type(v) is not int or v < 0 for v in sample.values()) or
+                any(sample[k] > 10000 for k in ("cpu_psi", "memory_psi", "io_psi", "cpu_busy")) or
+                sample["memory_kib"] < 768 * 1024 or sample["memory_psi"] >= 500 or sample["io_psi"] >= 500):
+            self.low_since = None
+            return 0
+        if sample["cpu_psi"] >= 2000 or sample["cpu_busy"] >= 8500 or sample["load_per_cpu"] >= 10000:
+            self.rate, self.low_since = 10, None
+        elif self.rate == 10:
+            if self.low_since is None:
+                self.low_since = elapsed
+            if elapsed - self.low_since >= 30 * ex.NS:
+                self.rate, self.low_since = 25, None
+        return self.rate
+
+
+class CollectionStop(raw.LocalAuditError):
+    """A controlled stop before the next operation, not a crash recovery."""
+
+
+STOP_REASONS = frozenset({"STORAGE_LIMIT", "RESOURCE_PRESSURE", "COLLECTION_CUTOFF",
+                          "BATCH_ADMISSION_LIMIT", "INVENTORY_BOUND"})
+
+
 class Ledger:
     """Append-only private segmented capture, or strict read-only replay."""
-    def __init__(self, fd, fixtures=None, *, budget=None, boundary=None, check=None):
+    def __init__(self, fd, fixtures=None, *, budget=None, boundary=None, check=None, deadline=None, pressure_samples=None, pressure_enabled=False, delegated=False):
         self.fd, self.fixtures, self.budget, self.boundary = fd, fixtures, budget, boundary
         self.check = check or (lambda: None)
         self.files, self.sequence, self.used, self.stored, self.chain = set(), 0, 0, 0, "0" * 64
         self.calls, self.results = Counter(), {}
+        self.deadline = deadline or SessionDeadline(clock_ns=lambda: 0)
+        self.batch_first, self.batch_count, self.batch_chain = 0, 0, "0" * 64
+        self.batch_start = 0
+        self.cpu_end = None
+        self.work, self.completed, self.active = (), {}, None
+        self.discovered = None
+        self.active_sequence = 0
+        self.pressure_samples, self.pressure_enabled = pressure_samples, pressure_enabled
+        self.pressure_rate, self.delegated = PressureRate(), delegated
+        self.stop_record = None
+        if fixtures is None:
+            try:
+                self.stop_record = raw._meta(fd, "stop.json")
+            except FileNotFoundError:
+                pass
+
+    def checkpoint(self, *, force=False):
+        if self.sequence == self.batch_first:
+            return
+        name = f"batch-{self.sequence:06d}.json"
+        if self.fixtures is None:
+            try:
+                doc = raw._meta(self.fd, name)
+            except FileNotFoundError:
+                if force or self.sequence - self.batch_first >= ex.Policy().batch_units:
+                    raise raw.LocalAuditError("C06 checkpoint missing")
+                return
+        elif force or self.sequence - self.batch_first >= ex.Policy().batch_units:
+            measured = self.budget is not None and self.boundary.enforced
+            if measured:
+                self.budget.sample(self.boundary.usage())
+            doc = {"first": self.batch_first, "end": self.sequence, "index": self.batch_count,
+                   "record_chain": self.chain, "previous_checkpoint": self.batch_chain,
+                   "elapsed_start_ns": self.batch_start, "elapsed_end_ns": self.deadline.elapsed_ns(),
+                   "cpu_start_usec": self.budget.base if measured else None,
+                   "cpu_end_usec": self.budget.last if measured else None}
+        else:
+            return
+        fixed = {"first": self.batch_first, "end": self.sequence, "index": self.batch_count,
+                 "record_chain": self.chain, "previous_checkpoint": self.batch_chain,
+                 "elapsed_start_ns": self.batch_start}
+        if (type(doc) is not dict or set(doc) != set(fixed) | {"elapsed_end_ns", "cpu_start_usec", "cpu_end_usec"}
+                or raw._metadata_bytes({k: doc.get(k) for k in fixed}) != raw._metadata_bytes(fixed)
+                or not 0 < self.sequence - self.batch_first <= ex.Policy().batch_units
+                or type(doc["elapsed_end_ns"]) is not int
+                or not self.batch_start <= doc["elapsed_end_ns"] <= 86_400 * ex.NS
+                or doc["elapsed_end_ns"] - self.batch_start > ex.Policy().batch_ns):
+            raise raw.LocalAuditError("C06 checkpoint binding mismatch")
+        a, b = doc["cpu_start_usec"], doc["cpu_end_usec"]
+        if (a is None) != (b is None) or (a is not None) != self.delegated or (a is not None and
+                (type(a) is not int or type(b) is not int or not 0 <= a <= b
+                 or b - a >= ex.Policy().hard_usec or (self.cpu_end is not None and a != self.cpu_end))):
+            raise raw.LocalAuditError("C06 checkpoint CPU record mismatch")
+        self.put(name, doc)
+        self.batch_chain = ex._chain(self.batch_chain, doc)
+        self.batch_first, self.batch_count = self.sequence, self.batch_count + 1
+        self.batch_start, self.cpu_end = doc["elapsed_end_ns"], b
+        if self.budget is not None:
+            self.budget.rollover(self.boundary.usage())
+
+    def stop(self, op, reason):
+        if reason not in STOP_REASONS:
+            raise raw.LocalAuditError("Unknown C06 stop reason")
+        self.checkpoint(force=True)
+        self.put("stop.json", {"operation": op, "sequence": self.sequence, "reason": reason,
+                                "record_chain": self.chain})
+        raise CollectionStop(reason)
+
+    def pressure(self, op):
+        name = f"pressure-{self.sequence:06d}.json"
+        if self.fixtures is None:
+            try:
+                doc = raw._meta(self.fd, name)
+            except FileNotFoundError:
+                return False
+            if not self.pressure_enabled:
+                raise raw.LocalAuditError("Unexpected pressure sample")
+            sample, elapsed = doc["sample"], doc["elapsed_ns"]
+        else:
+            sample = self.pressure_samples.get(self.sequence)
+            elapsed = self.deadline.elapsed_ns()
+        rate = self.pressure_rate.decide(sample, elapsed)
+        expected = {"operation": op, "sample": sample, "elapsed_ns": elapsed,
+                    "requested_rate": rate, "kernel_readback_recorded": self.delegated and rate != 0,
+                    "synthetic_sample": True}
+        if self.fixtures is not None and rate and self.delegated:
+            self.boundary.set_rate(rate)
+        self.put(name, expected)
+        if not rate:
+            self.stop(op, "RESOURCE_PRESSURE")
+        return True
+
+    def admission(self, op, argv):
+        if self.fixtures is None:
+            pressure_recorded = self.pressure(op)
+            if self.stop_record is not None and self.stop_record.get("sequence") == self.sequence:
+                if self.stop_record.get("operation") != op or self.stop_record.get("reason") == "INVENTORY_BOUND":
+                    raise raw.LocalAuditError("C06 stop operation mismatch")
+                self.stop(op, self.stop_record.get("reason"))
+            self.checkpoint()
+            if self.pressure_enabled and not pressure_recorded and raw._meta(self.fd, op + ".result.json")["streams"]:
+                raise raw.LocalAuditError("C06 pressure record missing")
+            return None
+        if self.deadline.remaining_ns(collection=True) == 0:
+            self.stop(op, "COLLECTION_CUTOFF")
+        if self.used >= ex.RAW_CAP or ex._space(self.fd, ex.Policy(), self.stored) <= 0:
+            self.stop(op, "STORAGE_LIMIT")
+        if self.budget is None or argv is None or self.fixtures.get(argv) is None:
+            return None
+        if not ex._memory_ready():
+            self.stop(op, "RESOURCE_PRESSURE")
+        if self.pressure_enabled:
+            self.pressure(op)
+        duration = self.budget.admit(self.boundary.usage())
+        if not duration:
+            if self.sequence == self.batch_first:
+                self.stop(op, "BATCH_ADMISSION_LIMIT")
+            self.checkpoint(force=True)
+            duration = self.budget.admit(self.boundary.usage())
+        if not duration:
+            self.stop(op, "BATCH_ADMISSION_LIMIT")
+        return duration
 
     def put(self, name, doc):
         doc = json.loads(raw._metadata_bytes(doc))
@@ -84,16 +248,19 @@ class Ledger:
         if self.stored + charge > ex.DISK_CAP:
             raise raw.LocalAuditError("C06 ledger storage limit")
         if self.fixtures is None:
-            if raw._meta(self.fd, name) != doc:
+            if raw._metadata_bytes(raw._meta(self.fd, name)) != raw._metadata_bytes(doc):
                 raise raw.LocalAuditError("C06 ledger replay mismatch")
         else:
-            if raw._free(self.fd) < charge:
+            fs = os.fstatvfs(self.fd)
+            reserve = max(2 * 1024**3, fs.f_blocks * fs.f_frsize // 10)
+            if raw._free(self.fd) - charge < reserve:
                 raise raw.LocalAuditError("C06 ledger storage limit")
             raw._publish(self.fd, name, doc)
         self.stored += charge
         self.chain = ex._chain(self.chain, doc)
 
     def call(self, op, argv):
+        duration = self.admission(op, argv)
         start = {"operation": op, "sequence": self.sequence,
                  "argv": list(argv) if argv is not None else None}
         self.put(op + ".start.json", start)
@@ -117,14 +284,12 @@ class Ledger:
                 if cap <= 0:
                     raise raw.LocalAuditError("C06 capture storage limit")
                 if self.budget is not None:
-                    duration = self.budget.admit(self.boundary.usage())
                     if not duration:
-                        self.budget.rollover(self.boundary.usage())
-                        duration = self.budget.admit(self.boundary.usage())
-                    if not duration or not ex._memory_ready():
                         raise raw.LocalAuditError("C06 capture admission denied")
                     capture = ex.capture_fixture(self.fd, op, "payload", boundary=self.boundary, budget=self.budget,
                         duration_ns=duration, cap=cap, check=self.check, stored=self.stored, payload=value)
+                    if self.budget.sample(self.boundary.usage()) >= self.budget.policy.hard_usec:
+                        raise raw.LocalAuditError("C06 hard CPU limit; unsealed capture retained")
                     if capture["state"] != "OBSERVED" or (self.boundary.enforced and not capture["host_containment_verified"]):
                         raise raw.LocalAuditError("C06 fixture worker incomplete; unsealed capture retained")
                     streams = {k: {**v, "discarded_bytes": 0} for k, v in capture["streams"].items()}
@@ -167,10 +332,43 @@ class Ledger:
             raise raw.LocalAuditError("C06 unknown capture state")
         self.put(op + ".result.json", result)
         self.results[op] = result
+        if self.sequence - self.batch_first >= ex.Policy().batch_units:
+            self.checkpoint(force=True)
         return state
 
 
+def _work_evidence(ledger, work):
+    ops = [work.slot, *(work.slot + "-" + phase for phase in raw.GUEST_PHASES)]
+    return [{"record": op + ".result.json", "sha256": ex._digest(ledger.results[op]),
+             "capture_state": ledger.results[op]["state"]} for op in ops if op in ledger.results]
+
+
 def _drive(ledger, manifest, deadline):
+    try:
+        return _collect(ledger, manifest, deadline)
+    except CollectionStop as exc:
+        counts = Counter()
+        for i, w in enumerate(ledger.work):
+            state, reason = ledger.completed.get(w.unit.key, ("NOT_ATTEMPTED", str(exc)))
+            if w.unit.key == ledger.active and ledger.sequence > ledger.active_sequence:
+                state, reason = "UNCERTAIN_EXECUTION", "UNIT_INTERRUPTED_AFTER_CAPTURE"
+            counts[state] += 1
+            ledger.put(f"disposition-{i:06d}.json", {"key": w.unit.key, "state": state, "reason": reason,
+                       "source": w.source, "target": w.unit.target, "generation": w.unit.generation,
+                       "page": w.page, "evidence": _work_evidence(ledger, w)})
+        report = {"profile": PROFILE, "fixture_only": True, "actual_pve": False,
+                  "state": "PARTIAL", "stop_reason": str(exc), "full_inventory_verified": False,
+                  "planned": len(ledger.work), "plan_complete": bool(ledger.work),
+                  "discovered": ledger.discovered,
+                  "unplanned_target_state": None if ledger.work else "NOT_ATTEMPTED",
+                  "counts": dict(counts), "completed_operations": ledger.sequence,
+                  "raw_bytes": ledger.used, "checkpoint_chain": ledger.batch_chain,
+                  "count_scope": "capture-dispositions-not-observed-fields", "chain": ledger.chain}
+        ledger.put("partial-report.json", report)
+        return report
+
+
+def _collect(ledger, manifest, deadline):
     fd, node, window = ledger.fd, manifest["node"], manifest["window"]
     if deadline.remaining_ns(collection=True) == 0:
         raise raw.LocalAuditError("C06 collection deadline")
@@ -178,6 +376,28 @@ def _drive(ledger, manifest, deadline):
     ledger.call("guest-resources", _RESOURCES)
     nodes = raw._guest_json(fd, "guest-nodes", ex.SEGMENT)
     resources = raw._guest_json(fd, "guest-resources", ex.SEGMENT)
+    if type(resources) is list and len(resources) > 256:
+        # Page the *captured* inventory, not a claimed upstream API cursor.
+        # Validate all rows and global VMID uniqueness before publication.
+        pages, seen = [], set()
+        try:
+            for first in range(0, len(resources), 128):
+                rows = raw._guest_inventory(nodes, resources[first:first+128], node)
+                routes = plan_admin_routes(rows)
+                if seen.intersection(r["vmid"] for r in routes):
+                    raise ValueError("Cross-page duplicate VMID")
+                seen.update(r["vmid"] for r in routes)
+                pages.append({"first": first, "end": first + len(rows),
+                              "rows": [{**r, "disposition": "NOT_ATTEMPTED", "reason": "ROUTE_BOUND"} for r in routes]})
+        except ValueError as exc:
+            raise raw.LocalAuditError("C06 paged discovery unverified") from exc
+        for i, page in enumerate(pages):
+            ledger.put(f"discovery-page-{i:06d}.json", page)
+        ledger.discovered = len(resources)
+        ledger.put("discovery-bound.json", {"rows_in_capture": len(resources), "route_limit": 256,
+                   "pages": len(pages), "source_sha256": ledger.results["guest-resources"]["streams"]["stdout"]["sha256"],
+                   "state": "PARTIAL", "full_inventory_verified": False})
+        ledger.stop("guest-inventory", "INVENTORY_BOUND")
     try:
         inventory = raw._guest_inventory(nodes, resources, node)
     except ValueError as exc:
@@ -190,6 +410,12 @@ def _drive(ledger, manifest, deadline):
     generations, guards = {}, {}
     selected = deep._guest_selected(plan)
     targets = {t["type"]+":"+t["vmid"]: t for t in deep._guest_routes(plan)}
+    ledger.discovered = len(inventory)
+    target_rows = list(targets.values())
+    for first in range(0, len(target_rows), 128):
+        page = target_rows[first:first+128]
+        ledger.put(f"discovery-page-{first//128:06d}.json", {"first": first, "end": first + len(page),
+                   "source_sha256": info["sha256"], "rows": page})
     for key, target in targets.items():
         generations[key] = ex._digest([manifest["boot"], target, info["sha256"]])
     for i, target in enumerate(selected):
@@ -205,11 +431,15 @@ def _drive(ledger, manifest, deadline):
     by_key = {w.unit.key: w for w in work}
     for i, w in enumerate(work):
         ledger.put(f"plan-{i:06d}.json", asdict(w))
-    fair = FairPlan([w.unit for w in work], deadline=deadline)
+    ledger.work = work
+    # Admission owns the collection cutoff and records the exact stop point.
+    # The scheduler must not silently return a shorter plan on live elapsed time.
+    fair = FairPlan([w.unit for w in work], deadline=SessionDeadline(clock_ns=lambda: 0))
     observations, count, blocked = {}, 0, set()
     while (unit := fair.next_unit()) is not None:
         ledger.check()
         w = by_key[unit.key]
+        ledger.active, ledger.active_sequence = unit.key, ledger.sequence
         state, why = "ACCESS_UNAVAILABLE", "ROUTE_UNAVAILABLE"
         if unit.target == "host":
             try:
@@ -261,13 +491,18 @@ def _drive(ledger, manifest, deadline):
             blocked.add(unit.target)
         observations[unit.key] = (state, why)
         ledger.put(f"unit-{count:06d}.json", {"key": unit.key, "state": state, "reason": why})
+        ledger.completed[unit.key] = (state, why)
+        ledger.active = None
         count += 1
+    ledger.checkpoint(force=True)
     dispositions = fair.dispositions()
     counts = Counter()
     for i, w in enumerate(work):
         state, reason = observations.get(w.unit.key, dispositions[w.unit.key])
         counts[state] += 1
-        ledger.put(f"disposition-{i:06d}.json", {"key": w.unit.key, "state": state, "reason": reason})
+        ledger.put(f"disposition-{i:06d}.json", {"key": w.unit.key, "state": state, "reason": reason,
+                   "source": w.source, "target": w.unit.target, "generation": w.unit.generation,
+                   "page": w.page, "evidence": _work_evidence(ledger, w)})
     # R5: project only replay-checked capture records through I03's parsers.
     # New ledger, not a forged I03 Raw manifest or historical report.
     verdict = {"schema": deep.SCHEMA_GUEST, "guest_plan": plan, "segment_bytes": ex.SEGMENT,
@@ -292,6 +527,12 @@ def _drive(ledger, manifest, deadline):
         if state == "SUCCESS":
             pages[op] = data
     summary, task_rows = raw._local_backup_observations(pages, window, PAGES, "PLAN_EXHAUSTED")
+    page_rows = [{"source": op, "index": i,
+                  "capture_state": ledger.results.get(op, {}).get("state", "NOT_ATTEMPTED"),
+                  "stdout_sha256": ledger.results.get(op, {}).get("streams", {}).get("stdout", {}).get("sha256")}
+                 for i, op in enumerate(PAGES)]
+    ledger.put("page-coverage.json", {"window": window, "pages": page_rows,
+               "all_fixed_pages_captured": len(pages) == len(PAGES), "full_history_verified": False})
     host["host_control_detail"]["backup_task_index"] = summary
     host["host_control_detail"]["observations"]["control"]["backup_tasks"] = task_rows
     block = host["host_control_detail"]["observations"]["control"]["block_inventory"]
@@ -318,15 +559,19 @@ def _drive(ledger, manifest, deadline):
               "discovered": len(inventory), "eligible": len(selected), "planned": len(work), "attempted": count,
               "counts": dict(counts), "count_scope": "capture-dispositions-not-observed-fields", "block_rows": len(block),
               "raw_bytes": ledger.used, "chain": ledger.chain, "full_inventory_verified": False,
-              "host_report": "host-report.json", "guest_reports": len(targets)}
+              "host_report": "host-report.json", "guest_reports": len(targets),
+              "checkpoint_chain": ledger.batch_chain, "batch_count": ledger.batch_count,
+              "page_coverage": "page-coverage.json", "state": "PARTIAL", "stop_reason": "PLAN_EXHAUSTED",
+              "discovery_pages": (len(inventory)+127)//128}
     ledger.put("report.json", report)
     return report
 
 
-def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False):
+def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False, pressure_samples=None):
     """Only synthetic data; explicitly request real disposable delegation or group-only workers."""
     if (Path("/etc/pve").exists() or type(fixtures) is not dict or type(bounded) is not bool
-            or type(delegated) is not bool or (delegated and not bounded)):
+            or type(delegated) is not bool or (delegated and not bounded)
+            or (pressure_samples is not None and (not bounded or type(pressure_samples) is not dict))):
         raise raw.LocalAuditError("C06 fixture admission denied")
     raw._page_window(window, PAGES)
     if window["node"] != node:
@@ -347,14 +592,15 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False)
                 raise raw.LocalAuditError("C06 session identity or deadline lost")
         manifest = {"profile": PROFILE, "session": name, "boot": boot, "node": node, "window": window,
                     "source_sha256": _source_sha(), "fixture_only": True, "bounded_fixture": bounded,
-                    "delegated_fixture": delegated}
+                    "delegated_fixture": delegated, "synthetic_pressure": pressure_samples is not None}
         boundary_context = ex.delegated_leaf if delegated else ex._fixture_group
         with boundary_context() as boundary:
             if boundary.enforced is not delegated:
                 raise raw.LocalAuditError("C06 fixture boundary mismatch")
             boundary.check_limits(force=True)
             budget = ex.BatchBudget(deadline, ex.Policy(), boundary.usage()) if bounded else None
-            ledger = Ledger(fd, fixtures, budget=budget, boundary=boundary, check=check)
+            ledger = Ledger(fd, fixtures, budget=budget, boundary=boundary, check=check, deadline=deadline,
+                            pressure_samples=pressure_samples, pressure_enabled=pressure_samples is not None, delegated=delegated)
             ledger.put("manifest.json", manifest)
             _drive(ledger, manifest, deadline)
             replay = ex._bounded_replay(path, deadline, ex.Policy(), boundary, collector=True)
@@ -363,6 +609,13 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False)
             boundary.check_limits(force=True)
             if boundary.populated():
                 raise raw.LocalAuditError("C06 fixture boundary not empty")
+            check()
+            fs = os.fstatvfs(parent)
+            reserve = max(2 * 1024**3, fs.f_blocks * fs.f_frsize // 10)
+            if ledger.stored + 8192 > ex.DISK_CAP or raw._free(parent) - 8192 < reserve:
+                raise raw.LocalAuditError("C06 verification receipt storage exhausted")
+            raw._publish(parent, name + "-verification.json", {"profile": PROFILE,
+                         "session": name, "replay": replay, "actual_pve": False})
         return path
     finally:
         if fd is not None:
@@ -375,21 +628,41 @@ def verify_session(path):
     try:
         snapshot = raw._file_snapshot(fd)
         manifest = raw._meta(fd, "manifest.json")
-        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture"}
+        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture", "synthetic_pressure"}
                 or manifest["profile"] != PROFILE or manifest["session"] != Path(path).name or manifest["source_sha256"] != _source_sha()
                 or manifest["fixture_only"] is not True or type(manifest["bounded_fixture"]) is not bool
                 or type(manifest["delegated_fixture"]) is not bool
-                or (manifest["delegated_fixture"] and not manifest["bounded_fixture"])):
+                or type(manifest["synthetic_pressure"]) is not bool
+                or ((manifest["delegated_fixture"] or manifest["synthetic_pressure"]) and not manifest["bounded_fixture"])):
             raise raw.LocalAuditError("C06 manifest mismatch")
         raw._page_window(manifest["window"], PAGES)
         if manifest["window"]["node"] != manifest["node"]:
             raise raw.LocalAuditError("C06 node/window mismatch")
-        ledger = Ledger(fd)
+        ledger = Ledger(fd, pressure_enabled=manifest["synthetic_pressure"], delegated=manifest["delegated_fixture"])
         ledger.put("manifest.json", manifest)
         report = _drive(ledger, manifest, SessionDeadline(clock_ns=lambda: 0))
         if ledger.files != set(snapshot):
             raise raw.LocalAuditError("C06 unexpected or unsealed evidence")
         raw._finish_snapshot(path, fd, snapshot)
         return {**report, "integrity_verified": True}
+    finally:
+        os.close(fd)
+
+
+def verify_receipt(path):
+    """Recompute the sealed session and compare the independent child receipt."""
+    path = Path(path)
+    fd = raw._private_dir(path.parent)
+    try:
+        name = path.name + "-verification.json"
+        receipt = raw._meta(fd, name)
+        report = verify_session(path)
+        expected = {"profile": PROFILE, "session": path.name, "actual_pve": False,
+                    "replay": {"state": "REPLAY_VERIFIED", "integrity_verified": True,
+                               "result_sha256": ex._digest(report)}}
+        if receipt != expected or raw._meta(fd, name) != expected:
+            raise raw.LocalAuditError("C06 replay receipt mismatch")
+        raw._check_path_binding(path.parent, fd)
+        return receipt
     finally:
         os.close(fd)
