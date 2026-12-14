@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+import errno
 import fcntl
 import hashlib
 import json
@@ -121,6 +122,15 @@ def _write_control(fd, name, value, *, dynamic_cpu=False):
             raise raw.LocalAuditError("Incomplete C06 control write")
     finally:
         os.close(handle)
+
+
+class StorageInterrupted(raw.LocalAuditError):
+    """An actual write failed; a partially written record is never promoted."""
+
+
+def _storage_interrupted(exc):
+    return isinstance(exc, StorageInterrupted) or (
+        isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT))
 
 
 class SharedBoundaryError(raw.LocalAuditError):
@@ -783,7 +793,10 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
     """One shared, gated, bounded capture loop; no public arbitrary-command entry."""
     policy = budget.policy
     begin = _boottime_ns()
-    hard_end = begin + budget.remaining()
+    budget.deadline.elapsed_ns()
+    # The fixed batch endpoint cannot drift as successive clock reads occur.
+    hard_end = min(budget.deadline.absolute_ns(collection=True),
+                   budget.deadline.absolute_ns(collection=True) - 82_800 * NS + budget.started + policy.batch_ns)
     end = min(begin + duration_ns, hard_end - policy.term_ns - policy.kill_ns)
     if end <= begin:
         raise raw.LocalAuditError("No cleanup reservation")
@@ -895,12 +908,18 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
             rc, contained = _terminate(proc, boundary, hard_end, policy, immediate=reason == "BATCH_CPU_HARD")
             boundary.check_limits(force=True)
     except BaseException as exc:
-        reason = "CGROUP_LIMIT_DRIFT" if isinstance(exc, SharedBoundaryError) else "SUPERVISOR_ERROR"
+        storage_failed = _storage_interrupted(exc)
+        reason = ("STORAGE_LIMIT" if storage_failed else
+                  "CGROUP_LIMIT_DRIFT" if isinstance(exc, SharedBoundaryError) else "SUPERVISOR_ERROR")
         if proc is not None and proc.returncode is None:
             try:
                 rc, contained = _terminate(proc, boundary, hard_end, policy)
             except Exception:
                 contained = False
+        if storage_failed:
+            # A short write or failed fsync can leave an unsealed segment.
+            # Preserve it, do not manufacture a complete result descriptor.
+            raise StorageInterrupted("C06 storage write interrupted; unverified evidence retained") from exc
         if not isinstance(exc, Exception):
             raise
     finally:
@@ -960,7 +979,7 @@ class ProgressWatch:
         for event in data:
             if event == ord("H"):
                 self.heartbeat = now
-            elif event == ord("P"):
+            elif event == ord("P") and self.wait_start is None:
                 self.heartbeat = self.progress = now
                 self.sequence += 1
             elif event == ord("W") and self.wait_start is None:
@@ -968,7 +987,9 @@ class ProgressWatch:
             elif event == ord("E") and self.wait_start is not None:
                 # Exclude a bounded, declared pressure wait, not arbitrary
                 # silence. Repeated heartbeats cannot extend its own limit.
-                self.progress = max(self.progress, self.progress + now - self.wait_start)
+                if now - self.wait_start > self.policy.pressure_ns + 15 * NS:
+                    raise raw.LocalAuditError("C06 supervisor pressure wait limit; unverified evidence retained")
+                self.progress = min(now, self.progress + now - self.wait_start)
                 self.heartbeat, self.wait_start = now, None
             else:
                 raise raw.LocalAuditError("Invalid supervisor progress event")
@@ -1044,10 +1065,17 @@ def _supervise_fixture(run, *, boundary, deadline, policy, reserve_ns=0):
             _PROGRESS = _ProgressPipe(progress_writer, policy)
             _notify_progress()
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
-            receipt = raw._metadata_bytes(run())
+            try:
+                receipt = raw._metadata_bytes(run())
+                complete = True
+            except Exception as exc:
+                if not _storage_interrupted(exc):
+                    raise
+                receipt = raw._metadata_bytes({"supervisor_failure": "STORAGE_INTERRUPTED"})
+                complete = False
             if len(receipt) > 4096 or os.write(writer, receipt) != len(receipt):
                 raise raw.LocalAuditError("Supervisor receipt cap or short write")
-            code = 0
+            code = 0 if complete else 1
         finally:
             os._exit(code)
     os.close(writer)
@@ -1078,12 +1106,15 @@ def _supervise_fixture(run, *, boundary, deadline, policy, reserve_ns=0):
                     raise raw.LocalAuditError("Supervisor boot identity lost")
                 next_identity_check = now + NS
             if poll() is not None:
-                if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and not boundary.populated():
+                if os.WIFEXITED(status) and not boundary.populated():
                     os.set_blocking(reader, False)
                     data = os.read(reader, 4097)
-                    if not 0 < len(data) <= 4096:
-                        raise raw.LocalAuditError("Supervisor receipt missing or oversized")
-                    return json.loads(data)
+                    if os.WEXITSTATUS(status) == 0:
+                        if not 0 < len(data) <= 4096:
+                            raise raw.LocalAuditError("Supervisor receipt missing or oversized")
+                        return json.loads(data)
+                    if os.WEXITSTATUS(status) == 1 and data == raw._metadata_bytes({"supervisor_failure": "STORAGE_INTERRUPTED"}):
+                        raise StorageInterrupted("C06 storage write interrupted; unverified evidence retained")
                 raise raw.LocalAuditError("C06 supervisor child failed; unverified evidence retained")
             try:
                 progress = os.read(progress_reader, 65536)
@@ -1577,10 +1608,14 @@ def _bounded_replay(path, deadline, policy, boundary, *, collector=False):
         proc.stdin.close()
         os.set_blocking(proc.stdout.fileno(), False)
         data = bytearray()
+        last_verified = _boottime_ns()
         with selectors.DefaultSelector() as selector:
             selector.register(proc.stdout, selectors.EVENT_READ)
             while _boottime_ns() < end and (selector.get_map() or not _exited(proc)):
                 _notify_progress()
+                if collector and _boottime_ns() - last_verified >= policy.stale_ns:
+                    result["state"] = "REPLAY_STALLED"
+                    return result
                 boundary.check_limits()
                 for key, _ in selector.select(.02):
                     try:
@@ -1595,6 +1630,7 @@ def _bounded_replay(path, deadline, policy, boundary, *, collector=False):
                         # after an independently validated ledger record.
                         while data.startswith(b"P\n"):
                             del data[:2]
+                            last_verified = _boottime_ns()
                             _notify_progress("P")
                     if len(data) > 4096:
                         raise raw.LocalAuditError("Replay receipt cap exceeded")

@@ -1,4 +1,5 @@
 """C06 source identity, round-first planning and sealed offline replay."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -212,6 +213,43 @@ class CollectorTests(unittest.TestCase):
         )
         self.assertFalse((path / "g000-generation-pre-config.start.json").exists())
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+
+    def test_t21_t22_enospc_retains_committed_prefix_without_receipt(self):
+        _, _, data = self.fixtures(0)
+        original = raw._publish
+        def publish(fd,name,doc):
+            if name == "guest-resources.result.json":
+                with patch.object(raw,"_write_all",side_effect=OSError(errno.ENOSPC,"synthetic")):
+                    return original(fd,name,doc)
+            return original(fd,name,doc)
+        with patch.object(raw,"_publish",side_effect=publish):
+            with self.assertRaises(ex.StorageInterrupted):
+                self.run_case(data, projected=True)
+        path = next(self.base.glob("run-*"))
+        before = {p.name:p.read_bytes() for p in path.iterdir()}
+        self.assertIn("guest-resources.result.json.pending",before)
+        self.assertNotIn("guest-resources.result.json",before)
+        self.assertFalse((self.base/(path.name+"-verification.json")).exists())
+        proof = c.inspect_interrupted_session(path)
+        self.assertEqual(proof["state"],"UNVERIFIED_INTERRUPTED")
+        self.assertEqual(proof["replayed_results"],1)
+        self.assertFalse(proof["resume_authorized"])
+        self.assertFalse(proof["integrity_verified"])
+        self.assertEqual(before,{p.name:p.read_bytes() for p in path.iterdir()})
+        with self.assertRaises((raw.LocalAuditError,OSError)):
+            c.verify_receipt(path)
+
+    def test_t21_report_without_receipt_does_not_promote_success(self):
+        _, _, data = self.fixtures(0)
+        path = self.run_case(data, projected=True)
+        receipt = self.base/(path.name+"-verification.json")
+        self.assertTrue(c.inspect_interrupted_session(path)["receipt_verified"])
+        receipt.unlink()
+        proof = c.inspect_interrupted_session(path)
+        self.assertEqual(proof["state"],"SEALED_REPLAYABLE")
+        self.assertFalse(proof["receipt_verified"])
+        self.assertFalse(proof["integrity_verified"])
+        self.assertFalse(receipt.exists())
 
     def test_storage_admission_stop_and_unsealed_extra_rejected(self):
         _, _, data = self.fixtures(0)

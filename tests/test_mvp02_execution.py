@@ -1,5 +1,6 @@
 """C06 disposable Linux fixtures; never invoke PVE or require live delegation."""
 from dataclasses import replace
+import errno
 import hashlib
 import json
 import fcntl
@@ -137,6 +138,13 @@ class ExecutionTests(unittest.TestCase):
             e._supervise_fixture(heartbeat_only, boundary=e.FixtureGroup(),
                                  deadline=SessionDeadline(), policy=policy)
         self.assertLess(time.monotonic()-started, 3)
+
+    def test_t21_parent_reports_storage_interruption_without_success(self):
+        def no_space():
+            raise OSError(errno.ENOSPC, "synthetic")
+        with self.assertRaisesRegex(e.StorageInterrupted,"storage write interrupted"):
+            e._supervise_fixture(no_space, boundary=e.FixtureGroup(),
+                                 deadline=SessionDeadline(), policy=self.policy)
 
     def test_t17_absolute_endpoint_does_not_move(self):
         ticks = [10*NS]

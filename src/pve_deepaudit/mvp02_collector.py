@@ -1104,38 +1104,51 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False,
                 publish_receipt()
             check()
         return path
+    except OSError as exc:
+        if ex._storage_interrupted(exc):
+            raise ex.StorageInterrupted("C06 storage write interrupted; unverified evidence retained") from exc
+        raise
     finally:
         if fd is not None:
             os.close(fd)
         os.close(parent)
 
 
+def _read_manifest(fd, path):
+    manifest = raw._meta(fd, "manifest.json")
+    if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture", "synthetic_pressure", "kernel_pressure", "outer_supervisor_fixture", "fixed_platform_fixture", "projected_fixture"}
+            or manifest["profile"] != PROFILE or manifest["session"] != Path(path).name or manifest["source_sha256"] != _source_sha()
+            or manifest["fixture_only"] is not True or type(manifest["bounded_fixture"]) is not bool
+            or type(manifest["delegated_fixture"]) is not bool
+            or type(manifest["synthetic_pressure"]) is not bool
+            or type(manifest["projected_fixture"]) is not bool
+            or (manifest["projected_fixture"] and manifest["fixed_platform_fixture"] and not manifest["delegated_fixture"])
+            or type(manifest["fixed_platform_fixture"]) is not bool
+            or (manifest["fixed_platform_fixture"] and not manifest["bounded_fixture"])
+            or type(manifest["outer_supervisor_fixture"]) is not bool
+            or manifest["outer_supervisor_fixture"] != manifest["delegated_fixture"]
+            or type(manifest["kernel_pressure"]) is not bool
+            or (manifest["kernel_pressure"] and manifest["synthetic_pressure"])
+            or ((manifest["delegated_fixture"] or manifest["synthetic_pressure"] or manifest["kernel_pressure"]) and not manifest["bounded_fixture"])):
+        raise raw.LocalAuditError("C06 manifest mismatch")
+    raw._page_window(manifest["window"], PAGES)
+    if manifest["window"]["node"] != manifest["node"]:
+        raise raw.LocalAuditError("C06 node/window mismatch")
+    return manifest
+
+
+def _replay_ledger(fd, manifest, *, check=None):
+    return Ledger(fd, check=check, pressure_enabled=manifest["synthetic_pressure"] or manifest["kernel_pressure"],
+                    delegated=manifest["delegated_fixture"], kernel_pressure=manifest["kernel_pressure"],
+                    fixed_platform=manifest["fixed_platform_fixture"], window=manifest["window"], projected=manifest["projected_fixture"])
+
+
 def verify_session(path):
     fd = raw._private_dir(path)
     try:
         snapshot = raw._file_snapshot(fd)
-        manifest = raw._meta(fd, "manifest.json")
-        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture", "synthetic_pressure", "kernel_pressure", "outer_supervisor_fixture", "fixed_platform_fixture", "projected_fixture"}
-                or manifest["profile"] != PROFILE or manifest["session"] != Path(path).name or manifest["source_sha256"] != _source_sha()
-                or manifest["fixture_only"] is not True or type(manifest["bounded_fixture"]) is not bool
-                or type(manifest["delegated_fixture"]) is not bool
-                or type(manifest["synthetic_pressure"]) is not bool
-                or type(manifest["projected_fixture"]) is not bool
-                or (manifest["projected_fixture"] and manifest["fixed_platform_fixture"] and not manifest["delegated_fixture"])
-                or type(manifest["fixed_platform_fixture"]) is not bool
-                or (manifest["fixed_platform_fixture"] and not manifest["bounded_fixture"])
-                or type(manifest["outer_supervisor_fixture"]) is not bool
-                or manifest["outer_supervisor_fixture"] != manifest["delegated_fixture"]
-                or type(manifest["kernel_pressure"]) is not bool
-                or (manifest["kernel_pressure"] and manifest["synthetic_pressure"])
-                or ((manifest["delegated_fixture"] or manifest["synthetic_pressure"] or manifest["kernel_pressure"]) and not manifest["bounded_fixture"])):
-            raise raw.LocalAuditError("C06 manifest mismatch")
-        raw._page_window(manifest["window"], PAGES)
-        if manifest["window"]["node"] != manifest["node"]:
-            raise raw.LocalAuditError("C06 node/window mismatch")
-        ledger = Ledger(fd, pressure_enabled=manifest["synthetic_pressure"] or manifest["kernel_pressure"],
-                        delegated=manifest["delegated_fixture"], kernel_pressure=manifest["kernel_pressure"],
-                        fixed_platform=manifest["fixed_platform_fixture"], window=manifest["window"], projected=manifest["projected_fixture"])
+        manifest = _read_manifest(fd, path)
+        ledger = _replay_ledger(fd, manifest)
         ledger.put("manifest.json", manifest)
         report = _drive(ledger, manifest, SessionDeadline(clock_ns=lambda: 0))
         if ledger.files != set(snapshot):
@@ -1144,6 +1157,82 @@ def verify_session(path):
         return {**report, "integrity_verified": True}
     finally:
         os.close(fd)
+
+
+def inspect_interrupted_session(path):
+    """Offline read-only crash diagnosis, not resume or a new success seal.
+
+    Reconstruct the same deterministic ledger as far as committed evidence
+    permits. A pending/guarded record is never accepted by raw._meta.
+    Missing or damaged suffixes remain unverified; no writes/deletion/retry.
+    """
+    path = Path(path)
+    if Path("/etc/pve").exists() or not re.fullmatch(r"run-[0-9a-f]{32}", path.name):
+        raise raw.LocalAuditError("Offline interrupted session required")
+    deadline = SessionDeadline()
+    parent = raw._private_dir(path.parent)
+    try:
+        fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fd = raw._private_dir(path)
+        try:
+            def inspect():
+                snapshot = raw._file_snapshot(fd)
+                def check():
+                    raw._check_path_binding(path.parent, parent)
+                    raw._check_binding(parent, path.name, fd)
+                    if deadline.remaining_ns() == 0:
+                        raise raw.LocalAuditError("Interrupted inspection deadline")
+                    ex._notify_progress()
+                summary = {"state": "UNVERIFIED_INTERRUPTED", "integrity_verified": False,
+                           "receipt_verified": False, "actual_pve": False, "resume_authorized": False,
+                           "files_present": len(snapshot), "pending_or_guarded_files": sum(
+                               n.endswith(".pending") or n.endswith(raw._CHECKPOINT_SUFFIX) for n in snapshot),
+                           "replayed_results": 0, "replayed_checkpoints": 0, "checkpoint_chain": None,
+                           "reason": "MISSING_OR_INVALID_MANIFEST"}
+                try:
+                    manifest = _read_manifest(fd, path)
+                except FileNotFoundError:
+                    raw._finish_snapshot(path, fd, snapshot)
+                    return summary
+                ledger = _replay_ledger(fd, manifest, check=check)
+                try:
+                    ledger.put("manifest.json", manifest)
+                    report = _drive(ledger, manifest, SessionDeadline(clock_ns=lambda: 0))
+                except FileNotFoundError:
+                    summary["reason"] = "INCOMPLETE_OR_UNCOMMITTED_LEDGER"
+                except (raw.LocalAuditError, ValueError, TypeError, KeyError, OSError):
+                    summary["reason"] = "INVALID_OR_UNVERIFIED_LEDGER"
+                else:
+                    if ledger.files == set(snapshot):
+                        summary.update(state="SEALED_REPLAYABLE", reason="RECEIPT_NOT_VERIFIED")
+                        expected = {"profile": PROFILE, "session": path.name, "actual_pve": False,
+                                    "replay": {"state": "REPLAY_VERIFIED", "integrity_verified": True,
+                                               "result_sha256": ex._digest({**report, "integrity_verified": True})}}
+                        try:
+                            receipt = raw._meta(parent, path.name+"-verification.json")
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            if receipt == expected:
+                                summary.update(state="VERIFIED_RECEIPT", reason="VERIFIED",
+                                               receipt_verified=True, integrity_verified=True)
+                            else:
+                                summary.update(reason="RECEIPT_MISMATCH")
+                    else:
+                        summary["reason"] = "UNSEALED_OR_EXTRA_FILES"
+                summary.update(replayed_results=len(ledger.results), replayed_checkpoints=ledger.batch_count,
+                               checkpoint_chain=ledger.batch_chain)
+                raw._finish_snapshot(path, fd, snapshot)
+                check()
+                return summary
+            # Reuse the independent parent; at most the existing 1h replay
+            # budget, no authority to launch any worker or resume the session.
+            return ex._supervise_fixture(inspect, boundary=ex.FixtureGroup(), deadline=deadline,
+                                         policy=ex.Policy(), reserve_ns=(86_400-3600)*ex.NS)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent)
 
 
 def verify_receipt(path):
