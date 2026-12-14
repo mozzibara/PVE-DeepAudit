@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 192
+EXPECTED_CALLSITES = 193
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -45,6 +45,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("fixed-worker-gate", "single release byte to just-created child pipe", "private-fixture", "offline-fixture"),
     ("mvp02_execution", "_run_session", "fcntl.flock"):
         ("fixture-session-lock", "nonblocking lock of explicit private output directory", "0700/0600-private-local", "offline-fixture"),
+    ("mvp02_execution", "_supervise_fixture", "os.write"):
+        ("supervisor-receipt-pipe", "at most 4096 bytes to just-created private parent pipe; no file write", "offline-fixture-pipe", "offline-fixture"),
     ("mvp02_execution", "_bounded_replay", "subprocess.Popen"):
         ("fixed-offline-replay", "private session path, fixed verifier, bounded receipt", "private-fixture", "offline-fixture"),
     ("mvp02_execution", "_bounded_replay", "os.write"):

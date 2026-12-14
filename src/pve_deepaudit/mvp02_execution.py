@@ -474,15 +474,25 @@ def _supervise_fixture(run, *, boundary, deadline, policy):
     soft_end = hard_end - policy.term_ns - policy.kill_ns
     if _boottime_ns() >= soft_end or boundary.populated():
         raise raw.LocalAuditError("No supervisor cleanup reservation")
-    pid = os.fork()
+    reader, writer = os.pipe()
+    try:
+        pid = os.fork()
+    except BaseException:
+        os.close(reader)
+        os.close(writer)
+        raise
     if pid == 0:
         code = 1
         try:
+            os.close(reader)
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
-            run()
+            receipt = raw._metadata_bytes(run())
+            if len(receipt) > 4096 or os.write(writer, receipt) != len(receipt):
+                raise raw.LocalAuditError("Supervisor receipt cap or short write")
             code = 0
         finally:
             os._exit(code)
+    os.close(writer)
     status = None
     def poll():
         nonlocal status
@@ -509,31 +519,38 @@ def _supervise_fixture(run, *, boundary, deadline, policy):
                 next_identity_check = now + NS
             if poll() is not None:
                 if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and not boundary.populated():
-                    return
+                    os.set_blocking(reader, False)
+                    data = os.read(reader, 4097)
+                    if not 0 < len(data) <= 4096:
+                        raise raw.LocalAuditError("Supervisor receipt missing or oversized")
+                    return json.loads(data)
                 raise raw.LocalAuditError("C06 supervisor child failed; unverified evidence retained")
             pause(soft_end)
         raise raw.LocalAuditError("C06 outer deadline; unverified evidence retained")
     finally:
-        # Never signal a reaped PID. Stop the collector before killing its
-        # owned leaf, so it cannot intentionally admit another worker.
-        if status is None:
-            send(signal.SIGTERM)
-            term_end = min(hard_end, _boottime_ns() + policy.term_ns)
-            while _boottime_ns() < term_end and poll() is None:
-                pause(term_end)
-            if poll() is None:
-                send(signal.SIGKILL)
-        if boundary.populated():
-            boundary.kill()
-        while _boottime_ns() < hard_end:
-            reaped = poll() is not None
-            if reaped and not boundary.populated():
-                break
-            if reaped and boundary.populated():
+        try:
+            # Never signal a reaped PID. Stop the collector before killing its
+            # owned leaf, so it cannot intentionally admit another worker.
+            if status is None:
+                send(signal.SIGTERM)
+                term_end = min(hard_end, _boottime_ns() + policy.term_ns)
+                while _boottime_ns() < term_end and poll() is None:
+                    pause(term_end)
+                if poll() is None:
+                    send(signal.SIGKILL)
+            if boundary.populated():
                 boundary.kill()
-            pause(hard_end)
-        if poll() is None or boundary.populated():
-            raise raw.LocalAuditError("C06 supervisor containment uncertain; owned evidence retained")
+            while _boottime_ns() < hard_end:
+                reaped = poll() is not None
+                if reaped and not boundary.populated():
+                    break
+                if reaped and boundary.populated():
+                    boundary.kill()
+                pause(hard_end)
+            if poll() is None or boundary.populated():
+                raise raw.LocalAuditError("C06 supervisor containment uncertain; owned evidence retained")
+        finally:
+            os.close(reader)
 
 
 def _boot_id():

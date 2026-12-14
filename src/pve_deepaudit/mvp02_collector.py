@@ -746,13 +746,20 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False,
                 reserve = max(2 * 1024**3, fs.f_blocks * fs.f_frsize // 10)
                 if ledger.stored + 8192 > ex.DISK_CAP or raw._free(parent) - 8192 < reserve:
                     raise raw.LocalAuditError("C06 verification receipt storage exhausted")
-                raw._publish(parent, name + "-verification.json", {"profile": PROFILE,
-                             "session": name, "replay": replay, "actual_pve": False})
+                return {"profile": PROFILE, "session": name, "replay": replay, "actual_pve": False}
             if delegated:
-                ex._supervise_fixture(collect_and_verify, boundary=boundary, deadline=deadline, policy=ex.Policy())
-                check()
+                receipt = ex._supervise_fixture(collect_and_verify, boundary=boundary, deadline=deadline, policy=ex.Policy())
             else:
-                collect_and_verify()
+                receipt = collect_and_verify()
+            check()
+            if (type(receipt) is not dict or set(receipt) != {"profile", "session", "replay", "actual_pve"}
+                    or receipt["profile"] != PROFILE or receipt["session"] != name or receipt["actual_pve"] is not False
+                    or type(receipt["replay"]) is not dict or receipt["replay"].get("state") != "REPLAY_VERIFIED"
+                    or receipt["replay"].get("integrity_verified") is not True
+                    or not raw._is_sha(receipt["replay"].get("result_sha256"))):
+                raise raw.LocalAuditError("C06 supervisor receipt binding mismatch")
+            # Final receipt is published only after successful outer exit.
+            raw._publish(parent, name + "-verification.json", receipt)
         return path
     finally:
         if fd is not None:

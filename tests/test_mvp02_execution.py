@@ -61,9 +61,13 @@ class ExecutionTests(unittest.TestCase):
 
     def test_outer_supervisor_bounded_exit_and_timeout(self):
         boundary = e.FixtureGroup()
-        e._supervise_fixture(lambda: None, boundary=boundary, deadline=SessionDeadline(), policy=self.policy)
+        self.assertEqual(e._supervise_fixture(lambda: {"ok": True}, boundary=boundary,
+                         deadline=SessionDeadline(), policy=self.policy), {"ok": True})
         with self.assertRaisesRegex(raw.LocalAuditError, "child failed"):
             e._supervise_fixture(lambda: os._exit(7), boundary=boundary,
+                                 deadline=SessionDeadline(), policy=self.policy)
+        with self.assertRaisesRegex(raw.LocalAuditError, "child failed"):
+            e._supervise_fixture(lambda: "x"*5000, boundary=boundary,
                                  deadline=SessionDeadline(), policy=self.policy)
         # Shorten only the test's existing absolute clock origin.
         deadline = SessionDeadline()
