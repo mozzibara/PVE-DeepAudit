@@ -27,7 +27,7 @@ import uuid
 
 from . import local_audit as raw
 from .mvp02_scheduler import (
-    NS, BATCH_SECONDS, BATCH_CPU_SOFT_USEC, BATCH_CPU_HARD_USEC,
+    NS, COLLECTION_SECONDS, BATCH_SECONDS, BATCH_CPU_SOFT_USEC, BATCH_CPU_HARD_USEC,
     SessionDeadline, FairPlan, Unit, _boottime_ns,
 )
 
@@ -796,7 +796,7 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
     budget.deadline.elapsed_ns()
     # The fixed batch endpoint cannot drift as successive clock reads occur.
     hard_end = min(budget.deadline.absolute_ns(collection=True),
-                   budget.deadline.absolute_ns(collection=True) - 82_800 * NS + budget.started + policy.batch_ns)
+                   budget.deadline.absolute_ns(collection=True) - COLLECTION_SECONDS * NS + budget.started + policy.batch_ns)
     end = min(begin + duration_ns, hard_end - policy.term_ns - policy.kill_ns)
     if end <= begin:
         raise raw.LocalAuditError("No cleanup reservation")
@@ -1105,13 +1105,19 @@ def _supervise_fixture(run, *, boundary, deadline, policy, reserve_ns=0):
                 if _boot_id() != boot:
                     raise raw.LocalAuditError("Supervisor boot identity lost")
                 next_identity_check = now + NS
+            # Do not refresh a stale clock with buffered pre-suspend events.
+            watch.check(now)
             if poll() is not None:
+                if _boottime_ns() >= soft_end:
+                    raise raw.LocalAuditError("C06 outer deadline; unverified evidence retained")
                 if os.WIFEXITED(status) and not boundary.populated():
                     os.set_blocking(reader, False)
                     data = os.read(reader, 4097)
                     if os.WEXITSTATUS(status) == 0:
                         if not 0 < len(data) <= 4096:
                             raise raw.LocalAuditError("Supervisor receipt missing or oversized")
+                        if _boottime_ns() >= soft_end:
+                            raise raw.LocalAuditError("C06 outer deadline; unverified evidence retained")
                         return json.loads(data)
                     if os.WEXITSTATUS(status) == 1 and data == raw._metadata_bytes({"supervisor_failure": "STORAGE_INTERRUPTED"}):
                         raise StorageInterrupted("C06 storage write interrupted; unverified evidence retained")
@@ -1128,22 +1134,24 @@ def _supervise_fixture(run, *, boundary, deadline, policy, reserve_ns=0):
         try:
             # Never signal a reaped PID. Stop the collector before killing its
             # owned leaf, so it cannot intentionally admit another worker.
+            cleanup_end = min(hard_end, _boottime_ns() + policy.term_ns + policy.kill_ns)
             if status is None:
                 send(signal.SIGTERM)
-                term_end = min(hard_end, _boottime_ns() + policy.term_ns)
+                term_end = min(cleanup_end, _boottime_ns() + policy.term_ns)
                 while _boottime_ns() < term_end and poll() is None:
                     pause(term_end)
                 if poll() is None:
                     send(signal.SIGKILL)
             if boundary.populated():
                 boundary.kill()
-            while _boottime_ns() < hard_end:
+            kill_end = min(cleanup_end, _boottime_ns() + policy.kill_ns)
+            while _boottime_ns() < kill_end:
                 reaped = poll() is not None
                 if reaped and not boundary.populated():
                     break
                 if reaped and boundary.populated():
                     boundary.kill()
-                pause(hard_end)
+                pause(kill_end)
             if poll() is None or boundary.populated():
                 raise raw.LocalAuditError("C06 supervisor containment uncertain; owned evidence retained")
         finally:

@@ -239,6 +239,22 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises((raw.LocalAuditError,OSError)):
             c.verify_receipt(path)
 
+    def test_t17_collection_cutoff_seals_before_first_capture(self):
+        _, _, data = self.fixtures(0)
+        original = c.SessionDeadline
+        def expired(**kwargs):
+            deadline = original(**kwargs)
+            if not kwargs:
+                deadline._start -= 82_800 * ex.NS
+            return deadline
+        with patch.object(c,"SessionDeadline",side_effect=expired):
+            path = self.run_case(data, projected=True)
+        proof = c.verify_session(path)
+        self.assertEqual(proof["stop_reason"],"COLLECTION_CUTOFF")
+        self.assertEqual(proof["completed_operations"],0)
+        self.assertFalse((path/"guest-nodes.start.json").exists())
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+
     def test_t21_report_without_receipt_does_not_promote_success(self):
         _, _, data = self.fixtures(0)
         path = self.run_case(data, projected=True)

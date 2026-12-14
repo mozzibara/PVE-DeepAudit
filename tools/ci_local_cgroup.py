@@ -106,7 +106,7 @@ def mvp02_fixture(dedicated, output):
     """Reuse this exact disposable service; no PVE, new delegation or privileges."""
     from dataclasses import replace
     from pve_deepaudit import mvp02_execution as e
-    from pve_deepaudit.mvp02_scheduler import NS, Unit
+    from pve_deepaudit.mvp02_scheduler import NS, Unit, SessionDeadline
     policy = replace(e.Policy(), batch_ns=30*NS, command_ns=8*NS,
                      term_ns=200_000_000, kill_ns=2*NS, replay_ns=40*NS)
     tasks = [(Unit("a", "synthetic-a", "g", 1), "ok"),
@@ -187,6 +187,29 @@ def mvp02_fixture(dedicated, output):
     print(json.dumps({"status":"MVP02_C06_PROJECTED_REGISTERED_LEDGER_FIXTURE_VERIFIED",
                       "actual_pve":False,"actual_registered_platform":True,"synthetic_guest_failure":True,
                       "target_blocked":True,"replay":True},sort_keys=True))
+    # Actual parent/child watchdog with no useful work. The heartbeats are
+    # synthetic, the parent stop and owned disposable leaf are real.
+    def heartbeat_only():
+        while True:
+            e._notify_progress()
+            e.time.sleep(.02)
+    watchdog = replace(policy, stale_ns=300_000_000)
+    started = e.time.monotonic()
+    with patch.object(e, "PARENT", dedicated), e.delegated_leaf() as leaf:
+        try:
+            e._supervise_fixture(heartbeat_only, boundary=leaf,
+                                 deadline=SessionDeadline(), policy=watchdog)
+        except raw.LocalAuditError as exc:
+            require("no semantic progress" in str(exc), "Wrong semantic watchdog outcome")
+        else:
+            raise RuntimeError("Heartbeat-only child incorrectly succeeded")
+        require(not leaf.populated() and e.time.monotonic()-started < 5, "Supervisor stop/cleanup not bounded")
+    inspected = collector.inspect_interrupted_session(projected_path)
+    require(inspected["receipt_verified"] and not inspected["resume_authorized"] and
+            not any(p.is_dir() for p in dedicated.iterdir()), "Read-only ledger inspection failed")
+    print(json.dumps({"status":"MVP02_C06_SUPERVISOR_PROGRESS_DEADLINE_FIXTURE_VERIFIED",
+                      "actual_pve":False,"actual_parent_stop":True,"heartbeat_only_stopped":True,
+                      "read_only_receipt_reverified":True,"resume_authorized":False},sort_keys=True))
     with patch.object(e, "PARENT", dedicated), e.delegated_leaf() as leaf:
         leaf.set_rate(10)
         require(raw._control_read(leaf.fd, "cpu.max") == "10000 100000", "Actual reduced rate mismatch")

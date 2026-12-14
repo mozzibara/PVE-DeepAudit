@@ -428,6 +428,8 @@ class Ledger:
             self.stop(op, "RESOURCE_PRESSURE")
         if self.pressure_enabled:
             self.pressure(op)
+        if self.deadline.remaining_ns(collection=True) == 0:
+            self.stop(op, "COLLECTION_CUTOFF")
         duration = self.budget.admit(self.boundary.usage())
         if not duration:
             if self.sequence == self.batch_first:
@@ -782,8 +784,8 @@ def _drive(ledger, manifest, deadline):
 
 def _collect(ledger, manifest, deadline):
     fd, node, window = ledger.fd, manifest["node"], manifest["window"]
-    if deadline.remaining_ns(collection=True) == 0:
-        raise raw.LocalAuditError("C06 collection deadline")
+    if ledger.fixtures is not None and deadline.remaining_ns(collection=True) == 0:
+        ledger.stop("guest-nodes", "COLLECTION_CUTOFF")
     def route(operation, plan=None):
         if ledger.projected:
             return production_dispatch(fd, node=node, window=window, operation=operation, plan=plan)[0]
@@ -1191,8 +1193,9 @@ def inspect_interrupted_session(path):
                            "reason": "MISSING_OR_INVALID_MANIFEST"}
                 try:
                     manifest = _read_manifest(fd, path)
-                except FileNotFoundError:
+                except (FileNotFoundError, raw.LocalAuditError, ValueError, TypeError, KeyError):
                     raw._finish_snapshot(path, fd, snapshot)
+                    check()
                     return summary
                 ledger = _replay_ledger(fd, manifest, check=check)
                 try:
@@ -1213,7 +1216,7 @@ def inspect_interrupted_session(path):
                         except FileNotFoundError:
                             pass
                         else:
-                            if receipt == expected:
+                            if receipt == expected and raw._meta(parent, path.name+"-verification.json") == expected:
                                 summary.update(state="VERIFIED_RECEIPT", reason="VERIFIED",
                                                receipt_verified=True, integrity_verified=True)
                             else:

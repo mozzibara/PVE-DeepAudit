@@ -139,6 +139,18 @@ class ExecutionTests(unittest.TestCase):
                                  deadline=SessionDeadline(), policy=policy)
         self.assertLess(time.monotonic()-started, 3)
 
+    def test_t20_uncontained_leaf_cleanup_has_its_own_cap(self):
+        class StuckBoundary(e.FixtureGroup):
+            calls = 0
+            def populated(self):
+                self.calls += 1
+                return self.calls > 1
+        started = time.monotonic()
+        with self.assertRaisesRegex(raw.LocalAuditError,"containment uncertain"):
+            e._supervise_fixture(lambda: {"ok":True}, boundary=StuckBoundary(),
+                                 deadline=SessionDeadline(), policy=self.policy)
+        self.assertLess(time.monotonic()-started, 3)
+
     def test_t21_parent_reports_storage_interruption_without_success(self):
         def no_space():
             raise OSError(errno.ENOSPC, "synthetic")
