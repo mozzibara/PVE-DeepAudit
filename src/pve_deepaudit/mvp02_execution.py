@@ -490,19 +490,22 @@ class KernelPressureSampler:
             return self.last_ns, self.normalized
         self.last_ns = elapsed_ns
         self.normalized = None
-        def read(path):
+        def read_pressure_summary(path):
+            if path not in ("/proc/stat", "/proc/meminfo", "/proc/pressure/cpu",
+                            "/proc/pressure/memory", "/proc/pressure/io", "/proc/loadavg"):
+                raise ValueError("Unregistered kernel summary")
             with open(path, "r", encoding="ascii") as stream:
                 data = stream.read(65537)
             if len(data) > 65536:
                 raise ValueError("Kernel summary exceeds bound")
             return data
         try:
-            current = read("/proc/stat")
+            current = read_pressure_summary("/proc/stat")
             before, self.previous = self.previous, current
             if before is not None:
-                self.normalized = _pressure_sample(read("/proc/meminfo"), read("/proc/pressure/cpu"),
-                                                   read("/proc/pressure/memory"), read("/proc/pressure/io"),
-                                                   read("/proc/loadavg"), before, current, os.cpu_count())
+                self.normalized = _pressure_sample(read_pressure_summary("/proc/meminfo"), read_pressure_summary("/proc/pressure/cpu"),
+                                                   read_pressure_summary("/proc/pressure/memory"), read_pressure_summary("/proc/pressure/io"),
+                                                   read_pressure_summary("/proc/loadavg"), before, current, os.cpu_count())
         except (OSError, ValueError):
             self.previous = None
         return self.last_ns, self.normalized
