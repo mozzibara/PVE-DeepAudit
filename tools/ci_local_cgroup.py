@@ -167,6 +167,26 @@ def mvp02_fixture(dedicated, output):
             "Integrated fixed platform dispatcher capture failed")
     print(json.dumps({"status": "MVP02_C06_SUPERVISED_FIXED_DISPATCH_FIXTURE_VERIFIED",
                       "actual_pve": False, "outer_supervisor": True, "fixed_platform_capture": True}, sort_keys=True))
+    # Reuse the same sources through the projected ledger. Only the exact
+    # non-PVE uname command executes; PVE/guest responses are synthetic.
+    projected = dict(fixtures)
+    projected[fixed_lxc_argv(target, Operation.KERNEL)] = collector.ProjectedFixtureFailure("TIMEOUT")
+    projected[_target_path("fixture", target, "config")] = json.dumps({"digest":"a"*40,"password":"PRIVATE_SENTINEL"}).encode()
+    with patch.object(e, "PARENT", dedicated):
+        projected_path = collector.run_fixture(Path(output), node="fixture", window=window,
+                         fixtures=projected, bounded=True, delegated=True, fixed_platform=True, projected=True)
+    projected_report = collector.verify_session(projected_path)
+    platform_record = json.loads((projected_path/"host-platform.capture.json").read_text())
+    guest_record = json.loads((projected_path/"g000-kernel-read.capture.json").read_text())
+    require(projected_report["projected_fixture_recorded"] and projected_report["actual_pve"] is False and
+            platform_record["transport"] == "registered-platform-fixture" and platform_record["outcome"]["state"] == "SUCCESS" and
+            platform_record["evidence"]["host_containment_verified"] and guest_record["outcome"]["stop_scope"] == "target" and
+            not (projected_path/"g000-os-read.start.json").exists() and
+            collector.verify_receipt(projected_path)["replay"]["integrity_verified"] and
+            not any(p.is_dir() for p in dedicated.iterdir()), "Projected registered collector integration failed")
+    print(json.dumps({"status":"MVP02_C06_PROJECTED_REGISTERED_LEDGER_FIXTURE_VERIFIED",
+                      "actual_pve":False,"actual_registered_platform":True,"synthetic_guest_failure":True,
+                      "target_blocked":True,"replay":True},sort_keys=True))
     with patch.object(e, "PARENT", dedicated), e.delegated_leaf() as leaf:
         leaf.set_rate(10)
         require(raw._control_read(leaf.fd, "cpu.max") == "10000 100000", "Actual reduced rate mismatch")

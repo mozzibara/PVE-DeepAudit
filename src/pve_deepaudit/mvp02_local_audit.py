@@ -932,7 +932,11 @@ def _host_domain_detail(fd, verdict):
         raw = _verified_stdout(fd, op, info, verdict)
         try:
             value = raw.decode("utf-8", errors="strict")
-            if op in ("cluster-status", "ip-route", "ip-links", "bridge-vlan-runtime"):
+            if verdict.get("projected_fixture") is True and op in ("ip-route", "ip-links"):
+                from . import mvp02_execution as execution
+                if not execution._verify_projected_stdout("network-"+op, raw, node=verdict["page_window"]["node"]):
+                    raise ValueError("Invalid normalized network receipt")
+            elif op in ("cluster-status", "ip-route", "ip-links", "bridge-vlan-runtime"):
                 obj = json.loads(value, object_pairs_hook=_unique_pairs,
                                  parse_constant=_invalid_constant, parse_float=_finite_float)
                 if type(obj) is not list or any(type(row) is not dict for row in obj):
@@ -980,7 +984,8 @@ def _host_domain_detail(fd, verdict):
         coverage["mdstat"] = "DEFERRED_OR_PARSE_FAILED"
     network = {}
     for op in ("ip-route", "ip-links"):
-        projected = project_network_metadata(records[op]["_stdout"], op) if op in records else None
+        projected = (records[op]["_stdout"] if verdict.get("projected_fixture") is True else
+                     project_network_metadata(records[op]["_stdout"], op)) if op in records else None
         network[op] = json.loads(projected) if projected is not None else None
         if op in records and projected is None:
             coverage[op] = "PARSE_FAILED"
@@ -1041,7 +1046,11 @@ def _host_inventory_detail(fd, verdict):
     meta = {}
     for op in ("host-process-names", "host-listeners", "host-mountinfo"):
         value, state = values[op]
-        item = _local_linux_metadata("linux-" + op.removeprefix("host-"),
+        if verdict.get("projected_fixture") is True and state == "observed":
+            from . import mvp02_execution as execution
+            item = execution._normalized_count("count-linux-"+op.removeprefix("host-"), value.encode("ascii"))
+        else:
+            item = _local_linux_metadata("linux-" + op.removeprefix("host-"),
                                             value if state == "observed" else None)
         meta[op] = {**item, "evidence_id": op if op in verdict["sealed_evidence"] else None}
         if coverage[op] == "OBSERVED" and item["status"] != "observed":
@@ -2012,8 +2021,13 @@ def _project_guest_ledger(fd, verdict, *, only=None):
                 # Never normalize unqualified or failed reads, even if a
                 # synthetic/old capture returned bytes for an ineligible route.
                 value, state = values[probe]
-                metadata["linux-" + probe] = _local_linux_metadata(
-                    "linux-" + probe, value if eligibility == "ELIGIBLE" and state == "observed" else None)
+                if (verdict.get("projected_fixture") is True and probe != "interfaces" and
+                        eligibility == "ELIGIBLE" and state == "observed"):
+                    from . import mvp02_execution as execution
+                    metadata["linux-" + probe] = execution._normalized_count("count-linux-"+probe, value.encode("ascii"))
+                else:
+                    metadata["linux-" + probe] = _local_linux_metadata(
+                        "linux-" + probe, value if eligibility == "ELIGIBLE" and state == "observed" else None)
                 if row["operations"][probe] == "OBSERVED" and metadata["linux-" + probe]["status"] != "observed":
                     row["operations"][probe] = "PARSE_FAILED"
                 elif eligibility == "PLATFORM_NOT_REVIEWED" and row["operations"][probe] in (
@@ -2038,7 +2052,12 @@ def _project_guest_ledger(fd, verdict, *, only=None):
             obs["qga_metadata"] = {}
             for probe in QGA_DIRECT_PROBES:
                 value, state = values[probe]
-                projection = _qga_direct_projection(probe, value if state == "observed" else None)
+                if (verdict.get("projected_fixture") is True and probe in ("qga-network-get-interfaces","qga-get-fsinfo")
+                        and state == "observed"):
+                    from . import mvp02_execution as execution
+                    projection = execution._normalized_count("count-"+probe, value.encode("ascii"))
+                else:
+                    projection = _qga_direct_projection(probe, value if state == "observed" else None)
                 obs["qga_metadata"][probe] = projection
                 if row["operations"][probe] == "OBSERVED" and projection["status"] != "observed":
                     row["operations"][probe] = {"partial": "PARTIAL", "unavailable": "UNKNOWN"}.get(

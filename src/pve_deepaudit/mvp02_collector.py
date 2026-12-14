@@ -68,6 +68,7 @@ class Dispatch:
     family: str
     argv: tuple[str, ...] | None
     timeout_seconds: int = 30
+    unavailable_reason: str | None = None
 
     def denied(self):
         return replace(self, argv=None)
@@ -118,7 +119,8 @@ def production_dispatch(fd, *, node, window, operation, plan=None):
     """
     dispatch = fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan)
     projection = projection_kind(dispatch)
-    return (dispatch if projection is not None else dispatch.denied(), projection)
+    return (dispatch if projection is not None or dispatch.argv is None else
+            replace(dispatch.denied(), unavailable_reason="PROJECTION_UNREVIEWED"), projection)
 
 
 def projection_kind(dispatch):
@@ -134,6 +136,9 @@ def projection_kind(dispatch):
                       "host-memory": "memory", "pve-node-status": "node-status",
                       "pve-storage-config": "storage-config", "pve-backup-jobs": "backup-jobs",
                       "cluster-status": "cluster-status", "host-packages": "packages-deb",
+                      "host-block-transport": "block-topology", "block-devices": "block-topology",
+                      "interfaces": "linux-interfaces", "ip-route": "network-ip-route", "ip-links": "network-ip-links",
+                      **{"host-"+p: "count-linux-"+p for p in ("process-names", "listeners", "mountinfo")},
                       **{p: p for p in ("pressure-cpu", "pressure-memory", "pressure-io")},
                       **{"host-"+p: p for p in ("service-files", "service-units", "timer-files", "timer-units")}}.get(operation)
     elif dispatch.family == "guest" and dispatch.argv is not None:
@@ -156,7 +161,9 @@ def projection_kind(dispatch):
                 vector = dispatch.argv
                 remote = vector[:3] == ("/usr/sbin/qm", "guest", "exec")
                 if vector[:3] == ("/usr/sbin/qm", "guest", "cmd"):
-                    projection = {"qga-get-osinfo": "direct-osinfo", "qga-get-vcpus": "direct-vcpus"}.get(probe)
+                    projection = {"qga-get-osinfo": "direct-osinfo", "qga-get-vcpus": "direct-vcpus",
+                                  "qga-network-get-interfaces": "count-qga-network-get-interfaces",
+                                  "qga-get-fsinfo": "count-qga-get-fsinfo"}.get(probe)
                 elif remote or vector[:2] == ("/usr/sbin/pct", "exec"):
                     if probe == "packages" or probe in raw.DEB_PAGES:
                         for tool, kind in (("/usr/bin/dpkg-query", "packages-deb"),
@@ -166,6 +173,10 @@ def projection_kind(dispatch):
                                 break
                     elif probe in ("service-files", "service-units", "timer-files", "timer-units"):
                         projection = probe
+                    elif probe == "interfaces":
+                        projection = "linux-interfaces"
+                    elif probe in ("process-names", "listeners", "mountinfo"):
+                        projection = "count-linux-" + probe
                     if projection is not None and remote:
                         projection = "qga-" + projection
     return projection
@@ -456,7 +467,7 @@ class Ledger:
         start = {"operation": op, "sequence": self.sequence, "argv": list(argv) if argv is not None else None,
                  "dispatch_family": dispatch.family, "timeout_seconds": dispatch.timeout_seconds,
                  "transport": "registered-platform-fixture" if actual else "projected-synthetic-fixture",
-                 "projection_kind": kind}
+                 "projection_kind": kind, "unavailable_reason": dispatch.unavailable_reason}
         self.put(op + ".start.json", start)
         self.sequence += 1
         if self.fixtures is None:
@@ -482,7 +493,7 @@ class Ledger:
                     i = self.calls[argv]
                     value = value[min(i, len(value)-1)] if value else None
                 self.calls[argv] += 1
-                capture = {"state": "PARTIAL", "reason": "ACCESS_UNAVAILABLE", "returncode": None,
+                capture = {"state": "PARTIAL", "reason": dispatch.unavailable_reason or "ACCESS_UNAVAILABLE", "returncode": None,
                            "released": False, "host_containment_verified": False, "remote_completion_verified": False}
                 if type(value) is ProjectedFixtureFailure:
                     reason = value.reason
@@ -546,7 +557,8 @@ class Ledger:
                 or (argv is None and evidence["released"])):
             raise raw.LocalAuditError("Projected capture evidence mismatch")
         outcome = ex.production_failure(evidence, family=dispatch.family, remote=remote)
-        if record["outcome"] != outcome:
+        if (record["outcome"] != outcome or
+                (dispatch.unavailable_reason is not None and evidence["reason"] != dispatch.unavailable_reason)):
             raise raw.LocalAuditError("Projected outcome mismatch")
         expected = {"operation": op, "argv_sha256": raw._argv_digest(argv) if argv is not None else None,
                     "state": outcome["state"], "returncode": evidence["returncode"],
@@ -580,7 +592,7 @@ class Ledger:
         if outcome["state"] == "SUCCESS":
             if kind is None or provenance is None or provenance["state"] != "SUCCESS" or set(streams) != {"stdout","stderr"}:
                 raise raw.LocalAuditError("Projected success lacks evidence")
-            if ex._project_stdout(kind, stdout, node=self.window["node"]) != ("SUCCESS", stdout):
+            if not ex._verify_projected_stdout(kind, stdout, node=self.window["node"]):
                 raise raw.LocalAuditError("Projected stream not canonical")
         elif stdout:
             raise raw.LocalAuditError("Failed projection retained qualified stdout")
@@ -846,7 +858,8 @@ def _collect(ledger, manifest, deadline):
         elif unit.target == "host":
             capture = ledger.call(route(w.slot))
             state, why = ("OBSERVED", "CAPTURE_COMPLETE") if capture == "SUCCESS" else (
-                "UNCERTAIN_EXECUTION" if ledger.last_outcome and ledger.last_outcome["execution_uncertain"] else "PARTIAL", capture)
+                "UNCERTAIN_EXECUTION" if ledger.last_outcome and ledger.last_outcome["execution_uncertain"] else "PARTIAL",
+                ledger.last_outcome["reason"] if ledger.last_outcome else capture)
         elif w.source == "external-config":
             capture = ledger.call(route(w.slot, plan))
             state, why = ("OBSERVED", "CONFIG_CAPTURE_ONLY") if capture == "SUCCESS" else ("ACCESS_UNAVAILABLE", capture)
@@ -914,7 +927,7 @@ def _collect(ledger, manifest, deadline):
                "outcomes": [(op, doc["state"]) for op, doc in ledger.results.items()], "allocations": {},
                "sealed_evidence": {op: doc["streams"] for op, doc in ledger.results.items() if doc["streams"]},
                "integrity_verified": False, "source_observed_sha256": manifest["source_sha256"],
-               "stop_reason": "PLAN_EXHAUSTED"}
+               "stop_reason": "PLAN_EXHAUSTED", "projected_fixture": ledger.projected}
     # The legacy host projector gets two explicit aliases for the R0 reads.
     host_view = {**verdict, "schema": deep.SCHEMA_V2, "collector_profile": PROFILE, "page_window": window,
                  "outcomes": list(verdict["outcomes"]), "sealed_evidence": dict(verdict["sealed_evidence"])}

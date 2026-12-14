@@ -375,7 +375,7 @@ class CollectorTests(unittest.TestCase):
             dispatch, projection = c.production_dispatch(None, node="fixture", window=self.window, operation=op)
             self.assertEqual(projection, kind)
             self.assertEqual(dispatch, c.fixed_dispatch(None, node="fixture", window=self.window, operation=op))
-        for op in ("kernel-warnings", "host-block-transport", "host-process-executables"):
+        for op in ("kernel-warnings", "host-process-executables", "personal-nft-ruleset"):
             dispatch, projection = c.production_dispatch(None, node="fixture", window=self.window, operation=op)
             self.assertIsNone(dispatch.argv)
             self.assertIsNone(projection)

@@ -331,6 +331,56 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
 PROJECTION_CAP = 1024 * 1024
 
 
+def _normalized_count_kind(kind):
+    return kind in ("count-linux-process-names", "count-linux-listeners", "count-linux-mountinfo",
+                    "count-qga-network-get-interfaces", "count-qga-get-fsinfo")
+
+
+def _normalized_count(kind, data):
+    """Validate a normalized receipt, not an alternative source input."""
+    value = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs,
+                       parse_constant=raw._invalid_constant)
+    if (not _normalized_count_kind(kind) or type(value) is not dict or
+            set(value) != {"status", "items_observed"} or value["status"] != "observed" or
+            type(value["items_observed"]) is not int or not 0 <= value["items_observed"] <= 1024):
+        raise ValueError("Unqualified count receipt")
+    return value
+
+
+def _verify_projected_stdout(kind, data, *, node):
+    """Revalidate normalized evidence without treating it as raw source bytes."""
+    try:
+        base = kind[4:] if kind.startswith("qga-") and kind != "qga-capabilities" else kind
+        if _normalized_count_kind(base) or base in ("network-ip-route", "network-ip-links"):
+            if base != kind:
+                from . import mvp02_local_audit as deep
+                state, output = deep.qga_completion(data, encoding="pve-text")
+                if state != "SUCCESS":
+                    return False
+                inner = output.encode("ascii")
+            else:
+                inner = data
+            if _normalized_count_kind(base):
+                value = _normalized_count(base, inner)
+            else:
+                value = json.loads(inner.decode("ascii"), object_pairs_hook=raw._unique_pairs)
+                fields = {"items_observed","scope"} | ({"default_routes_observed"} if base == "network-ip-route" else set())
+                if (type(value) is not dict or set(value) != fields or
+                        value["scope"] != "bounded-network-structural-metadata-no-addresses-or-names" or
+                        type(value["items_observed"]) is not int or not 0 <= value["items_observed"] <= 4096 or
+                        ("default_routes_observed" in fields and (type(value["default_routes_observed"]) is not int or
+                         not 0 <= value["default_routes_observed"] <= value["items_observed"]))):
+                    return False
+            normalized = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+            if base != kind:
+                normalized = json.dumps({"exited":1,"exitcode":0,"out-truncated":0,"out-data":normalized.decode("ascii")},
+                                        sort_keys=True,separators=(",",":")).encode("ascii")
+            return normalized == data
+        return _project_stdout(kind, data, node=node) == ("SUCCESS", data)
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        return False
+
+
 def _project_stdout(kind, data, *, node):
     """Allowlisted, bounded transient output -> parser-compatible private bytes.
 
@@ -446,7 +496,54 @@ def _project_stdout(kind, data, *, node):
             # Descriptions and preset/free-form trailing data are not retained.
             rows.append(" ".join(parts[:n]))
         return "SUCCESS", ("\n".join(rows)+("\n" if rows else "")).encode("ascii")
+    if kind.startswith("network-"):
+        from .privacy_projection import project_network_metadata
+        result = project_network_metadata(data.decode("utf-8","strict"), kind.removeprefix("network-"))
+        if result is None:
+            raise ValueError("Unqualified network structure")
+        return "SUCCESS", encoded(json.loads(result))
+    if kind.startswith("count-linux-"):
+        result = raw._local_linux_metadata(kind.removeprefix("count-"), data.decode("utf-8","strict"))
+        if result["status"] != "observed":
+            raise ValueError("Unqualified Linux metadata")
+        return "SUCCESS", encoded(result)
     value = parsed()
+    if kind.startswith("count-qga-"):
+        from .admin_readonly_projection import project_admin_qga_metadata
+        result = project_admin_qga_metadata(kind.removeprefix("count-qga-"), value)
+        if result["status"] != "observed":
+            raise ValueError("Unqualified QGA metadata")
+        return "SUCCESS", encoded(result)
+    if kind == "linux-interfaces":
+        from .admin_readonly_projection import project_admin_linux_metadata
+        if project_admin_linux_metadata("linux-interfaces", data.decode("utf-8","strict"))["status"] != "observed":
+            raise ValueError("Unqualified interface metadata")
+        return "SUCCESS", encoded([{"ifindex":row["ifindex"]} for row in value])
+    if kind == "block-topology":
+        if not raw._validated_block_tree(value):
+            raise ValueError("Unqualified block topology")
+        def item(row):
+            out = {k:row[k] for k in ("name","type")}
+            for k in ("kname","pkname","fstype"):
+                v = row.get(k)
+                if type(v) is str and re.fullmatch(r"[A-Za-z0-9_.+-]{1,100}",v):
+                    out[k] = v
+            if type(row.get("tran")) is str and row["tran"] in ("usb","sata","sas","ata","scsi","nvme","virtio"):
+                out["tran"] = row["tran"]
+            size = row.get("size")
+            if type(size) is str and re.fullmatch(r"[0-9]{1,20}",size):
+                size = int(size)
+            if type(size) is int and 0 <= size < 2**64:
+                out["size"] = size
+            for k in ("ro","rm"):
+                if type(row.get(k)) in (bool,int) and row[k] in (0,1):
+                    out[k] = row[k]
+            if "children" in row:
+                out["children"] = [item(child) for child in row["children"]]
+            return out
+        result = {"blockdevices":[item(row) for row in value["blockdevices"]]}
+        deep.block_inventory(result)
+        return "SUCCESS", encoded(result)
     if kind == "node-status":
         if type(value) is not dict:
             raise ValueError("Unqualified node status")
@@ -567,7 +664,7 @@ def production_failure(capture, *, family, remote=False):
                "CGROUP_LIMIT_DRIFT": "RESOURCE_LIMIT", "DESCENDANTS_UNCONFIRMED": "PROCESS_GROUP_UNCERTAIN",
                "SUPERVISOR_ERROR": "LAUNCH_UNCERTAIN", "TIMEOUT_BEFORE_RELEASE": "DEADLINE_NOT_STARTED",
                "PROJECTION_REJECTED": "COMMAND_FAILED", "TOOL_MISSING": "TOOL_MISSING",
-               "ACCESS_UNAVAILABLE": "ACCESS_UNAVAILABLE"}
+               "ACCESS_UNAVAILABLE": "ACCESS_UNAVAILABLE", "PROJECTION_UNREVIEWED": "ACCESS_UNAVAILABLE"}
     if reason == "COMMAND_COMPLETE":
         outcome = ("SUCCESS" if state == "OBSERVED" and rc == 0 and released and contained else
                    "SIGNALLED" if type(rc) is int and rc < 0 else
@@ -632,7 +729,7 @@ def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary
         return {"dispatch": dispatch, "projection_kind": projection, "capture": capture,
                 "outcome": production_failure(capture, family=dispatch.family, remote=remote)}
     if dispatch.argv is None or projection is None:
-        return unavailable("ACCESS_UNAVAILABLE")
+        return unavailable(dispatch.unavailable_reason or "ACCESS_UNAVAILABLE")
     try:
         checked, kind, command = _prepare_registered_worker(fd, node=node, window=window,
                                                             operation=operation, plan=plan)

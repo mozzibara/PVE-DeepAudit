@@ -149,6 +149,18 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             e._project_stdout("pressure-cpu", b"some avg10=1 avg10=2\n", node="fixture")
 
+    def test_normalized_network_and_block_projection_is_replayable(self):
+        for kind, raw_bytes, excluded in (
+            ("network-ip-route", b'[{"dst":"default","gateway":"PRIVATE"}]', b"PRIVATE"),
+            ("count-linux-process-names", b"PRIVATE\n", b"PRIVATE"),
+            ("count-qga-get-fsinfo", b'[{"name":"PRIVATE","mountpoint":"/PRIVATE","type":"ext4","disk":[]}]', b"PRIVATE"),
+            ("block-topology", b'{"blockdevices":[{"name":"zd0","type":"disk","size":10,"serial":"PRIVATE"}]}', b"PRIVATE")):
+            state, data = e._project_stdout(kind, raw_bytes, node="fixture")
+            self.assertEqual(state,"SUCCESS")
+            self.assertNotIn(excluded,data)
+            self.assertTrue(e._verify_projected_stdout(kind,data,node="fixture"))
+        self.assertFalse(e._verify_projected_stdout("count-linux-process-names",b'{"items_observed":-1,"status":"observed"}',node="fixture"))
+
     def test_registered_worker_preparation_never_executes_pve(self):
         window = {"node": "fixture", "since": 1700000000, "until": 1700000000+90*86400}
         from pve_deepaudit import mvp02_collector as collector
