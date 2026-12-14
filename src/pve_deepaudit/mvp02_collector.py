@@ -7,11 +7,12 @@ The registered vectors are evidence identities, never caller commands.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import uuid
 
@@ -59,6 +60,53 @@ def build_plan(plan, generations, host_generation):
         key = target["type"] + ":" + target["vmid"]
         rows.append(_work(key, generations[key], 1, "external-config", f"e{i:03d}-config"))
     return rows
+
+
+@dataclass(frozen=True)
+class Dispatch:
+    operation: str
+    family: str
+    argv: tuple[str, ...] | None
+    timeout_seconds: int = 30
+
+    def denied(self):
+        return replace(self, argv=None)
+
+
+def fixed_dispatch(fd, *, node, window, operation, plan=None):
+    """Canonical typed dispatch candidate; never accepts caller argv.
+
+    Preserve the existing reviewed vector generators, saved target guards and
+    exact route registry. Resolution alone grants no permission to execute or
+    persist real output; configuration and other sensitive routes still need
+    their reviewed capture policy and Native admission.
+    """
+    if window["node"] != node:
+        raise raw.LocalAuditError("C06 dispatch node mismatch")
+    if operation in raw.GUEST_DISCOVERY:
+        return Dispatch(operation, "discovery", (_NODES, _RESOURCES)[raw.GUEST_DISCOVERY.index(operation)])
+    if operation in (*CORE, *DETAIL, *DEEP, *PAGES):
+        try:
+            vector = raw._fixed_host_vectors(operation, v2=False, window=window)[0]
+        except PermissionError:
+            vector = None
+        return Dispatch(operation, "host", vector)
+    if type(plan) is not dict or plan.get("collector_profile") != PROFILE or plan.get("node") != node:
+        raise raw.LocalAuditError("C06 guest dispatch requires bound plan")
+    initial = re.fullmatch(r"g([0-9]{3})-generation-pre-(config|status)", operation)
+    if initial:
+        selected = deep._guest_selected(plan)
+        index = int(initial[1])
+        if index >= len(selected):
+            raise raw.LocalAuditError("Unregistered initial guard slot")
+        vector = _target_path(node, selected[index], "config" if initial[2] == "config" else "status/current")
+    else:
+        vector = deep._guest_expected_argv(fd, plan, operation, ex.SEGMENT)
+    if vector is not None and not raw._registered_local_guest_argv(vector):
+        raise raw.LocalAuditError("C06 unregistered fixed guest vector")
+    if vector is not None and raw._guest_min_timeout((*raw.RESOURCE_WRAPPER, *vector)) > 30:
+        raise raw.LocalAuditError("C06 fixed guest timeout unsupported")
+    return Dispatch(operation, "guest", vector)
 
 
 def _source_sha():
@@ -320,10 +368,14 @@ class Ledger:
         self.stored += charge
         self.chain = ex._chain(self.chain, doc)
 
-    def call(self, op, argv):
+    def call(self, dispatch):
+        if type(dispatch) is not Dispatch or dispatch.timeout_seconds != 30:
+            raise raw.LocalAuditError("C06 typed dispatch required")
+        op, argv = dispatch.operation, dispatch.argv
         duration = self.admission(op, argv)
         start = {"operation": op, "sequence": self.sequence,
-                 "argv": list(argv) if argv is not None else None}
+                 "argv": list(argv) if argv is not None else None,
+                 "dispatch_family": dispatch.family, "timeout_seconds": dispatch.timeout_seconds}
         self.put(op + ".start.json", start)
         self.sequence += 1
         digest = raw._argv_digest(argv) if argv is not None else None
@@ -437,8 +489,10 @@ def _collect(ledger, manifest, deadline):
     fd, node, window = ledger.fd, manifest["node"], manifest["window"]
     if deadline.remaining_ns(collection=True) == 0:
         raise raw.LocalAuditError("C06 collection deadline")
-    ledger.call("guest-nodes", _NODES)
-    ledger.call("guest-resources", _RESOURCES)
+    def route(operation, plan=None):
+        return fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan)
+    ledger.call(route("guest-nodes"))
+    ledger.call(route("guest-resources"))
     nodes = raw._guest_json(fd, "guest-nodes", ex.SEGMENT)
     resources = raw._guest_json(fd, "guest-resources", ex.SEGMENT)
     if type(resources) is list and len(resources) > deep.C06_TARGET_LIMIT:
@@ -490,8 +544,8 @@ def _collect(ledger, manifest, deadline):
     for i, target in enumerate(selected):
         key = target["type"]+":"+target["vmid"]
         slot = f"g{i:03d}-generation"
-        for phase, endpoint in (("config", "config"), ("status", "status/current")):
-            ledger.call(slot + "-pre-" + phase, _target_path(node, target, endpoint))
+        for phase in ("config", "status"):
+            ledger.call(route(slot + "-pre-" + phase, plan))
         guard = deep._guest_guard(fd, plan, target, slot, "pre", ex.SEGMENT)
         guards[key] = guard
         generations[key] = ex._digest([generations[key], guard])
@@ -520,15 +574,10 @@ def _collect(ledger, manifest, deadline):
         ledger.active, ledger.active_sequence = unit.key, ledger.sequence
         state, why = "ACCESS_UNAVAILABLE", "ROUTE_UNAVAILABLE"
         if unit.target == "host":
-            try:
-                argv = raw._fixed_host_vectors(w.source, v2=False, window=window)[0]
-            except PermissionError:
-                argv = None
-            capture = ledger.call(w.slot, argv)
+            capture = ledger.call(route(w.slot))
             state, why = ("OBSERVED", "CAPTURE_COMPLETE") if capture == "SUCCESS" else ("PARTIAL", capture)
         elif w.source == "external-config":
-            argv = deep._guest_expected_argv(fd, plan, w.slot, ex.SEGMENT)
-            capture = ledger.call(w.slot, argv)
+            capture = ledger.call(route(w.slot, plan))
             state, why = ("OBSERVED", "CONFIG_CAPTURE_ONLY") if capture == "SUCCESS" else ("ACCESS_UNAVAILABLE", capture)
         elif guards[unit.target] is not None:
             target = targets[unit.target]
@@ -537,21 +586,22 @@ def _collect(ledger, manifest, deadline):
             for phase in raw.GUEST_PHASES:
                 if phase == "read" and target["type"] == "qemu" and w.source == raw._guest_probes(plan, target)[0]:
                     op = w.slot[:5] + "capabilities"
-                    argv = deep._guest_expected_argv(fd, plan, op, ex.SEGMENT)
+                    dispatch = route(op, plan)
                     if not deep._guest_same(guards[unit.target], deep._guest_guard(fd, plan, target, w.slot, "pre", ex.SEGMENT)):
-                        argv = None
-                    ledger.call(op, argv)
+                        dispatch = dispatch.denied()
+                    ledger.call(dispatch)
                 op = w.slot + "-" + phase
-                argv = deep._guest_expected_argv(fd, plan, op, ex.SEGMENT)
+                dispatch = route(op, plan)
+                argv = dispatch.argv
                 if phase.startswith("pre-") and argv is not None:
                     pre_attempted = True
                 if phase == "read":
                     before = deep._guest_guard(fd, plan, target, w.slot, "pre", ex.SEGMENT)
                     if (argv is not None or pre_attempted) and not deep._guest_same(guards[unit.target], before):
-                        argv = None
+                        dispatch = dispatch.denied()
                         state, why = "UNCERTAIN_EXECUTION", "TARGET_GENERATION_CHANGED_OR_UNKNOWN"
-                    launched = argv is not None
-                ledger.call(op, argv)
+                    launched = dispatch.argv is not None
+                ledger.call(dispatch)
             if state != "UNCERTAIN_EXECUTION":
                 observed, _ = deep._guest_observation(fd, plan, target, w.slot, ex.SEGMENT)
                 after = deep._guest_guard(fd, plan, target, w.slot, "post", ex.SEGMENT)
@@ -672,31 +722,37 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False,
         manifest = {"profile": PROFILE, "session": name, "boot": boot, "node": node, "window": window,
                     "source_sha256": _source_sha(), "fixture_only": True, "bounded_fixture": bounded,
                     "delegated_fixture": delegated, "synthetic_pressure": pressure_samples is not None,
-                    "kernel_pressure": kernel_pressure}
+                    "kernel_pressure": kernel_pressure, "outer_supervisor_fixture": delegated}
         boundary_context = ex.delegated_leaf if delegated else ex._fixture_group
         with boundary_context() as boundary:
             if boundary.enforced is not delegated:
                 raise raw.LocalAuditError("C06 fixture boundary mismatch")
             boundary.check_limits(force=True)
-            budget = ex.BatchBudget(deadline, ex.Policy(), boundary.usage()) if bounded else None
-            ledger = Ledger(fd, fixtures, budget=budget, boundary=boundary, check=check, deadline=deadline,
-                            pressure_samples=pressure_samples, pressure_enabled=pressure_samples is not None or kernel_pressure,
-                            delegated=delegated, kernel_pressure=kernel_pressure)
-            ledger.put("manifest.json", manifest)
-            _drive(ledger, manifest, deadline)
-            replay = ex._bounded_replay(path, deadline, ex.Policy(), boundary, collector=True)
-            if replay["state"] != "REPLAY_VERIFIED":
-                raise raw.LocalAuditError("C06 independent replay failed")
-            boundary.check_limits(force=True)
-            if boundary.populated():
-                raise raw.LocalAuditError("C06 fixture boundary not empty")
-            check()
-            fs = os.fstatvfs(parent)
-            reserve = max(2 * 1024**3, fs.f_blocks * fs.f_frsize // 10)
-            if ledger.stored + 8192 > ex.DISK_CAP or raw._free(parent) - 8192 < reserve:
-                raise raw.LocalAuditError("C06 verification receipt storage exhausted")
-            raw._publish(parent, name + "-verification.json", {"profile": PROFILE,
-                         "session": name, "replay": replay, "actual_pve": False})
+            def collect_and_verify():
+                budget = ex.BatchBudget(deadline, ex.Policy(), boundary.usage()) if bounded else None
+                ledger = Ledger(fd, fixtures, budget=budget, boundary=boundary, check=check, deadline=deadline,
+                                pressure_samples=pressure_samples, pressure_enabled=pressure_samples is not None or kernel_pressure,
+                                delegated=delegated, kernel_pressure=kernel_pressure)
+                ledger.put("manifest.json", manifest)
+                _drive(ledger, manifest, deadline)
+                replay = ex._bounded_replay(path, deadline, ex.Policy(), boundary, collector=True)
+                if replay["state"] != "REPLAY_VERIFIED":
+                    raise raw.LocalAuditError("C06 independent replay failed")
+                boundary.check_limits(force=True)
+                if boundary.populated():
+                    raise raw.LocalAuditError("C06 fixture boundary not empty")
+                check()
+                fs = os.fstatvfs(parent)
+                reserve = max(2 * 1024**3, fs.f_blocks * fs.f_frsize // 10)
+                if ledger.stored + 8192 > ex.DISK_CAP or raw._free(parent) - 8192 < reserve:
+                    raise raw.LocalAuditError("C06 verification receipt storage exhausted")
+                raw._publish(parent, name + "-verification.json", {"profile": PROFILE,
+                             "session": name, "replay": replay, "actual_pve": False})
+            if delegated:
+                ex._supervise_fixture(collect_and_verify, boundary=boundary, deadline=deadline, policy=ex.Policy())
+                check()
+            else:
+                collect_and_verify()
         return path
     finally:
         if fd is not None:
@@ -709,11 +765,13 @@ def verify_session(path):
     try:
         snapshot = raw._file_snapshot(fd)
         manifest = raw._meta(fd, "manifest.json")
-        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture", "synthetic_pressure", "kernel_pressure"}
+        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture", "synthetic_pressure", "kernel_pressure", "outer_supervisor_fixture"}
                 or manifest["profile"] != PROFILE or manifest["session"] != Path(path).name or manifest["source_sha256"] != _source_sha()
                 or manifest["fixture_only"] is not True or type(manifest["bounded_fixture"]) is not bool
                 or type(manifest["delegated_fixture"]) is not bool
                 or type(manifest["synthetic_pressure"]) is not bool
+                or type(manifest["outer_supervisor_fixture"]) is not bool
+                or manifest["outer_supervisor_fixture"] != manifest["delegated_fixture"]
                 or type(manifest["kernel_pressure"]) is not bool
                 or (manifest["kernel_pressure"] and manifest["synthetic_pressure"])
                 or ((manifest["delegated_fixture"] or manifest["synthetic_pressure"] or manifest["kernel_pressure"]) and not manifest["bounded_fixture"])):

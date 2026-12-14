@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import time
+import threading
 from types import MappingProxyType
 import uuid
 
@@ -322,6 +323,32 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
         raise ValueError("Invalid capture admission")
     program = ("sys.stdout.buffer.write(" + repr(payload) + ")" if mode == "payload" else PROGRAMS[mode])
     expected = payload if mode == "payload" else b"fixture\n"
+    return _capture_worker(fd, prefix, (sys.executable, "-I", "-B", "-c", GATE + program),
+                           mode=mode, expected=expected, boundary=boundary, budget=budget,
+                           duration_ns=duration_ns, cap=cap, check=check, stored=stored, reserve=reserve)
+
+
+def capture_fixed_host_fixture(fd, prefix, source, *, window, boundary, budget, duration_ns, cap, check, stored=0, reserve=0):
+    """Exercise the real gated exec path on a disposable non-PVE Linux host.
+
+    Only the exact passive platform query is admitted here. This is not a
+    production permission, nor a caller-argv interface. The same capture loop
+    can later serve reviewed routes under a separately bound Native admission.
+    """
+    if Path("/etc/pve").exists() or source != "host-platform":
+        raise raw.LocalAuditError("Fixed host fixture dispatch denied")
+    if not 0 < cap <= budget.policy.output_cap or not 0 < duration_ns <= budget.policy.command_ns:
+        raise ValueError("Invalid fixed dispatch budget")
+    vector = raw._trusted_vector(raw._fixed_host_vectors(source, v2=False, window=window)[0])
+    # Exact executable and arguments remain data; no shell or input as code.
+    program = GATE + "os.execv(sys.argv[1], sys.argv[1:])"
+    return _capture_worker(fd, prefix, (sys.executable, "-I", "-B", "-c", program, *vector),
+                           mode="fixed-host-fixture", expected=None, boundary=boundary, budget=budget,
+                           duration_ns=duration_ns, cap=cap, check=check, stored=stored, reserve=reserve)
+
+
+def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, duration_ns, cap, check, stored, reserve):
+    """One shared, gated, bounded capture loop; no public arbitrary-command entry."""
     policy = budget.policy
     begin = _boottime_ns()
     hard_end = begin + budget.remaining()
@@ -340,9 +367,9 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
     try:
         check()
         boundary.check_limits(force=True)
-        proc = subprocess.Popen((sys.executable, "-I", "-B", "-c", GATE + program),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            start_new_session=True, close_fds=True, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=True, close_fds=True, shell=False, cwd="/",
+            env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C", "SYSTEMD_PAGER": "cat", "SYSTEMD_COLORS": "0"})
         boundary.attach(proc)
         if _boottime_ns() >= end:
             reason = "TIMEOUT_BEFORE_RELEASE"
@@ -418,7 +445,10 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
             finally:
                 sink.close()
     if reason == "COMMAND_COMPLETE":
-        state = "OBSERVED" if mode in ("ok", "payload") and rc == 0 and counts["stdout"] == len(expected) and hashes["stdout"].hexdigest() == hashlib.sha256(expected).hexdigest() and counts["stderr"] == 0 else "COMMAND_FAILED"
+        matched = (mode in ("ok", "payload") and counts["stdout"] == len(expected)
+                   and hashes["stdout"].hexdigest() == hashlib.sha256(expected).hexdigest()
+                   and counts["stderr"] == 0) if expected is not None else mode == "fixed-host-fixture"
+        state = "OBSERVED" if rc == 0 and matched else "COMMAND_FAILED"
         if boundary.enforced and not contained:
             state = "UNCERTAIN_EXECUTION"
     else:
@@ -427,6 +457,83 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
         "pid": proc.pid if proc is not None else None, "released": released,
         "discarded_bytes_lower_bound": discarded, "unread_output_possible": reason != "COMMAND_COMPLETE",
         "streams": {s: {"bytes": counts[s], "sha256": hashes[s].hexdigest(), "parts": sinks[s].parts} for s in sinks}}
+
+
+def _supervise_fixture(run, *, boundary, deadline, policy):
+    """Independent parent for collection, report publication and replay.
+
+    Only used by the existing disposable fixture entry point. Fork before
+    spawning a worker, with no concurrent Python threads. The parent remains
+    outside the worker leaf, owns the exact child PID and retains cleanup time.
+    Failure never authorizes resume or a verified partial report.
+    """
+    if Path("/etc/pve").exists() or threading.active_count() != 1:
+        raise raw.LocalAuditError("Offline supervisor admission denied")
+    boot = _boot_id()
+    hard_end = _boottime_ns() + deadline.remaining_ns()
+    soft_end = hard_end - policy.term_ns - policy.kill_ns
+    if _boottime_ns() >= soft_end or boundary.populated():
+        raise raw.LocalAuditError("No supervisor cleanup reservation")
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            run()
+            code = 0
+        finally:
+            os._exit(code)
+    status = None
+    def poll():
+        nonlocal status
+        if status is None:
+            child, value = os.waitpid(pid, os.WNOHANG)
+            if child == pid:
+                status = value
+        return status
+    def pause(end):
+        time.sleep(max(0, min(.02, (end - _boottime_ns()) / NS)))
+    def send(sig):
+        if poll() is None:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+    try:
+        next_identity_check = 0
+        while _boottime_ns() < soft_end:
+            now = _boottime_ns()
+            if now >= next_identity_check:
+                if _boot_id() != boot:
+                    raise raw.LocalAuditError("Supervisor boot identity lost")
+                next_identity_check = now + NS
+            if poll() is not None:
+                if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and not boundary.populated():
+                    return
+                raise raw.LocalAuditError("C06 supervisor child failed; unverified evidence retained")
+            pause(soft_end)
+        raise raw.LocalAuditError("C06 outer deadline; unverified evidence retained")
+    finally:
+        # Never signal a reaped PID. Stop the collector before killing its
+        # owned leaf, so it cannot intentionally admit another worker.
+        if status is None:
+            send(signal.SIGTERM)
+            term_end = min(hard_end, _boottime_ns() + policy.term_ns)
+            while _boottime_ns() < term_end and poll() is None:
+                pause(term_end)
+            if poll() is None:
+                send(signal.SIGKILL)
+        if boundary.populated():
+            boundary.kill()
+        while _boottime_ns() < hard_end:
+            reaped = poll() is not None
+            if reaped and not boundary.populated():
+                break
+            if reaped and boundary.populated():
+                boundary.kill()
+            pause(hard_end)
+        if poll() is None or boundary.populated():
+            raise raw.LocalAuditError("C06 supervisor containment uncertain; owned evidence retained")
 
 
 def _boot_id():

@@ -158,6 +158,21 @@ def mvp02_fixture(dedicated, output):
     print(json.dumps({"status": "MVP02_C06_INTEGRATED_DELEGATED_FIXTURE_VERIFIED", "actual_pve": False,
                       "limits": dict(e.LIMITS), "replay": True, "block_rows": result["block_rows"]}, sort_keys=True))
     require(collector.verify_receipt(path)["replay"]["integrity_verified"], "C06 independent receipt mismatch")
+    require(json.loads((path / "manifest.json").read_text())["outer_supervisor_fixture"],
+            "Outer supervisor fixture not selected")
+    from pve_deepaudit.mvp02_scheduler import SessionDeadline
+    with patch.object(e, "PARENT", dedicated), e.delegated_leaf() as leaf:
+        fd = raw._private_dir(Path(output))
+        try:
+            budget = e.BatchBudget(SessionDeadline(), e.Policy(), leaf.usage())
+            capture = e.capture_fixed_host_fixture(fd, "fixed-platform", "host-platform", window=window,
+                          boundary=leaf, budget=budget, duration_ns=30*NS, cap=4096, check=lambda: None)
+            require(capture["state"] == "OBSERVED" and capture["host_containment_verified"] and
+                    capture["streams"]["stdout"]["bytes"] > 0, "Fixed platform dispatcher containment failed")
+        finally:
+            os.close(fd)
+    print(json.dumps({"status": "MVP02_C06_SUPERVISED_FIXED_DISPATCH_FIXTURE_VERIFIED",
+                      "actual_pve": False, "outer_supervisor": True, "fixed_platform_capture": True}, sort_keys=True))
     with patch.object(e, "PARENT", dedicated), e.delegated_leaf() as leaf:
         leaf.set_rate(10)
         require(raw._control_read(leaf.fd, "cpu.max") == "10000 100000", "Actual reduced rate mismatch")

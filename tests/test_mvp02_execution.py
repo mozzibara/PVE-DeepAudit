@@ -39,6 +39,41 @@ class ExecutionTests(unittest.TestCase):
             path = e.run_fixture_session(self.base, tasks, policy=policy or self.policy, allow_uncontained_fixture=True)
         return path, e.verify_fixture_session(path)
 
+    def test_fixed_host_dispatch_uses_shared_gated_capture(self):
+        fd = raw._private_dir(self.base)
+        try:
+            boundary = e.FixtureGroup()
+            budget = e.BatchBudget(SessionDeadline(), self.policy, boundary.usage())
+            window = {"node": "fixture", "since": 1700000000, "until": 1700000000+90*86400}
+            result = e.capture_fixed_host_fixture(fd, "platform", "host-platform", window=window,
+                        boundary=boundary, budget=budget, duration_ns=self.policy.command_ns,
+                        cap=4096, check=lambda: None)
+            self.assertEqual(result["state"], "OBSERVED")
+            self.assertTrue(result["released"])
+            self.assertFalse(result["host_containment_verified"])
+            self.assertGreater(result["streams"]["stdout"]["bytes"], 0)
+            with self.assertRaisesRegex(raw.LocalAuditError, "dispatch denied"):
+                e.capture_fixed_host_fixture(fd, "denied", "pve-version", window=window,
+                        boundary=boundary, budget=budget, duration_ns=self.policy.command_ns,
+                        cap=4096, check=lambda: None)
+        finally:
+            os.close(fd)
+
+    def test_outer_supervisor_bounded_exit_and_timeout(self):
+        boundary = e.FixtureGroup()
+        e._supervise_fixture(lambda: None, boundary=boundary, deadline=SessionDeadline(), policy=self.policy)
+        with self.assertRaisesRegex(raw.LocalAuditError, "child failed"):
+            e._supervise_fixture(lambda: os._exit(7), boundary=boundary,
+                                 deadline=SessionDeadline(), policy=self.policy)
+        # Shorten only the test's existing absolute clock origin.
+        deadline = SessionDeadline()
+        deadline._start -= 86_399 * NS
+        start = time.monotonic()
+        with self.assertRaisesRegex(raw.LocalAuditError, "outer deadline"):
+            e._supervise_fixture(lambda: time.sleep(60), boundary=boundary,
+                                 deadline=deadline, policy=self.policy)
+        self.assertLess(time.monotonic()-start, 3)
+
     def test_t17_t19_batch_accounting(self):
         clock = [0]
         d = SessionDeadline(clock_ns=lambda: clock[0])

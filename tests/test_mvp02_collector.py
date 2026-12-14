@@ -272,6 +272,18 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(report["completed_operations"], 2)
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
 
+    def test_fixed_dispatch_denies_unknown_operation_and_unbound_guest(self):
+        route = c.fixed_dispatch(None, node="fixture", window=self.window, operation="host-platform")
+        self.assertEqual(route.argv, raw._fixed_host_vectors("host-platform", v2=False, window=self.window)[0])
+        self.assertEqual(route.family, "host")
+        self.assertIsNone(route.denied().argv)
+        self.assertEqual(c.fixed_dispatch(None, node="fixture", window=self.window, operation="guest-nodes").argv, _NODES)
+        for operation in ("shell", "g000-kernel-read"):
+            with self.assertRaises(raw.LocalAuditError):
+                c.fixed_dispatch(None, node="fixture", window=self.window, operation=operation)
+        with self.assertRaises(raw.LocalAuditError):
+            c.fixed_dispatch(None, node="other", window=self.window, operation="host-platform")
+
     def test_i03_old_raw_entry_does_not_accept_new_plan(self):
         with self.assertRaisesRegex(raw.LocalAuditError, "separate session ledger"):
             deep._run(self.base, (), None, timeout=1, whole_timeout=1, per_command_bytes=4096,

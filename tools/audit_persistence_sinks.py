@@ -39,9 +39,9 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("fixture-cgroup-leaf", "new unique owned leaf only", "delegated-fixture-boundary", "offline-fixture"),
     ("mvp02_execution", "delegated_leaf", "os.rmdir"):
         ("fixture-cgroup-leaf", "remove only identity-checked empty own leaf", "delegated-fixture-boundary", "offline-fixture"),
-    ("mvp02_execution", "capture_fixture", "subprocess.Popen"):
-        ("fixed-offline-worker", "fixed harmless synthetic program, gated stdin, bounded streams", "private-fixture", "offline-fixture"),
-    ("mvp02_execution", "capture_fixture", "os.write"):
+    ("mvp02_execution", "_capture_worker", "subprocess.Popen"):
+        ("fixed-offline-worker", "fixed synthetic program or exact non-PVE platform query, gated stdin, bounded streams", "private-fixture", "offline-fixture"),
+    ("mvp02_execution", "_capture_worker", "os.write"):
         ("fixed-worker-gate", "single release byte to just-created child pipe", "private-fixture", "offline-fixture"),
     ("mvp02_execution", "_run_session", "fcntl.flock"):
         ("fixture-session-lock", "nonblocking lock of explicit private output directory", "0700/0600-private-local", "offline-fixture"),
