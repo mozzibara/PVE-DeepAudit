@@ -125,7 +125,7 @@ class Ledger:
                         raise raw.LocalAuditError("C06 capture admission denied")
                     capture = ex.capture_fixture(self.fd, op, "payload", boundary=self.boundary, budget=self.budget,
                         duration_ns=duration, cap=cap, check=self.check, stored=self.stored, payload=value)
-                    if capture["state"] != "OBSERVED":
+                    if capture["state"] != "OBSERVED" or (self.boundary.enforced and not capture["host_containment_verified"]):
                         raise raw.LocalAuditError("C06 fixture worker incomplete; unsealed capture retained")
                     streams = {k: {**v, "discarded_bytes": 0} for k, v in capture["streams"].items()}
                 else:
@@ -178,7 +178,10 @@ def _drive(ledger, manifest, deadline):
     ledger.call("guest-resources", _RESOURCES)
     nodes = raw._guest_json(fd, "guest-nodes", ex.SEGMENT)
     resources = raw._guest_json(fd, "guest-resources", ex.SEGMENT)
-    inventory = raw._guest_inventory(nodes, resources, node)
+    try:
+        inventory = raw._guest_inventory(nodes, resources, node)
+    except ValueError as exc:
+        raise raw.LocalAuditError("C06 authoritative inventory unverified") from exc
     info = raw._meta(fd, "guest-resources.result.json")["streams"]["stdout"]
     plan = dict(node=node, inventory=inventory, origin_run=manifest["session"], origin_inventory_sha256=info["sha256"],
                 projection_profile=deep.PROFILE, collector_profile=PROFILE, metadata_profile=raw.GUEST_METADATA_PROFILE,
@@ -311,6 +314,7 @@ def _drive(ledger, manifest, deadline):
         for filename, doc in raw._guest_report_pages(row, i):
             ledger.put(filename, doc)
     report = {"profile": PROFILE, "fixture_only": True, "actual_pve": False, "private_only": True,
+              "delegated_fixture_recorded": manifest["delegated_fixture"],
               "discovered": len(inventory), "eligible": len(selected), "planned": len(work), "attempted": count,
               "counts": dict(counts), "count_scope": "capture-dispositions-not-observed-fields", "block_rows": len(block),
               "raw_bytes": ledger.used, "chain": ledger.chain, "full_inventory_verified": False,
@@ -319,9 +323,10 @@ def _drive(ledger, manifest, deadline):
     return report
 
 
-def run_fixture(base, *, node, window, fixtures, bounded=False):
-    """Only synthetic data; optionally exercise actual I06 gated workers."""
-    if Path("/etc/pve").exists() or type(fixtures) is not dict or type(bounded) is not bool:
+def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False):
+    """Only synthetic data; explicitly request real disposable delegation or group-only workers."""
+    if (Path("/etc/pve").exists() or type(fixtures) is not dict or type(bounded) is not bool
+            or type(delegated) is not bool or (delegated and not bounded)):
         raise raw.LocalAuditError("C06 fixture admission denied")
     raw._page_window(window, PAGES)
     if window["node"] != node:
@@ -341,8 +346,13 @@ def run_fixture(base, *, node, window, fixtures, bounded=False):
             if ex._boot_id() != boot or deadline.remaining_ns() == 0:
                 raise raw.LocalAuditError("C06 session identity or deadline lost")
         manifest = {"profile": PROFILE, "session": name, "boot": boot, "node": node, "window": window,
-                    "source_sha256": _source_sha(), "fixture_only": True, "bounded_fixture": bounded}
-        with ex._fixture_group() as boundary:
+                    "source_sha256": _source_sha(), "fixture_only": True, "bounded_fixture": bounded,
+                    "delegated_fixture": delegated}
+        boundary_context = ex.delegated_leaf if delegated else ex._fixture_group
+        with boundary_context() as boundary:
+            if boundary.enforced is not delegated:
+                raise raw.LocalAuditError("C06 fixture boundary mismatch")
+            boundary.check_limits(force=True)
             budget = ex.BatchBudget(deadline, ex.Policy(), boundary.usage()) if bounded else None
             ledger = Ledger(fd, fixtures, budget=budget, boundary=boundary, check=check)
             ledger.put("manifest.json", manifest)
@@ -350,6 +360,9 @@ def run_fixture(base, *, node, window, fixtures, bounded=False):
             replay = ex._bounded_replay(path, deadline, ex.Policy(), boundary, collector=True)
             if replay["state"] != "REPLAY_VERIFIED":
                 raise raw.LocalAuditError("C06 independent replay failed")
+            boundary.check_limits(force=True)
+            if boundary.populated():
+                raise raw.LocalAuditError("C06 fixture boundary not empty")
         return path
     finally:
         if fd is not None:
@@ -362,9 +375,11 @@ def verify_session(path):
     try:
         snapshot = raw._file_snapshot(fd)
         manifest = raw._meta(fd, "manifest.json")
-        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture"}
+        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture"}
                 or manifest["profile"] != PROFILE or manifest["session"] != Path(path).name or manifest["source_sha256"] != _source_sha()
-                or manifest["fixture_only"] is not True or type(manifest["bounded_fixture"]) is not bool):
+                or manifest["fixture_only"] is not True or type(manifest["bounded_fixture"]) is not bool
+                or type(manifest["delegated_fixture"]) is not bool
+                or (manifest["delegated_fixture"] and not manifest["bounded_fixture"])):
             raise raw.LocalAuditError("C06 manifest mismatch")
         raw._page_window(manifest["window"], PAGES)
         if manifest["window"]["node"] != manifest["node"]:

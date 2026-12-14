@@ -130,6 +130,33 @@ def mvp02_fixture(dedicated, output):
     print(json.dumps({"status": "MVP02_ACTUAL_DELEGATED_FIXTURE_VERIFIED", "actual_pve": False,
                       "cpu_recorded_usec": closure["cpu_total_usec"], "limits": dict(e.LIMITS),
                       "replay": True, "detached_uncertainty_preserved": True}, sort_keys=True))
+    # Exercise the separate R0-R5 ledger using real gated workers and replay.
+    # All bytes and target identities remain synthetic; no production vectors run.
+    from pve_deepaudit import mvp02_collector as collector, local_audit as raw
+    from pve_deepaudit.admin_readonly_runtime import _NODES, _RESOURCES, _target_path, fixed_lxc_argv, Operation
+    window = {"node": "fixture", "since": 1700000000, "until": 1700000000 + 90*86400}
+    target = {"type": "lxc", "vmid": "100", "route": "pct", "state": "running", "reason": "candidate-only"}
+    fixtures = {_NODES: b'[{"node":"fixture","status":"online"}]',
+                _RESOURCES: b'[{"node":"fixture","type":"lxc","vmid":100,"status":"running"}]',
+                _target_path("fixture", target, "config"): json.dumps({"digest": "a"*40}).encode(),
+                _target_path("fixture", target, "status/current"): b'{"status":"running","pid":1,"uptime":10,"vmid":100}',
+                fixed_lxc_argv(target, Operation.KERNEL): b"Linux 6.1 x86_64\n",
+                fixed_lxc_argv(target, Operation.OS): b"ID=debian\nVERSION_ID=12\n",
+                raw._fixed_host_vectors("host-block-transport", v2=False, window=window)[0]:
+                    b'{"blockdevices":[{"name":"zd0","type":"disk","size":10}]}'}
+    with patch.object(e, "PARENT", dedicated):
+        path = collector.run_fixture(Path(output), node="fixture", window=window,
+                                     fixtures=fixtures, bounded=True, delegated=True)
+    result = collector.verify_session(path)
+    require(result["integrity_verified"] and result["delegated_fixture_recorded"] and
+            result["block_rows"] == 1 and result["guest_reports"] == 1 and result["actual_pve"] is False,
+            "MVP02 integrated delegated collector replay failed")
+    guest = json.loads((path / "guest-000.json").read_text())
+    require(guest["observations"]["platform"]["distribution_id"] == "debian",
+            "Integrated collector guarded guest projection failed")
+    require(not any(p.is_dir() for p in dedicated.iterdir()), "Integrated collector leaf not cleaned")
+    print(json.dumps({"status": "MVP02_C06_INTEGRATED_DELEGATED_FIXTURE_VERIFIED", "actual_pve": False,
+                      "limits": dict(e.LIMITS), "replay": True, "block_rows": result["block_rows"]}, sort_keys=True))
 
 
 def main():

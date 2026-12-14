@@ -100,6 +100,25 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(c.verify_session(path)["integrity_verified"])
         self.assertTrue(json.loads((path/"manifest.json").read_text())["bounded_fixture"])
 
+    def test_delegated_fixture_does_not_fallback(self):
+        _, _, data = self.fixtures(0)
+        with patch.object(ex, "delegated_leaf", side_effect=raw.LocalAuditError("delegation unavailable")), \
+                patch.object(ex, "_fixture_group") as fallback:
+            with self.assertRaisesRegex(raw.LocalAuditError, "delegation unavailable"):
+                self.run_case(data, bounded=True, delegated=True)
+            fallback.assert_not_called()
+        with self.assertRaisesRegex(raw.LocalAuditError, "fixture admission denied"):
+            self.run_case(data, delegated=True)
+
+    def test_r0_missing_inventory_fails_explicitly(self):
+        _, _, data = self.fixtures(0)
+        del data[_RESOURCES]
+        with self.assertRaisesRegex(raw.LocalAuditError, "C06 authoritative inventory unverified"):
+            self.run_case(data)
+        path = next(self.base.glob("run-*"))
+        self.assertFalse((path / "report.json").exists())
+        self.assertEqual(json.loads((path / "guest-resources.result.json").read_text())["state"], "ACCESS_UNAVAILABLE")
+
     def test_i03_old_raw_entry_does_not_accept_new_plan(self):
         with self.assertRaisesRegex(raw.LocalAuditError, "separate session ledger"):
             deep._run(self.base, (), None, timeout=1, whole_timeout=1, per_command_bytes=4096,
