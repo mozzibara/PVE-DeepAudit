@@ -328,6 +328,124 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
                            duration_ns=duration_ns, cap=cap, check=check, stored=stored, reserve=reserve)
 
 
+PROJECTION_CAP = 1024 * 1024
+
+
+def _project_stdout(kind, data, *, node):
+    """Allowlisted, bounded transient output -> parser-compatible private bytes.
+
+    Never persist the original JSON, free-form stderr, or unknown fields.
+    A malformed response has no qualified projection. No live authority.
+    """
+    from . import mvp02_local_audit as deep
+    from .admin_readonly_runtime import project_qga_capabilities
+    if type(data) is not bytes or len(data) > PROJECTION_CAP:
+        raise ValueError("Projection input bound")
+    def encoded(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    def parsed():
+        return json.loads(data.decode("utf-8", "strict"), object_pairs_hook=raw._unique_pairs,
+                          parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
+    if kind.startswith("qga-") and kind != "qga-capabilities":
+        state, output = deep.qga_completion(data, encoding="pve-text")
+        if state != "SUCCESS" or type(output) is not str:
+            return state, b""
+        state, value = _project_stdout(kind[4:], output.encode("utf-8"), node=node)
+        if state != "SUCCESS":
+            return state, b""
+        return "SUCCESS", encoded({"exited": 1, "exitcode": 0, "out-truncated": 0,
+                                   "out-data": value.decode("ascii")})
+    if kind == "kernel":
+        value = data.decode("ascii", "strict").strip().split()
+        if (len(value) != 3 or value[0] != "Linux" or
+                not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+~:-]{0,127}", v) for v in value[1:])):
+            raise ValueError("Unqualified platform response")
+        return "SUCCESS", (" ".join(value) + "\n").encode("ascii")
+    if kind == "os-release":
+        fields = {}
+        for line in data.decode("utf-8", "strict").splitlines():
+            key, sep, value = line.partition("=")
+            if not sep or key not in ("ID", "VERSION_ID"):
+                continue
+            if key in fields:
+                raise ValueError("Duplicate platform field")
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                value = value[1:-1]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}", value):
+                raise ValueError("Unqualified platform field")
+            fields[key] = value
+        if "ID" not in fields:
+            raise ValueError("Missing distribution identity")
+        return "SUCCESS", "".join(k+"="+fields[k]+"\n" for k in sorted(fields)).encode("ascii")
+    value = parsed()
+    if kind == "nodes":
+        deep._c06_inventory(value, [], node)
+        return "SUCCESS", encoded([{"node": node, "status": "online"}])
+    if kind == "resources":
+        rows = deep._c06_inventory([{"node": node, "status": "online"}], value, node)
+        return "SUCCESS", encoded([{"node": node, "type": r["type"], "vmid": r["vmid"],
+                                    "status": r["status"], "lock": r["lock"]} for r in rows])
+    if type(value) is not dict:
+        raise ValueError("Unqualified target response")
+    if kind == "guard-config":
+        digest = value.get("digest")
+        if type(digest) is not str or not re.fullmatch(r"[0-9a-f]{40}", digest):
+            raise ValueError("Unqualified guard digest")
+        return "SUCCESS", encoded({"digest": digest, "lock": "locked" if value.get("lock") not in (None, "") else None})
+    if kind == "guard-status":
+        fields = {}
+        for key in ("pid", "uptime", "vmid"):
+            if key in value:
+                v = value[key]
+                if type(v) is not int or v < (0 if key == "uptime" else 1):
+                    raise ValueError("Unqualified guard numeric field")
+                fields[key] = v
+        for key in ("status", "qmpstatus"):
+            if key in value:
+                v = value[key]
+                fields[key] = v if v in ("running", "stopped", "paused", "suspended") else "unknown"
+        fields["lock"] = "locked" if value.get("lock") not in (None, "") else None
+        return "SUCCESS", encoded(fields)
+    if kind == "qga-capabilities":
+        caps = project_qga_capabilities(value)
+        # Empty/invalid capability observations cannot qualify a route.
+        if not caps:
+            raise ValueError("No qualified QGA capability")
+        return "SUCCESS", encoded({"supported_commands": [{"name": name, "enabled": True} for name in sorted(caps)]})
+    raise ValueError("Unregistered production projection")
+
+
+def production_failure(capture, *, family, remote=False):
+    """Translate bounded worker evidence without turning uncertainty into success."""
+    if family not in ("host", "guest", "discovery") or type(remote) is not bool or (remote and family != "guest"):
+        raise ValueError("Invalid production failure context")
+    state, reason, rc = capture["state"], capture["reason"], capture["returncode"]
+    released = capture["released"] is True
+    contained = capture["host_containment_verified"] is True
+    shared = reason in ("BATCH_CPU_HARD", "CGROUP_LIMIT_DRIFT", "SUPERVISOR_ERROR", "DESCENDANTS_UNCONFIRMED", "STORAGE_LIMIT")
+    mapping = {"TIMEOUT": "TIMEOUT", "NO_PROGRESS": "TIMEOUT", "OUTPUT_LIMIT": "OUTPUT_TRUNCATED",
+               "STORAGE_LIMIT": "STORAGE_LIMIT", "BATCH_CPU_HARD": "RESOURCE_LIMIT",
+               "CGROUP_LIMIT_DRIFT": "RESOURCE_LIMIT", "DESCENDANTS_UNCONFIRMED": "PROCESS_GROUP_UNCERTAIN",
+               "SUPERVISOR_ERROR": "LAUNCH_UNCERTAIN", "TIMEOUT_BEFORE_RELEASE": "DEADLINE_NOT_STARTED",
+               "PROJECTION_REJECTED": "COMMAND_FAILED", "TOOL_MISSING": "TOOL_MISSING",
+               "ACCESS_UNAVAILABLE": "ACCESS_UNAVAILABLE"}
+    if reason == "COMMAND_COMPLETE":
+        outcome = ("SUCCESS" if state == "OBSERVED" and rc == 0 and released and contained else
+                   "SIGNALLED" if type(rc) is int and rc < 0 else
+                   "COMMAND_FAILED" if state == "COMMAND_FAILED" and type(rc) is int and rc > 0 and contained else
+                   "PROCESS_GROUP_UNCERTAIN")
+    else:
+        outcome = mapping.get(reason, "LAUNCH_UNCERTAIN")
+    uncertain = (outcome in raw.UNCERTAIN or (released and not contained) or
+                 (remote and released and (outcome != "SUCCESS" or capture.get("remote_completion_verified") is not True)))
+    if outcome == "SUCCESS" and uncertain:
+        outcome = "PROCESS_GROUP_UNCERTAIN"
+    scope = ("session" if shared or (released and not contained) or family == "discovery" and outcome != "SUCCESS"
+             else "target" if family == "guest" and uncertain else "unit")
+    return {"state": outcome, "reason": reason, "execution_uncertain": uncertain,
+            "stop_scope": scope, "retry": False}
+
+
 def capture_fixed_host_fixture(fd, prefix, source, *, window, boundary, budget, duration_ns, cap, check, stored=0, reserve=0):
     """Exercise the real gated exec path on a disposable non-PVE Linux host.
 
@@ -344,10 +462,12 @@ def capture_fixed_host_fixture(fd, prefix, source, *, window, boundary, budget, 
     program = GATE + "os.execv(sys.argv[1], sys.argv[1:])"
     return _capture_worker(fd, prefix, (sys.executable, "-I", "-B", "-c", program, *vector),
                            mode="fixed-host-fixture", expected=None, boundary=boundary, budget=budget,
-                           duration_ns=duration_ns, cap=cap, check=check, stored=stored, reserve=reserve)
+                           duration_ns=duration_ns, cap=cap, check=check, stored=stored, reserve=reserve,
+                           projection="kernel", node=window["node"])
 
 
-def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, duration_ns, cap, check, stored, reserve):
+def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, duration_ns, cap, check, stored, reserve,
+                    projection=None, node=None):
     """One shared, gated, bounded capture loop; no public arbitrary-command entry."""
     policy = budget.policy
     begin = _boottime_ns()
@@ -358,6 +478,10 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
     sinks = {s: raw._SegmentSink(fd, prefix + "." + s, SEGMENT) for s in ("stdout", "stderr")}
     counts = {s: 0 for s in sinks}
     hashes = {s: hashlib.sha256() for s in sinks}
+    # Only selected projected routes use this bounded transient buffer.
+    # Never write unqualified stdout or arbitrary stderr to a segment.
+    transient = bytearray()
+    input_bytes = 0
     discarded = 0
     proc = None
     rc = None
@@ -409,6 +533,17 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
                     if not data:
                         selector.unregister(key.fileobj)
                         continue
+                    if projection is not None:
+                        limit = min(cap, PROJECTION_CAP)
+                        allowed = min(len(data), limit - input_bytes)
+                        input_bytes += allowed
+                        if key.data == "stdout":
+                            transient.extend(data[:allowed])
+                        if allowed < len(data):
+                            discarded += len(data) - allowed
+                            reason = "OUTPUT_LIMIT"
+                            break
+                        continue
                     allowed = min(len(data), cap - sum(counts.values()), _space(fd, policy, stored + sum(counts.values()), reserve=reserve))
                     if allowed:
                         piece = data[:allowed]
@@ -423,6 +558,19 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
             boundary.check_limits(force=True)
             rc = proc.wait(timeout=.01)
             contained = boundary.enforced and not boundary.populated()
+            if projection is not None and rc == 0:
+                try:
+                    projected_state, qualified = _project_stdout(projection, bytes(transient), node=node)
+                except (ValueError, UnicodeError, TypeError, RecursionError):
+                    projected_state, qualified = "PARSE_FAILED", b""
+                if projected_state != "SUCCESS":
+                    reason = "PROJECTION_REJECTED"
+                elif len(qualified) > min(cap, _space(fd, policy, stored, reserve=reserve)):
+                    reason = "STORAGE_LIMIT"
+                else:
+                    sinks["stdout"].append(qualified)
+                    hashes["stdout"].update(qualified)
+                    counts["stdout"] = len(qualified)
         else:
             rc, contained = _terminate(proc, boundary, hard_end, policy, immediate=reason == "BATCH_CPU_HARD")
             boundary.check_limits(force=True)
@@ -439,6 +587,7 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
         if proc is not None:
             for pipe in (proc.stdin, proc.stdout, proc.stderr):
                 pipe.close()
+        transient.clear()
         for sink in sinks.values():
             try:
                 sink.finish()

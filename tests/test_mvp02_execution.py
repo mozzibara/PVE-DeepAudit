@@ -104,6 +104,49 @@ class ExecutionTests(unittest.TestCase):
                                  deadline=deadline, policy=self.policy)
         self.assertLess(time.monotonic()-start, 3)
 
+    def test_production_projection_minimizes_fields_and_rejects_duplicates(self):
+        def project(kind, doc):
+            return e._project_stdout(kind, json.dumps(doc).encode(), node="fixture")
+        state, data = project("guard-config", {"digest": "a"*40, "sshkeys": "PRIVATE", "password": "PRIVATE", "lock": "backup"})
+        self.assertEqual(state, "SUCCESS")
+        self.assertEqual(json.loads(data), {"digest": "a"*40, "lock": "locked"})
+        state, data = project("guard-status", {"pid": 12, "uptime": 9, "vmid": 100, "status": "running", "name": "PRIVATE"})
+        self.assertEqual(json.loads(data), {"pid": 12, "uptime": 9, "vmid": 100, "status": "running", "lock": None})
+        state, data = project("resources", [{"node": "fixture", "vmid": 100, "type": "lxc", "status": "running", "name": "PRIVATE"}])
+        self.assertEqual(state, "SUCCESS")
+        self.assertNotIn(b"PRIVATE", data)
+        self.assertEqual(json.loads(data)[0]["vmid"], "100")
+        state, data = e._project_stdout("os-release", b'ID=debian\nVERSION_ID="12"\nSECRET=PRIVATE\n', node="fixture")
+        self.assertEqual((state, data), ("SUCCESS", b"ID=debian\nVERSION_ID=12\n"))
+        state, data = project("qga-kernel", {"exited": 1, "exitcode": 0, "out-truncated": 0,
+                                              "out-data": "Linux 6.1 x86_64\n", "err-data": "PRIVATE"})
+        self.assertEqual(state, "SUCCESS")
+        self.assertNotIn(b"PRIVATE", data)
+        for kind, payload in (("guard-config", b'{"digest":"a","digest":"b"}'),
+                              ("kernel", b"Linux 6.1 x86_64 PRIVATE"),
+                              ("os-release", b"ID=debian\nID=ubuntu\n")):
+            with self.assertRaises(ValueError):
+                e._project_stdout(kind, payload, node="fixture")
+
+    def test_production_failure_is_conservative_and_never_retries(self):
+        capture = dict(state="OBSERVED", reason="COMMAND_COMPLETE", returncode=0,
+                       released=True, host_containment_verified=True)
+        self.assertEqual(e.production_failure(capture, family="host")["state"], "SUCCESS")
+        self.assertTrue(e.production_failure(capture, family="guest", remote=True)["execution_uncertain"])
+        self.assertEqual(e.production_failure(capture, family="guest", remote=True)["stop_scope"], "target")
+        capture["remote_completion_verified"] = True
+        self.assertEqual(e.production_failure(capture, family="guest", remote=True)["state"], "SUCCESS")
+        for reason, state, scope in (("CGROUP_LIMIT_DRIFT", "RESOURCE_LIMIT", "session"),
+                                     ("STORAGE_LIMIT", "STORAGE_LIMIT", "session"),
+                                     ("TIMEOUT", "TIMEOUT", "target"),
+                                     ("OUTPUT_LIMIT", "OUTPUT_TRUNCATED", "target")):
+            mapped = e.production_failure({**capture, "reason": reason}, family="guest", remote=True)
+            self.assertEqual((mapped["state"], mapped["stop_scope"], mapped["retry"]), (state, scope, False))
+            self.assertTrue(mapped["execution_uncertain"])
+        mapped = e.production_failure({**capture, "reason": "COMMAND_COMPLETE", "state": "COMMAND_FAILED", "returncode": 7}, family="host")
+        self.assertEqual(mapped["state"], "COMMAND_FAILED")
+        self.assertFalse(mapped["execution_uncertain"])
+
     def test_t17_t19_batch_accounting(self):
         clock = [0]
         d = SessionDeadline(clock_ns=lambda: clock[0])

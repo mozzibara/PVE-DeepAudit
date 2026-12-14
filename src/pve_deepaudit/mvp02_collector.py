@@ -109,6 +109,35 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None):
     return Dispatch(operation, "guest", vector)
 
 
+def production_dispatch(fd, *, node, window, operation, plan=None):
+    """Resolve a production-shaped candidate, not a Native launch grant.
+
+    Only sources with a reviewed pre-persistence projection are eligible.
+    Reuse the same plan/target guard resolver, never accept an argv override.
+    Unreviewed routes retain an explicit unavailable disposition.
+    """
+    dispatch = fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan)
+    projection = None
+    if dispatch.family == "discovery":
+        projection = {"guest-nodes": "nodes", "guest-resources": "resources"}[operation]
+    elif dispatch.family == "host":
+        projection = {"host-platform": "kernel", "host-os-release": "os-release"}.get(operation)
+    elif dispatch.family == "guest" and dispatch.argv is not None:
+        if re.fullmatch(r"g[0-9]{3}-.+-(?:pre|post)-config", operation):
+            projection = "guard-config"
+        elif re.fullmatch(r"g[0-9]{3}-.+-(?:pre|post)-status", operation):
+            projection = "guard-status"
+        elif re.fullmatch(r"g[0-9]{3}-capabilities", operation):
+            projection = "qga-capabilities"
+        elif re.fullmatch(r"g[0-9]{3}-(kernel|os)-read", operation):
+            kind = "kernel" if operation.endswith("-kernel-read") else "os-release"
+            if dispatch.argv[:3] == ("/usr/sbin/qm", "guest", "exec"):
+                projection = "qga-" + kind
+            elif dispatch.argv[:2] == ("/usr/sbin/pct", "exec"):
+                projection = kind
+    return (dispatch if projection is not None else dispatch.denied(), projection)
+
+
 def _source_sha():
     return ex._digest([hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), deep._source_digest(), ex._source_digest(),
         *[hashlib.sha256(Path(__file__).with_name(n).read_bytes()).hexdigest()

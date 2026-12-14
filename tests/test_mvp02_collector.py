@@ -310,6 +310,19 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises((raw.LocalAuditError, OSError)):
             c.verify_session(sessions[0])
 
+    def test_production_dispatch_allowlist_and_denied_sensitive_routes(self):
+        for op, kind in (("guest-nodes", "nodes"), ("guest-resources", "resources"),
+                         ("host-platform", "kernel"), ("host-os-release", "os-release")):
+            dispatch, projection = c.production_dispatch(None, node="fixture", window=self.window, operation=op)
+            self.assertEqual(projection, kind)
+            self.assertEqual(dispatch, c.fixed_dispatch(None, node="fixture", window=self.window, operation=op))
+        for op in ("pve-storage-config", "kernel-warnings", "host-block-transport"):
+            dispatch, projection = c.production_dispatch(None, node="fixture", window=self.window, operation=op)
+            self.assertIsNone(dispatch.argv)
+            self.assertIsNone(projection)
+        with self.assertRaises(raw.LocalAuditError):
+            c.production_dispatch(None, node="fixture", window=self.window, operation="g000-kernel-read")
+
     def test_fixed_dispatch_denies_unknown_operation_and_unbound_guest(self):
         route = c.fixed_dispatch(None, node="fixture", window=self.window, operation="host-platform")
         self.assertEqual(route.argv, raw._fixed_host_vectors("host-platform", v2=False, window=self.window)[0])
