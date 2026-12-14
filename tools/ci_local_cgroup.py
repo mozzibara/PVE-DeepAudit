@@ -146,7 +146,7 @@ def mvp02_fixture(dedicated, output):
                     b'{"blockdevices":[{"name":"zd0","type":"disk","size":10}]}'}
     with patch.object(e, "PARENT", dedicated):
         path = collector.run_fixture(Path(output), node="fixture", window=window,
-                                     fixtures=fixtures, bounded=True, delegated=True)
+                                     fixtures=fixtures, bounded=True, delegated=True, fixed_platform=True)
     result = collector.verify_session(path)
     require(result["integrity_verified"] and result["delegated_fixture_recorded"] and
             result["block_rows"] == 1 and result["guest_reports"] == 1 and result["actual_pve"] is False,
@@ -160,17 +160,11 @@ def mvp02_fixture(dedicated, output):
     require(collector.verify_receipt(path)["replay"]["integrity_verified"], "C06 independent receipt mismatch")
     require(json.loads((path / "manifest.json").read_text())["outer_supervisor_fixture"],
             "Outer supervisor fixture not selected")
-    from pve_deepaudit.mvp02_scheduler import SessionDeadline
-    with patch.object(e, "PARENT", dedicated), e.delegated_leaf() as leaf:
-        fd = raw._private_dir(Path(output))
-        try:
-            budget = e.BatchBudget(SessionDeadline(), e.Policy(), leaf.usage())
-            capture = e.capture_fixed_host_fixture(fd, "fixed-platform", "host-platform", window=window,
-                          boundary=leaf, budget=budget, duration_ns=30*NS, cap=4096, check=lambda: None)
-            require(capture["state"] == "OBSERVED" and capture["host_containment_verified"] and
-                    capture["streams"]["stdout"]["bytes"] > 0, "Fixed platform dispatcher containment failed")
-        finally:
-            os.close(fd)
+    fixed_start = json.loads((path / "host-platform.start.json").read_text())
+    fixed_result = json.loads((path / "host-platform.result.json").read_text())
+    require(result["fixed_platform_fixture_recorded"] and fixed_start["transport"] == "fixed-platform-fixture" and
+            fixed_result["state"] == "SUCCESS" and fixed_result["streams"]["stdout"]["bytes"] > 0,
+            "Integrated fixed platform dispatcher capture failed")
     print(json.dumps({"status": "MVP02_C06_SUPERVISED_FIXED_DISPATCH_FIXTURE_VERIFIED",
                       "actual_pve": False, "outer_supervisor": True, "fixed_platform_capture": True}, sort_keys=True))
     with patch.object(e, "PARENT", dedicated), e.delegated_leaf() as leaf:

@@ -272,6 +272,22 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(report["completed_operations"], 2)
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
 
+    def test_integrated_fixed_platform_capture_and_replay(self):
+        _, _, data = self.fixtures(0)
+        path = self.run_case(data, bounded=True, fixed_platform=True)
+        start = json.loads((path / "host-platform.start.json").read_text())
+        result = json.loads((path / "host-platform.result.json").read_text())
+        self.assertEqual(start["transport"], "fixed-platform-fixture")
+        self.assertEqual(result["state"], "SUCCESS")
+        self.assertGreater(result["streams"]["stdout"]["bytes"], 0)
+        self.assertTrue(c.verify_session(path)["fixed_platform_fixture_recorded"])
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        with self.assertRaises(raw.LocalAuditError):
+            self.run_case(data, fixed_platform=True)
+        data[raw._fixed_host_vectors("host-platform", v2=False, window=self.window)[0]] = b"synthetic"
+        with self.assertRaisesRegex(raw.LocalAuditError, "Ambiguous"):
+            self.run_case(data, bounded=True, fixed_platform=True)
+
     def test_fixed_dispatch_denies_unknown_operation_and_unbound_guest(self):
         route = c.fixed_dispatch(None, node="fixture", window=self.window, operation="host-platform")
         self.assertEqual(route.argv, raw._fixed_host_vectors("host-platform", v2=False, window=self.window)[0])

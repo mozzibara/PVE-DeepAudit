@@ -158,7 +158,8 @@ STOP_REASONS = frozenset({"STORAGE_LIMIT", "RESOURCE_PRESSURE", "COLLECTION_CUTO
 
 class Ledger:
     """Append-only private segmented capture, or strict read-only replay."""
-    def __init__(self, fd, fixtures=None, *, budget=None, boundary=None, check=None, deadline=None, pressure_samples=None, pressure_enabled=False, delegated=False, kernel_pressure=False):
+    def __init__(self, fd, fixtures=None, *, budget=None, boundary=None, check=None, deadline=None, pressure_samples=None, pressure_enabled=False, delegated=False, kernel_pressure=False,
+                 fixed_platform=False, window=None):
         self.fd, self.fixtures, self.budget, self.boundary = fd, fixtures, budget, boundary
         self.check = check or (lambda: None)
         self.files, self.sequence, self.used, self.stored, self.chain = set(), 0, 0, 0, "0" * 64
@@ -175,6 +176,7 @@ class Ledger:
         self.pressure_samples, self.pressure_enabled = pressure_samples, pressure_enabled
         self.pressure_rate, self.delegated = PressureRate(), delegated
         self.kernel_pressure = kernel_pressure
+        self.fixed_platform, self.window = fixed_platform, window
         self.pressure_sampler = ex.KernelPressureSampler() if kernel_pressure and fixtures is not None else None
         self.stop_record = None
         if fixtures is None:
@@ -331,7 +333,7 @@ class Ledger:
             self.stop(op, "COLLECTION_CUTOFF")
         if self.used >= ex.RAW_CAP or self.available() <= 0:
             self.stop(op, "STORAGE_LIMIT")
-        if self.budget is None or argv is None or self.fixtures.get(argv) is None:
+        if self.budget is None or argv is None or (self.fixtures.get(argv) is None and not (self.fixed_platform and op == "host-platform")):
             return None
         if not self.kernel_pressure and not ex._memory_ready():
             self.stop(op, "RESOURCE_PRESSURE")
@@ -372,10 +374,14 @@ class Ledger:
         if type(dispatch) is not Dispatch or dispatch.timeout_seconds != 30:
             raise raw.LocalAuditError("C06 typed dispatch required")
         op, argv = dispatch.operation, dispatch.argv
+        actual_platform = self.fixed_platform and op == "host-platform" and argv is not None
+        if actual_platform and dispatch.family != "host":
+            raise raw.LocalAuditError("C06 fixed fixture route mismatch")
         duration = self.admission(op, argv)
         start = {"operation": op, "sequence": self.sequence,
                  "argv": list(argv) if argv is not None else None,
-                 "dispatch_family": dispatch.family, "timeout_seconds": dispatch.timeout_seconds}
+                 "dispatch_family": dispatch.family, "timeout_seconds": dispatch.timeout_seconds,
+                 "transport": "fixed-platform-fixture" if actual_platform else "synthetic-fixture"}
         self.put(op + ".start.json", start)
         self.sequence += 1
         digest = raw._argv_digest(argv) if argv is not None else None
@@ -389,7 +395,7 @@ class Ledger:
             self.calls[argv] += 1
             if value is not None and type(value) is not bytes:
                 raise ValueError("Fixture output must be bytes")
-            if value is None:
+            if value is None and not actual_platform:
                 result = dict(state="ACCESS_UNAVAILABLE", returncode=None, execution_uncertain=False, streams={})
             else:
                 self.check()
@@ -399,9 +405,14 @@ class Ledger:
                 if self.budget is not None:
                     if not duration:
                         raise raw.LocalAuditError("C06 capture admission denied")
-                    capture = ex.capture_fixture(self.fd, op, "payload", boundary=self.boundary, budget=self.budget,
-                        duration_ns=duration, cap=cap, check=self.check, stored=self.stored, payload=value,
-                        reserve=self.finalization_reserve)
+                    if actual_platform:
+                        capture = ex.capture_fixed_host_fixture(self.fd, op, op, window=self.window,
+                            boundary=self.boundary, budget=self.budget, duration_ns=duration, cap=cap,
+                            check=self.check, stored=self.stored, reserve=self.finalization_reserve)
+                    else:
+                        capture = ex.capture_fixture(self.fd, op, "payload", boundary=self.boundary, budget=self.budget,
+                            duration_ns=duration, cap=cap, check=self.check, stored=self.stored, payload=value,
+                            reserve=self.finalization_reserve)
                     if self.budget.sample(self.boundary.usage()) >= self.budget.policy.hard_usec:
                         raise raw.LocalAuditError("C06 hard CPU limit; unsealed capture retained")
                     if capture["state"] != "OBSERVED" or (self.boundary.enforced and not capture["host_containment_verified"]):
@@ -418,13 +429,15 @@ class Ledger:
                             sink.close()
                         streams[name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "parts": sink.parts,
                                          "discarded_bytes": len(value)-len(data) if name == "stdout" else 0}
-                result = dict(state="SUCCESS" if len(value) <= cap else "OUTPUT_TRUNCATED", returncode=0,
+                result = dict(state="SUCCESS" if actual_platform or len(value) <= cap else "OUTPUT_TRUNCATED", returncode=0,
                               execution_uncertain=False, streams=streams)
             result.update(operation=op, argv_sha256=digest)
         if (type(result) is not dict or set(result) != {"operation", "argv_sha256", "state", "returncode", "execution_uncertain", "streams"}
                 or result["operation"] != op or result["argv_sha256"] != digest or result["execution_uncertain"] is not False):
             raise raw.LocalAuditError("C06 capture binding mismatch")
         state, streams = result["state"], result["streams"]
+        if actual_platform and state != "SUCCESS":
+            raise raw.LocalAuditError("C06 fixed platform capture not verified")
         if state == "ACCESS_UNAVAILABLE":
             if streams != {} or result["returncode"] is not None:
                 raise raw.LocalAuditError("C06 unavailable capture contradiction")
@@ -480,7 +493,8 @@ def _drive(ledger, manifest, deadline):
                       for key in ledger.discovery_targets],
                   "counts": dict(counts), "completed_operations": ledger.sequence,
                   "raw_bytes": ledger.used, "checkpoint_chain": ledger.batch_chain,
-                  "count_scope": "capture-dispositions-not-observed-fields", "chain": ledger.chain}
+                  "count_scope": "capture-dispositions-not-observed-fields", "fixed_platform_fixture_recorded": ledger.fixed_platform,
+                  "chain": ledger.chain}
         ledger.put("partial-report.json", report)
         return report
 
@@ -684,6 +698,7 @@ def _collect(ledger, manifest, deadline):
             ledger.put(filename, doc)
     report = {"profile": PROFILE, "fixture_only": True, "actual_pve": False, "private_only": True,
               "delegated_fixture_recorded": manifest["delegated_fixture"],
+              "fixed_platform_fixture_recorded": manifest["fixed_platform_fixture"],
               "discovered": len(inventory), "eligible": len(selected), "planned": len(work), "attempted": count,
               "counts": dict(counts), "count_scope": "capture-dispositions-not-observed-fields", "block_rows": len(block),
               "raw_bytes": ledger.used, "chain": ledger.chain, "full_inventory_verified": False,
@@ -695,14 +710,17 @@ def _collect(ledger, manifest, deadline):
     return report
 
 
-def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False, pressure_samples=None, kernel_pressure=False):
+def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False, pressure_samples=None, kernel_pressure=False, fixed_platform=False):
     """Only synthetic data; explicitly request real disposable delegation or group-only workers."""
     if (Path("/etc/pve").exists() or type(fixtures) is not dict or type(bounded) is not bool
             or type(delegated) is not bool or (delegated and not bounded)
+            or type(fixed_platform) is not bool or (fixed_platform and not bounded)
             or type(kernel_pressure) is not bool or (kernel_pressure and (not bounded or pressure_samples is not None))
             or (pressure_samples is not None and (not bounded or type(pressure_samples) is not dict))):
         raise raw.LocalAuditError("C06 fixture admission denied")
     raw._page_window(window, PAGES)
+    if fixed_platform and raw._fixed_host_vectors("host-platform", v2=False, window=window)[0] in fixtures:
+        raise raw.LocalAuditError("Ambiguous fixed platform fixture source")
     if window["node"] != node:
         raise ValueError("C06 node/window mismatch")
     deadline = SessionDeadline()
@@ -722,7 +740,8 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False,
         manifest = {"profile": PROFILE, "session": name, "boot": boot, "node": node, "window": window,
                     "source_sha256": _source_sha(), "fixture_only": True, "bounded_fixture": bounded,
                     "delegated_fixture": delegated, "synthetic_pressure": pressure_samples is not None,
-                    "kernel_pressure": kernel_pressure, "outer_supervisor_fixture": delegated}
+                    "kernel_pressure": kernel_pressure, "outer_supervisor_fixture": delegated,
+                    "fixed_platform_fixture": fixed_platform}
         boundary_context = ex.delegated_leaf if delegated else ex._fixture_group
         with boundary_context() as boundary:
             if boundary.enforced is not delegated:
@@ -732,7 +751,8 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False,
                 budget = ex.BatchBudget(deadline, ex.Policy(), boundary.usage()) if bounded else None
                 ledger = Ledger(fd, fixtures, budget=budget, boundary=boundary, check=check, deadline=deadline,
                                 pressure_samples=pressure_samples, pressure_enabled=pressure_samples is not None or kernel_pressure,
-                                delegated=delegated, kernel_pressure=kernel_pressure)
+                                delegated=delegated, kernel_pressure=kernel_pressure,
+                                fixed_platform=fixed_platform, window=window)
                 ledger.put("manifest.json", manifest)
                 _drive(ledger, manifest, deadline)
                 replay = ex._bounded_replay(path, deadline, ex.Policy(), boundary, collector=True)
@@ -772,11 +792,13 @@ def verify_session(path):
     try:
         snapshot = raw._file_snapshot(fd)
         manifest = raw._meta(fd, "manifest.json")
-        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture", "synthetic_pressure", "kernel_pressure", "outer_supervisor_fixture"}
+        if (set(manifest) != {"profile", "session", "boot", "node", "window", "source_sha256", "fixture_only", "bounded_fixture", "delegated_fixture", "synthetic_pressure", "kernel_pressure", "outer_supervisor_fixture", "fixed_platform_fixture"}
                 or manifest["profile"] != PROFILE or manifest["session"] != Path(path).name or manifest["source_sha256"] != _source_sha()
                 or manifest["fixture_only"] is not True or type(manifest["bounded_fixture"]) is not bool
                 or type(manifest["delegated_fixture"]) is not bool
                 or type(manifest["synthetic_pressure"]) is not bool
+                or type(manifest["fixed_platform_fixture"]) is not bool
+                or (manifest["fixed_platform_fixture"] and not manifest["bounded_fixture"])
                 or type(manifest["outer_supervisor_fixture"]) is not bool
                 or manifest["outer_supervisor_fixture"] != manifest["delegated_fixture"]
                 or type(manifest["kernel_pressure"]) is not bool
@@ -787,7 +809,8 @@ def verify_session(path):
         if manifest["window"]["node"] != manifest["node"]:
             raise raw.LocalAuditError("C06 node/window mismatch")
         ledger = Ledger(fd, pressure_enabled=manifest["synthetic_pressure"] or manifest["kernel_pressure"],
-                        delegated=manifest["delegated_fixture"], kernel_pressure=manifest["kernel_pressure"])
+                        delegated=manifest["delegated_fixture"], kernel_pressure=manifest["kernel_pressure"],
+                        fixed_platform=manifest["fixed_platform_fixture"], window=manifest["window"])
         ledger.put("manifest.json", manifest)
         report = _drive(ledger, manifest, SessionDeadline(clock_ns=lambda: 0))
         if ledger.files != set(snapshot):
