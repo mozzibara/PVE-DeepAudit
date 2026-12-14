@@ -17,11 +17,34 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 176
+EXPECTED_CALLSITES = 190
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
 REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
+    # MVP02 I04: disposable-only C06 supervisor. No PVE dispatch or arbitrary argv.
+    ("mvp02_execution", "_write_control", "os.open"):
+        ("fixture-cgroup-control", "owned leaf fixed controls only; no controller activation", "delegated-fixture-boundary", "offline-fixture"),
+    ("mvp02_execution", "_write_control", "os.write"):
+        ("fixture-cgroup-control", "exact limit, own gated child PID or own leaf kill", "delegated-fixture-boundary", "offline-fixture"),
+    ("mvp02_execution", "delegated_leaf", "os.open"):
+        ("fixture-cgroup-directory/control", "exclusive predelegated parent and unique own leaf", "delegated-fixture-boundary", "offline-fixture"),
+    ("mvp02_execution", "delegated_leaf", "fcntl.flock"):
+        ("fixture-cgroup-lock", "nonblocking cooperative lock on existing delegated parent", "delegated-fixture-boundary", "offline-fixture"),
+    ("mvp02_execution", "delegated_leaf", "os.mkdir"):
+        ("fixture-cgroup-leaf", "new unique owned leaf only", "delegated-fixture-boundary", "offline-fixture"),
+    ("mvp02_execution", "delegated_leaf", "os.rmdir"):
+        ("fixture-cgroup-leaf", "remove only identity-checked empty own leaf", "delegated-fixture-boundary", "offline-fixture"),
+    ("mvp02_execution", "capture_fixture", "subprocess.Popen"):
+        ("fixed-offline-worker", "fixed harmless synthetic program, gated stdin, bounded streams", "private-fixture", "offline-fixture"),
+    ("mvp02_execution", "capture_fixture", "os.write"):
+        ("fixed-worker-gate", "single release byte to just-created child pipe", "private-fixture", "offline-fixture"),
+    ("mvp02_execution", "_run_session", "fcntl.flock"):
+        ("fixture-session-lock", "nonblocking lock of explicit private output directory", "0700/0600-private-local", "offline-fixture"),
+    ("mvp02_execution", "_bounded_replay", "subprocess.Popen"):
+        ("fixed-offline-replay", "private session path, fixed verifier, bounded receipt", "private-fixture", "offline-fixture"),
+    ("mvp02_execution", "_bounded_replay", "os.write"):
+        ("fixed-replay-gate", "single release byte to just-created verifier pipe", "private-fixture", "offline-fixture"),
     # UC STEP 02: 18 explicitly reviewed local-only sites (13 keys).
     # Raw persistence is NOT a portable/AI output and never changes legacy gates.
     ("local_audit", "_control_read", "os.open"):

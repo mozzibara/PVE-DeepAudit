@@ -1,0 +1,774 @@
+"""C06 executable offline session harness. No PVE command or Native admission.
+
+The worker boundary is separate from the supervising Python process. The
+fixture-only process-group backend is explicitly NOT cgroup containment.
+The I03 Raw/Report engine stays disabled until its trusted adapter is reviewed.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import selectors
+import signal
+import stat
+import subprocess
+import sys
+import time
+from types import MappingProxyType
+import uuid
+
+from . import local_audit as raw
+from .mvp02_scheduler import (
+    NS, BATCH_SECONDS, BATCH_CPU_SOFT_USEC, BATCH_CPU_HARD_USEC,
+    SessionDeadline, FairPlan, Unit, _boottime_ns,
+)
+
+PROFILE = "mvp02-c06-fixture-v1"
+LIMITS = MappingProxyType({"cpu.max": "25000 100000", "memory.high": "268435456",
+    "memory.max": "536870912", "memory.swap.max": "0", "memory.oom.group": "1", "pids.max": "32"})
+SEGMENT = 4 * 1024**2
+RAW_CAP = 4 * 1024**3
+DISK_CAP = 6 * 1024**3
+OUTPUT_CAP = 16 * 1024**2
+METADATA_RESERVE = 512 * 1024
+PARENT = Path("/sys/fs/cgroup/pve-deepaudit-local")
+FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+@dataclass(frozen=True)
+class Policy:
+    # Accelerated settings are explicitly fixture-only, never a live profile.
+    batch_ns: int = BATCH_SECONDS * NS
+    batch_units: int = 64
+    soft_usec: int = BATCH_CPU_SOFT_USEC
+    hard_usec: int = BATCH_CPU_HARD_USEC
+    command_ns: int = 30 * NS
+    term_ns: int = 5 * NS
+    kill_ns: int = 10 * NS
+    output_cap: int = OUTPUT_CAP
+    raw_cap: int = RAW_CAP
+    disk_cap: int = DISK_CAP
+    stale_ns: int = 60 * NS
+    replay_ns: int = 3600 * NS
+    pressure_ns: int = 900 * NS
+    cooldown_ns: int = 30 * NS
+
+    def __post_init__(self):
+        caps = (BATCH_SECONDS * NS, 64, BATCH_CPU_SOFT_USEC, BATCH_CPU_HARD_USEC,
+                300 * NS, 5 * NS, 10 * NS, OUTPUT_CAP, RAW_CAP, DISK_CAP, 60 * NS, 3600 * NS, 900 * NS, 120 * NS)
+        if (any(type(v) is not int or not 0 < v <= cap for v, cap in zip(asdict(self).values(), caps))
+                or self.soft_usec >= self.hard_usec or self.term_ns + self.kill_ns >= self.batch_ns
+                or self.raw_cap > self.disk_cap):
+            raise ValueError("Invalid bounded fixture policy")
+
+
+class BatchBudget:
+    """Absolute wall and cumulative CPU admission; never reset total CPU."""
+    def __init__(self, deadline, policy, cpu):
+        self.deadline, self.policy = deadline, policy
+        self.origin = self.last = self.base = cpu
+        self.started = deadline.elapsed_ns()
+        self.sequence = 0
+
+    def sample(self, cpu):
+        if type(cpu) is not int or cpu < self.last:
+            raise raw.LocalAuditError("CPU counter regressed or unavailable")
+        self.last = cpu
+        return cpu - self.base
+
+    def remaining(self):
+        return max(0, min(self.policy.batch_ns - (self.deadline.elapsed_ns() - self.started),
+                          self.deadline.remaining_ns(collection=True)))
+
+    def admit(self, cpu):
+        used = self.sample(cpu)
+        if used >= self.policy.soft_usec:
+            return 0
+        # Conservative quota estimate plus period margin; hard limit is also
+        # sampled during execution. Sampling is not a kernel-exact CPU cap.
+        cpu_ns = max(0, (self.policy.hard_usec - used - 100_000) * 4_000
+                     - self.policy.term_ns - self.policy.kill_ns)
+        offered = min(self.remaining() - self.policy.term_ns - self.policy.kill_ns, cpu_ns)
+        return self.policy.command_ns if offered >= self.policy.command_ns else 0
+
+    def rollover(self, cpu):
+        self.sample(cpu)
+        self.base, self.started = cpu, self.deadline.elapsed_ns()
+        self.sequence += 1
+
+    @property
+    def total_usec(self):
+        return self.last - self.origin
+
+
+def _write_control(fd, name, value):
+    if (name not in LIMITS and name not in ("cgroup.kill", "cgroup.procs")) or (
+            name in LIMITS and LIMITS[name] != value) or (name == "cgroup.kill" and value != "1") or (
+            name == "cgroup.procs" and not (value.isascii() and value.isdigit() and int(value) > 1)):
+        raise raw.LocalAuditError("Unregistered C06 control")
+    handle = os.open(name, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+    try:
+        data = value.encode("ascii")
+        if os.write(handle, data) != len(data):
+            raise raw.LocalAuditError("Incomplete C06 control write")
+    finally:
+        os.close(handle)
+
+
+class Leaf:
+    enforced = True
+
+    def __init__(self, fd, validate):
+        self.fd, self.validate = fd, validate
+
+    def usage(self):
+        self.validate()
+        n = raw._control_fields(self.fd, "cpu.stat").get("usage_usec")
+        if type(n) is not int or n < 0:
+            raise raw.LocalAuditError("Missing CPU accounting")
+        return n
+
+    def populated(self):
+        self.validate()
+        n = raw._control_fields(self.fd, "cgroup.events").get("populated")
+        if n not in (0, 1):
+            raise raw.LocalAuditError("Unknown cgroup population")
+        return bool(n)
+
+    def attach(self, proc):
+        # proc is the just-spawned gated worker, not a caller-provided PID.
+        self.validate()
+        if self.populated() or _exited(proc):
+            raise raw.LocalAuditError("Cgroup not empty or worker exited")
+        if any(raw._control_read(self.fd, key) != value for key, value in LIMITS.items()):
+            raise raw.LocalAuditError("Cgroup limits changed")
+        _write_control(self.fd, "cgroup.procs", str(proc.pid))
+        if set(raw._control_read(self.fd, "cgroup.procs").split()) != {str(proc.pid)}:
+            raise raw.LocalAuditError("Cgroup attach not confirmed")
+
+    def kill(self):
+        self.validate()
+        if self.populated():
+            _write_control(self.fd, "cgroup.kill", "1")
+
+
+@contextmanager
+def delegated_leaf():
+    """Require existing exclusive delegation; never enable controllers."""
+    if Path("/etc/pve").exists():
+        raise raw.LocalAuditError("Offline fixture forbidden on PVE")
+    if not any(line.split(" - ", 1)[0].split()[4:5] == ["/sys/fs/cgroup"] and
+               line.split(" - ", 1)[-1].split()[:1] == ["cgroup2"]
+               for line in Path("/proc/self/mountinfo").read_text().splitlines()):
+        raise raw.LocalAuditError("Unified cgroup v2 required")
+    root = os.open(PARENT.parent, FLAGS)
+    parent = leaf = None
+    name = "mvp02-" + uuid.uuid4().hex
+    try:
+        parent = os.open(PARENT.name, FLAGS, dir_fd=root)
+        raw._check_dir(parent, private=False)
+        if (os.fstat(parent).st_uid != os.geteuid() or raw._control_read(parent, "cgroup.procs")
+                or raw._control_read(parent, "cgroup.type") != "domain"
+                or not {"cpu", "memory", "pids"} <= set(raw._control_read(parent, "cgroup.subtree_control").split())
+                or any(stat.S_ISDIR(os.stat(n, dir_fd=parent, follow_symlinks=False).st_mode) for n in os.listdir(parent))):
+            raise raw.LocalAuditError("Exclusive predelegated empty parent required")
+        fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Recheck child directories under the cooperative lock.
+        if any(stat.S_ISDIR(os.stat(n, dir_fd=parent, follow_symlinks=False).st_mode) for n in os.listdir(parent)):
+            raise raw.LocalAuditError("Existing leaf requires reconciliation")
+        os.mkdir(name, 0o700, dir_fd=parent)
+        leaf = os.open(name, FLAGS, dir_fd=parent)
+        def validate():
+            raw._check_dir(parent, private=False)
+            raw._check_dir(leaf, private=False)
+            raw._check_binding(root, PARENT.name, parent)
+            raw._check_binding(parent, name, leaf)
+            if raw._directory_identity(root) != (os.stat(PARENT.parent).st_dev, os.stat(PARENT.parent).st_ino):
+                raise raw.LocalAuditError("Cgroup mount binding changed")
+        validate()
+        for control, value in LIMITS.items():
+            _write_control(leaf, control, value)
+            if raw._control_read(leaf, control) != value:
+                raise raw.LocalAuditError("Cgroup limit readback mismatch")
+        handle = os.open("cgroup.kill", os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=leaf)
+        os.close(handle)
+        boundary = Leaf(leaf, validate)
+        if boundary.populated():
+            raise raw.LocalAuditError("New leaf populated")
+        yield boundary
+    finally:
+        try:
+            if leaf is not None:
+                # Do not delete/kill unknown or still-populated leaves here.
+                raw._check_binding(root, PARENT.name, parent)
+                raw._check_binding(parent, name, leaf)
+                if raw._control_fields(leaf, "cgroup.events").get("populated") == 0:
+                    os.rmdir(name, dir_fd=parent)
+                else:
+                    raise raw.LocalAuditError("Owned leaf not proved empty; retained")
+        finally:
+            for fd in (leaf, parent, root):
+                if fd is not None:
+                    os.close(fd)
+
+
+class FixtureGroup:
+    """For fixed harmless subprocess tests only; no kernel limit claim."""
+    enforced = False
+    def usage(self):
+        return 0  # Never interpreted as measured CPU.
+    def attach(self, proc):
+        pass
+    def populated(self):
+        return False  # Unknown outside the owned process group.
+    def kill(self):
+        pass
+
+
+# The child accepts only the single-byte release gate before fixed work.
+# No caller command/argv, PVE endpoint, credentials or shell is accepted.
+PROGRAMS = MappingProxyType({"ok": "print('fixture')", "fail": "raise SystemExit(7)",
+    "hang": "time.sleep(60)", "ignore-term": "signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(60)",
+    "flood": "while True: os.write(1, b'x'*4096)",
+    "heartbeat": "for _ in range(1200): print('heartbeat', flush=True); time.sleep(.05)",
+    "detached": "p=os.fork()\nif p==0:\n os.setsid(); os.close(1); os.close(2); time.sleep(.8); os._exit(0)\nprint('fixture')"})
+GATE = "import os,sys,time,signal\nif sys.stdin.buffer.read(1)!=b'1': raise SystemExit(98)\nos.nice(10)\n"
+
+
+def _exited(proc):
+    # WNOWAIT preserves the leader PID until group signals are finished.
+    return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
+def _signal_group(proc, sig):
+    if proc.returncode is not None:
+        return
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def _terminate(proc, boundary, hard_end, policy, *, immediate=False):
+    _signal_group(proc, signal.SIGTERM)
+    until = min(hard_end, _boottime_ns() + (0 if immediate else policy.term_ns))
+    while _boottime_ns() < until and (not _exited(proc) or boundary.populated()):
+        time.sleep(.01)
+    # Kill before reaping the leader; cgroup.kill also reaches setsid children.
+    _signal_group(proc, signal.SIGKILL)
+    boundary.kill()
+    until = min(hard_end, _boottime_ns() + policy.kill_ns)
+    while _boottime_ns() < until and (not _exited(proc) or boundary.populated()):
+        time.sleep(.01)
+    if not _exited(proc):
+        return None, False
+    return proc.wait(timeout=.01), boundary.enforced and not boundary.populated()
+
+
+def _space(fd, policy, used):
+    fs = os.fstatvfs(fd)
+    reserve = max(2 * 1024**3, fs.f_blocks * fs.f_frsize // 10)
+    return max(0, min(fs.f_bavail * fs.f_frsize - reserve - METADATA_RESERVE,
+                      policy.disk_cap - used - METADATA_RESERVE))
+
+
+def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, check, stored=0):
+    """Actual bounded subprocess with streamed Raw. Only fixed fixture modes."""
+    if mode not in PROGRAMS or not 0 < cap <= budget.policy.output_cap or duration_ns <= 0:
+        raise ValueError("Invalid capture admission")
+    policy = budget.policy
+    begin = _boottime_ns()
+    hard_end = begin + budget.remaining()
+    end = min(begin + duration_ns, hard_end - policy.term_ns - policy.kill_ns)
+    if end <= begin:
+        raise raw.LocalAuditError("No cleanup reservation")
+    sinks = {s: raw._SegmentSink(fd, prefix + "." + s, SEGMENT) for s in ("stdout", "stderr")}
+    counts = {s: 0 for s in sinks}
+    hashes = {s: hashlib.sha256() for s in sinks}
+    discarded = 0
+    proc = None
+    rc = None
+    released = False
+    reason = "COMMAND_COMPLETE"
+    contained = False
+    try:
+        check()
+        proc = subprocess.Popen((sys.executable, "-I", "-B", "-c", GATE + PROGRAMS[mode]),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=True, close_fds=True, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+        boundary.attach(proc)
+        if _boottime_ns() >= end:
+            reason = "TIMEOUT_BEFORE_RELEASE"
+        else:
+            if os.write(proc.stdin.fileno(), b"1") != 1:
+                raise raw.LocalAuditError("Worker gate write failed")
+            released = True
+        proc.stdin.close()
+        with selectors.DefaultSelector() as selector:
+            for name, pipe in (("stdout", proc.stdout), ("stderr", proc.stderr)):
+                os.set_blocking(pipe.fileno(), False)
+                selector.register(pipe, selectors.EVENT_READ, name)
+            while reason == "COMMAND_COMPLETE":
+                check()
+                if budget.sample(boundary.usage()) >= policy.hard_usec:
+                    reason = "BATCH_CPU_HARD"
+                    break
+                now = _boottime_ns()
+                if now >= end:
+                    reason = "TIMEOUT"
+                    break
+                # Raw output is not semantic progress. Fixed fixtures have
+                # no intermediate commit, so only the terminal result counts.
+                if now - begin >= policy.stale_ns:
+                    reason = "NO_PROGRESS"
+                    break
+                if not selector.get_map() and _exited(proc):
+                    if boundary.populated() or mode == "detached":
+                        reason = "DESCENDANTS_UNCONFIRMED"
+                    break
+                for key, _ in selector.select(.02):
+                    try:
+                        data = os.read(key.fd, 65536)
+                    except BlockingIOError:
+                        continue
+                    if not data:
+                        selector.unregister(key.fileobj)
+                        continue
+                    allowed = min(len(data), cap - sum(counts.values()), _space(fd, policy, stored + sum(counts.values())))
+                    if allowed:
+                        piece = data[:allowed]
+                        sinks[key.data].append(piece)
+                        hashes[key.data].update(piece)
+                        counts[key.data] += allowed
+                    if allowed < len(data):
+                        discarded += len(data) - allowed
+                        reason = "OUTPUT_LIMIT" if sum(counts.values()) >= cap else "STORAGE_LIMIT"
+                        break
+        if reason == "COMMAND_COMPLETE":
+            rc = proc.wait(timeout=.01)
+            contained = boundary.enforced and not boundary.populated()
+        else:
+            rc, contained = _terminate(proc, boundary, hard_end, policy, immediate=reason == "BATCH_CPU_HARD")
+    except BaseException as exc:
+        reason = "SUPERVISOR_ERROR"
+        if proc is not None and proc.returncode is None:
+            try:
+                rc, contained = _terminate(proc, boundary, hard_end, policy)
+            except Exception:
+                contained = False
+        if not isinstance(exc, Exception):
+            raise
+    finally:
+        if proc is not None:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                pipe.close()
+        for sink in sinks.values():
+            try:
+                sink.finish()
+            finally:
+                sink.close()
+    if reason == "COMMAND_COMPLETE":
+        state = "OBSERVED" if mode == "ok" and rc == 0 and counts["stdout"] == 8 and hashes["stdout"].hexdigest() == hashlib.sha256(b"fixture\n").hexdigest() and counts["stderr"] == 0 else "COMMAND_FAILED"
+        if boundary.enforced and not contained:
+            state = "UNCERTAIN_EXECUTION"
+    else:
+        state = "UNCERTAIN_EXECUTION" if not contained or reason in ("BATCH_CPU_HARD", "DESCENDANTS_UNCONFIRMED", "SUPERVISOR_ERROR") else "PARTIAL"
+    return {"state": state, "reason": reason, "returncode": rc, "host_containment_verified": contained,
+        "pid": proc.pid if proc is not None else None, "released": released,
+        "discarded_bytes_lower_bound": discarded, "unread_output_possible": reason != "COMMAND_COMPLETE",
+        "streams": {s: {"bytes": counts[s], "sha256": hashes[s].hexdigest(), "parts": sinks[s].parts} for s in sinks}}
+
+
+def _boot_id():
+    return str(uuid.UUID(Path("/proc/sys/kernel/random/boot_id").read_text().strip()))
+
+
+def _memory_ready():
+    # Fixed kernel summary only; no arbitrary file or process inspection.
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            fields = line.split()
+            return len(fields) == 3 and fields[2] == "kB" and int(fields[1]) >= 768 * 1024
+    return False
+
+
+def _source_digest():
+    names = ("mvp02_execution.py", "mvp02_scheduler.py", "local_audit.py")
+    return _digest([(n, hashlib.sha256(Path(__file__).with_name(n).read_bytes()).hexdigest()) for n in names])
+
+
+def _digest(doc):
+    return hashlib.sha256(raw._metadata_bytes(doc)).hexdigest()
+
+
+def _chain(previous, doc):
+    return hashlib.sha256((previous + _digest(doc)).encode("ascii")).hexdigest()
+
+
+def _final_states(plan, reason):
+    return {key: ("NOT_ATTEMPTED", reason) if state == "PLANNED" else (state, why)
+            for key, (state, why) in plan.dispositions().items()}
+
+
+def _plan_rows(tasks):
+    if type(tasks) is not list or not tasks or len(tasks) > 100_000:
+        raise ValueError("Finite fixture plan required")
+    rows = []
+    for i, task in enumerate(tasks):
+        if type(task) is not tuple or len(task) != 2 or type(task[0]) is not Unit or task[1] not in PROGRAMS or len(task[0].requires) > 32:
+            raise ValueError("Invalid fixed fixture task")
+        rows.append({"index": i, "unit": asdict(task[0]), "mode": task[1]})
+    return rows
+
+
+def run_fixture_session(base, tasks, *, policy=Policy(), allow_uncontained_fixture=False):
+    """One new offline session. Never resume an old directory or launch PVE.
+
+    All capture and checkpoint work shares one in-boot absolute deadline.
+    Group-only execution is explicit test mode, not a fallback or acceptance.
+    """
+    if Path("/etc/pve").exists():
+        raise raw.LocalAuditError("Offline fixture forbidden on PVE")
+    if type(allow_uncontained_fixture) is not bool or type(policy) is not Policy:
+        raise ValueError("Invalid fixture policy")
+    deadline = SessionDeadline()
+    boundary_context = _fixture_group if allow_uncontained_fixture else delegated_leaf
+    with boundary_context() as boundary:
+        return _run_session(base, tasks, policy, boundary, deadline)
+
+
+@contextmanager
+def _fixture_group():
+    yield FixtureGroup()
+
+
+def _run_session(base, tasks, policy, boundary, deadline):
+    rows = _plan_rows(tasks)
+    plan = FairPlan([u for u, _ in tasks], deadline=deadline)
+    index = {u.key: i for i, (u, _) in enumerate(tasks)}
+    boot = _boot_id()
+    parent = raw._private_dir(Path(base))
+    fd = None
+    name = "session-" + uuid.uuid4().hex
+    path = Path(base) / name
+    stored = raw_bytes = 0
+    try:
+        fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fd = raw._new_dir(parent, name)
+        def check():
+            raw._check_path_binding(base, parent)
+            raw._check_binding(parent, name, fd)
+            if _boot_id() != boot or deadline.remaining_ns() == 0:
+                raise raw.LocalAuditError("Session identity or deadline lost")
+        def publish(filename, doc):
+            nonlocal stored
+            check()
+            size = len(raw._metadata_bytes(doc))
+            # Account metadata and conservative filesystem block rounding.
+            charge = ((size + 4095) // 4096) * 4096 + 4096
+            if stored + charge > policy.disk_cap or raw._free(fd) < charge:
+                raise raw.LocalAuditError("Checkpoint storage exhausted")
+            raw._publish(fd, filename, doc)
+            stored += charge
+        plan_chain = "0" * 64
+        for row in rows:
+            publish(f"plan-{row['index']:06d}.json", row)
+            plan_chain = _chain(plan_chain, row)
+        cpu_origin = boundary.usage()
+        publish("manifest.json", {"profile": PROFILE, "session": name, "boot_id": boot,
+            "plan_count": len(rows), "plan_chain": plan_chain, "policy": asdict(policy),
+            "boundary": "cgroup-v2" if boundary.enforced else "fixture-group-only",
+            "limits": dict(LIMITS) if boundary.enforced else None,
+            "source_sha256": _source_digest(),
+            "cpu_origin_usec": cpu_origin if boundary.enforced else None})
+        budget = BatchBudget(deadline, policy, cpu_origin)
+        sequence = 0
+        batch_first = 0
+        record_chain = checkpoint_chain = "0" * 64
+        reason = "PLAN_EXHAUSTED"
+        def checkpoint():
+            nonlocal checkpoint_chain, batch_first
+            if batch_first == sequence:
+                return
+            doc = {"batch": budget.sequence, "first": batch_first, "end": sequence,
+                "record_chain": record_chain, "previous_checkpoint": checkpoint_chain,
+                "cpu_start_usec": budget.base if boundary.enforced else None,
+                "cpu_end_usec": budget.last if boundary.enforced else None,
+                "elapsed_start_ns": budget.started, "elapsed_end_ns": deadline.elapsed_ns()}
+            publish(f"batch-{budget.sequence:06d}.json", doc)
+            checkpoint_chain = _chain(checkpoint_chain, doc)
+            batch_first = sequence
+        while True:
+            check()
+            if sequence == len(tasks):
+                break
+            if deadline.remaining_ns(collection=True) <= policy.term_ns + policy.kill_ns:
+                reason = "SESSION_COLLECTION_CUTOFF"
+                break
+            # Do not reserve a unit while resources are unavailable.
+            if not _memory_ready():
+                pressure_end = min(deadline.elapsed_ns() + policy.pressure_ns, 82_800 * NS)
+                while not _memory_ready() and deadline.elapsed_ns() < pressure_end:
+                    check()
+                    time.sleep(min(policy.cooldown_ns, max(0, pressure_end - deadline.elapsed_ns())) / NS)
+                if not _memory_ready():
+                    reason = "RESOURCE_PRESSURE"
+                    break
+            if raw_bytes >= policy.raw_cap or _space(fd, policy, stored) <= 0:
+                reason = "STORAGE_LIMIT"
+                break
+            duration = budget.admit(boundary.usage())
+            if duration <= 0 or sequence - batch_first >= policy.batch_units:
+                checkpoint()
+                budget.rollover(boundary.usage())
+                duration = budget.admit(boundary.usage())
+                if duration <= 0:
+                    reason = "BATCH_ADMISSION_LIMIT"
+                    break
+            unit = plan.next_unit()
+            if unit is None:
+                if any(why == "SESSION_COLLECTION_CUTOFF" for _, why in plan.dispositions().values()):
+                    reason = "SESSION_COLLECTION_CUTOFF"
+                break
+            i = index[unit.key]
+            mode = tasks[i][1]
+            prefix = f"unit-{i:06d}"
+            start = {"index": i, "sequence": sequence, "batch": budget.sequence,
+                "elapsed_ns": deadline.elapsed_ns(), "unit_key": unit.key, "generation": unit.generation,
+                "argv_sha256": _digest([sys.executable, "-I", "-B", "-c", GATE + PROGRAMS[mode]])}
+            publish(prefix + ".start.json", start)
+            cap = min(policy.output_cap, policy.raw_cap - raw_bytes, _space(fd, policy, stored))
+            result = capture_fixture(fd, prefix, mode, boundary=boundary, budget=budget,
+                duration_ns=duration, cap=cap, check=check, stored=stored)
+            amount = sum(s["bytes"] for s in result["streams"].values())
+            raw_bytes += amount
+            stored += sum(((p["bytes"] + 4095) // 4096) * 4096 + 4096
+                          for stream in result["streams"].values() for p in stream["parts"])
+            cpu = boundary.usage()
+            budget.sample(cpu)
+            if budget.last - budget.base >= policy.hard_usec:
+                result.update(state="UNCERTAIN_EXECUTION", reason="BATCH_CPU_HARD")
+            terminal = {"start_sha256": _digest(start), "elapsed_ns": deadline.elapsed_ns(),
+                "cpu_usec": cpu if boundary.enforced else None, "capture": result}
+            publish(prefix + ".result.json", terminal)
+            record_chain = _chain(record_chain, terminal)
+            plan.settle(unit.key, result["state"])
+            sequence += 1
+            if result["state"] == "UNCERTAIN_EXECUTION" and not result["host_containment_verified"]:
+                reason = "SHARED_CONTAINMENT_UNCERTAIN"
+                break
+        checkpoint()
+        states = _final_states(plan, reason)
+        publish("closure.json", {"reason": reason, "attempted": sequence, "raw_bytes": raw_bytes,
+            "record_chain": record_chain, "checkpoint_chain": checkpoint_chain,
+            "cpu_total_usec": budget.total_usec if boundary.enforced else None,
+            "elapsed_ns": deadline.elapsed_ns(), "dispositions_sha256": _digest(states),
+            "full_inventory_verified": False, "fixture_only": True})
+        # R5 uses a distinct child with a fixed, bounded receipt, not the
+        # collector's potentially blocked parser or a caller command.
+        replay = _bounded_replay(path, deadline, policy, boundary)
+        if deadline.remaining_ns() > 0:
+            check()
+            if stored + 8192 > policy.disk_cap or raw._free(parent) < 8192:
+                raise raw.LocalAuditError("Verification receipt storage exhausted")
+            raw._publish(parent, name + "-verification.json", {"profile": PROFILE,
+                "session": name, "closure_sha256": _digest(raw._meta(fd, "closure.json")),
+                "replay": replay, "elapsed_ns": deadline.elapsed_ns()})
+        return path
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(parent)
+
+
+def verify_fixture_session(path):
+    """Read-only deterministic streaming replay, no implicit resume.
+
+    This verifier is cooperative; an independent R5 watchdog is still needed
+    to bound filesystem stalls and the full production report/replay path.
+    """
+    path = Path(path)
+    fd = raw._private_dir(path)
+    try:
+        snapshot = raw._file_snapshot(fd)
+        if "closure.json" not in snapshot or raw._metadata_pending(fd, "closure.json"):
+            return {"integrity_verified": False, "state": "UNSEALED_NO_REPLAY", "fixture_only": True}
+        expected = set()
+        def read(filename):
+            expected.add(filename)
+            return raw._meta(fd, filename)
+        manifest = read("manifest.json")
+        if (manifest["profile"] != PROFILE or manifest["session"] != path.name or
+                manifest["source_sha256"] != _source_digest() or
+                manifest["boundary"] not in ("cgroup-v2", "fixture-group-only") or
+                manifest["limits"] != (dict(LIMITS) if manifest["boundary"] == "cgroup-v2" else None) or
+                type(manifest["plan_count"]) is not int or not 0 < manifest["plan_count"] <= 100_000):
+            raise raw.LocalAuditError("Invalid fixture manifest")
+        policy = Policy(**manifest["policy"])
+        rows, starts = [], []
+        plan_chain = "0" * 64
+        for i in range(manifest["plan_count"]):
+            row = read(f"plan-{i:06d}.json")
+            if row["index"] != i:
+                raise raw.LocalAuditError("Plan order mismatch")
+            plan_chain = _chain(plan_chain, row)
+            unit = dict(row["unit"])
+            unit["requires"] = tuple(unit["requires"])
+            rows.append((Unit(**unit), row["mode"]))
+            prefix = f"unit-{i:06d}"
+            if prefix + ".start.json" in snapshot:
+                start = read(prefix + ".start.json")
+                if start["index"] != i:
+                    raise raw.LocalAuditError("Started record filename mismatch")
+                starts.append((start, read(prefix + ".result.json")))
+        _plan_rows(rows)
+        if plan_chain != manifest["plan_chain"]:
+            raise raw.LocalAuditError("Plan digest mismatch")
+        plan = FairPlan([u for u, _ in rows], deadline=SessionDeadline(clock_ns=lambda: 0))
+        closure = read("closure.json")
+        if closure["reason"] not in ("PLAN_EXHAUSTED", "SESSION_COLLECTION_CUTOFF", "RESOURCE_PRESSURE",
+                                      "STORAGE_LIMIT", "BATCH_ADMISSION_LIMIT", "SHARED_CONTAINMENT_UNCERTAIN"):
+            raise raw.LocalAuditError("Unregistered closure reason")
+        record_chain = checkpoint_chain = "0" * 64
+        amount = previous_end = 0
+        by_batch = {}
+        accounted = manifest["boundary"] == "cgroup-v2"
+        previous_cpu = manifest["cpu_origin_usec"]
+        if (accounted and (type(previous_cpu) is not int or previous_cpu < 0)) or (not accounted and previous_cpu is not None):
+            raise raw.LocalAuditError("Invalid CPU origin")
+        for sequence, (start, terminal) in enumerate(sorted(starts, key=lambda pair: pair[0]["sequence"])):
+            i = start["index"]
+            unit = plan.next_unit()
+            if (type(i) is not int or not 0 <= i < len(rows) or unit != rows[i][0] or
+                    start["sequence"] != sequence or start["unit_key"] != unit.key or
+                    start["generation"] != unit.generation or
+                    start["argv_sha256"] != _digest([sys.executable, "-I", "-B", "-c", GATE + PROGRAMS[rows[i][1]]]) or
+                    start["elapsed_ns"] < previous_end or
+                    terminal["elapsed_ns"] < start["elapsed_ns"] or terminal["elapsed_ns"] > 86_400 * NS or
+                    terminal["start_sha256"] != _digest(start)):
+                raise raw.LocalAuditError("Work identity/order mismatch")
+            previous_end = terminal["elapsed_ns"]
+            cpu = terminal["cpu_usec"]
+            if (accounted and (type(cpu) is not int or cpu < previous_cpu)) or (not accounted and cpu is not None):
+                raise raw.LocalAuditError("CPU accounting mismatch")
+            previous_cpu = cpu
+            capture = terminal["capture"]
+            if (not accounted and capture["host_containment_verified"] is not False) or type(capture["released"]) is not bool:
+                raise raw.LocalAuditError("Unsupported containment assertion")
+            if set(capture["streams"]) != {"stdout", "stderr"}:
+                raise raw.LocalAuditError("Invalid stream set")
+            unit_bytes = 0
+            for stream, info in capture["streams"].items():
+                for _ in raw._segment_chunks(fd, f"unit-{i:06d}." + stream, info, SEGMENT, policy.output_cap, expected):
+                    pass
+                unit_bytes += info["bytes"]
+            if unit_bytes > policy.output_cap:
+                raise raw.LocalAuditError("Output cap exceeded")
+            amount += unit_bytes
+            if capture["state"] == "OBSERVED" and (rows[i][1] != "ok" or capture["reason"] != "COMMAND_COMPLETE" or capture["returncode"] != 0 or
+                    capture["streams"]["stdout"]["sha256"] != hashlib.sha256(b"fixture\n").hexdigest() or capture["streams"]["stderr"]["bytes"] != 0):
+                raise raw.LocalAuditError("Unsupported observed fixture result")
+            plan.settle(unit.key, capture["state"])
+            record_chain = _chain(record_chain, terminal)
+            by_batch.setdefault(start["batch"], []).append((sequence, record_chain, cpu))
+        last = 0
+        last_cpu = manifest["cpu_origin_usec"]
+        for batch, entries in sorted(by_batch.items()):
+            doc = read(f"batch-{batch:06d}.json")
+            if (doc["batch"] != batch or doc["first"] != last or doc["end"] != entries[-1][0] + 1 or
+                    doc["first"] != entries[0][0] or doc["record_chain"] != entries[-1][1] or
+                    doc["previous_checkpoint"] != checkpoint_chain or len(entries) != doc["end"] - doc["first"] or
+                    len(entries) > policy.batch_units or
+                    doc["elapsed_end_ns"] < doc["elapsed_start_ns"] or
+                    (accounted and (not last_cpu <= doc["cpu_start_usec"] <= entries[0][2] or doc["cpu_end_usec"] < entries[-1][2])) or
+                    (not accounted and (doc["cpu_start_usec"] is not None or doc["cpu_end_usec"] is not None))):
+                raise raw.LocalAuditError("Batch checkpoint mismatch")
+            last = doc["end"]
+            last_cpu = doc["cpu_end_usec"]
+            checkpoint_chain = _chain(checkpoint_chain, doc)
+        if closure["reason"] == "PLAN_EXHAUSTED" and plan.next_unit() is not None:
+            raise raw.LocalAuditError("Premature plan exhaustion")
+        states = _final_states(plan, closure["reason"])
+        if (closure["attempted"] != len(starts) or last != len(starts) or closure["raw_bytes"] != amount or amount > policy.raw_cap or
+                closure["record_chain"] != record_chain or closure["checkpoint_chain"] != checkpoint_chain or
+                closure["dispositions_sha256"] != _digest(states) or closure["full_inventory_verified"] is not False or closure["fixture_only"] is not True or
+                set(snapshot) != expected or sum(x[6] for x in snapshot.values()) > policy.disk_cap or
+                (accounted and (type(closure["cpu_total_usec"]) is not int or closure["cpu_total_usec"] < last_cpu - manifest["cpu_origin_usec"])) or
+                (not accounted and closure["cpu_total_usec"] is not None) or
+                not previous_end <= closure["elapsed_ns"] <= 86_400 * NS):
+            raise raw.LocalAuditError("Session closure mismatch")
+        raw._finish_snapshot(path, fd, snapshot)
+        return {"integrity_verified": True, "fixture_only": True, "full_inventory_verified": False,
+                "state": "SEALED_FIXTURE" if all(s == "OBSERVED" for s, _ in states.values()) else "SEALED_PARTIAL",
+                "dispositions": states, "raw_bytes": amount, "batch_count": len(by_batch),
+                "cpu_accounting_verified": False, "cpu_record_consistency_verified": accounted,
+                "cgroup_enforced_recorded": accounted}
+    finally:
+        os.close(fd)
+
+
+REPLAY_PROGRAM = (GATE + "import json\nsys.path.insert(0, sys.argv[1])\n"
+    "from pve_deepaudit.mvp02_execution import verify_fixture_session,_digest\n"
+    "r=verify_fixture_session(sys.argv[2])\n"
+    "print(json.dumps({'integrity_verified':r['integrity_verified'],'result_sha256':_digest(r)},sort_keys=True))\n")
+
+
+def _bounded_replay(path, deadline, policy, boundary):
+    """Separate fixed verifier; no arbitrary command or unbounded output."""
+    if boundary.populated():
+        return {"state": "CONTAINMENT_UNCERTAIN", "integrity_verified": False}
+    hard_end = _boottime_ns() + min(deadline.remaining_ns(), policy.replay_ns)
+    end = hard_end - policy.term_ns - policy.kill_ns
+    if _boottime_ns() >= end:
+        return {"state": "FINALIZATION_DEADLINE", "integrity_verified": False}
+    proc = None
+    result = {"state": "REPLAY_FAILED", "integrity_verified": False}
+    try:
+        proc = subprocess.Popen((sys.executable, "-I", "-B", "-c", REPLAY_PROGRAM,
+                                 str(Path(__file__).resolve().parents[1]), str(path)),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            start_new_session=True, close_fds=True, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+        boundary.attach(proc)
+        if _boottime_ns() >= end or os.write(proc.stdin.fileno(), b"1") != 1:
+            raise raw.LocalAuditError("Replay release failed")
+        proc.stdin.close()
+        os.set_blocking(proc.stdout.fileno(), False)
+        data = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while _boottime_ns() < end and (selector.get_map() or not _exited(proc)):
+                for key, _ in selector.select(.02):
+                    try:
+                        chunk = os.read(key.fd, 4096)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                    data.extend(chunk)
+                    if len(data) > 4096:
+                        raise raw.LocalAuditError("Replay receipt cap exceeded")
+            if selector.get_map() or not _exited(proc):
+                result["state"] = "REPLAY_TIMEOUT"
+                return result
+        if boundary.populated() or proc.wait(timeout=.01) != 0:
+            return result
+        doc = json.loads(data)
+        if (type(doc) is dict and set(doc) == {"integrity_verified", "result_sha256"} and
+                doc["integrity_verified"] is True and raw._is_sha(doc["result_sha256"])):
+            result = {"state": "REPLAY_VERIFIED", **doc}
+        return result
+    except Exception:
+        return result
+    finally:
+        if proc is not None:
+            try:
+                if proc.returncode is None:
+                    _terminate(proc, boundary, hard_end, policy)
+            finally:
+                proc.stdin.close()
+                proc.stdout.close()

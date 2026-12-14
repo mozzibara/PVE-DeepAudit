@@ -102,6 +102,36 @@ def full_cpu_budget_fixture(audit, dedicated, output):
         os.close(fd)
 
 
+def mvp02_fixture(dedicated, output):
+    """Reuse this exact disposable service; no PVE, new delegation or privileges."""
+    from dataclasses import replace
+    from pve_deepaudit import mvp02_execution as e
+    from pve_deepaudit.mvp02_scheduler import NS, Unit
+    policy = replace(e.Policy(), batch_ns=30*NS, command_ns=8*NS,
+                     term_ns=200_000_000, kill_ns=2*NS, replay_ns=40*NS)
+    tasks = [(Unit("a", "synthetic-a", "g", 1), "ok"),
+             (Unit("b", "synthetic-b", "g", 1), "detached"),
+             (Unit("c", "synthetic-c", "g", 1), "ok")]
+    with patch.object(e, "PARENT", dedicated):
+        path = e.run_fixture_session(Path(output), tasks, policy=policy)
+    result = e.verify_fixture_session(path)
+    receipt = json.loads((path.parent / (path.name + "-verification.json")).read_text())
+    closure = json.loads((path / "closure.json").read_text())
+    require(result["integrity_verified"] and result["cgroup_enforced_recorded"] and
+            result["cpu_record_consistency_verified"] and closure["cpu_total_usec"] > 0,
+            "MVP02 cgroup/accounting replay failed")
+    require(result["dispositions"] == {"a": ("OBSERVED", None), "b": ("UNCERTAIN_EXECUTION", None),
+                                       "c": ("OBSERVED", None)}, "MVP02 target uncertainty isolation failed")
+    require(receipt["replay"]["state"] == "REPLAY_VERIFIED", "MVP02 bounded replay failed")
+    for i in range(3):
+        capture = json.loads((path / f"unit-{i:06d}.result.json").read_text())["capture"]
+        require(capture["host_containment_verified"], "MVP02 owned host boundary not closed")
+    require(not any(p.is_dir() for p in dedicated.iterdir()), "MVP02 leaf not cleaned")
+    print(json.dumps({"status": "MVP02_ACTUAL_DELEGATED_FIXTURE_VERIFIED", "actual_pve": False,
+                      "cpu_recorded_usec": closure["cpu_total_usec"], "limits": dict(e.LIMITS),
+                      "replay": True, "detached_uncertainty_preserved": True}, sort_keys=True))
+
+
 def main():
     require(os.geteuid() == 0 and os.environ.get("GITHUB_ACTIONS") == "true" and
             os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and not Path("/etc/pve").exists(),
@@ -183,6 +213,7 @@ finally:
         require(not any(p.is_dir() for p in dedicated.iterdir()), "Pressure fixture leaf not cleaned")
         full_cpu = full_cpu_budget_fixture(audit, dedicated, output)
         require(not any(p.is_dir() for p in dedicated.iterdir()), "Default CPU fixture leaf not cleaned")
+        mvp02_fixture(dedicated, output)
     dedicated.rmdir()
     print(json.dumps({"status": "ACTUAL_LOCAL_CGROUP_FIXTURE_VERIFIED", "attach_before_exec": True,
                       "setsid_descendant_detected_and_killed": True, "kernel_pid_denial_observed": True,
