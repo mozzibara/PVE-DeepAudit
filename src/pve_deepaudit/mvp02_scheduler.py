@@ -47,6 +47,11 @@ class SessionDeadline:
         self._last = now
         return now - self._start
 
+    def absolute_ns(self, *, collection=False):
+        """Fixed boot-clock endpoint, never derived from a later sample."""
+        seconds = COLLECTION_SECONDS if collection else SESSION_SECONDS
+        return self._start + seconds * NS
+
     def remaining_ns(self, *, collection=False):
         seconds = COLLECTION_SECONDS if collection else SESSION_SECONDS
         return max(0, seconds * NS - self.elapsed_ns())

@@ -334,6 +334,7 @@ class Ledger:
         else:
             samples = None
         start = None
+        waiting = False
         for index in range(61):
             if samples is None:
                 elapsed = self.deadline.elapsed_ns()
@@ -358,8 +359,14 @@ class Ledger:
             if rate or remaining < 15 * ex.NS or index == 60:
                 break
             if samples is None:
+                if not waiting:
+                    ex._notify_progress("W")
+                    waiting = True
                 self.check()
+                ex._notify_progress()
                 ex.time.sleep(15)
+        if waiting:
+            ex._notify_progress("E")
         expected = {"operation": op, "samples": trace, "requested_rate": rate,
                     "kernel_readback_recorded": self.delegated and rate != 0, "synthetic_sample": False}
         if self.fixtures is not None and rate and self.delegated:
@@ -436,7 +443,6 @@ class Ledger:
         self.check()
         if name in self.files:
             raise raw.LocalAuditError("Duplicate ledger record")
-        self.files.add(name)
         charge = ((len(raw._metadata_bytes(doc)) + 4095) // 4096) * 4096 + 4096
         if self.stored + charge > ex.DISK_CAP:
             raise raw.LocalAuditError("C06 ledger storage limit")
@@ -449,8 +455,13 @@ class Ledger:
             if raw._free(self.fd) - charge < reserve:
                 raise raw.LocalAuditError("C06 ledger storage limit")
             raw._publish(self.fd, name, doc)
+        self.files.add(name)
         self.stored += charge
         self.chain = ex._chain(self.chain, doc)
+        # Only newly committed or independently compared records qualify.
+        # A start marker or pressure heartbeat alone does not.
+        if not name.endswith(".start.json") and not name.startswith("pressure-"):
+            ex._notify_progress("P")
 
     def _projected_call(self, dispatch):
         """Common candidate capture/result/stop ledger, with offline transports only.
@@ -1029,6 +1040,7 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False,
         fd = raw._new_dir(parent, name)
         path = Path(base) / name
         def check():
+            ex._notify_progress()
             raw._check_path_binding(base, parent)
             raw._check_binding(parent, name, fd)
             if ex._boot_id() != boot or deadline.remaining_ns() == 0:
@@ -1064,7 +1076,10 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False,
                     raise raw.LocalAuditError("C06 verification receipt storage exhausted")
                 return {"profile": PROFILE, "session": name, "replay": replay, "actual_pve": False}
             if delegated:
-                receipt = ex._supervise_fixture(collect_and_verify, boundary=boundary, deadline=deadline, policy=ex.Policy())
+                # Keep a separate bounded window for committing the final
+                # receipt after independent collection/replay child exit.
+                receipt = ex._supervise_fixture(collect_and_verify, boundary=boundary, deadline=deadline,
+                                                policy=ex.Policy(), reserve_ns=30 * ex.NS)
             else:
                 receipt = collect_and_verify()
             check()
@@ -1075,7 +1090,19 @@ def run_fixture(base, *, node, window, fixtures, bounded=False, delegated=False,
                     or not raw._is_sha(receipt["replay"].get("result_sha256"))):
                 raise raw.LocalAuditError("C06 supervisor receipt binding mismatch")
             # Final receipt is published only after successful outer exit.
-            raw._publish(parent, name + "-verification.json", receipt)
+            # Its fsync is also inside a bounded child, not the parent loop.
+            def publish_receipt():
+                check()
+                raw._publish(parent, name + "-verification.json", receipt)
+                ex._notify_progress("P")
+                return {"published": True}
+            if delegated:
+                if ex._supervise_fixture(publish_receipt, boundary=boundary, deadline=deadline,
+                                          policy=ex.Policy()) != {"published": True}:
+                    raise raw.LocalAuditError("C06 receipt publication unverified")
+            else:
+                publish_receipt()
+            check()
         return path
     finally:
         if fd is not None:

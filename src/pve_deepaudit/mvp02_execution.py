@@ -823,6 +823,7 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
                 selector.register(pipe, selectors.EVENT_READ, name)
             while reason == "COMMAND_COMPLETE":
                 check()
+                _notify_progress()
                 boundary.check_limits()
                 if budget.sample(boundary.usage()) >= policy.hard_usec:
                     reason = "BATCH_CPU_HARD"
@@ -937,7 +938,76 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
     return result
 
 
-def _supervise_fixture(run, *, boundary, deadline, policy):
+# Private in-process emitter installed only in the forked collector or
+# fixed verifier. No arbitrary worker output can write this channel.
+_PROGRESS = None
+
+
+def _notify_progress(event="H"):
+    if _PROGRESS is not None:
+        _PROGRESS(event)
+
+
+class ProgressWatch:
+    """Parent-only clock. Heartbeats never renew meaningful progress."""
+    def __init__(self, now, policy):
+        self.heartbeat = self.progress = now
+        self.wait_start = None
+        self.policy = policy
+        self.sequence = 0
+
+    def accept(self, data, now):
+        for event in data:
+            if event == ord("H"):
+                self.heartbeat = now
+            elif event == ord("P"):
+                self.heartbeat = self.progress = now
+                self.sequence += 1
+            elif event == ord("W") and self.wait_start is None:
+                self.heartbeat = self.wait_start = now
+            elif event == ord("E") and self.wait_start is not None:
+                # Exclude a bounded, declared pressure wait, not arbitrary
+                # silence. Repeated heartbeats cannot extend its own limit.
+                self.progress = max(self.progress, self.progress + now - self.wait_start)
+                self.heartbeat, self.wait_start = now, None
+            else:
+                raise raw.LocalAuditError("Invalid supervisor progress event")
+
+    def check(self, now):
+        if now - self.heartbeat >= self.policy.stale_ns:
+            raise raw.LocalAuditError("C06 supervisor stale heartbeat; unverified evidence retained")
+        if self.wait_start is not None:
+            if now - self.wait_start >= self.policy.pressure_ns + 15 * NS:
+                raise raw.LocalAuditError("C06 supervisor pressure wait limit; unverified evidence retained")
+        elif now - self.progress >= self.policy.stale_ns:
+            raise raw.LocalAuditError("C06 supervisor no semantic progress; unverified evidence retained")
+
+
+class _ProgressPipe:
+    def __init__(self, fd, policy):
+        self.fd = fd
+        self.last = -10 * NS
+        self.interval = min(10 * NS, max(1, policy.stale_ns // 3))
+
+    def __call__(self, event):
+        now = _boottime_ns()
+        if event == "H" and now - self.last < self.interval:
+            return
+        if event not in ("H", "P", "W", "E"):
+            raise raw.LocalAuditError("Unregistered progress event")
+        try:
+            if os.write(self.fd, event.encode("ascii")) != 1:
+                raise raw.LocalAuditError("Short supervisor progress write")
+        except BlockingIOError:
+            # A full pipe already contains unread progress. A lost phase
+            # transition fails closed rather than extending any timeout.
+            if event in ("W", "E"):
+                raise raw.LocalAuditError("Supervisor phase channel full")
+            return
+        self.last = now
+
+
+def _supervise_fixture(run, *, boundary, deadline, policy, reserve_ns=0):
     """Independent parent for collection, report publication and replay.
 
     Only used by the existing disposable fixture entry point. Fork before
@@ -948,21 +1018,31 @@ def _supervise_fixture(run, *, boundary, deadline, policy):
     if Path("/etc/pve").exists() or threading.active_count() != 1:
         raise raw.LocalAuditError("Offline supervisor admission denied")
     boot = _boot_id()
-    hard_end = _boottime_ns() + deadline.remaining_ns()
+    deadline.elapsed_ns()
+    if type(reserve_ns) is not int or reserve_ns < 0:
+        raise ValueError("Invalid supervisor finalization reservation")
+    hard_end = deadline.absolute_ns() - reserve_ns
     soft_end = hard_end - policy.term_ns - policy.kill_ns
     if _boottime_ns() >= soft_end or boundary.populated():
         raise raw.LocalAuditError("No supervisor cleanup reservation")
     reader, writer = os.pipe()
+    progress_reader, progress_writer = os.pipe()
+    os.set_blocking(progress_reader, False)
+    os.set_blocking(progress_writer, False)
     try:
         pid = os.fork()
     except BaseException:
-        os.close(reader)
-        os.close(writer)
+        for fd in (reader, writer, progress_reader, progress_writer):
+            os.close(fd)
         raise
     if pid == 0:
         code = 1
         try:
+            global _PROGRESS
             os.close(reader)
+            os.close(progress_reader)
+            _PROGRESS = _ProgressPipe(progress_writer, policy)
+            _notify_progress()
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
             receipt = raw._metadata_bytes(run())
             if len(receipt) > 4096 or os.write(writer, receipt) != len(receipt):
@@ -971,6 +1051,8 @@ def _supervise_fixture(run, *, boundary, deadline, policy):
         finally:
             os._exit(code)
     os.close(writer)
+    os.close(progress_writer)
+    watch = ProgressWatch(_boottime_ns(), policy)
     status = None
     def poll():
         nonlocal status
@@ -1003,6 +1085,12 @@ def _supervise_fixture(run, *, boundary, deadline, policy):
                         raise raw.LocalAuditError("Supervisor receipt missing or oversized")
                     return json.loads(data)
                 raise raw.LocalAuditError("C06 supervisor child failed; unverified evidence retained")
+            try:
+                progress = os.read(progress_reader, 65536)
+            except BlockingIOError:
+                progress = b""
+            watch.accept(progress, now)
+            watch.check(now)
             pause(soft_end)
         raise raw.LocalAuditError("C06 outer deadline; unverified evidence retained")
     finally:
@@ -1029,6 +1117,7 @@ def _supervise_fixture(run, *, boundary, deadline, policy):
                 raise raw.LocalAuditError("C06 supervisor containment uncertain; owned evidence retained")
         finally:
             os.close(reader)
+            os.close(progress_reader)
 
 
 def _boot_id():
@@ -1460,14 +1549,17 @@ REPLAY_PROGRAM = (GATE + "import json\nsys.path.insert(0, sys.argv[1])\n"
 COLLECTOR_REPLAY_PROGRAM = REPLAY_PROGRAM.replace(
     "from pve_deepaudit.mvp02_execution import verify_fixture_session,_digest",
     "from pve_deepaudit.mvp02_collector import verify_session as verify_fixture_session\n"
-    "from pve_deepaudit.mvp02_execution import _digest")
+    "from pve_deepaudit import mvp02_execution as execution\n"
+    "from pve_deepaudit.mvp02_execution import _digest\n"
+    "execution._PROGRESS=lambda event: print('P',flush=True) if event=='P' else None")
 
 
 def _bounded_replay(path, deadline, policy, boundary, *, collector=False):
     """Separate fixed verifier; no arbitrary command or unbounded output."""
     if boundary.populated():
         return {"state": "CONTAINMENT_UNCERTAIN", "integrity_verified": False}
-    hard_end = _boottime_ns() + min(deadline.remaining_ns(), policy.replay_ns)
+    deadline.elapsed_ns()
+    hard_end = min(deadline.absolute_ns(), _boottime_ns() + policy.replay_ns)
     end = hard_end - policy.term_ns - policy.kill_ns
     if _boottime_ns() >= end:
         return {"state": "FINALIZATION_DEADLINE", "integrity_verified": False}
@@ -1488,6 +1580,7 @@ def _bounded_replay(path, deadline, policy, boundary, *, collector=False):
         with selectors.DefaultSelector() as selector:
             selector.register(proc.stdout, selectors.EVENT_READ)
             while _boottime_ns() < end and (selector.get_map() or not _exited(proc)):
+                _notify_progress()
                 boundary.check_limits()
                 for key, _ in selector.select(.02):
                     try:
@@ -1497,6 +1590,12 @@ def _bounded_replay(path, deadline, policy, boundary, *, collector=False):
                     if not chunk:
                         selector.unregister(key.fileobj)
                     data.extend(chunk)
+                    if collector:
+                        # A progress line comes only from the fixed verifier
+                        # after an independently validated ledger record.
+                        while data.startswith(b"P\n"):
+                            del data[:2]
+                            _notify_progress("P")
                     if len(data) > 4096:
                         raise raw.LocalAuditError("Replay receipt cap exceeded")
             if selector.get_map() or not _exited(proc):

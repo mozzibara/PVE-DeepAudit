@@ -104,6 +104,51 @@ class ExecutionTests(unittest.TestCase):
                                  deadline=deadline, policy=self.policy)
         self.assertLess(time.monotonic()-start, 3)
 
+    def test_t20_parent_progress_distinguishes_heartbeat_and_bounded_wait(self):
+        policy = replace(self.policy, stale_ns=NS, pressure_ns=3*NS)
+        watch = e.ProgressWatch(0, policy)
+        watch.accept(b"H", NS//2)
+        with self.assertRaisesRegex(raw.LocalAuditError, "no semantic progress"):
+            watch.check(NS)
+        watch = e.ProgressWatch(0, policy)
+        watch.accept(b"P", NS//2)
+        watch.check(NS)
+        self.assertEqual(watch.sequence, 1)
+        with self.assertRaisesRegex(raw.LocalAuditError, "stale heartbeat"):
+            watch.check(2*NS)
+        watch = e.ProgressWatch(0, policy)
+        watch.accept(b"W", NS//2)
+        for at in (NS, 3*NS//2, 2*NS, 5*NS//2):
+            watch.accept(b"H", at)
+            watch.check(at)
+        watch.accept(b"E", 3*NS)
+        watch.check(3*NS)
+        with self.assertRaisesRegex(raw.LocalAuditError,"Invalid supervisor progress event"):
+            watch.accept(b"X", 3*NS)
+
+    def test_t20_actual_parent_stops_heartbeat_only_child(self):
+        policy = replace(self.policy, stale_ns=300_000_000)
+        def heartbeat_only():
+            while True:
+                e._notify_progress()
+                time.sleep(.02)
+        started = time.monotonic()
+        with self.assertRaisesRegex(raw.LocalAuditError,"no semantic progress"):
+            e._supervise_fixture(heartbeat_only, boundary=e.FixtureGroup(),
+                                 deadline=SessionDeadline(), policy=policy)
+        self.assertLess(time.monotonic()-started, 3)
+
+    def test_t17_absolute_endpoint_does_not_move(self):
+        ticks = [10*NS]
+        deadline = SessionDeadline(clock_ns=lambda:ticks[0])
+        endpoint = deadline.absolute_ns()
+        cutoff = deadline.absolute_ns(collection=True)
+        ticks[0] += 82_800*NS
+        self.assertEqual(deadline.remaining_ns(collection=True),0)
+        self.assertEqual(deadline.remaining_ns(),3600*NS)
+        self.assertEqual(deadline.absolute_ns(),endpoint)
+        self.assertEqual(deadline.absolute_ns(collection=True),cutoff)
+
     def test_production_projection_minimizes_fields_and_rejects_duplicates(self):
         def project(kind, doc):
             return e._project_stdout(kind, json.dumps(doc).encode(), node="fixture")
