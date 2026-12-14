@@ -6,6 +6,16 @@ from ops.worker import initial_stage
 
 
 class InitialStageTests(unittest.TestCase):
+    def test_reviewed_rootfs_includes_c06_fixed_platform_binary(self):
+        from ops.worker import rootfs_builder, ci_runtime_acceptance
+        from pve_deepaudit import local_audit
+        window = {"node": "fixture", "since": 1700000000, "until": 1700000000+90*86400}
+        vector = local_audit._fixed_host_vectors("host-platform", v2=False, window=window)[0]
+        self.assertEqual(vector, ("/usr/bin/uname", "-srm"))
+        self.assertIn(vector[0], rootfs_builder.TOOLS)
+        self.assertIs(ci_runtime_acceptance.rootfs_builder.TOOLS, rootfs_builder.TOOLS)
+        self.assertEqual(len(rootfs_builder.TOOLS), len(set(rootfs_builder.TOOLS)))
+
     def test_rootfs_requires_exact_operator_confirmation_before_host_access(self):
         with patch.object(initial_stage, "_stage", side_effect=AssertionError("stage read")):
             with self.assertRaises(ValueError):
