@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from pve_deepaudit import local_audit as raw
@@ -20,6 +21,13 @@ class ExecutionTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
+        # The fixed Worker sandbox intentionally uses a 256 MiB tmpfs. Unit
+        # fixtures write only small files; model storage geometry explicitly
+        # without relaxing the production reserve or changing the sandbox.
+        geometry = patch.object(e.os, "fstatvfs", return_value=SimpleNamespace(
+            f_blocks=5_242_880, f_bavail=2_621_440, f_frsize=4096))
+        geometry.start()
+        self.addCleanup(geometry.stop)
         self.policy = replace(e.Policy(), batch_ns=12*NS, command_ns=4*NS,
                               term_ns=100_000_000, kill_ns=300_000_000, output_cap=8192, replay_ns=10*NS)
 
@@ -134,6 +142,28 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaises(raw.LocalAuditError):
             e.verify_fixture_session(path)
 
+    def test_t21_rechained_shared_error_continuation_rejected(self):
+        path, _ = self.run_plan(self.tasks("ok", "ok"))
+        first_path = path / "unit-000000.result.json"
+        second_path = path / "unit-000001.result.json"
+        batch_path = path / "batch-000000.json"
+        closure_path = path / "closure.json"
+        first = json.loads(first_path.read_text())
+        second = json.loads(second_path.read_text())
+        batch = json.loads(batch_path.read_text())
+        closure = json.loads(closure_path.read_text())
+        first["capture"].update(state="UNCERTAIN_EXECUTION", reason="SUPERVISOR_ERROR",
+                                unread_output_possible=True)
+        batch["record_chain"] = e._chain(e._chain("0" * 64, first), second)
+        closure["record_chain"] = batch["record_chain"]
+        closure["checkpoint_chain"] = e._chain("0" * 64, batch)
+        closure["dispositions_sha256"] = e._digest({"work-0": ("UNCERTAIN_EXECUTION", None),
+                                                   "work-1": ("OBSERVED", None)})
+        for file, document in ((first_path, first), (batch_path, batch), (closure_path, closure)):
+            file.write_bytes(raw._metadata_bytes(document))
+        with self.assertRaisesRegex(raw.LocalAuditError, "Launch after shared boundary uncertainty"):
+            e.verify_fixture_session(path)
+
     def test_t21_checkpoint_publication_guard(self):
         path, _ = self.run_plan(self.tasks("ok"))
         guard = path / ("closure.json" + raw._CHECKPOINT_SUFFIX)
@@ -147,6 +177,18 @@ class ExecutionTests(unittest.TestCase):
         with patch.object(e, "_memory_ready", return_value=False):
             path = e.run_fixture_session(self.base, self.tasks("ok"), policy=replace(self.policy, pressure_ns=40_000_000, cooldown_ns=10_000_000), allow_uncontained_fixture=True)
         self.assertEqual(e.verify_fixture_session(path)["dispositions"]["work-0"], ("NOT_ATTEMPTED", "RESOURCE_PRESSURE"))
+
+    def test_t22_real_reserve_calculation_rejects_256mib_geometry(self):
+        with patch.object(e.os, "fstatvfs", return_value=SimpleNamespace(
+                f_blocks=65536, f_bavail=65000, f_frsize=4096)):
+            fd = raw._private_dir(self.base)
+            try:
+                self.assertEqual(e._space(fd, self.policy, 0), 0)
+            finally:
+                os.close(fd)
+            path, verdict = self.run_plan(self.tasks("ok"))
+        self.assertEqual(verdict["dispositions"]["work-0"], ("NOT_ATTEMPTED", "STORAGE_LIMIT"))
+        self.assertFalse(list(path.glob("unit-*.start.json")))
 
     def test_t20_replay_watchdog_retains_raw(self):
         with patch.object(e, "REPLAY_PROGRAM", e.GATE + "time.sleep(60)"), patch.object(e, "_memory_ready", return_value=True):
@@ -190,6 +232,54 @@ class ExecutionTests(unittest.TestCase):
             sink.close()
             os.close(fd)
 
+    def test_t19_sampled_limits_drift_and_readback_failure(self):
+        controls = dict(e.LIMITS)
+        clock = [0]
+        leaf = e.Leaf(-1, lambda: None)
+        with patch.object(e, "_boottime_ns", side_effect=lambda: clock[0]), \
+                patch.object(raw, "_control_read", side_effect=lambda fd, key: controls[key]):
+            leaf.check_limits(force=True)
+            controls["cpu.max"] = "max 100000"
+            clock[0] = NS
+            with self.assertRaises(e.SharedBoundaryError):
+                leaf.check_limits()
+            controls["cpu.max"] = e.LIMITS["cpu.max"]
+            leaf.check_limits(force=True)
+            controls["pids.max"] = "max"
+            with self.assertRaises(e.SharedBoundaryError):
+                leaf.check_limits(force=True)
+        with patch.object(raw, "_control_read", side_effect=OSError("fixture readback")):
+            with self.assertRaises(e.SharedBoundaryError):
+                leaf.check_limits(force=True)
+
+    def test_t19_shared_error_stops_other_targets_even_after_cleanup(self):
+        # Simulated cgroup boundary; the actual subprocess is the harmless
+        # fixed Linux worker. No kernel enforcement is asserted by this test.
+        for exception, reason in ((e.SharedBoundaryError, "CGROUP_LIMIT_DRIFT"),
+                                  (ValueError, "SUPERVISOR_ERROR")):
+            with self.subTest(reason=reason):
+                class SimulatedBoundary(e.FixtureGroup):
+                    enforced = True
+                    checks = 0
+                    def check_limits(self, *, force=False):
+                        if force:
+                            self.checks += 1
+                            if self.checks >= 2:
+                                raise exception("injected shared boundary failure")
+                with patch.object(e, "_memory_ready", return_value=True):
+                    path = e._run_session(self.base, self.tasks("ok", "ok"), self.policy,
+                                          SimulatedBoundary(), SessionDeadline())
+                capture = json.loads((path / "unit-000000.result.json").read_text())["capture"]
+                self.assertEqual(capture["reason"], reason)
+                self.assertTrue(capture["host_containment_verified"])
+                self.assertEqual(capture["state"], "UNCERTAIN_EXECUTION")
+                self.assertEqual(len(list(path.glob("unit-*.start.json"))), 1)
+                verdict = e.verify_fixture_session(path)
+                self.assertEqual(verdict["dispositions"]["work-1"], ("NOT_ATTEMPTED", "SHARED_CONTAINMENT_UNCERTAIN"))
+                self.assertEqual(verdict["state"], "SEALED_PARTIAL")
+                receipt = json.loads((path.parent / (path.name + "-verification.json")).read_text())
+                self.assertFalse(receipt["replay"]["integrity_verified"])
+
     def test_cgroup_requires_explicit_delegation_and_exact_controls(self):
         self.assertEqual(dict(e.LIMITS), {"cpu.max":"25000 100000", "memory.high":"268435456", "memory.max":"536870912", "memory.swap.max":"0", "memory.oom.group":"1", "pids.max":"32"})
         with self.assertRaises(raw.LocalAuditError):
@@ -197,7 +287,17 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaises(raw.LocalAuditError):
             e._write_control(-1, "cpu.max", "max 100000")
         with patch.object(e, "PARENT", Path("/sys/fs/cgroup/nonexistent-mvp02-test")):
-            with self.assertRaises(OSError):
+            try:
+                e.run_fixture_session(self.base, self.tasks("ok"), policy=self.policy)
+            except OSError:
+                pass  # The predelegated parent is absent.
+            except raw.LocalAuditError as exc:
+                # A Worker sandbox may expose no cgroup mount at all.
+                self.assertEqual(str(exc), "Unified cgroup v2 required")
+            else:
+                self.fail("Missing cgroup delegation was admitted")
+        with patch.object(Path, "read_text", return_value=""):
+            with self.assertRaisesRegex(raw.LocalAuditError, "Unified cgroup v2 required"):
                 e.run_fixture_session(self.base, self.tasks("ok"), policy=self.policy)
         self.assertEqual(list(self.base.iterdir()), [])
 

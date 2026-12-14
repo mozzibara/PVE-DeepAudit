@@ -120,11 +120,30 @@ def _write_control(fd, name, value):
         os.close(handle)
 
 
+class SharedBoundaryError(raw.LocalAuditError):
+    """The shared resource policy is no longer independently established."""
+
+
 class Leaf:
     enforced = True
 
     def __init__(self, fd, validate):
         self.fd, self.validate = fd, validate
+        self._last_limit_check = None
+
+    def check_limits(self, *, force=False):
+        # Bound readback overhead; force checks on both sides of each unit.
+        # This detects sampled drift, not a transient change between samples.
+        now = _boottime_ns()
+        if not force and self._last_limit_check is not None and now - self._last_limit_check < NS:
+            return
+        try:
+            self.validate()
+            if any(raw._control_read(self.fd, key) != value for key, value in LIMITS.items()):
+                raise SharedBoundaryError("Cgroup limits changed")
+        except (OSError, raw.LocalAuditError) as exc:
+            raise SharedBoundaryError("Cgroup resource boundary unverified") from exc
+        self._last_limit_check = now
 
     def usage(self):
         self.validate()
@@ -145,8 +164,7 @@ class Leaf:
         self.validate()
         if self.populated() or _exited(proc):
             raise raw.LocalAuditError("Cgroup not empty or worker exited")
-        if any(raw._control_read(self.fd, key) != value for key, value in LIMITS.items()):
-            raise raw.LocalAuditError("Cgroup limits changed")
+        self.check_limits(force=True)
         _write_control(self.fd, "cgroup.procs", str(proc.pid))
         if set(raw._control_read(self.fd, "cgroup.procs").split()) != {str(proc.pid)}:
             raise raw.LocalAuditError("Cgroup attach not confirmed")
@@ -222,6 +240,8 @@ class FixtureGroup:
     enforced = False
     def usage(self):
         return 0  # Never interpreted as measured CPU.
+    def check_limits(self, *, force=False):
+        pass  # Group-only fixtures never establish kernel control.
     def attach(self, proc):
         pass
     def populated(self):
@@ -298,6 +318,7 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
     contained = False
     try:
         check()
+        boundary.check_limits(force=True)
         proc = subprocess.Popen((sys.executable, "-I", "-B", "-c", GATE + PROGRAMS[mode]),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             start_new_session=True, close_fds=True, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
@@ -315,6 +336,7 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
                 selector.register(pipe, selectors.EVENT_READ, name)
             while reason == "COMMAND_COMPLETE":
                 check()
+                boundary.check_limits()
                 if budget.sample(boundary.usage()) >= policy.hard_usec:
                     reason = "BATCH_CPU_HARD"
                     break
@@ -350,12 +372,14 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
                         reason = "OUTPUT_LIMIT" if sum(counts.values()) >= cap else "STORAGE_LIMIT"
                         break
         if reason == "COMMAND_COMPLETE":
+            boundary.check_limits(force=True)
             rc = proc.wait(timeout=.01)
             contained = boundary.enforced and not boundary.populated()
         else:
             rc, contained = _terminate(proc, boundary, hard_end, policy, immediate=reason == "BATCH_CPU_HARD")
+            boundary.check_limits(force=True)
     except BaseException as exc:
-        reason = "SUPERVISOR_ERROR"
+        reason = "CGROUP_LIMIT_DRIFT" if isinstance(exc, SharedBoundaryError) else "SUPERVISOR_ERROR"
         if proc is not None and proc.returncode is None:
             try:
                 rc, contained = _terminate(proc, boundary, hard_end, policy)
@@ -377,7 +401,7 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
         if boundary.enforced and not contained:
             state = "UNCERTAIN_EXECUTION"
     else:
-        state = "UNCERTAIN_EXECUTION" if not contained or reason in ("BATCH_CPU_HARD", "DESCENDANTS_UNCONFIRMED", "SUPERVISOR_ERROR") else "PARTIAL"
+        state = "UNCERTAIN_EXECUTION" if not contained or reason in ("BATCH_CPU_HARD", "DESCENDANTS_UNCONFIRMED", "SUPERVISOR_ERROR", "CGROUP_LIMIT_DRIFT") else "PARTIAL"
     return {"state": state, "reason": reason, "returncode": rc, "host_containment_verified": contained,
         "pid": proc.pid if proc is not None else None, "released": released,
         "discarded_bytes_lower_bound": discarded, "unread_output_possible": reason != "COMMAND_COMPLETE",
@@ -551,7 +575,7 @@ def _run_session(base, tasks, policy, boundary, deadline):
                           for stream in result["streams"].values() for p in stream["parts"])
             cpu = boundary.usage()
             budget.sample(cpu)
-            if budget.last - budget.base >= policy.hard_usec:
+            if budget.last - budget.base >= policy.hard_usec and result["reason"] not in ("SUPERVISOR_ERROR", "CGROUP_LIMIT_DRIFT"):
                 result.update(state="UNCERTAIN_EXECUTION", reason="BATCH_CPU_HARD")
             terminal = {"start_sha256": _digest(start), "elapsed_ns": deadline.elapsed_ns(),
                 "cpu_usec": cpu if boundary.enforced else None, "capture": result}
@@ -559,7 +583,8 @@ def _run_session(base, tasks, policy, boundary, deadline):
             record_chain = _chain(record_chain, terminal)
             plan.settle(unit.key, result["state"])
             sequence += 1
-            if result["state"] == "UNCERTAIN_EXECUTION" and not result["host_containment_verified"]:
+            if result["state"] == "UNCERTAIN_EXECUTION" and (not result["host_containment_verified"] or
+                    result["reason"] in ("SUPERVISOR_ERROR", "CGROUP_LIMIT_DRIFT")):
                 reason = "SHARED_CONTAINMENT_UNCERTAIN"
                 break
         checkpoint()
@@ -639,9 +664,12 @@ def verify_fixture_session(path):
         by_batch = {}
         accounted = manifest["boundary"] == "cgroup-v2"
         previous_cpu = manifest["cpu_origin_usec"]
+        shared_stop = False
         if (accounted and (type(previous_cpu) is not int or previous_cpu < 0)) or (not accounted and previous_cpu is not None):
             raise raw.LocalAuditError("Invalid CPU origin")
         for sequence, (start, terminal) in enumerate(sorted(starts, key=lambda pair: pair[0]["sequence"])):
+            if shared_stop:
+                raise raw.LocalAuditError("Launch after shared boundary uncertainty")
             i = start["index"]
             unit = plan.next_unit()
             if (type(i) is not int or not 0 <= i < len(rows) or unit != rows[i][0] or
@@ -677,6 +705,10 @@ def verify_fixture_session(path):
                     capture["streams"]["stdout"]["bytes"] != 8 or
                     capture["streams"]["stdout"]["sha256"] != hashlib.sha256(b"fixture\n").hexdigest() or capture["streams"]["stderr"]["bytes"] != 0):
                 raise raw.LocalAuditError("Unsupported observed fixture result")
+            if capture["reason"] in ("SUPERVISOR_ERROR", "CGROUP_LIMIT_DRIFT") and capture["state"] != "UNCERTAIN_EXECUTION":
+                raise raw.LocalAuditError("Shared boundary error cannot be a verified result")
+            shared_stop = capture["state"] == "UNCERTAIN_EXECUTION" and (
+                not capture["host_containment_verified"] or capture["reason"] in ("SUPERVISOR_ERROR", "CGROUP_LIMIT_DRIFT"))
             plan.settle(unit.key, capture["state"])
             record_chain = _chain(record_chain, terminal)
             by_batch.setdefault(start["batch"], []).append((sequence, record_chain, cpu))
@@ -697,6 +729,8 @@ def verify_fixture_session(path):
             checkpoint_chain = _chain(checkpoint_chain, doc)
         if closure["reason"] == "PLAN_EXHAUSTED" and plan.next_unit() is not None:
             raise raw.LocalAuditError("Premature plan exhaustion")
+        if shared_stop != (closure["reason"] == "SHARED_CONTAINMENT_UNCERTAIN"):
+            raise raw.LocalAuditError("Shared boundary closure mismatch")
         states = _final_states(plan, closure["reason"])
         if (closure["attempted"] != len(starts) or last != len(starts) or closure["raw_bytes"] != amount or amount > policy.raw_cap or
                 closure["record_chain"] != record_chain or closure["checkpoint_chain"] != checkpoint_chain or
@@ -733,6 +767,7 @@ def _bounded_replay(path, deadline, policy, boundary):
     proc = None
     result = {"state": "REPLAY_FAILED", "integrity_verified": False}
     try:
+        boundary.check_limits(force=True)
         proc = subprocess.Popen((sys.executable, "-I", "-B", "-c", REPLAY_PROGRAM,
                                  str(Path(__file__).resolve().parents[1]), str(path)),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -746,6 +781,7 @@ def _bounded_replay(path, deadline, policy, boundary):
         with selectors.DefaultSelector() as selector:
             selector.register(proc.stdout, selectors.EVENT_READ)
             while _boottime_ns() < end and (selector.get_map() or not _exited(proc)):
+                boundary.check_limits()
                 for key, _ in selector.select(.02):
                     try:
                         chunk = os.read(key.fd, 4096)
@@ -759,6 +795,7 @@ def _bounded_replay(path, deadline, policy, boundary):
             if selector.get_map() or not _exited(proc):
                 result["state"] = "REPLAY_TIMEOUT"
                 return result
+        boundary.check_limits(force=True)
         if boundary.populated() or proc.wait(timeout=.01) != 0:
             return result
         doc = json.loads(data)
