@@ -362,18 +362,144 @@ class CollectorTests(unittest.TestCase):
             c.verify_session(path)
 
     def test_large_discovery_retains_all_target_dispositions(self):
-        _, _, data = self.fixtures(deep.C06_TARGET_LIMIT + 1)
+        # Actual sealed collector + independent replay, not only plan construction.
+        _, rows, data = self.fixtures(0, 1002)
+        rows[-1]["status"] = "running"
+        data[_RESOURCES] = blob(rows)
         path = self.run_case(data)
         result = c.verify_session(path)
-        self.assertEqual(result["stop_reason"], "INVENTORY_BOUND")
-        self.assertFalse(result["plan_complete"])
+        self.assertEqual(result["stop_reason"], "PLAN_EXHAUSTED")
+        self.assertEqual((result["discovered"], result["guest_reports"], result["eligible"]), (1002, 1002, 1))
+        self.assertEqual(result["planned"], result["assigned_sources"])
+        self.assertEqual(sum(result["counts"].values()), result["planned"])
         pages = [json.loads(p.read_text()) for p in sorted(path.glob("discovery-page-*.json"))]
-        self.assertEqual([(p["first"], p["end"]) for p in pages], [(0,128),(128,256),(256,384),(384,512),(512,513)])
-        self.assertEqual(len({r["vmid"] for p in pages for r in p["rows"]}), 513)
-        self.assertTrue(all(r["disposition"] == "NOT_ATTEMPTED" for p in pages for r in p["rows"]))
-        self.assertEqual(len(result["unplanned_targets"]), 513)
+        self.assertEqual([(p["first"], p["end"]) for p in pages],
+                         [(i,min(i+128,1002)) for i in range(0,1002,128)])
+        self.assertEqual(len({r["vmid"] for p in pages for r in p["rows"]}), 1002)
         source = json.loads((path/"guest-resources.result.json").read_text())["streams"]["stdout"]["sha256"]
         self.assertTrue(all(p["source_sha256"] == source for p in pages))
+        index = json.loads((path/"inventory.json").read_text())
+        self.assertEqual(index["inventory_count"], 1002)
+        self.assertNotIn("inventory", index)
+        for prefix, count in (("assignment-page",result["assignment_pages"]),
+                              ("plan-page",result["plan_pages"]),
+                              ("disposition-page",result["disposition_pages"])):
+            files = sorted(path.glob(prefix+"-*.json"))
+            self.assertEqual(len(files),count)
+            docs = [json.loads(p.read_text()) for p in files]
+            self.assertEqual(docs[0]["first"], 0)
+            self.assertEqual(docs[-1]["end"], result["planned"])
+            self.assertTrue(all(a["end"] == b["first"] for a,b in zip(docs,docs[1:])))
+            self.assertTrue(all(p.stat().st_size <= raw.META_CAP for p in files))
+        self.assertTrue((path/"e1000-config.result.json").exists())
+        last = json.loads((path/"guest-1001.json").read_text())
+        self.assertEqual(last["vmid"], "1101")
+        self.assertEqual(last["observations"]["platform"]["distribution_id"], "debian")
+        start = json.loads((path/"g000-kernel-read.start.json").read_text())
+        self.assertEqual(start["argv"][2], "1101")
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        page = path/"plan-page-000000.json"
+        doc = json.loads(page.read_text())
+        doc["rows"][0]["slot"] = "invalid"
+        page.write_text(json.dumps(doc))
+        with self.assertRaises(raw.LocalAuditError):
+            c.verify_session(path)
+
+    def test_large_plan_pressure_stop_keeps_source_assignment(self):
+        _, _, data = self.fixtures(513)
+        with patch.object(ex, "_space", return_value=4*1024**2):
+            path = self.run_case(data)
+            report = c.verify_session(path)
+        self.assertEqual(report["stop_reason"], "PLAN_STORAGE_LIMIT")
+        self.assertFalse(report["plan_complete"])
+        self.assertEqual(report["completed_operations"], 2)
+        self.assertEqual(report["unadmitted_source_state"], "NOT_ATTEMPTED")
+        rows = [row for p in sorted(path.glob("assignment-page-*.json"))
+                for row in json.loads(p.read_text())["rows"]]
+        self.assertEqual(len(rows), report["assigned_sources"])
+        self.assertEqual(len({r["target"] for r in rows}), 514)
+        self.assertTrue(any(r["slot"] == "g512-kernel" for r in rows))
+        targets = [r for p in sorted(path.glob("unplanned-target-page-*.json"))
+                   for r in json.loads(p.read_text())["rows"]]
+        self.assertEqual(len(targets),513)
+        self.assertTrue(all(r["reason"] == "PLAN_STORAGE_LIMIT" for r in targets))
+
+    def test_four_digit_slots_and_no_legacy_widening(self):
+        nodes, rows, _ = self.fixtures(1001, 0, "qemu")
+        inventory = deep._c06_inventory(nodes, rows, "fixture")
+        plan = dict(node="fixture", inventory=inventory, origin_run="run-"+"0"*32,
+                    origin_inventory_sha256="a"*64, projection_profile=deep.PROFILE,
+                    collector_profile=c.PROFILE, metadata_profile=raw.GUEST_METADATA_PROFILE,
+                    qga_metadata_profile=raw.QGA_DIRECT_PROFILE, runtime_profile=raw.GUEST_RUNTIME_PROFILE,
+                    partition_profile=raw.PARTITION_PROFILE)
+        generations = {"qemu:"+r["vmid"]: "generation" for r in inventory}
+        work = c.build_plan(plan, generations, "host")
+        self.assertTrue(any(w.slot == "g1000-kernel" for w in work))
+        self.assertEqual(len({w.unit.key for w in work}),len(work))
+        fair = FairPlan([w.unit for w in work], deadline=SessionDeadline(clock_ns=lambda: 0))
+        first = []
+        for _ in range(1002):
+            unit = fair.next_unit()
+            first.append(unit.target)
+            fair.settle(unit.key, "OBSERVED")
+        self.assertEqual(set(first), {"host", *generations})
+        dispatch = c.fixed_dispatch(None,node="fixture",window=self.window,
+                                   operation="g1000-generation-pre-config",plan=plan)
+        self.assertEqual(dispatch.argv, _target_path("fixture", {"type":"qemu","vmid":"1100"},"config"))
+        self.assertEqual(c.projection_kind(dispatch), "guard-config")
+        with self.assertRaises(raw.LocalAuditError):
+            c.fixed_dispatch(None,node="fixture",window=self.window,
+                             operation="g01000-generation-pre-config",plan=plan)
+        with self.assertRaises(raw.LocalAuditError):
+            deep._guest_routes({k:v for k,v in plan.items() if k != "collector_profile"})
+        stopped = dict(plan, inventory=[dict(row,status="stopped") for row in inventory],
+                       metadata_profile=raw.GUEST_METADATA_PROFILE)
+        with patch.object(deep,"_guest_fresh",return_value=True):
+            dispatch = c.fixed_dispatch(None,node="fixture",window=self.window,
+                                       operation="e1000-config",plan=stopped)
+        self.assertEqual(dispatch.argv, _target_path("fixture", {"type":"qemu","vmid":"1100"},"config"))
+
+    def test_large_plan_memory_stop_preserves_assignment(self):
+        # Real deterministic estimate overflow; the separate verifier
+        # must reach the same decision without inheriting any mocks.
+        nodes, rows, _ = self.fixtures(1600, 0, "qemu")
+        path = self.run_case({_NODES:blob(nodes), _RESOURCES:blob(rows)})
+        report = c.verify_session(path)
+        self.assertEqual(report["stop_reason"], "PLAN_MEMORY_LIMIT")
+        self.assertEqual(report["completed_operations"],2)
+        self.assertEqual(report["unadmitted_source_state"],"NOT_ATTEMPTED")
+        self.assertGreater(report["assigned_sources"] * c.PLAN_UNIT_ESTIMATE,c.PLAN_MEMORY_BYTES)
+        self.assertEqual(report["plan_pages"],0)
+        self.assertEqual(report["unplanned_target_pages"],13)
+
+    def test_route_index_rejects_source_change_and_wrong_binding(self):
+        _, _, data = self.fixtures(0, 1)
+        path = self.run_case(data)
+        plan = json.loads((path/"inventory.json").read_text())
+        fd = raw._private_dir(path)
+        try:
+            index = deep.C06RouteIndex(fd, plan, ex.SEGMENT)
+            self.assertTrue(index.fresh(fd,plan,ex.SEGMENT))
+            with self.assertRaises(raw.LocalAuditError):
+                index.fresh(fd,dict(plan),ex.SEGMENT)
+            part = next(path.glob("guest-resources.stdout.part-*"))
+            original = part.read_bytes()
+            part.write_bytes(original+b" ")
+            with self.assertRaisesRegex(raw.LocalAuditError,"indexed discovery changed"):
+                index.fresh(fd,plan,ex.SEGMENT)
+        finally:
+            os.close(fd)
+
+    def test_inventory_capture_limit_never_invents_discovery(self):
+        _, _, data = self.fixtures(0)
+        data[_RESOURCES] = b" " * raw.PARSE_CAP + b"[]"
+        path = self.run_case(data)
+        report = c.verify_session(path)
+        self.assertEqual(report["stop_reason"],"INVENTORY_CAPTURE_LIMIT")
+        self.assertIsNone(report["discovered"])
+        self.assertFalse(report["plan_complete"])
+        self.assertFalse(report["full_inventory_verified"])
+        self.assertFalse(list(path.glob("discovery-page-*.json")))
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
 
     def test_discovery_cross_page_duplicate_rejected(self):

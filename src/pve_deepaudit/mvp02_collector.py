@@ -6,7 +6,7 @@ The registered vectors are evidence identities, never caller commands.
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, replace
 import fcntl
 import hashlib
@@ -28,6 +28,12 @@ DETAIL = tuple(dict.fromkeys((*raw.HOST_DOMAIN_REGISTRY, *raw.HOST_EXTRA_REGISTR
                              *raw.HOST_INVENTORY_REGISTRY, *raw.HOST_RUNTIME_REGISTRY)))
 DEEP = ("pve-storage-config", "pve-backup-jobs", *raw.HOST_PERSONAL_REGISTRY, *raw.HOST_PERSONAL_EXTENDED_REGISTRY)
 PAGES = raw.ADAPTIVE_PAGE_IDS
+# 512 is now a document-layout threshold, never a target admission limit.
+PAGED_INVENTORY_THRESHOLD = 512
+# Conservative in-memory plan estimate within the existing 256 MiB soft
+# envelope. This is a planning limit, not a measured RSS guarantee.
+PLAN_MEMORY_BYTES = 64 * 1024**2
+PLAN_UNIT_ESTIMATE = 2048
 
 
 @dataclass(frozen=True)
@@ -43,23 +49,48 @@ def _work(target, generation, stage, source, slot, page=None):
     return Work(Unit(key, target, generation, stage), source, slot, page)
 
 
-def build_plan(plan, generations, host_generation):
-    """Every discovered target has a disposition; no eight/900 admission cut."""
-    rows = []
+def _work_specs(plan, selected, external):
+    """Finite work sources independent of live generation qualification."""
     for stage, names in ((1, CORE), (2, tuple(n for n in DETAIL if n not in CORE)), (3, DEEP), (4, PAGES)):
-        rows.extend(_work("host", host_generation, stage, name, name,
-                          PAGES.index(name) if name in PAGES else None) for name in names)
-    for i, target in enumerate(deep._guest_selected(plan)):
+        for name in names:
+            yield "host", stage, name, name, PAGES.index(name) if name in PAGES else None
+    for i, target in enumerate(selected):
         key = target["type"] + ":" + target["vmid"]
         prefix = f"g{i:03d}-"
         for probe in raw._guest_probes(plan, target):
             stage = 1 if probe in (*raw.QGA_DIRECT_PROBES, "kernel", "os") else 3 if probe in raw.GUEST_APPLIANCE_REGISTRY else 2
-            rows.append(_work(key, generations[key], stage, probe, prefix + probe,
-                              raw.DEB_PAGES.index(probe) if probe in raw.DEB_PAGES else None))
-    for i, target in enumerate(deep._guest_external_targets(plan)):
-        key = target["type"] + ":" + target["vmid"]
-        rows.append(_work(key, generations[key], 1, "external-config", f"e{i:03d}-config"))
-    return rows
+            yield key, stage, probe, prefix + probe, raw.DEB_PAGES.index(probe) if probe in raw.DEB_PAGES else None
+    for i, target in enumerate(external):
+        yield target["type"] + ":" + target["vmid"], 1, "external-config", f"e{i:03d}-config", None
+
+
+def build_plan(plan, generations, host_generation, *, route_index=None):
+    """Every discovered target has a disposition; no eight/900/512 cut."""
+    selected = deep._guest_selected(plan) if route_index is None else route_index.selected
+    external = deep._guest_external_targets(plan) if route_index is None else route_index.external
+    return [_work(target, host_generation if target == "host" else generations[target],
+                  stage, source, slot, page)
+            for target, stage, source, slot, page in _work_specs(plan, selected, external)]
+
+
+def _put_rows(ledger, prefix, rows):
+    """Bound metadata by both row count and serialized bytes; replay same partition."""
+    first, pages, pending, size = 0, 0, [], 0
+    for row in rows:
+        amount = len(raw._metadata_bytes(row))
+        if amount > raw.META_CAP - 1024:
+            raise raw.LocalAuditError("C06 paged metadata row exceeds cap")
+        if pending and (len(pending) == 128 or size + amount > raw.META_CAP - 1024):
+            ledger.put(f"{prefix}-{pages:06d}.json", {"first": first, "end": first+len(pending), "rows": pending})
+            first += len(pending)
+            pages += 1
+            pending, size = [], 0
+        pending.append(row)
+        size += amount
+    if pending:
+        ledger.put(f"{prefix}-{pages:06d}.json", {"first": first, "end": first+len(pending), "rows": pending})
+        pages += 1
+    return pages
 
 
 @dataclass(frozen=True)
@@ -74,7 +105,7 @@ class Dispatch:
         return replace(self, argv=None)
 
 
-def fixed_dispatch(fd, *, node, window, operation, plan=None):
+def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
     """Canonical typed dispatch candidate; never accepts caller argv.
 
     Preserve the existing reviewed vector generators, saved target guards and
@@ -95,15 +126,21 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None):
         return Dispatch(operation, "host", vector)
     if type(plan) is not dict or plan.get("collector_profile") != PROFILE or plan.get("node") != node:
         raise raw.LocalAuditError("C06 guest dispatch requires bound plan")
-    initial = re.fullmatch(r"g([0-9]{3})-generation-pre-(config|status)", operation)
+    if not re.fullmatch(r"(?:g" + deep.C06_SLOT_PATTERN + r"-.+|e" + deep.C06_SLOT_PATTERN + r"-config)", operation):
+        raise raw.LocalAuditError("Unregistered C06 guest slot")
+    initial = re.fullmatch(r"g(" + deep.C06_SLOT_PATTERN + r")-generation-pre-(config|status)", operation)
     if initial:
-        selected = deep._guest_selected(plan)
+        if route_index is not None:
+            if type(route_index) is not deep.C06RouteIndex:
+                raise raw.LocalAuditError("Invalid C06 route index")
+            route_index.fresh(fd, plan, ex.SEGMENT)
+        selected = deep._guest_selected(plan) if route_index is None else route_index.selected
         index = int(initial[1])
         if index >= len(selected):
             raise raw.LocalAuditError("Unregistered initial guard slot")
         vector = _target_path(node, selected[index], "config" if initial[2] == "config" else "status/current")
     else:
-        vector = deep._guest_expected_argv(fd, plan, operation, ex.SEGMENT)
+        vector = deep._guest_expected_argv(fd, plan, operation, ex.SEGMENT, route_index=route_index)
     if vector is not None and not raw._registered_local_guest_argv(vector):
         raise raw.LocalAuditError("C06 unregistered fixed guest vector")
     if vector is not None and raw._guest_min_timeout((*raw.RESOURCE_WRAPPER, *vector)) > 30:
@@ -111,14 +148,14 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None):
     return Dispatch(operation, "guest", vector)
 
 
-def production_dispatch(fd, *, node, window, operation, plan=None):
+def production_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
     """Resolve a production-shaped candidate, not a Native launch grant.
 
     Only sources with a reviewed pre-persistence projection are eligible.
     Reuse the same plan/target guard resolver, never accept an argv override.
     Unreviewed routes retain an explicit unavailable disposition.
     """
-    dispatch = fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan)
+    dispatch = fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=route_index)
     projection = projection_kind(dispatch)
     return (dispatch if projection is not None or dispatch.argv is None else
             replace(dispatch.denied(), unavailable_reason="PROJECTION_UNREVIEWED"), projection)
@@ -143,20 +180,20 @@ def projection_kind(dispatch):
                       **{p: p for p in ("pressure-cpu", "pressure-memory", "pressure-io")},
                       **{"host-"+p: p for p in ("service-files", "service-units", "timer-files", "timer-units")}}.get(operation)
     elif dispatch.family == "guest" and dispatch.argv is not None:
-        if re.fullmatch(r"g[0-9]{3}-.+-(?:pre|post)-config", operation):
+        if re.fullmatch(r"g" + deep.C06_SLOT_PATTERN + r"-.+-(?:pre|post)-config", operation):
             projection = "guard-config"
-        elif re.fullmatch(r"g[0-9]{3}-.+-(?:pre|post)-status", operation):
+        elif re.fullmatch(r"g" + deep.C06_SLOT_PATTERN + r"-.+-(?:pre|post)-status", operation):
             projection = "guard-status"
-        elif re.fullmatch(r"g[0-9]{3}-capabilities", operation):
+        elif re.fullmatch(r"g" + deep.C06_SLOT_PATTERN + r"-capabilities", operation):
             projection = "qga-capabilities"
-        elif re.fullmatch(r"g[0-9]{3}-(kernel|os)-read", operation):
+        elif re.fullmatch(r"g" + deep.C06_SLOT_PATTERN + r"-(kernel|os)-read", operation):
             kind = "kernel" if operation.endswith("-kernel-read") else "os-release"
             if dispatch.argv[:3] == ("/usr/sbin/qm", "guest", "exec"):
                 projection = "qga-" + kind
             elif dispatch.argv[:2] == ("/usr/sbin/pct", "exec"):
                 projection = kind
         else:
-            match = re.fullmatch(r"g[0-9]{3}-(.+)-read", operation)
+            match = re.fullmatch(r"g" + deep.C06_SLOT_PATTERN + r"-(.+)-read", operation)
             if match:
                 probe = match[1]
                 vector = dispatch.argv
@@ -227,8 +264,8 @@ class CollectionStop(raw.LocalAuditError):
 
 
 STOP_REASONS = frozenset({"STORAGE_LIMIT", "RESOURCE_PRESSURE", "COLLECTION_CUTOFF",
-                          "BATCH_ADMISSION_LIMIT", "INVENTORY_BOUND", "PLAN_STORAGE_LIMIT",
-                          "CAPTURE_SESSION_STOP"})
+                          "BATCH_ADMISSION_LIMIT", "PLAN_STORAGE_LIMIT", "PLAN_MEMORY_LIMIT",
+                          "INVENTORY_CAPTURE_LIMIT", "CAPTURE_SESSION_STOP"})
 
 
 @dataclass(frozen=True)
@@ -252,6 +289,8 @@ class Ledger:
         self.work, self.completed, self.active = (), {}, None
         self.discovered = None
         self.discovery_targets = ()
+        self.paged = False
+        self.assignment_pages, self.assigned_sources, self.plan_pages = 0, None, 0
         self.finalization_reserve = 0
         self.active_sequence = 0
         self.pressure_samples, self.pressure_enabled = pressure_samples, pressure_enabled
@@ -412,7 +451,7 @@ class Ledger:
         if self.fixtures is None:
             pressure_recorded = self.pressure(op)
             if self.stop_record is not None and self.stop_record.get("sequence") == self.sequence:
-                if self.stop_record.get("operation") != op or self.stop_record.get("reason") == "INVENTORY_BOUND":
+                if self.stop_record.get("operation") != op:
                     raise raw.LocalAuditError("C06 stop operation mismatch")
                 self.stop(op, self.stop_record.get("reason"))
             self.checkpoint()
@@ -442,7 +481,10 @@ class Ledger:
         return duration
 
     def put(self, name, doc):
-        doc = json.loads(raw._metadata_bytes(doc))
+        encoded = raw._metadata_bytes(doc)
+        if len(encoded) > raw.META_CAP:
+            raise raw.LocalAuditError("C06 metadata cap")
+        doc = json.loads(encoded)
         self.check()
         if name in self.files:
             raise raw.LocalAuditError("Duplicate ledger record")
@@ -755,28 +797,44 @@ def _work_evidence(ledger, work):
              "capture_state": ledger.results[op]["state"]} for op in ops if op in ledger.results]
 
 
+def _write_dispositions(ledger, rows):
+    if ledger.paged:
+        return _put_rows(ledger, "disposition-page", rows)
+    for i, row in enumerate(rows):
+        ledger.put(f"disposition-{i:06d}.json", row)
+    return 0
+
+
 def _drive(ledger, manifest, deadline):
     try:
         return _collect(ledger, manifest, deadline)
     except CollectionStop as exc:
         counts = Counter()
-        for i, w in enumerate(ledger.work):
-            state, reason = ledger.completed.get(w.unit.key, ("NOT_ATTEMPTED", str(exc)))
-            if w.unit.key == ledger.active and ledger.sequence > ledger.active_sequence:
-                state, reason = ledger.active_terminal or ("UNCERTAIN_EXECUTION", "UNIT_INTERRUPTED_AFTER_CAPTURE")
-            counts[state] += 1
-            ledger.put(f"disposition-{i:06d}.json", {"key": w.unit.key, "state": state, "reason": reason,
+        def stopped():
+            for w in ledger.work:
+                state, reason = ledger.completed.get(w.unit.key, ("NOT_ATTEMPTED", str(exc)))
+                if w.unit.key == ledger.active and ledger.sequence > ledger.active_sequence:
+                    state, reason = ledger.active_terminal or ("UNCERTAIN_EXECUTION", "UNIT_INTERRUPTED_AFTER_CAPTURE")
+                counts[state] += 1
+                yield {"key": w.unit.key, "state": state, "reason": reason,
                        "source": w.source, "target": w.unit.target, "generation": w.unit.generation,
-                       "page": w.page, "evidence": _work_evidence(ledger, w)})
+                       "page": w.page, "evidence": _work_evidence(ledger, w)}
+        disposition_pages = _write_dispositions(ledger, stopped())
+        unplanned = ({"target": key, "state": "NOT_ATTEMPTED", "reason": str(exc)}
+                     for key in (() if ledger.work else ledger.discovery_targets))
+        unplanned_pages = _put_rows(ledger, "unplanned-target-page", unplanned) if ledger.paged else 0
         report = {"profile": PROFILE, "fixture_only": True, "actual_pve": False,
                   "state": "PARTIAL", "stop_reason": str(exc), "full_inventory_verified": False,
                   "planned": len(ledger.work), "plan_complete": bool(ledger.work),
                   "discovered": ledger.discovered,
                   "inventory_drift_state": "NOT_VERIFIED",
                   "unplanned_target_state": None if ledger.work else "NOT_ATTEMPTED",
-                  "unplanned_targets": [] if ledger.work else [
-                      {"target": key, "state": "NOT_ATTEMPTED", "reason": str(exc)}
-                      for key in ledger.discovery_targets],
+                  "unplanned_targets": [] if ledger.paged else list(unplanned),
+                  **({"unplanned_target_pages": unplanned_pages, "assignment_pages": ledger.assignment_pages,
+                      "assigned_sources": ledger.assigned_sources, "plan_pages": ledger.plan_pages,
+                      "disposition_pages": disposition_pages,
+                      "unadmitted_source_state": None if ledger.work else "NOT_ATTEMPTED",
+                      "unadmitted_source_reason": None if ledger.work else str(exc)} if ledger.paged else {}),
                   "counts": dict(counts), "completed_operations": ledger.sequence,
                   "raw_bytes": ledger.used, "checkpoint_chain": ledger.batch_chain,
                   "count_scope": "capture-dispositions-not-observed-fields", "fixed_platform_fixture_recorded": ledger.fixed_platform,
@@ -830,35 +888,23 @@ def _collect(ledger, manifest, deadline):
     fd, node, window = ledger.fd, manifest["node"], manifest["window"]
     if ledger.fixtures is not None and deadline.remaining_ns(collection=True) == 0:
         ledger.stop("guest-nodes", "COLLECTION_CUTOFF")
+    route_index = None
     def route(operation, plan=None):
+        index = route_index if plan is not None else None
         if ledger.projected:
-            return production_dispatch(fd, node=node, window=window, operation=operation, plan=plan)[0]
-        return fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan)
+            return production_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=index)[0]
+        return fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=index)
     ledger.call(route("guest-nodes"))
     ledger.call(route("guest-resources"))
+    # The upstream cluster/resources GET has no cursor/offset. A truncated
+    # or oversized capture cannot supply an authoritative discovery count.
+    for op in raw.GUEST_DISCOVERY:
+        result = ledger.results[op]
+        if (result["state"] == "OUTPUT_TRUNCATED"
+                or result["streams"].get("stdout", {}).get("bytes", 0) > raw.PARSE_CAP):
+            ledger.stop(op, "INVENTORY_CAPTURE_LIMIT")
     nodes = raw._guest_json(fd, "guest-nodes", ex.SEGMENT)
     resources = raw._guest_json(fd, "guest-resources", ex.SEGMENT)
-    if type(resources) is list and len(resources) > deep.C06_TARGET_LIMIT:
-        # Page the *captured* inventory, not a claimed upstream API cursor.
-        # Validate all rows and global VMID uniqueness before publication.
-        pages = []
-        source_sha = ledger.results["guest-resources"]["streams"]["stdout"]["sha256"]
-        try:
-            rows = deep._c06_inventory(nodes, resources, node)
-            for first in range(0, len(rows), 128):
-                routes = plan_admin_routes(rows[first:first+128])
-                pages.append({"first": first, "end": first + len(routes), "source_sha256": source_sha,
-                              "rows": [{**r, "disposition": "NOT_ATTEMPTED", "reason": "ROUTE_BOUND"} for r in routes]})
-        except ValueError as exc:
-            raise raw.LocalAuditError("C06 paged discovery unverified") from exc
-        ledger.discovered = len(rows)
-        ledger.discovery_targets = tuple(r["type"] + ":" + r["vmid"] for r in rows)
-        for i, page in enumerate(pages):
-            ledger.put(f"discovery-page-{i:06d}.json", page)
-        ledger.put("discovery-bound.json", {"rows_in_capture": len(resources), "route_limit": deep.C06_TARGET_LIMIT,
-                   "pages": len(pages), "source_sha256": ledger.results["guest-resources"]["streams"]["stdout"]["sha256"],
-                   "state": "PARTIAL", "full_inventory_verified": False})
-        ledger.stop("guest-inventory", "INVENTORY_BOUND")
     try:
         inventory = deep._c06_inventory(nodes, resources, node)
     except ValueError as exc:
@@ -869,8 +915,13 @@ def _collect(ledger, manifest, deadline):
                 qga_metadata_profile=raw.QGA_DIRECT_PROFILE, runtime_profile=raw.GUEST_RUNTIME_PROFILE,
                 partition_profile=raw.PARTITION_PROFILE, appliance_profile=raw.GUEST_APPLIANCE_PROFILE)
     generations, guards, initial_blocked = {}, {}, set()
-    selected = deep._guest_selected(plan)
-    targets = {t["type"]+":"+t["vmid"]: t for t in deep._guest_routes(plan)}
+    ledger.paged = (len(inventory) > PAGED_INVENTORY_THRESHOLD
+                    or len(raw._metadata_bytes(plan)) > raw.META_CAP)
+    route_index = deep.C06RouteIndex(fd, plan, ex.SEGMENT) if ledger.paged else None
+    selected = deep._guest_selected(plan) if route_index is None else route_index.selected
+    external = deep._guest_external_targets(plan) if route_index is None else route_index.external
+    targets = ({t["type"]+":"+t["vmid"]: t for t in deep._guest_routes(plan)}
+               if route_index is None else route_index.by_key)
     ledger.discovered = len(inventory)
     target_rows = list(targets.values())
     # Retain discovered targets even if admission stops during R0 guards,
@@ -880,7 +931,32 @@ def _collect(ledger, manifest, deadline):
     for first in range(0, len(target_rows), 128):
         page = target_rows[first:first+128]
         ledger.put(f"discovery-page-{first//128:06d}.json", {"first": first, "end": first + len(page),
-                   "source_sha256": info["sha256"], "rows": page})
+                   "source_sha256": info["sha256"], "rows": page,
+                   **({"inventory_rows": inventory[first:first+128]} if ledger.paged else {})})
+    if ledger.paged:
+        # Index is reconstructed from the captured inventory on replay, never
+        # trusted as a replacement source. Source assignments are streamed
+        # before guards, so a planned stop still accounts for every source.
+        ledger.put("inventory.json", {**{k: v for k,v in plan.items() if k != "inventory"},
+                   "inventory_count": len(inventory), "inventory_pages": (len(inventory)+127)//128,
+                   "inventory_sha256": ex._digest(inventory), "page_prefix": "discovery-page"})
+        def assignments():
+            for target, stage, source, slot, page in _work_specs(plan, selected, external):
+                yield {"target": target, "stage": stage, "source": source, "slot": slot, "page": page}
+        ledger.assigned_sources = sum(1 for _ in _work_specs(plan, selected, external))
+        ledger.assignment_pages = _put_rows(ledger, "assignment-page", assignments())
+        # The source list remains finite even if materializing its scheduler
+        # would exceed the soft envelope. No arbitrary target exclusion.
+        if ledger.assigned_sources * PLAN_UNIT_ESTIMATE > PLAN_MEMORY_BYTES:
+            ledger.stop("guest-inventory", "PLAN_MEMORY_LIMIT")
+        reserve = 1024**2 + ledger.assigned_sources * 16384 + len(targets) * 16384
+        if ((ledger.fixtures is not None and ledger.available() < reserve + ledger.assigned_sources * 8192)
+                or (ledger.fixtures is None and ledger.stop_record is not None
+                    and ledger.stop_record.get("operation") == "guest-inventory"
+                    and ledger.stop_record.get("reason") == "PLAN_STORAGE_LIMIT"
+                    and ledger.stop_record.get("sequence") == ledger.sequence)):
+            ledger.stop("guest-inventory", "PLAN_STORAGE_LIMIT")
+        ledger.finalization_reserve = reserve
     for key, target in targets.items():
         generations[key] = ex._digest([manifest["boot"], target, info["sha256"]])
     for i, target in enumerate(selected):
@@ -894,20 +970,26 @@ def _collect(ledger, manifest, deadline):
         guard = None if key in initial_blocked else deep._guest_guard(fd, plan, target, slot, "pre", ex.SEGMENT)
         guards[key] = guard
         generations[key] = ex._digest([generations[key], guard])
-    ledger.put("inventory.json", plan)
-    work = build_plan(plan, generations, ex._digest([manifest["boot"], node, window]))
+    if not ledger.paged:
+        ledger.put("inventory.json", plan)
+    work = build_plan(plan, generations, ex._digest([manifest["boot"], node, window]), route_index=route_index)
     by_key = {w.unit.key: w for w in work}
     # A plan record and a terminal disposition each have bounded metadata
     # and block rounding. Reserve one additional MiB for closure/checkpoints.
     # This is a conservative admission estimate, not an ENOSPC guarantee.
     final_reserve = 1024**2 + len(work) * 16384
-    if ledger.fixtures is not None and ledger.available() < final_reserve + len(work) * 8192:
-        ledger.stop("guest-inventory", "PLAN_STORAGE_LIMIT")
-    if ledger.fixtures is None and ledger.stop_record is not None and ledger.stop_record.get("operation") == "guest-inventory" and ledger.stop_record.get("reason") == "PLAN_STORAGE_LIMIT":
-        ledger.stop("guest-inventory", "PLAN_STORAGE_LIMIT")
-    ledger.finalization_reserve = final_reserve
-    for i, w in enumerate(work):
-        ledger.put(f"plan-{i:06d}.json", asdict(w))
+    if not ledger.paged:
+        if ledger.fixtures is not None and ledger.available() < final_reserve + len(work) * 8192:
+            ledger.stop("guest-inventory", "PLAN_STORAGE_LIMIT")
+        if ledger.fixtures is None and ledger.stop_record is not None and ledger.stop_record.get("operation") == "guest-inventory" and ledger.stop_record.get("reason") == "PLAN_STORAGE_LIMIT":
+            ledger.stop("guest-inventory", "PLAN_STORAGE_LIMIT")
+        ledger.finalization_reserve = final_reserve
+        for i, w in enumerate(work):
+            ledger.put(f"plan-{i:06d}.json", asdict(w))
+    else:
+        if len(work) != ledger.assigned_sources:
+            raise raw.LocalAuditError("C06 source assignment mismatch")
+        ledger.plan_pages = _put_rows(ledger, "plan-page", (asdict(w) for w in work))
     ledger.work = work
     # Admission owns the collection cutoff and records the exact stop point.
     # The scheduler must not silently return a shorter plan on live elapsed time.
@@ -938,7 +1020,7 @@ def _collect(ledger, manifest, deadline):
             read_reason = None
             for phase in raw.GUEST_PHASES:
                 if phase == "read" and target["type"] == "qemu" and w.source == raw._guest_probes(plan, target)[0]:
-                    op = w.slot[:5] + "capabilities"
+                    op = w.slot.split("-", 1)[0] + "-capabilities"
                     dispatch = route(op, plan)
                     if not deep._guest_same(guards[unit.target], deep._guest_guard(fd, plan, target, w.slot, "pre", ex.SEGMENT)):
                         dispatch = dispatch.denied()
@@ -990,12 +1072,16 @@ def _collect(ledger, manifest, deadline):
     ledger.checkpoint(force=True)
     dispositions = fair.dispositions()
     counts = Counter()
-    for i, w in enumerate(work):
-        state, reason = observations.get(w.unit.key, dispositions[w.unit.key])
-        counts[state] += 1
-        ledger.put(f"disposition-{i:06d}.json", {"key": w.unit.key, "state": state, "reason": reason,
+    by_target = defaultdict(dict)
+    def settled():
+        for w in work:
+            state, reason = observations.get(w.unit.key, dispositions[w.unit.key])
+            counts[state] += 1
+            by_target[w.unit.target][w.source] = state
+            yield {"key": w.unit.key, "state": state, "reason": reason,
                    "source": w.source, "target": w.unit.target, "generation": w.unit.generation,
-                   "page": w.page, "evidence": _work_evidence(ledger, w)})
+                   "page": w.page, "evidence": _work_evidence(ledger, w)}
+    disposition_pages = _write_dispositions(ledger, settled())
     # R5: project only replay-checked capture records through I03's parsers.
     # New ledger, not a forged I03 Raw manifest or historical report.
     verdict = {"schema": deep.SCHEMA_GUEST, "guest_plan": plan, "segment_bytes": ex.SEGMENT,
@@ -1038,10 +1124,12 @@ def _collect(ledger, manifest, deadline):
     block = host["host_control_detail"]["observations"]["control"]["block_inventory"]
     for filename, doc in raw._host_report_documents(host, "host-report.json"):
         ledger.put(filename, doc)
+    guest_verdict = ({**verdict, "outcomes": dict(verdict["outcomes"])}
+                     if route_index is not None else verdict)
     for i, (key, target) in enumerate(targets.items()):
-        row = deep._project_guest_ledger(fd, verdict, only=key)["guests"][0]
+        row = deep._project_guest_ledger(fd, guest_verdict, only=key, route_index=route_index)["guests"][0]
         row["generation"] = generations[key]
-        row["source_states"] = {w.source: observations.get(w.unit.key, dispositions[w.unit.key])[0] for w in work if w.unit.target == key}
+        row["source_states"] = by_target[key]
         row["bounded_stage_complete"] = False
         row.pop("budget", None)  # I03 allocation schema does not describe this ledger.
         if key in blocked:
@@ -1065,6 +1153,8 @@ def _collect(ledger, manifest, deadline):
               "page_coverage": "page-coverage.json", "inventory_drift": "inventory-drift.json",
               "inventory_drift_state": drift_state, "state": "PARTIAL", "stop_reason": "PLAN_EXHAUSTED",
               "discovery_pages": (len(inventory)+127)//128,
+              **({"assignment_pages": ledger.assignment_pages, "assigned_sources": ledger.assigned_sources,
+                  "plan_pages": ledger.plan_pages, "disposition_pages": disposition_pages} if ledger.paged else {}),
               **({"projected_fixture_recorded": True} if ledger.projected else {})}
     ledger.put("report.json", report)
     return report

@@ -227,8 +227,11 @@ SCHEMA = 'pve-deepaudit-mvp02-raw-v1'
 SCHEMA_GUEST = 'pve-deepaudit-mvp02-guest-raw-v3'
 SCHEMA_V2 = 'pve-deepaudit-mvp02-raw-v2'
 C06_PLAN = "mvp02-c06-finite-plan-v1"
-# Existing 64 KiB metadata and three-digit slots remain finite; never truncate.
-C06_TARGET_LIMIT = 512
+# C06 accepts every row that can fit the existing bounded JSON capture.
+# A valid resource row consumes more than 32 bytes even in compact JSON.
+# Historical guest plans retain the original 256-row / three-digit limits.
+C06_MAX_INVENTORY_ROWS = PARSE_CAP // 32
+C06_SLOT_PATTERN = r"(?:[0-9]{3}|[1-9][0-9]{3,5})"
 
 def _capture(*args, **kwargs):
     """Fail closed until C06 supplies the reviewed execution supervisor."""
@@ -1519,7 +1522,7 @@ def _guest_routes(plan):
             type(plan["node"]) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", plan["node"]) or
             type(plan["origin_run"]) is not str or not re.fullmatch(r"run-[0-9a-f]{32}", plan["origin_run"]) or
             not _is_sha(plan["origin_inventory_sha256"]) or type(plan["inventory"]) is not list or
-            len(plan["inventory"]) > (C06_TARGET_LIMIT if plan.get("collector_profile") == C06_PLAN else 256)):
+            len(plan["inventory"]) > (C06_MAX_INVENTORY_ROWS if plan.get("collector_profile") == C06_PLAN else 256)):
         raise LocalAuditError("Invalid guest inventory plan")
     if "schedule" in plan:
         _validate_guest_schedule(plan)
@@ -1776,23 +1779,84 @@ def _empty_deb_partition(raw, page):
     return (doc["exitcode"] == 1 and doc.get("out-data") == "" and
             doc.get("err-data") == "dpkg-query: no packages found matching " + _deb_pattern(page) + "\n")
 
-def _guest_expected_argv(fd, plan, op, size):
+class C06RouteIndex:
+    """Session-local index of an independently validated immutable discovery.
+
+    Pin the initial start/result and stdout segment stamps before and after
+    full content verification. Check them, including publication guards,
+    at each use. This avoids quadratic JSON re-parsing, not live target
+    guard reads or final independent byte replay.
+    """
+    def __init__(self, fd, plan, size):
+        from . import local_audit as raw
+        if plan.get("collector_profile") != C06_PLAN:
+            raise LocalAuditError("C06 route index profile mismatch")
+        self.fd, self.plan, self.size = fd, plan, size
+        self.binding = {k: v for k,v in plan.items() if k != "inventory"}
+        self.inventory_ref, self.inventory_count = plan["inventory"], len(plan["inventory"])
+        names = []
+        self.metadata = tuple(op + suffix for op in GUEST_DISCOVERY
+                              for suffix in (".start.json", ".result.json"))
+        initial = {name: _meta(fd, name) for name in self.metadata}
+        for op in GUEST_DISCOVERY:
+            info = initial[op + ".result.json"]["streams"]["stdout"]
+            names.extend(raw._part_name(op + ".stdout", i) for i in range(len(info["parts"])))
+        if initial["guest-resources.result.json"]["streams"]["stdout"]["sha256"] != plan["origin_inventory_sha256"]:
+            raise LocalAuditError("C06 indexed inventory origin mismatch")
+        self.names = (*self.metadata, *names)
+        self.stamps = self._stamps()
+        self.routes = _guest_routes(plan)
+        self.selected = [row for row in self.routes if row["reason"] == "candidate-only"]
+        self.external = ([row for row in self.routes if row["reason"] != "candidate-only"]
+                         if plan.get("metadata_profile") == GUEST_METADATA_PROFILE else [])
+        self.by_key = {row["type"] + ":" + row["vmid"]: row for row in self.routes}
+        self.selected_indices = {row["vmid"]: i for i, row in enumerate(self.selected)}
+        self.external_indices = {row["vmid"]: i for i, row in enumerate(self.external)}
+        if (not _guest_fresh(fd, plan, size)
+                or any(_meta(fd, name) != doc for name,doc in initial.items())
+                or not self.fresh(fd, plan, size)):
+            raise LocalAuditError("C06 initial inventory changed")
+
+    def _stamps(self):
+        from . import local_audit as raw
+        return tuple(raw._file_stamp(os.stat(name, dir_fd=self.fd, follow_symlinks=False))
+                     for name in self.names)
+
+    def fresh(self, fd, plan, size):
+        from . import local_audit as raw
+        if (fd != self.fd or plan is not self.plan or size != self.size
+                or plan.get("inventory") is not self.inventory_ref
+                or len(self.inventory_ref) != self.inventory_count
+                or {k: v for k,v in plan.items() if k != "inventory"} != self.binding):
+            raise LocalAuditError("C06 route index binding mismatch")
+        if (any(raw._metadata_pending(fd, name) for name in self.metadata)
+                or self._stamps() != self.stamps):
+            raise LocalAuditError("C06 indexed discovery changed")
+        return True
+
+
+def _guest_expected_argv(fd, plan, op, size, *, route_index=None):
     from .admin_readonly_runtime import (_NODES, _RESOURCES, _target_path, _registered_admin_argv,
         fixed_lxc_argv, fixed_qga_argv, project_qga_capabilities)
     if op in GUEST_DISCOVERY:
         return (_NODES, _RESOURCES)[GUEST_DISCOVERY.index(op)]
-    if not _guest_fresh(fd, plan, size) or _dynamic_route_reason(fd, plan, op) not in (None, "READMITTED"):
+    if route_index is not None and type(route_index) is not C06RouteIndex:
+        raise LocalAuditError("Invalid C06 route index")
+    fresh = (_guest_fresh(fd, plan, size) if route_index is None else route_index.fresh(fd, plan, size))
+    if not fresh or _dynamic_route_reason(fd, plan, op) not in (None, "READMITTED"):
         return None
-    external = re.fullmatch(r"e(\d{3})-config", op)
+    pattern = C06_SLOT_PATTERN if plan.get("collector_profile") == C06_PLAN else r"\d{3}"
+    external = re.fullmatch(r"e(" + pattern + r")-config", op)
     if external:
-        targets = _guest_external_targets(plan)
+        targets = _guest_external_targets(plan) if route_index is None else route_index.external
         if int(external[1]) >= len(targets):
             raise LocalAuditError("Unregistered external config slot")
         return _target_path(plan["node"], targets[int(external[1])], "config")
-    match = re.fullmatch(r"g(\d{3})-(.+)", op)
-    if match is None or int(match[1]) >= len(_guest_selected(plan)):
+    match = re.fullmatch(r"g(" + pattern + r")-(.+)", op)
+    selected = _guest_selected(plan) if route_index is None else route_index.selected
+    if match is None or int(match[1]) >= len(selected):
         raise LocalAuditError("Unregistered guest slot")
-    target = _guest_selected(plan)[int(match[1])]
+    target = selected[int(match[1])]
     prefix = "g" + match[1] + "-"
     if match[2] == "capabilities":
         if target["type"] != "qemu" or _guest_guard(fd, plan, target, prefix + _guest_probes(plan, target)[0], "pre", size) is None:
@@ -1892,20 +1956,27 @@ def _analyze_guest_local(path, *, verdict=None):
     return report
 
 
-def _project_guest_ledger(fd, verdict, *, only=None):
+def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
     from .admin_readonly_runtime import LINUX_DISTRIBUTION_MANAGERS
     from .technical_reports import _admin_linux_detail
     if verdict["schema"] != SCHEMA_GUEST:
         raise LocalAuditError("Guest raw schema required")
     plan, size = verdict["guest_plan"], verdict["segment_bytes"]
-    selected = {t["vmid"]: i for i, t in enumerate(_guest_selected(plan))}
+    if route_index is not None and type(route_index) is not C06RouteIndex:
+        raise LocalAuditError("Invalid C06 route index")
+    selected = ({t["vmid"]: i for i, t in enumerate(_guest_selected(plan))}
+                if route_index is None else route_index.selected_indices)
     admission = _fair_guest_admission(plan, _guest_routes(plan))[1] if "schedule" in plan else None
-    external = {t["vmid"]: i for i, t in enumerate(_guest_external_targets(plan))}
+    external = ({t["vmid"]: i for i, t in enumerate(_guest_external_targets(plan))}
+                if route_index is None else route_index.external_indices)
     expanded = plan.get("metadata_profile") == GUEST_METADATA_PROFILE
     rows = []
-    capture_states = dict(verdict["outcomes"])
-    fresh = _guest_fresh(fd, plan, size)
-    for target in _guest_routes(plan):
+    capture_states = (verdict["outcomes"] if route_index is not None and type(verdict["outcomes"]) is dict
+                      else dict(verdict["outcomes"]))
+    fresh = (_guest_fresh(fd, plan, size) if route_index is None else route_index.fresh(fd, plan, size))
+    routes = (_guest_routes(plan) if route_index is None else route_index.routes
+              if only is None else [route_index.by_key[only]])
+    for target in routes:
         if only is not None and only != target["type"] + ":" + target["vmid"]:
             continue
         row = {"vmid": target["vmid"], "type": target["type"], "inventory_state": target["state"],
@@ -1937,15 +2008,18 @@ def _project_guest_ledger(fd, verdict, *, only=None):
             if reentry != "READMITTED":
                 row["state"] = "DEFERRED_TARGET_LIMIT"
                 continue
-        allocation = [v for op, v in verdict["allocations"].items() if op.startswith(prefix)]
-        streams = [stream for op, evidence in verdict["sealed_evidence"].items() if op.startswith(prefix)
-                   for stream in evidence.values()]
-        row["budget"] = {"planned_operations": sum(op.startswith(prefix) for op in capture_states),
-                         "started_operations": len(allocation),
-                         "offered_bytes_sum": sum(v["allocated_bytes"] for v in allocation),
-                         "offered_ns_sum": sum(v["allocated_ns"] for v in allocation),
-                         "sealed_raw_bytes": sum(v["bytes"] for v in streams),
-                         "discarded_bytes_observed": sum(v["discarded_bytes"] for v in streams)}
+        # C06 uses its separate ledger accounting, not I03's allocation
+        # schema; avoid rescanning all other targets' captures for every row.
+        if route_index is None:
+            allocation = [v for op, v in verdict["allocations"].items() if op.startswith(prefix)]
+            streams = [stream for op, evidence in verdict["sealed_evidence"].items() if op.startswith(prefix)
+                       for stream in evidence.values()]
+            row["budget"] = {"planned_operations": sum(op.startswith(prefix) for op in capture_states),
+                             "started_operations": len(allocation),
+                             "offered_bytes_sum": sum(v["allocated_bytes"] for v in allocation),
+                             "offered_ns_sum": sum(v["allocated_ns"] for v in allocation),
+                             "sealed_raw_bytes": sum(v["bytes"] for v in streams),
+                             "discarded_bytes_observed": sum(v["discarded_bytes"] for v in streams)}
         obs = {}
         values = {}
         previous = None
