@@ -121,6 +121,7 @@ class Ledger:
         self.cpu_end = None
         self.work, self.completed, self.active = (), {}, None
         self.discovered = None
+        self.discovery_targets = ()
         self.active_sequence = 0
         self.pressure_samples, self.pressure_enabled = pressure_samples, pressure_enabled
         self.pressure_rate, self.delegated = PressureRate(), delegated
@@ -361,6 +362,9 @@ def _drive(ledger, manifest, deadline):
                   "planned": len(ledger.work), "plan_complete": bool(ledger.work),
                   "discovered": ledger.discovered,
                   "unplanned_target_state": None if ledger.work else "NOT_ATTEMPTED",
+                  "unplanned_targets": [] if ledger.work else [
+                      {"target": key, "state": "NOT_ATTEMPTED", "reason": str(exc)}
+                      for key in ledger.discovery_targets],
                   "counts": dict(counts), "completed_operations": ledger.sequence,
                   "raw_bytes": ledger.used, "checkpoint_chain": ledger.batch_chain,
                   "count_scope": "capture-dispositions-not-observed-fields", "chain": ledger.chain}
@@ -412,6 +416,10 @@ def _collect(ledger, manifest, deadline):
     targets = {t["type"]+":"+t["vmid"]: t for t in deep._guest_routes(plan)}
     ledger.discovered = len(inventory)
     target_rows = list(targets.values())
+    # Retain discovered targets even if admission stops during R0 guards,
+    # before the finite work plan exists. These are work dispositions,
+    # not assertions that discovery or a generation guard was never read.
+    ledger.discovery_targets = tuple(targets)
     for first in range(0, len(target_rows), 128):
         page = target_rows[first:first+128]
         ledger.put(f"discovery-page-{first//128:06d}.json", {"first": first, "end": first + len(page),

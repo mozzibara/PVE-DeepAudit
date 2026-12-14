@@ -176,6 +176,22 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(len(list(path.glob("disposition-*.json"))), report["planned"])
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
 
+    def test_r0_guard_stop_preserves_discovered_target_dispositions(self):
+        _, _, data = self.fixtures(2, 1)
+        with patch.object(ex, "_memory_ready", side_effect=[True, True, False]):
+            path = c.run_fixture(self.base, node="fixture", window=self.window, fixtures=data, bounded=True)
+        report = c.verify_session(path)
+        self.assertEqual(report["stop_reason"], "RESOURCE_PRESSURE")
+        self.assertFalse(report["plan_complete"])
+        self.assertEqual(report["discovered"], 3)
+        self.assertEqual(report["completed_operations"], 2)
+        self.assertEqual(
+            {row["target"]: (row["state"], row["reason"]) for row in report["unplanned_targets"]},
+            {f"lxc:{i}": ("NOT_ATTEMPTED", "RESOURCE_PRESSURE") for i in range(100, 103)},
+        )
+        self.assertFalse((path / "g000-generation-pre-config.start.json").exists())
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+
     def test_storage_admission_stop_and_unsealed_extra_rejected(self):
         _, _, data = self.fixtures(0)
         with patch.object(ex, "_space", return_value=0):
