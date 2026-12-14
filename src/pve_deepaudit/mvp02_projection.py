@@ -10,10 +10,12 @@ import json
 import re
 from collections import Counter
 
+PROFILE = "mvp02-projection-v1"
+REGISTRY_CONTRACT = (PROFILE, "explicit-pve-text-or-qga-base64", "typed-unit-source-status", "complete-package-gate", "reported-block-topology")
 MAX_QGA_BYTES = 120_000
 UNIT_BODY = re.compile(r"(?:[A-Za-z0-9:_.-]|\\x[0-9a-fA-F]{2})+")
 DEVICE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
-SOURCE_STATES = frozenset({"OBSERVED", "PARTIAL", "UNKNOWN", "UNSUPPORTED", "ACCESS_UNAVAILABLE", "NOT_APPLICABLE", "NOT_ATTEMPTED", "PARSE_FAILED", "RESOURCE_LIMIT", "UNCERTAIN_EXECUTION"})
+SOURCE_STATES = frozenset({"OBSERVED", "PARTIAL", "UNKNOWN", "UNSUPPORTED", "ACCESS_UNAVAILABLE", "NOT_APPLICABLE", "NOT_ATTEMPTED", "PARSE_FAILED", "RESOURCE_LIMIT", "UNCERTAIN_EXECUTION", "TIMEOUT", "OUTPUT_TRUNCATED", "GUEST_OUTPUT_TRUNCATED", "DEFERRED_SIZE_LIMIT", "DEADLINE_NOT_STARTED", "COMMAND_FAILED", "TOOL_MISSING", "TARGET_CHANGED", "STORAGE_LIMIT", "LAUNCH_UNCERTAIN", "SIGNALLED", "PROCESS_GROUP_UNCERTAIN", "INTERRUPTED_UNSEALED", "GUEST_STOPPED", "DEFERRED_TARGET_LIMIT"})
 
 
 def _pairs(rows):
@@ -183,17 +185,96 @@ def block_inventory(block: dict) -> dict:
         else:
             family = "UNKNOWN"
         index = len(rows)
+        size = row.get("size")
+        if type(size) is str and re.fullmatch(r"[0-9]{1,20}", size):
+            size = int(size)
+        size = size if type(size) is int and 0 <= size < 2**64 else None
+        pkname = row.get("pkname")
+        pkname = pkname if type(pkname) is str and DEVICE_NAME.fullmatch(pkname) else None
+        fs = row.get("fstype")
+        fs = fs if type(fs) is str and re.fullmatch(r"[A-Za-z0-9_.+-]{1,40}", fs) else None
+        def flag(key):
+            value = row.get(key)
+            return bool(value) if type(value) in (bool, int) and value in (0, 1) else None
+        parent_conflict = parent is not None and pkname is not None and pkname not in (rows[parent]["name"], rows[parent]["kname"])
         rows.append(dict(index=index, parent_index=parent, name=name, kname=kernel, reported_type=kind,
+                         size_bytes=size, filesystem_type=fs, read_only=flag("ro"), removable=flag("rm"),
+                         reported_parent_name=pkname, reported_parent_conflict=parent_conflict,
                          family=family, transport=transport, physical_identity_verified=False,
                          execution_authorized=False))
         children = row.get("children", [])
         if type(children) is not list or len(rows) + len(stack) + len(children) > 1000:
             raise ValueError("Block tree limit or invalid children")
         stack.extend((child, index, depth + 1) for child in reversed(children))
-    names = Counter(r["name"] for r in rows)
-    kernels = Counter(r["kname"] or r["name"] for r in rows)
+    identities = Counter(value for r in rows for value in {r["name"], r["kname"]} if value is not None)
     for row in rows:
-        unique = names[row["name"]] == 1 and kernels[row["kname"] or row["name"]] == 1
+        unique = not row["reported_parent_conflict"] and all(identities[v] == 1 for v in {row["name"], row["kname"]} if v is not None)
         row["identity_ambiguous"] = not unique
         row["smart_candidate"] = unique and row["family"] == "PHYSICAL_CANDIDATE" and row["kname"] is not None and row["parent_index"] is None
     return {"rows": rows, "physical_identity_verified": False, "full_inventory_verified": False}
+
+
+def systemd_projection(outputs):
+    """Parse each fixed source independently; publish only typed unit fields.
+
+    Unavailable placeholders below are parser inputs only, never evidence.
+    Each output status and rows come exclusively from its real source.
+    """
+    from .guest_readonly_collector import project_systemd_services
+    from .technical_reports import _entries
+    fields = (("service", 0, "installed", "unit_files_status", ("state",)),
+              ("service", 1, "runtime", "runtime_status", ("load", "active", "sub")),
+              ("timer", 0, "timers", "timer_files_status", ("state",)),
+              ("timer", 1, "timer_runtime", "timer_runtime_status", ("load", "active", "sub")))
+    if type(outputs) is not dict or set(outputs) != {"service", "timer"} or any(type(v) is not tuple or len(v) != 2 for v in outputs.values()):
+        raise ValueError("Invalid systemd source map")
+    result = {"status": "observed", "malformed": 0}
+    for kind, index, rows_key, status_key, keys in fields:
+        pair = [(None, "unavailable"), (None, "unavailable")]
+        pair[index] = outputs[kind][index]
+        sources = {k: ((None, "unavailable"), (None, "unavailable")) for k in outputs}
+        sources[kind] = tuple(pair)
+        parsed = project_systemd_services(sources, unit_validator=unit_name)
+        counts = Counter(row["unit"] for row in parsed[rows_key])
+        rows = []
+        for row in parsed[rows_key]:
+            if counts[row["unit"]] != 1:
+                continue
+            try:
+                rows.append({"unit": unit_name(row["unit"], kind=kind), **_entries([row], keys)[0]})
+            except ValueError:
+                continue
+        rejected = parsed["malformed"] + len(parsed[rows_key]) - len(rows)
+        state = parsed[status_key]
+        if state == "observed" and parsed["status"] == "partial:unit-cap":
+            state = "partial:unit-cap"
+        elif state == "observed" and rejected:
+            state = "partial"
+        result[rows_key] = rows
+        result[status_key] = state
+        result["malformed"] += rejected
+    result["failed"] = sorted({r["unit"] for key in ("runtime", "timer_runtime") for r in result[key] if r["active"] == "failed"})
+    if any(result[key] == "partial:unit-cap" for _, _, _, key, _ in fields):
+        result["status"] = "partial:unit-cap"
+    elif any(result[key] != "observed" for _, _, _, key, _ in fields):
+        result["status"] = "partial"
+    return result
+
+
+def systemd_source_state(projection, key, capture_state):
+    """Only downgrade a successful capture; preserve other raw dispositions."""
+    if capture_state != "OBSERVED":
+        return capture_state
+    return {"observed": "OBSERVED", "partial": "PARTIAL", "partial:unit-cap": "PARTIAL"}.get(projection[key], "PARSE_FAILED")
+
+
+def application_route_state(packages, probe, *, capture_state):
+    """Applicability of reviewed package-gated routes, not global app absence."""
+    if probe == "app-docker-unit":
+        required = ("docker-ce", "docker.io", "moby-engine")
+    elif probe in ("app-pbs-unit", "pbs-datastores", "pbs-tasks", "pbs-verify", "pbs-prune", "pbs-gc", "pbs-sync"):
+        required = ("proxmox-backup-server",)
+    else:
+        raise ValueError("Unregistered application probe")
+    complete = type(packages) is dict and packages.get("status") == "observed" and bool(packages.get("packages"))
+    return application_applicability(packages, required, complete=complete, capture_state=capture_state)

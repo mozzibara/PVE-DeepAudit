@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 175
+EXPECTED_CALLSITES = 176
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -80,6 +80,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("local-segment-durability", "new private part directory and retained chunk checkpoints", "0700/0600/private-local", "local-run"),
     ("local_audit", "_run", "fcntl.flock"):
         ("nonblocking-local-run-lock", "same private output directory; no file creation", "no-data-write", "local-run"),
+    ("mvp02_local_audit", "_run", "fcntl.flock"):
+        ("nonblocking-local-run-lock", "synthetic-only versioned private output directory; no file creation", "no-data-write", "local-run"),
     ("local_audit", "guard", "open"):
         ("device-boot-identity-read", "fixed kernel boot_id path, bounded ASCII read only", "no-write", "unregistered-device-primitive"),
     ("local_audit", "_read_blob", "os.open"):
