@@ -365,6 +365,46 @@ def verify_bundle(bundle: Path, trusted_signers: Path, *,
             "root_owned_checked": require_root_owned}
 
 
+
+DEEP_PROFILE = "personal-local-v3"
+
+
+def review_deep_profile(bundle: Path, trusted_signers: Path, *, expected_commit: str,
+                        expected_manifest_sha256: str) -> dict:
+    """Bind reviewed source and policy to an exact signed release, not admission."""
+    from dataclasses import asdict
+    from . import mvp02_execution as ex, mvp02_scheduler as scheduler, mvp02_collector as collector
+    if (type(expected_commit) is not str or not SHA40.fullmatch(expected_commit) or
+            type(expected_manifest_sha256) is not str or not re.fullmatch(r"[0-9a-f]{64}", expected_manifest_sha256)):
+        raise ReleaseDenied("Exact candidate identifiers required")
+    verified = verify_bundle(bundle, trusted_signers)
+    if verified["commit"] != expected_commit or verified["manifest_sha256"] != expected_manifest_sha256:
+        raise ReleaseDenied("Candidate identity differs")
+    raw_manifest = read_regular_bounded(Path(bundle) / "manifest.json", 262_144)
+    if hashlib.sha256(raw_manifest).hexdigest() != expected_manifest_sha256:
+        raise ReleaseDenied("Candidate manifest changed")
+    manifest = _manifest(raw_manifest)
+    signed = {row["path"]: row for row in manifest["files"] if row["path"] != "entrypoint.py"}
+    local = _files(Path(__file__).resolve().parents[2], bundle=False, skip_cache=True)
+    if set(signed) != set(local):
+        raise ReleaseDenied("Candidate is not the reviewed source inventory")
+    for name, path in local.items():
+        payload = read_regular_bounded(path, MAX_FILE)
+        if signed[name] != {"path":name, "size":len(payload), "sha256":hashlib.sha256(payload).hexdigest()}:
+            raise ReleaseDenied("Candidate differs from reviewed source")
+    review = {"schema":"pve-deepaudit-deep-profile-review-v1", "profile":DEEP_PROFILE,
+              "release_id":verified["release_id"], "commit":expected_commit,
+              "manifest_sha256":expected_manifest_sha256, "registry_sha256":collector._source_sha(),
+              "requested_options":{"usb_smart":True,"mounted_backup_metadata":True,"safe_export":False},
+              "budget":{"session_seconds":scheduler.SESSION_SECONDS,"collection_seconds":scheduler.COLLECTION_SECONDS,
+                        "finalization_seconds":scheduler.FINALIZATION_SECONDS,"policy":asdict(ex.Policy()),"cgroup":dict(ex.LIMITS)},
+              "signature_valid":True, "review_only":True, "installation_authorized":False,
+              "execution_authorized":False, "actual_options_verified":False, "actual_pve":False}
+    # Offline observation only, not a TOCTOU-safe operational admission.
+    if verify_bundle(bundle, trusted_signers) != verified:
+        raise ReleaseDenied("Candidate changed during review")
+    return {**review, "review_sha256":hashlib.sha256((json.dumps(review,sort_keys=True,separators=(",",":"))+"\n").encode("ascii")).hexdigest()}
+
 def _root_files(files: dict[str, Path]) -> None:
     for file in files.values():
         meta = file.lstat()

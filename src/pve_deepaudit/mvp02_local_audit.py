@@ -1731,7 +1731,10 @@ C06_FREEBSD_VECTORS = MappingProxyType({
 C06_INIT_VECTOR = ("/usr/bin/cat", "/proc/1/comm")
 C06_PBS_VECTORS = MappingProxyType({
     "pbs-acl": ("/usr/sbin/proxmox-backup-manager", "acl", "list", "--output-format", "json"),
+    "pbs-versions": ("/usr/sbin/proxmox-backup-manager", "versions"),
 })
+from .mvp02_execution import P3_DOCKER, P3_DOCKER_VECTOR
+C06_APP_VECTORS = MappingProxyType({**C06_PBS_VECTORS, P3_DOCKER: P3_DOCKER_VECTOR})
 
 
 def _guest_probes(plan, target):
@@ -1741,7 +1744,7 @@ def _guest_probes(plan, target):
     pos = base.index("os") + 1
     extra = ("freebsd-route", "freebsd-df", "freebsd-pf", "freebsd-userland") if target["type"] == "qemu" else ()
     if target["type"] == "lxc" and plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE:
-        extra = (*C06_PBS_VECTORS,)
+        extra = (*C06_APP_VECTORS,)
     return (*base[:pos], "init-kind", *base[pos:], *extra)
 
 
@@ -1752,7 +1755,7 @@ def _registered_local_guest_argv(argv, *, c06=False):
         return False
     from .admin_readonly_runtime import COMMAND_SECONDS
     if (len(argv) >= 6 and argv[:2] == ("/usr/sbin/pct", "exec") and
-            re.fullmatch(r"[1-9][0-9]{2,8}", argv[2]) and argv[3] == "--" and argv[4:] in (C06_INIT_VECTOR, *C06_PBS_VECTORS.values())):
+            re.fullmatch(r"[1-9][0-9]{2,8}", argv[2]) and argv[3] == "--" and argv[4:] in (C06_INIT_VECTOR, *C06_APP_VECTORS.values())):
         return True
     return (len(argv) > 9 and argv[:3] == ("/usr/sbin/qm", "guest", "exec") and
             re.fullmatch(r"[1-9][0-9]{2,8}", argv[3]) is not None and
@@ -1811,7 +1814,7 @@ def _guest_application_state(fd, plan, target, prefix, probe, size):
             LINUX_DISTRIBUTION_MANAGERS.get(_guest_platform(fd, plan, target, prefix, size)["distribution_id"]) != "deb"):
         return "UNKNOWN"
     packages = _guest_metadata_packages(fd, plan, target, prefix, size, False)
-    return application_route_state(packages, "pbs-datastores" if probe in C06_PBS_VECTORS else probe, capture_state="OBSERVED")
+    return application_route_state(packages, "pbs-datastores" if probe in C06_PBS_VECTORS else "app-docker-unit" if probe == P3_DOCKER else probe, capture_state="OBSERVED")
 
 
 def _guest_operation(fd, plan, target, prefix, probe, size):
@@ -1851,10 +1854,18 @@ def _guest_operation(fd, plan, target, prefix, probe, size):
             from .admin_readonly_runtime import ApplianceOperation
             return ApplianceOperation.FREEBSD_PACKAGES
         return Operation("linux-" + manager) if manager and not partition else None
-    if probe in GUEST_APPLIANCE_REGISTRY or (plan.get("collector_profile") == C06_PLAN and probe in C06_PBS_VECTORS):
+    if probe in GUEST_APPLIANCE_REGISTRY or (plan.get("collector_profile") == C06_PLAN and probe in C06_APP_VECTORS):
         if plan.get("appliance_profile") != GUEST_APPLIANCE_PROFILE or target["type"] != "lxc" or manager != "deb":
             return None
-        return probe if _guest_application_state(fd, plan, target, prefix, probe, size) == "ELIGIBLE" else None
+        if _guest_application_state(fd, plan, target, prefix, probe, size) != "ELIGIBLE":
+            return None
+        if probe == P3_DOCKER:
+            from .local_audit import _personal_unit_observation
+            state, data = _guest_observation(fd, plan, target, prefix + "app-docker-unit", size)
+            unit = _personal_unit_observation(data, "docker.service", None)
+            if (state != "OBSERVED" or unit["load_state"] != "loaded" or unit["active_state"] != "active" or not unit["main_pid"]):
+                return None
+        return probe
     if (plan.get("collector_profile") == C06_PLAN and target["type"] == "qemu" and
             platform["distribution_id"] == "freebsd" and probe in ("process-names", "listeners")):
         from .admin_readonly_runtime import ApplianceOperation
@@ -1998,7 +2009,7 @@ def _guest_expected_argv(fd, plan, op, size, *, route_index=None):
             # independent optional source cannot erase other sources. A
             # released/uncertain read still needs every original guard.
             if (plan.get("collector_profile") == C06_PLAN and
-                    (prior in (*C06_FREEBSD_VECTORS, "init-kind") or probe in (*GUEST_APPLIANCE_REGISTRY, *C06_PBS_VECTORS))
+                    (prior in (*C06_FREEBSD_VECTORS, "init-kind") or probe in (*GUEST_APPLIANCE_REGISTRY, *C06_APP_VECTORS))
                     and read_doc.get("state") in ("ACCESS_UNAVAILABLE", "TOOL_MISSING")
                     and read_doc.get("execution_uncertain") is False and not read_doc.get("streams")):
                 continue
@@ -2025,10 +2036,10 @@ def _guest_expected_argv(fd, plan, op, size, *, route_index=None):
     if before is None or (previous is not None and not _guest_same(previous, before)):
         return None
     try:
-        if isinstance(operation, str) and operation in (*GUEST_APPLIANCE_REGISTRY, *C06_PBS_VECTORS):
+        if isinstance(operation, str) and operation in (*GUEST_APPLIANCE_REGISTRY, *C06_APP_VECTORS):
             if target["type"] != "lxc":
                 return None
-            argv = ("/usr/sbin/pct","exec",target["vmid"],"--",*(GUEST_APPLIANCE_REGISTRY.get(operation) or C06_PBS_VECTORS[operation]))
+            argv = ("/usr/sbin/pct","exec",target["vmid"],"--",*(GUEST_APPLIANCE_REGISTRY.get(operation) or C06_APP_VECTORS[operation]))
         elif operation == GUEST_RUNTIME_PROBE:
             # Local-only fixed vector; do not widen signed legacy _FIXED.
             from .admin_readonly_runtime import COMMAND_SECONDS

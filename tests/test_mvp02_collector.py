@@ -763,6 +763,7 @@ class CollectorTests(unittest.TestCase):
                          ("pbs-tasks",[{"status":"ERROR: PRIVATE_SENTINEL"}])):
             data[("/usr/sbin/pct","exec","100","--",*raw.GUEST_APPLIANCE_REGISTRY[op])]=blob(value)
         data[("/usr/sbin/pct","exec","100","--",*deep.C06_PBS_VECTORS["pbs-acl"])]=blob([{"path":"/datastore/PRIVATE_SENTINEL","ugid":"PRIVATE_SENTINEL@pbs","roleid":"DatastoreReader","propagate":1}])
+        data[("/usr/sbin/pct","exec","100","--",*deep.C06_PBS_VECTORS["pbs-versions"])]=b"proxmox-backup-server 3.4.0 (running version: 3.4.0)\n"
         path=self.run_case(data,projected=True)
         self.assertTrue(c.verify_session(path)["integrity_verified"])
         row=json.loads((path/"guest-000.json").read_text())
@@ -775,6 +776,26 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(pbs["history"]["failure"],1)
         self.assertEqual(pbs["snapshot_scope"],"not-collected")
         self.assertTrue(all(row["source_states"][op]=="PARTIAL" for op in ex.P3_PBS))
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_i44_docker_native_pbs_replay(self):
+        _,_,data=self.fixtures(1)
+        target={"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
+        data[fixed_lxc_argv(target,Operation.DEB)]=b"docker.io\t26.1.0\tamd64\tii \t\n"
+        data[("/usr/sbin/pct","exec","100","--",*raw.GUEST_APPLIANCE_REGISTRY["app-docker-unit"])]=b"Id=docker.service\nLoadState=loaded\nActiveState=active\nMainPID=42\n"
+        ident="a"*64
+        container={"Id":ident,"ImageID":"sha256:"+"b"*64,"State":"running","Ports":[],"Mounts":[],"NetworkSettings":{"Networks":{}},"Labels":{"secret":"PRIVATE_SENTINEL"}}
+        data[("/usr/sbin/pct","exec","100","--",*ex.P3_DOCKER_VECTOR)]=blob({"guard":"DIRECT_LISTENER_PINNED","responses":{"/containers/json?all=1":[container]}})
+        receipt=ex._p3_pbs_native_detail(lambda route:{"version":{"version":"3.4.0"},"admin/datastore/store1/snapshots":[]}[route],("store1",),namespace_children=False,check=lambda:None)
+        data[ex.P3_PBS_VECTOR]=blob(receipt)
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_session(path)["integrity_verified"])
+        row=json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(row["p3_docker_scope"]["inventory_state"],"PARTIAL")
+        self.assertEqual(row["p3_docker_scope"]["visible_counts"]["containers"],1)
+        self.assertFalse(row["p3_docker_scope"]["actual_transport_verified"])
+        host=json.loads((path/"host-report.json").read_text())
+        self.assertEqual(host["host_control_detail"]["observations"]["p3"]["pbs_native_summary"]["configured_scope_count"],1)
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
     def test_p2_freebsd_kernel_and_package_route(self):

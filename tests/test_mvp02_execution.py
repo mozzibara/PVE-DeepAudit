@@ -530,6 +530,49 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             e._p3_docker_query_candidate({f"/containers/{ident}/json":payload},daemon_active=True,activation_excluded=True)
 
+    def test_i44_transport_projection_and_pbs_scope(self):
+        ident="a"*64
+        container={"Id":ident,"ImageID":"sha256:"+"b"*64,"State":"running","Ports":[{"Type":"tcp","PrivatePort":80,"PublicPort":8080}],"Mounts":[{"Type":"bind","Source":"/PRIVATE_SENTINEL"}],"NetworkSettings":{"Networks":{}},"Labels":{}}
+        path=f"/containers/{ident}/json"
+        payload={"guard":"DIRECT_LISTENER_PINNED","responses":{"/containers/json?all=1":[container],path:{"Id":ident,"HostConfig":{"RestartPolicy":{"Name":"on-failure","MaximumRetryCount":3}},"Config":{"Env":["PRIVATE_SENTINEL"]}}}}
+        state,data=e._project_stdout(e.P3_DOCKER,json.dumps(payload).encode(),node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertTrue(e._verify_projected_stdout(e.P3_DOCKER,data,node="fixture"))
+        self.assertNotIn(b"PRIVATE_SENTINEL",data)
+        self.assertFalse(e._verify_projected_stdout(e.P3_DOCKER,b'{}',node="fixture"))
+        calls=[]
+        def get(route):
+            calls.append(route)
+            return {"version":{"version":"4.2.0"},"admin/datastore":[{"store":"store1"}],
+                    "admin/datastore/store1/status":{"total":100,"used":20,"avail":80},
+                    "admin/datastore/store1/namespace?max-depth=1":[{"ns":"unapproved"}],
+                    "admin/datastore/store1/snapshots?ns=approved":[],
+                    "admin/datastore/store1/groups?ns=approved":[],
+                    "admin/datastore/store1/namespace?parent=approved&max-depth=1":[]}[route]
+        receipt=e._p3_pbs_native_detail(get,("store1/approved",),namespace_children=True,check=lambda:None)
+        self.assertEqual(len(calls),7)
+        self.assertFalse(any("unapproved" in route for route in calls))
+        self.assertEqual(len(calls),len(set(calls)))
+        state,data=e._project_stdout(e.P3_NATIVE_PBS,json.dumps(receipt).encode(),node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertTrue(e._verify_projected_stdout(e.P3_NATIVE_PBS,data,node="fixture"))
+        self.assertFalse(e._verify_projected_stdout(e.P3_NATIVE_PBS,b'{}',node="fixture"))
+
+    def test_i44_docker_activation_guard_rejects_before_socket_connect(self):
+        from unittest.mock import Mock
+        program={"__name__":"fixture"}
+        exec(compile(e.P3_DOCKER_PROGRAM,"<fixed-docker-worker>","exec"),program)
+        program["remaining"]=lambda:10
+        active={"LoadState":"loaded","ActiveState":"active","SubState":"running","MainPID":"42"}
+        for service,socket_unit in (({**active,"ActiveState":"inactive"},{"LoadState":"masked","ActiveState":"inactive"}),
+                                    (active,{"LoadState":"loaded","ActiveState":"active"}),
+                                    (active,{"LoadState":"loaded","ActiveState":"inactive"})):
+            program["unit"]=lambda name:service if name=="docker.service" else socket_unit
+            program["proc_identity"]=Mock(side_effect=AssertionError("guard passed"))
+            with self.assertRaises(ValueError):
+                program["guard"](0)
+            program["proc_identity"].assert_not_called()
+
     def test_p2_passive_and_freebsd_projection_negatives(self):
         for kind,payload in (("kernel",b"FreeBSD 14.2 amd64\n"),
                              ("packages-freebsd",b"pkg\t2.0\npkg\t3.0\n"),

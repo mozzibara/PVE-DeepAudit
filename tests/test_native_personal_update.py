@@ -44,6 +44,38 @@ class NativePersonalUpdateTests(unittest.TestCase):
             en.make_plan(ob, allow_limited=True, personal_local=True, admin_mode=True,
                          admin_baseline={})
 
+    def test_i44_deep_review_binds_source_and_preserves_v2_admission(self):
+        # Signature verifier is mocked here; a real disposable OpenSSH
+        # signature test lives in test_release_management_v0540.
+        import hashlib
+        root=Path(__file__).resolve().parents[1]
+        entries=[]
+        for name,path in sorted(rm._files(root,bundle=False,skip_cache=True).items()):
+            payload=path.read_bytes()
+            entries.append({"path":name,"size":len(payload),"sha256":hashlib.sha256(payload).hexdigest()})
+        manifest={"files":entries}
+        data=json.dumps(manifest,sort_keys=True).encode()
+        digest=hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            bundle=Path(directory)
+            (bundle/"manifest.json").write_bytes(data)
+            verified={**VERIFIED,"manifest_sha256":digest}
+            with patch.object(rm,"verify_bundle",return_value=verified) as verify, patch.object(rm,"_manifest",return_value=manifest):
+                review=rm.review_deep_profile(bundle,bundle/"signers",expected_commit=COMMIT,expected_manifest_sha256=digest)
+                self.assertEqual(verify.call_count,2)
+                self.assertEqual(review["budget"]["session_seconds"],86400)
+                self.assertEqual(review["budget"]["collection_seconds"],82800)
+                self.assertFalse(review["execution_authorized"])
+                self.assertFalse(review["installation_authorized"])
+                self.assertFalse(review["actual_options_verified"])
+                with self.assertRaises(rm.ReleaseDenied):
+                    rm.review_deep_profile(bundle,bundle/"signers",expected_commit="d"*40,expected_manifest_sha256=digest)
+                entries[0]["sha256"]="0"*64
+                with self.assertRaises(rm.ReleaseDenied):
+                    rm.review_deep_profile(bundle,bundle/"signers",expected_commit=COMMIT,expected_manifest_sha256=digest)
+        with self.assertRaises(ValueError):
+            en.plan_digest({**en.make_plan(fixture(),allow_limited=True,personal_local=True),"audit_profile":rm.DEEP_PROFILE})
+
     def test_personal_confirmation_denies_before_release_session(self):
         with patch.object(rm, "_require_root"), patch.object(rm, "native_release_session") as session:
             with self.assertRaises(rm.ReleaseDenied):

@@ -670,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
     local_invocation = False
 
     def is_local_command(command: str) -> bool:
-        return command in ("personal-audit", "native-personal-exec") or command.startswith("local-")
+        return command in ("personal-audit", "native-personal-exec", "native-deep-review") or command.startswith("local-")
 
     class AuditArgumentParser(argparse.ArgumentParser):
         def error(self, message):
@@ -1261,6 +1261,17 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, sort_keys=True))
         return result["exit_code"]
     p_native_personal.set_defaults(func=do_native_personal)
+    p_deep_review = commands.add_parser("native-deep-review", help="Review-only signed MVP02 profile binding; no installation or execution")
+    p_deep_review.add_argument("--bundle", required=True, type=Path)
+    p_deep_review.add_argument("--trusted-signers", required=True, type=Path)
+    p_deep_review.add_argument("--expected-commit", required=True)
+    p_deep_review.add_argument("--manifest-sha256", required=True)
+    def do_deep_review(a):
+        from .release_management import review_deep_profile
+        print(json.dumps(review_deep_profile(a.bundle, a.trusted_signers, expected_commit=a.expected_commit,
+                                            expected_manifest_sha256=a.manifest_sha256),sort_keys=True))
+        return 0
+    p_deep_review.set_defaults(func=do_deep_review)
     p_session = commands.add_parser("native-session-stdio", help="Trusted local control, one inherited approved Unix connection")
     def do_native_session(a):
         from .release_management import native_session_stdio

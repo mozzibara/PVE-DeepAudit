@@ -1374,7 +1374,169 @@ P3_PVE_PATHS = MappingProxyType({
     "p3-subscription": "/nodes/{node}/subscription",
     "p3-repositories": "/nodes/{node}/apt/repositories",
 })
-P3_PBS = frozenset(("pbs-datastores", "pbs-tasks", "pbs-verify", "pbs-prune", "pbs-gc", "pbs-sync", "pbs-acl"))
+P3_PBS = frozenset(("pbs-datastores", "pbs-tasks", "pbs-verify", "pbs-prune", "pbs-gc", "pbs-sync", "pbs-acl", "pbs-versions"))
+P3_DOCKER = "p3-docker-inventory"
+P3_NATIVE_PBS = "p3-pbs-native-detail"
+# Do not run docker CLI, use DOCKER_HOST, open an activation socket, or
+# follow a replaced socket pathname. The worker deliberately supports only
+# the narrower direct-listener case (systemd socket absent/masked).
+P3_DOCKER_PROGRAM = r"""
+import http.client, json, os, re, socket, stat, struct, subprocess, time
+from pathlib import Path
+PATH = '/run/docker.sock'
+CAP = 262144
+END = 0
+LISTS = ('/containers/json?all=1','/images/json?all=1','/networks','/volumes')
+def remaining():
+    v=END-time.monotonic()
+    if v <= 0: raise TimeoutError('deadline')
+    return v
+def bounded(path, cap):
+    with open(path,'rb') as f:
+        data=f.read(cap+1)
+    if len(data)>cap: raise ValueError('bound')
+    return data.decode('ascii','strict')
+def pairs(items):
+    out={}
+    for k,v in items:
+        if k in out: raise ValueError('duplicate')
+        out[k]=v
+    return out
+def unit(name):
+    p=subprocess.run(('/usr/bin/systemctl','show','--no-pager','--all',
+        '--property=Id,LoadState,ActiveState,SubState,MainPID',name),
+        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+        env={'PATH':'/usr/bin:/bin','LC_ALL':'C','SYSTEMD_PAGER':'cat'},
+        timeout=min(2,remaining()),check=True)
+    if len(p.stdout)>4096: raise ValueError('unit bound')
+    d=pairs([tuple(x.split('=',1)) for x in p.stdout.decode('ascii').splitlines()])
+    if d.get('Id')!=name: raise ValueError('unit')
+    return d
+def proc_identity(pid):
+    root=Path('/proc')/str(pid)
+    if root.stat().st_uid!=0: raise ValueError('owner')
+    exe=os.readlink(root/'exe')
+    if exe not in ('/usr/bin/dockerd','/usr/sbin/dockerd'): raise ValueError('executable')
+    st=os.stat(exe); running=os.stat(root/'exe')
+    if (st.st_dev,st.st_ino)!=(running.st_dev,running.st_ino) or st.st_uid!=0 or st.st_mode&0o022 or not stat.S_ISREG(st.st_mode): raise ValueError('executable')
+    fields=bounded(root/'stat',4096).rsplit(')',1)[1].split()
+    return (pid,fields[19],st.st_dev,st.st_ino)
+def holds(pid, inode):
+    directory=Path('/proc')/str(pid)/'fd'
+    count=0; found=False
+    for entry in directory.iterdir():
+        remaining(); count+=1
+        if count>4096: raise ValueError('fd bound')
+        try:
+            found=found or os.readlink(entry)=='socket:['+inode+']'
+        except FileNotFoundError:
+            # A disappearing FD is not a stable exclusion proof.
+            raise ValueError('fd drift')
+    return found
+def listen_inode():
+    rows=[]
+    for row in bounded('/proc/net/unix',CAP).splitlines()[1:]:
+        f=row.split(maxsplit=7)
+        if len(f)==8 and f[7] in (PATH,'/var/run/docker.sock'):
+            if f[3:6]!=['00010000','0001','01'] or not f[6].isdigit(): raise ValueError('listener')
+            rows.append(f[6])
+    if len(rows)!=1: raise ValueError('listener')
+    return rows[0]
+def guard(fd):
+    remaining()
+    a=unit('docker.service'); b=unit('docker.socket')
+    if (a.get('LoadState'),a.get('ActiveState'),a.get('SubState'))!=('loaded','active','running'):
+        raise ValueError('daemon inactive')
+    if b.get('LoadState') not in ('not-found','masked') or b.get('ActiveState')!='inactive':
+        raise ValueError('activation not excluded')
+    if not re.fullmatch(r'[1-9][0-9]{0,8}',a.get('MainPID','')) or int(a['MainPID'])<=1:
+        raise ValueError('pid')
+    pid=int(a['MainPID']); ident=proc_identity(pid)
+    st=os.fstat(fd); current=os.lstat(PATH)
+    if (st.st_dev,st.st_ino)!=(current.st_dev,current.st_ino): raise ValueError('path drift')
+    inode=listen_inode()
+    if not holds(pid,inode) or holds(1,inode): raise ValueError('listener ownership')
+    return ident,inode
+# No connection to a pathname after it is replaced. Peer identity is checked
+# before any HTTP request. Never use a proxy, daemon CLI, POST or retry.
+def get(fd, path, pid):
+    if path not in LISTS and not re.fullmatch(r'/containers/[0-9a-f]{64}/json',path): raise ValueError('route')
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as conn:
+        conn.settimeout(min(3,remaining())); conn.connect('/proc/self/fd/'+str(fd))
+        peer=struct.unpack('3i',conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize('3i')))
+        if peer[0]!=pid or peer[1]!=0: raise ValueError('peer')
+        conn.settimeout(min(3,remaining()))
+        conn.sendall(('GET '+path+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n').encode('ascii'))
+        with http.client.HTTPResponse(conn) as response:
+            response.begin()
+            if response.status!=200: raise ValueError('HTTP')
+            received=bytearray()
+            while True:
+                conn.settimeout(min(3,remaining()))
+                chunk=response.read1(min(8192,CAP+1-len(received)))
+                if not chunk: break
+                received.extend(chunk)
+                if len(received)>CAP: raise ValueError('response bound')
+        return json.loads(received.decode('utf-8'),object_pairs_hook=pairs,parse_constant=lambda _: (_ for _ in ()).throw(ValueError('constant')))
+def minimize(path, data):
+    # Project even before guest stdout crosses the host boundary.
+    def rows(value):
+        if type(value) is not list or len(value)>1000 or any(type(x) is not dict for x in value): raise ValueError('rows')
+        return value
+    if path==LISTS[0]:
+        out=[]
+        for r in rows(data):
+            net=r['NetworkSettings']['Networks']; labels=r.get('Labels') or {}
+            if type(net) is not dict or len(net)>64 or type(labels) is not dict: raise ValueError('relations')
+            mounts=rows(r['Mounts']); ports=rows(r['Ports'])
+            if len(mounts)>64 or len(ports)>256: raise ValueError('relations')
+            out.append({'Id':r['Id'],'ImageID':r['ImageID'],'State':r['State'],
+                'Ports':[{k:p[k] for k in ('Type','PrivatePort','PublicPort') if k in p} for p in ports],
+                'Mounts':[{k:m[k] for k in ('Type','Name') if k in m and (k!='Name' or m.get('Type')=='volume')} for m in mounts],
+                'NetworkSettings':{'Networks':{k:{} for k in net}},
+                'Labels':{k:labels[k] for k in ('com.docker.compose.project','com.docker.compose.service') if k in labels}})
+        return out
+    if path==LISTS[1]: return [{'Id':r['Id'],'RepoTags':r.get('RepoTags')} for r in rows(data)]
+    if path==LISTS[2]: return [{'Name':r['Name'],'Driver':r['Driver']} for r in rows(data)]
+    if path==LISTS[3]: return {'Volumes':[{'Name':r['Name'],'Driver':r['Driver']} for r in rows(data['Volumes'])]}
+    policy=data['HostConfig']['RestartPolicy']
+    return {'Id':data['Id'],'HostConfig':{'RestartPolicy':{k:policy[k] for k in ('Name','MaximumRetryCount')}}}
+def main():
+    global END
+    END=time.monotonic()+12
+    if os.geteuid()!=0 or bounded('/proc/1/comm',64).strip()!='systemd': raise ValueError('unsupported')
+    parent=os.lstat('/run')
+    if parent.st_uid!=0 or parent.st_mode&0o022 or not stat.S_ISDIR(parent.st_mode): raise ValueError('parent')
+    fd=os.open(PATH,os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        st=os.fstat(fd)
+        if not stat.S_ISSOCK(st.st_mode) or st.st_uid!=0 or st.st_mode&0o007: raise ValueError('socket')
+        identity=guard(fd); result={}
+        def query(path):
+            if guard(fd)!=identity: raise ValueError('drift')
+            value=minimize(path,get(fd,path,identity[0][0]))
+            if guard(fd)!=identity: raise ValueError('drift')
+            result[path]=value
+        for path in LISTS: query(path)
+        ids=[r['Id'] for r in result[LISTS[0]]]
+        if len(ids)!=len(set(ids)) or any(type(i) is not str or not re.fullmatch(r'[0-9a-f]{64}',i) for i in ids): raise ValueError('identities')
+        for ident in sorted(ids)[:8]: query('/containers/'+ident+'/json')
+        encoded=json.dumps({'guard':'DIRECT_LISTENER_PINNED','responses':result},sort_keys=True,separators=(',',':'),allow_nan=False)
+        if len(encoded)>1048576: raise ValueError('projection bound')
+        print(encoded)
+    finally: os.close(fd)
+if __name__=='__main__':
+    try: main()
+    except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,TimeoutError,subprocess.SubprocessError,http.client.HTTPException):
+        raise SystemExit(3)
+"""
+P3_DOCKER_VECTOR = ("/usr/bin/python3", "-I", "-B", "-c", P3_DOCKER_PROGRAM)
+# PBS worker executes signed package code from the same source tree. No
+# credential paths or endpoint selectors are accepted from the caller.
+P3_PBS_VECTOR = ("/usr/bin/python3", "-I", "-B", "-c",
+    "import sys;sys.path.insert(0,sys.argv[1]);from pve_deepaudit.mvp02_execution import _p3_pbs_native_worker;_p3_pbs_native_worker()",
+    )
+
 P3_UNITS = MappingProxyType({"app-docker-unit": "docker.service", "app-pbs-unit": "proxmox-backup-proxy.service"})
 P3_NIC_IDS = tuple(f"p3-nic-{kind}-{i:02d}" for i in range(8) for kind in ("driver", "link"))
 P3_TARGET_METADATA = ("p3-snapshot", "p3-pending")
@@ -2113,6 +2275,224 @@ def _p3_docker_query_candidate(responses, *, daemon_active, activation_excluded)
             "unplanned_inspect_count": None if containers is None else max(0, len(ids)-8),
             "full_inventory_verified": False, "transport_verified": False}
 
+def _p3_docker_capture(value):
+    """Canonical private response set; guard claim alone grants no live authority."""
+    from .docker_proxy_guard import minimize_docker_response
+    from .admin_readonly_runtime import fixed_docker_get_candidate
+    if (type(value) is not dict or set(value) != {"guard", "responses"} or
+            value["guard"] != "DIRECT_LISTENER_PINNED"):
+        raise ValueError("Unqualified Docker worker envelope")
+    responses = value["responses"]
+    inventory = _p3_docker_query_candidate(responses, daemon_active=True, activation_excluded=True)
+    out = {}
+    for resource in ("containers", "images", "networks", "volumes"):
+        _, path = fixed_docker_get_candidate(resource, daemon_active=True, activation_excluded=True)
+        if path not in responses:
+            continue
+        clean = json.loads(minimize_docker_response(path, json.dumps(responses[path], allow_nan=False).encode()))
+        if resource == "containers":
+            for target, original, row in zip(clean, responses[path], inventory["inventory"][resource]["rows"]):
+                target["Ports"] = [{"Type": p["protocol"], "PrivatePort": p["private_port"],
+                                    **({"PublicPort": p["public_port"]} if "public_port" in p else {})} for p in row["ports"]]
+                # Preserve mount type but only named volume relationships.
+                target["Mounts"] = [{"Type": m["Type"] if m["Type"] in ("bind", "volume", "tmpfs", "npipe", "cluster") else "unknown",
+                                      **({"Name": m["Name"]} if m["Type"] == "volume" else {})} for m in original["Mounts"]]
+        out[path] = clean
+    for path, item in responses.items():
+        if path in out:
+            continue
+        ident = path.split("/")[2]
+        policy = item["HostConfig"]["RestartPolicy"]
+        out[path] = {"Id": ident, "HostConfig": {"RestartPolicy": {
+            "Name": policy["Name"] or "no", "MaximumRetryCount": policy["MaximumRetryCount"]}}}
+    return {"guard": value["guard"], "responses": out}
+
+
+def _p3_pbs_version(data, *, projected=False):
+    """Reuse the fixed PBS manager version response, never persist other lines."""
+    if projected:
+        doc = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs)
+    else:
+        lines = [line for line in data.decode("ascii", "strict").splitlines()
+                 if re.match(r"^proxmox-backup-server(?:[: ]|$)", line)]
+        if len(lines) != 1:
+            raise ValueError("Unqualified local PBS version")
+        m = re.fullmatch(r"proxmox-backup-server:?[ \t]+(\S+)(?:[ \t]+(?:\(running version: ([^()\s]+)\)|running version: ([^()\s]+)))?[ \t]*", lines[0])
+        if not m:
+            raise ValueError("Unqualified local PBS version")
+        doc = {"package_version": m[1], "running_version": m[2] or m[3]}
+    if (type(doc) is not dict or set(doc) != {"package_version", "running_version"} or
+            not _p3_token(doc["package_version"]) or (doc["running_version"] is not None and not _p3_token(doc["running_version"]))):
+        raise ValueError("Unqualified local PBS version receipt")
+    return doc
+
+
+def _p3_pbs_native_detail(get, targets, *, namespace_children, check):
+    """Fixed existing-token GET schedule; only explicit snapshot/group scopes.
+
+    `get` is the already authenticated PBS GET adapter, not a new endpoint.
+    Requests are never repeated. Unavailable data is not empty data. Existing
+    4.2-family compatibility restriction is preserved for new inventory routes.
+    """
+    from .pbs_inventory_assurance import safe_datastores, is_safe_inventory_path, NAMESPACE
+    from .pbs_readonly import TARGET, SNAPSHOT_PATH
+    from urllib.parse import quote
+    if (type(targets) not in (tuple, list) or len(targets) > 8 or
+            any(type(t) is not str or not TARGET.fullmatch(t) or len(t.partition("/")[2]) > 240 for t in targets) or len(set(targets)) != len(targets) or
+            type(namespace_children) is not bool or (namespace_children and not any("/" in t for t in targets))):
+        raise ValueError("Unqualified PBS scope")
+    result, requested = [], set()
+    def read(path, kind, slot):
+        if path in requested or (path != "version" and not is_safe_inventory_path(path) and not SNAPSHOT_PATH.fullmatch(path)):
+            raise ValueError("Unqualified PBS GET route")
+        requested.add(path)
+        record = {"kind": kind, "slot": slot, "state": "ACCESS_UNAVAILABLE", "metadata": None}
+        result.append(record)
+        try:
+            check()
+        except TimeoutError:
+            record["state"] = "DEFERRED_DEADLINE"
+            return None
+        try:
+            value = get(path)
+        except (OSError, ValueError, TimeoutError, TypeError, RuntimeError):
+            return None
+        try:
+            if kind == "datastores":
+                stores = safe_datastores(value)
+                if stores is None:
+                    raise ValueError("Unqualified PBS list")
+                metadata = {"visible_count": len(stores)}
+            else:
+                metadata = _p3_pbs_detail_candidate(kind, value)
+            record.update(state="PARTIAL", metadata=metadata)
+            return value
+        except (ValueError, TypeError, KeyError, RecursionError):
+            record["state"] = "PARSE_FAILED"
+            return None
+    version = read("version", "version", "server")
+    version_text = version.get("version") if type(version) is dict else None
+    version_match = re.fullmatch(r"4\.([0-9]{1,2})(?:\.[0-9]{1,3})?(?:[-+~][A-Za-z0-9.+~-]+)?", version_text) if type(version_text) is str else None
+    extended = bool(version_match and int(version_match[1]) >= 2)
+    stores = safe_datastores(read("admin/datastore", "datastores", "server")) if extended else None
+    # The existing inventory permission admits ACL-filtered store status and
+    # one-level namespace lists. Do not infer full visibility from that list.
+    for i, store in enumerate((stores or [])[:4]):
+        base = "admin/datastore/" + store
+        read(base+"/status", "status", f"store-{i}")
+        read(base+"/namespace?max-depth=1", "namespace", f"store-{i}")
+    for i, target in enumerate(targets):
+        store, _, namespace = target.partition("/")
+        base = "admin/datastore/" + store
+        suffix = "?ns="+quote(namespace, safe="/") if namespace else ""
+        # Snapshot listing is an existing explicitly scoped GET even on
+        # older versions. New group/namespace queries remain version gated.
+        read(base+"/snapshots"+suffix, "snapshots", f"target-{i}")
+        if extended and stores is not None and store in stores:
+            read(base+"/groups"+suffix, "groups", f"target-{i}")
+            if namespace_children and namespace and NAMESPACE.fullmatch(namespace):
+                read(base+"/namespace?parent="+quote(namespace, safe="/")+"&max-depth=1", "namespace", f"target-{i}")
+    return {"schema": "pve-deepaudit-c06-pbs-detail-v1", "results": result,
+            "configured_scope_count": len(targets), "extended_api_qualified": extended,
+            "omitted_datastores": None if stores is None else max(0,len(stores)-4),
+            "all_namespaces_visible_proven": False, "restore_proven": False}
+
+
+def _p3_pbs_native_receipt(doc):
+    """Strict minimized receipt validation; no arbitrary paths or owner values."""
+    if (type(doc) is not dict or set(doc) != {"schema", "results", "configured_scope_count", "extended_api_qualified", "omitted_datastores", "all_namespaces_visible_proven", "restore_proven"}
+            or doc["schema"] != "pve-deepaudit-c06-pbs-detail-v1" or not _p2_uint(doc["configured_scope_count"],8)
+            or type(doc["extended_api_qualified"]) is not bool or (doc["omitted_datastores"] is not None and not _p2_uint(doc["omitted_datastores"],28))
+            or doc["all_namespaces_visible_proven"] is not False or doc["restore_proven"] is not False):
+        raise ValueError("Unqualified PBS worker receipt")
+    rows = _p3_rows(doc["results"],34)
+    seen = set()
+    for row in rows:
+        if (set(row) != {"kind","slot","state","metadata"} or row["state"] not in ("PARTIAL","ACCESS_UNAVAILABLE","DEFERRED_DEADLINE","PARSE_FAILED")
+                or type(row["slot"]) is not str or type(row["kind"]) is not str):
+            raise ValueError("Unqualified PBS request disposition")
+        kind, slot, m = row["kind"], row["slot"], row["metadata"]
+        key = (kind,slot)
+        if key in seen:
+            raise ValueError("Duplicate PBS request disposition")
+        seen.add(key)
+        if kind in ("version","datastores"):
+            qualified = slot == "server"
+        elif kind == "status":
+            qualified = bool(re.fullmatch(r"store-[0-3]",slot))
+        elif kind in ("groups","snapshots","namespace"):
+            qualified = (bool(re.fullmatch(r"store-[0-3]",slot)) and kind=="namespace" or
+                         bool(re.fullmatch(r"target-[0-7]",slot)) and int(slot[-1])<doc["configured_scope_count"])
+        else:
+            qualified = False
+        if not qualified or (not doc["extended_api_qualified"] and kind not in ("version","snapshots")):
+            raise ValueError("Unqualified PBS request slot")
+        if row["state"] != "PARTIAL":
+            if m is not None:
+                raise ValueError("Unqualified PBS failed metadata")
+            continue
+        if type(m) is not dict:
+            raise ValueError("Unqualified PBS metadata")
+        if kind == "datastores":
+            ok = set(m)=={"visible_count"} and _p2_uint(m["visible_count"],32)
+        elif kind == "version":
+            ok = set(m)=={"version","transport_verified"} and _p3_token(m["version"]) and m["transport_verified"] is False
+        elif kind == "status":
+            from .pbs_inventory_assurance import project_status
+            ok = m == {**project_status({k:m[k] for k in ("total","used","avail") if k in m}), "transport_verified": False}
+        elif kind == "namespace":
+            from .pbs_inventory_assurance import project_namespaces
+            n=m.get("visible_namespaces")
+            ok=_p2_uint(n,2048) and m=={**project_namespaces([{"ns":""}]*n),"transport_verified":False}
+        elif kind == "groups":
+            fields={"visible_groups","type_counts","reported_snapshots","known_reported_snapshots","groups_with_unknown_backup_count","snapshot_count_complete","scope","all_namespaces_visible_proven","transport_verified"}
+            c=m.get("type_counts"); n=m.get("visible_groups"); missing=m.get("groups_with_unknown_backup_count"); count=m.get("known_reported_snapshots")
+            ok=(set(m)==fields and type(c) is dict and set(c)=={"vm","ct","host"} and all(_p2_uint(v,2048) for v in c.values())
+                and _p2_uint(n,2048) and sum(c.values())==n and _p2_uint(missing,n) and _p2_uint(count,2048*1000000)
+                and m["reported_snapshots"]==(None if missing else count) and m["snapshot_count_complete"] is (missing==0)
+                and m["scope"]=="caller-visible-namespace-only-no-ownership-proof" and m["all_namespaces_visible_proven"] is False and m["transport_verified"] is False)
+        else:
+            fields={"rows","visible_snapshots","all_namespaces_visible_proven","restore_proven","transport_verified"}
+            items=_p3_rows(m.get("rows"),1000)
+            ok=(set(m)==fields and type(m["visible_snapshots"]) is int and m["visible_snapshots"]==len(items)
+                and m["all_namespaces_visible_proven"] is False and m["restore_proven"] is False and m["transport_verified"] is False
+                and all(set(r)=={"type","backup_time","owner_present","protected","verification"} and r["type"] in ("vm","ct","host")
+                        and _p2_uint(r["backup_time"],4102444800) and type(r["owner_present"]) is bool
+                        and type(r["protected"]) in (bool,type(None)) and r["verification"] in ("ok","failed","absent","unknown") for r in items))
+        if not ok:
+            raise ValueError("Unqualified PBS projected fields")
+    if not rows or rows[0]["kind"]!="version" or any(("snapshots",f"target-{i}") not in seen for i in range(doc["configured_scope_count"])):
+        raise ValueError("Incomplete PBS planned dispositions")
+    return doc
+
+
+def _p3_pbs_native_worker():
+    # This fixed child is invoked only under the signed Native admission
+    # contract. The current fixture collector never calls it on a real host.
+    from .autonomous_runtime import load_native_pbs_config
+    from .pbs_readonly import _get_json, _origin, _token
+    from .safeio import read_regular_bounded
+    import ssl
+    deadline = _boottime_ns()+12*NS
+    def check():
+        if _boottime_ns() >= deadline:
+            raise TimeoutError("PBS detail budget")
+    try:
+        config = load_native_pbs_config()
+        origin = _origin(config["url"])
+        auth = _token(Path(config["token_file"]))
+        context = ssl.create_default_context()
+        context.load_verify_locations(cadata=read_regular_bounded(Path(config["ca_file"]),128000,min_bytes=50).decode("ascii"))
+        def get(path):
+            check()
+            return _get_json(origin,path,auth,context,max(0.01,min(2,(deadline-_boottime_ns())/NS)))[0]
+        doc=_p3_pbs_native_detail(get,config.get("snapshot_targets",()),namespace_children=config.get("namespace_children",False),check=check)
+        print(json.dumps(_p3_pbs_native_receipt(doc),sort_keys=True,separators=(",",":"),allow_nan=False))
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, RecursionError):
+        # Do not expose endpoint, credential, path, or TLS error text.
+        raise SystemExit(3) from None
+
+
 def _normalized_count_kind(kind):
     return kind in ("count-linux-process-names", "count-linux-listeners", "count-linux-mountinfo",
                     "count-qga-network-get-interfaces", "count-qga-get-fsinfo")
@@ -2329,6 +2709,14 @@ def _verify_projected_stdout(kind, data, *, node):
         base = kind[4:] if kind.startswith("qga-") and kind != "qga-capabilities" else kind
         if kind == "usb-boot-digest":
             return re.fullmatch(rb"[0-9a-f]{64}", data) is not None
+        if kind == P3_DOCKER:
+            value = _p3_docker_capture(json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs))
+            return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data
+        if kind == P3_NATIVE_PBS:
+            value = _p3_pbs_native_receipt(json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs))
+            return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data
+        if kind == "pbs-versions":
+            return json.dumps(_p3_pbs_version(data, projected=True), sort_keys=True, separators=(",", ":")).encode("ascii") == data
         if kind == "pbs-acl":
             value = _p3_pbs_acl(json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs), projected=True)
             return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data
@@ -2414,7 +2802,7 @@ def _verify_projected_stdout(kind, data, *, node):
                                         sort_keys=True,separators=(",",":")).encode("ascii")
             return normalized == data
         return _project_stdout(kind, data, node=node) == ("SUCCESS", data)
-    except (ValueError, TypeError, UnicodeError, RecursionError):
+    except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
         return False
 
 
@@ -2437,6 +2825,12 @@ def _project_stdout(kind, data, *, node):
         return "SUCCESS", encoded(_p3_nic_metadata(kind, data))
     if kind in P3_HOST_VECTORS:
         return "SUCCESS", encoded(_p3_host_metadata(kind, data))
+    if kind == P3_DOCKER:
+        return "SUCCESS", encoded(_p3_docker_capture(parsed()))
+    if kind == P3_NATIVE_PBS:
+        return "SUCCESS", encoded(_p3_pbs_native_receipt(parsed()))
+    if kind == "pbs-versions":
+        return "SUCCESS", encoded(_p3_pbs_version(data))
     if kind in P3_PBS:
         return "SUCCESS", encoded(_p3_pbs(kind, parsed()))
     if kind in P3_UNITS:
@@ -2955,6 +3349,8 @@ def _prepare_registered_worker(fd, *, node, window, operation, plan=None):
     # every fixed argument and must not add a shell or another command.
     if type(vector) is not tuple or not vector or vector[1:] != dispatch.argv[1:]:
         raise raw.LocalAuditError("Fixed worker arguments changed")
+    if operation == P3_NATIVE_PBS and dispatch.argv == P3_PBS_VECTOR:
+        vector = (*vector, str(Path(__file__).resolve().parents[1]))
     return dispatch, projection, (sys.executable, "-I", "-B", "-c",
                                    GATE + "os.execv(sys.argv[1], sys.argv[1:])", *vector)
 
@@ -2986,6 +3382,8 @@ def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary
                    "released": False, "host_containment_verified": False, "streams": {}}
         return {"dispatch": dispatch, "projection_kind": projection, "capture": capture,
                 "outcome": production_failure(capture, family=dispatch.family, remote=remote)}
+    if projection in (P3_DOCKER, P3_NATIVE_PBS):
+        return unavailable("ACCESS_UNAVAILABLE")  # real service transport requires signed Native admission
     if operation in P3_RULE_UNITS:
         return unavailable("ACCESS_UNAVAILABLE")  # P4 installed-backend / module identity proof required
     if operation == P2_LVM_OPERATION:
@@ -3518,7 +3916,7 @@ def _memory_ready():
 
 
 def _source_digest():
-    names = ("mvp02_execution.py", "mvp02_scheduler.py", "local_audit.py", "pbs_job_assurance.py", "guest_readonly_collector.py", "docker_proxy_guard.py")
+    names = ("mvp02_execution.py", "mvp02_scheduler.py", "local_audit.py", "pbs_job_assurance.py", "guest_readonly_collector.py", "docker_proxy_guard.py", "pbs_readonly.py", "pbs_inventory_assurance.py", "autonomous_runtime.py")
     return _digest([(n, hashlib.sha256(Path(__file__).with_name(n).read_bytes()).hexdigest()) for n in names])
 
 

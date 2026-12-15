@@ -28,7 +28,7 @@ CORE = ("kernel", "cpu", "block-devices", "interfaces", "systemd-units", "pve-ve
 DETAIL = tuple(dict.fromkeys((*raw.HOST_DOMAIN_REGISTRY, *raw.HOST_EXTRA_REGISTRY,
                              *raw.HOST_INVENTORY_REGISTRY, *raw.HOST_RUNTIME_REGISTRY, "usb-tree", *ex.P2_HOST_VECTORS)))
 DEEP = ("pve-storage-config", "pve-backup-jobs", *raw.HOST_PERSONAL_REGISTRY, *raw.HOST_PERSONAL_EXTENDED_REGISTRY,
-        *raw.PERSONAL_USB_IDS, ex.P2_LVM_OPERATION, *ex.P2_MOUNT_IDS, *raw.PERSONAL_BACKUP_IDS, *ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS, *ex.P3_NIC_IDS)
+        *raw.PERSONAL_USB_IDS, ex.P2_LVM_OPERATION, *ex.P2_MOUNT_IDS, *raw.PERSONAL_BACKUP_IDS, *ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS, ex.P3_NATIVE_PBS, *ex.P3_NIC_IDS)
 PAGES = raw.ADAPTIVE_PAGE_IDS
 # 512 is now a document-layout threshold, never a target admission limit.
 PAGED_INVENTORY_THRESHOLD = 512
@@ -60,7 +60,7 @@ def _work_specs(plan, selected, external):
         key = target["type"] + ":" + target["vmid"]
         prefix = f"g{i:03d}-"
         for probe in deep._guest_probes(plan, target):
-            stage = 1 if probe in (*raw.QGA_DIRECT_PROBES, "kernel", "os") else 3 if probe in (*raw.GUEST_APPLIANCE_REGISTRY, *deep.C06_PBS_VECTORS) else 2
+            stage = 1 if probe in (*raw.QGA_DIRECT_PROBES, "kernel", "os") else 3 if probe in (*raw.GUEST_APPLIANCE_REGISTRY, *deep.C06_APP_VECTORS) else 2
             yield key, stage, probe, prefix + probe, raw.DEB_PAGES.index(probe) if probe in raw.DEB_PAGES else None
     for i, target in enumerate(external):
         yield target["type"] + ":" + target["vmid"], 1, "external-config", f"e{i:03d}-config", None
@@ -324,6 +324,8 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
                 except (ValueError, TypeError, UnicodeError, RecursionError):
                     pass
         return Dispatch(operation, "host", ex.P3_HOST_VECTORS[operation] if qualified else None)
+    if operation == ex.P3_NATIVE_PBS:
+        return Dispatch(operation, "host", ex.P3_PBS_VECTOR)
     if operation in ex.P3_HOST_VECTORS:
         return Dispatch(operation, "host", ex.P3_HOST_VECTORS[operation])
     if operation in ex.P2_HOST_VECTORS:
@@ -420,7 +422,7 @@ def projection_kind(dispatch):
                       **{op: "usb-health" for op in raw.PERSONAL_USB_IDS},
                       "host-block-transport": "usb-block-topology", "block-devices": "block-topology",
                       "interfaces": "linux-interfaces", "ip-route": "network-ip-route", "ip-links": "p3-links",
-                      "bridge-vlan-runtime": "p3-bridge-vlan", **{op: op for op in (*ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS)},
+                      "bridge-vlan-runtime": "p3-bridge-vlan", **{op: op for op in (*ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS, ex.P3_NATIVE_PBS)},
                       "host-mountinfo":"mountinfo-guard",
                       **{"host-"+p: "count-linux-"+p for p in ("process-names", "listeners")},
                       **{p: p for p in ("pressure-cpu", "pressure-memory", "pressure-io")},
@@ -460,7 +462,7 @@ def projection_kind(dispatch):
                             if tool in vector:
                                 projection = kind
                                 break
-                    elif not remote and probe in (*ex.P3_PBS, *ex.P3_UNITS) and vector[4:] == (raw.GUEST_APPLIANCE_REGISTRY.get(probe) or deep.C06_PBS_VECTORS.get(probe)):
+                    elif not remote and probe in (*ex.P3_PBS, *ex.P3_UNITS, ex.P3_DOCKER) and vector[4:] == (raw.GUEST_APPLIANCE_REGISTRY.get(probe) or deep.C06_APP_VECTORS.get(probe)):
                         projection = probe
                     elif probe in ("service-files", "service-units", "timer-files", "timer-units"):
                         projection = probe
@@ -1327,7 +1329,7 @@ def _collect(ledger, manifest, deadline):
                     kind = "p3-nic-driver" if "-driver-" in w.source else "p3-nic-link"
                     detail = _p3_saved(fd, w.slot, kind, node=node, projected=ledger.projected)
                     state, why = "PARTIAL", "P3_NIC_METADATA" if detail is not None else "P3_NIC_UNQUALIFIED"
-            if state == "OBSERVED" and w.source in (*ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS, "ip-links", "bridge-vlan-runtime"):
+            if state == "OBSERVED" and w.source in (*ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS, ex.P3_NATIVE_PBS, "ip-links", "bridge-vlan-runtime"):
                 kind = {"ip-links":"p3-links", "bridge-vlan-runtime":"p3-bridge-vlan"}.get(w.source,w.source)
                 detail = _p3_saved(fd, w.slot, kind, node=node, projected=ledger.projected)
                 state, why = "PARTIAL", "P3_CALLER_VISIBLE_METADATA" if detail is not None else "P3_METADATA_UNQUALIFIED"
@@ -1450,6 +1452,8 @@ def _collect(ledger, manifest, deadline):
                 elif observed == "OBSERVED":
                     guards[unit.target] = after
                     state, why = "OBSERVED", "GUARDED_CAPTURE_COMPLETE"
+                    if w.source == ex.P3_DOCKER:
+                        state, why = "PARTIAL", "DOCKER_BOUNDED_METADATA"
                     if w.source in ex.P3_PBS:
                         # These local list sources are bounded / ACL-limited;
                         # successful capture does not prove complete PBS scope.
@@ -1472,7 +1476,7 @@ def _collect(ledger, manifest, deadline):
                     state, why = "UNCERTAIN_EXECUTION", "POST_GUARD_OR_REMOTE_COMPLETION_UNVERIFIED"
                 else:
                     state, why = "PARTIAL", read_reason if read_reason == "PROJECTION_UNREVIEWED" else observed
-                    if (w.source in (*raw.GUEST_APPLIANCE_REGISTRY, *deep.C06_PBS_VECTORS) and not launched and observed == "ACCESS_UNAVAILABLE"
+                    if (w.source in (*raw.GUEST_APPLIANCE_REGISTRY, *deep.C06_APP_VECTORS) and not launched and observed == "ACCESS_UNAVAILABLE"
                             and read_reason != "PROJECTION_UNREVIEWED"):
                         applicability = deep._guest_application_state(fd, plan, target, w.slot.split("-",1)[0]+"-", w.source, ex.SEGMENT)
                         if applicability == "NOT_APPLICABLE":
@@ -1678,6 +1682,15 @@ def _collect(ledger, manifest, deadline):
     for source, kind in (("ip-links", "p3-links"), ("bridge-vlan-runtime", "p3-bridge-vlan"),
                          *((op, op) for op in (*ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS))):
         p3[source] = _p3_saved(fd, source, kind, node=node, projected=ledger.projected)
+    native_pbs = _p3_saved(fd, ex.P3_NATIVE_PBS, ex.P3_NATIVE_PBS, node=node, projected=ledger.projected)
+    p3["pbs_native_summary"] = None if native_pbs is None else {k:v for k,v in native_pbs.items() if k != "results"}
+    # Page snapshot metadata separately; no 1000-row array in an inline report.
+    p3["pbs_native_results"] = [] if native_pbs is None else [
+        {**r, "metadata": {k:v for k,v in r["metadata"].items() if k != "rows"}} if r["kind"] == "snapshots" and r["metadata"] is not None else r
+        for r in native_pbs["results"]]
+    p3["pbs_native_snapshots"] = [] if native_pbs is None else [
+        {"slot": r["slot"], **item} for r in native_pbs["results"] if r["kind"] == "snapshots" and r["metadata"] is not None
+        for item in r["metadata"]["rows"]]
     vlans = p3["bridge-vlan-runtime"]
     if vlans is not None:
         p3["bridge_vlan_interface_count"] = len(vlans)
@@ -1709,7 +1722,7 @@ def _collect(ledger, manifest, deadline):
     guest_verdict = ({**verdict, "outcomes": dict(verdict["outcomes"])}
                      if route_index is not None else verdict)
     metadata_slots = {t["type"]+":"+t["vmid"]: i for i,t in enumerate((*selected,*external))}
-    acl_slots = {w.unit.target: w.slot for w in work if w.source == "pbs-acl"}
+    app_slots = {(w.unit.target,w.source): w.slot for w in work if w.source in ("pbs-acl", "pbs-versions", ex.P3_DOCKER)}
     for i, (key, target) in enumerate(targets.items()):
         row = deep._project_guest_ledger(fd, guest_verdict, only=key, route_index=route_index)["guests"][0]
         row["generation"] = generations[key]
@@ -1766,8 +1779,34 @@ def _collect(ledger, manifest, deadline):
         if key not in blocked and row.get("state") not in ("GUEST_STOPPED", "TARGET_CHANGED", "UNKNOWN", "ACCESS_UNAVAILABLE"):
             row["p3_docker_scope"] = {"inventory_state": "ACCESS_UNAVAILABLE", "activation_excluded_verified": False,
                                        "actual_transport_verified": False}
+            for source in (ex.P3_DOCKER, "pbs-versions"):
+                slot = app_slots.get((key, source))
+                if slot is None or by_target[key].get(source) != "PARTIAL":
+                    continue
+                state, text = deep._guest_observation(fd, plan, target, slot, ex.SEGMENT)
+                if state != "OBSERVED":
+                    continue
+                try:
+                    data = text.encode("utf-8")
+                    if not ledger.projected:
+                        _, data = ex._project_stdout(source, data, node=node)
+                    if not ex._verify_projected_stdout(source, data, node=node):
+                        continue
+                    value = json.loads(data)
+                    if source == ex.P3_DOCKER:
+                        # Keep large detail arrays in sealed evidence; the report
+                        # records bounded per-resource counts, not live proof.
+                        inventory = ex._p3_docker_query_candidate(value["responses"], daemon_active=True, activation_excluded=True)
+                        row["p3_docker_scope"] = {"inventory_state":"PARTIAL", "activation_excluded_verified":False,
+                            "actual_transport_verified":False, "sealed_operation":slot+"-read", "planned_requests":inventory["planned_requests"],
+                            "unplanned_inspect_count":inventory["unplanned_inspect_count"],
+                            "visible_counts":{k:None if v is None else len(v["rows"]) for k,v in inventory["inventory"].items()}}
+                    else:
+                        row["p3_pbs_version"] = value
+                except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+                    pass
             if target["type"] == "lxc" and "pbs-acl" in by_target[key]:
-                prefix = acl_slots.get(key)
+                prefix = app_slots.get((key,"pbs-acl"))
                 # The source is published only from a guarded, sealed read.
                 acl = None
                 if prefix is not None and by_target[key]["pbs-acl"] == "PARTIAL":
