@@ -1,7 +1,7 @@
-"""C06 fixed source adapter and R0-R5 offline session ledger.
+"""C06 fixed source adapter and R0-R5 private session ledger.
 
-No Native/CLI admission or real PVE dispatch: the only transport consumes
-synthetic bytes or emits them through I06's bounded fixed fixture worker.
+Fixture and admitted Native recording are distinct; replay never executes.
+The Native runner is private, not a public CLI or installation grant.
 The registered vectors are evidence identities, never caller commands.
 """
 from __future__ import annotations
@@ -564,7 +564,7 @@ class CollectionStop(raw.LocalAuditError):
 
 STOP_REASONS = frozenset({"STORAGE_LIMIT", "RESOURCE_PRESSURE", "COLLECTION_CUTOFF",
                           "BATCH_ADMISSION_LIMIT", "PLAN_STORAGE_LIMIT", "PLAN_MEMORY_LIMIT",
-                          "INVENTORY_CAPTURE_LIMIT", "CAPTURE_SESSION_STOP"})
+                          "INVENTORY_CAPTURE_LIMIT", "CAPTURE_SESSION_STOP", "INVENTORY_UNVERIFIED"})
 
 
 @dataclass(frozen=True)
@@ -576,7 +576,21 @@ class ProjectedFixtureFailure:
 class Ledger:
     """Append-only private segmented capture, or strict read-only replay."""
     def __init__(self, fd, fixtures=None, *, budget=None, boundary=None, check=None, deadline=None, pressure_samples=None, pressure_enabled=False, delegated=False, kernel_pressure=False,
-                 fixed_platform=False, window=None, projected=False):
+                 fixed_platform=False, window=None, projected=False, native=None, recording=None):
+        self.recording = fixtures is not None if recording is None else recording
+        self.native = native
+        if type(self.recording) is not bool or (native is None and self.recording != (fixtures is not None)):
+            raise raw.LocalAuditError("C06 recording mode mismatch")
+        if native is not None:
+            if fixtures is not None or not projected or not delegated or not kernel_pressure or fixed_platform:
+                raise raw.LocalAuditError("Native C06 cannot consume fixture bytes")
+            if self.recording:
+                from .mvp02_admission import require_active
+                require_active(native, deadline)
+                if type(boundary) is not ex.Leaf or not boundary.enforced or budget is None or budget.deadline is not deadline:
+                    raise raw.LocalAuditError("Native C06 requires the admitted bounded leaf")
+        self.route_plan = self.route_index = None
+        self.native_elapsed_end = 0
         self.fd, self.fixtures, self.budget, self.boundary = fd, fixtures, budget, boundary
         self.check = check or (lambda: None)
         self.files, self.sequence, self.used, self.stored, self.chain = set(), 0, 0, 0, "0" * 64
@@ -598,7 +612,7 @@ class Ledger:
         self.fixed_platform, self.window = fixed_platform, window
         self.projected, self.last_outcome, self.last_evidence = projected, None, None
         self.active_terminal = None
-        self.pressure_sampler = ex.KernelPressureSampler() if kernel_pressure and fixtures is not None else None
+        self.pressure_sampler = ex.KernelPressureSampler() if kernel_pressure and self.recording else None
         self.stop_record = None
         if fixtures is None:
             try:
@@ -606,11 +620,17 @@ class Ledger:
             except FileNotFoundError:
                 pass
 
+    def report_binding(self):
+        if self.native is None:
+            return {"profile": PROFILE, "fixture_only": True, "actual_pve": False}
+        from .mvp02_admission import native_result_binding
+        return native_result_binding(self.native, self.discovered is not None)
+
     def checkpoint(self, *, force=False):
         if self.sequence == self.batch_first:
             return
         name = f"batch-{self.sequence:06d}.json"
-        if self.fixtures is None:
+        if not self.recording:
             try:
                 doc = raw._meta(self.fd, name)
             except FileNotFoundError:
@@ -659,10 +679,10 @@ class Ledger:
         raise CollectionStop(reason)
 
     def kernel_admission(self, op, name):
-        # This runs only under the offline fixture API. During replay consume
-        # recorded normalized observations, not the verifier's own host.
+        # During replay consume recorded normalized observations, not the
+        # verifier's own host. Native recording uses the same bounded sampler.
         trace = []
-        if self.fixtures is None:
+        if not self.recording:
             try:
                 record = raw._meta(self.fd, name)
             except FileNotFoundError:
@@ -708,7 +728,7 @@ class Ledger:
             ex._notify_progress("E")
         expected = {"operation": op, "samples": trace, "requested_rate": rate,
                     "kernel_readback_recorded": self.delegated and rate != 0, "synthetic_sample": False}
-        if self.fixtures is not None and rate and self.delegated:
+        if self.recording and rate and self.delegated:
             self.boundary.set_rate(rate)
         self.put(name, expected)
         if not rate:
@@ -719,7 +739,7 @@ class Ledger:
         name = f"pressure-{self.sequence:06d}.json"
         if self.kernel_pressure:
             return self.kernel_admission(op, name)
-        if self.fixtures is None:
+        if not self.recording:
             try:
                 doc = raw._meta(self.fd, name)
             except FileNotFoundError:
@@ -734,7 +754,7 @@ class Ledger:
         expected = {"operation": op, "sample": sample, "elapsed_ns": elapsed,
                     "requested_rate": rate, "kernel_readback_recorded": self.delegated and rate != 0,
                     "synthetic_sample": True}
-        if self.fixtures is not None and rate and self.delegated:
+        if self.recording and rate and self.delegated:
             self.boundary.set_rate(rate)
         self.put(name, expected)
         if not rate:
@@ -747,7 +767,7 @@ class Ledger:
         return ex._space(self.fd, ex.Policy(), self.stored, reserve=self.finalization_reserve)
 
     def admission(self, op, argv):
-        if self.fixtures is None:
+        if not self.recording:
             pressure_recorded = self.pressure(op)
             if self.stop_record is not None and self.stop_record.get("sequence") == self.sequence:
                 if self.stop_record.get("operation") != op:
@@ -761,7 +781,7 @@ class Ledger:
             self.stop(op, "COLLECTION_CUTOFF")
         if self.used >= ex.RAW_CAP or self.available() <= 0:
             self.stop(op, "STORAGE_LIMIT")
-        if self.budget is None or argv is None or (self.fixtures.get(argv) is None and not (self.fixed_platform and op == "host-platform")):
+        if self.budget is None or argv is None or (self.native is None and self.fixtures.get(argv) is None and not (self.fixed_platform and op == "host-platform")):
             return None
         if not self.kernel_pressure and not ex._memory_ready():
             self.stop(op, "RESOURCE_PRESSURE")
@@ -789,10 +809,10 @@ class Ledger:
             raise raw.LocalAuditError("Duplicate ledger record")
         charge = ((len(raw._metadata_bytes(doc)) + 4095) // 4096) * 4096 + 4096
         if self.stored + charge > ex.DISK_CAP:
-            if self.fixtures is not None:
+            if self.recording:
                 raise ex.StorageInterrupted("C06 ledger storage limit during publication")
             raise raw.LocalAuditError("C06 ledger storage limit")
-        if self.fixtures is None:
+        if not self.recording:
             if raw._metadata_bytes(raw._meta(self.fd, name)) != raw._metadata_bytes(doc):
                 raise raw.LocalAuditError("C06 ledger replay mismatch")
         else:
@@ -810,11 +830,10 @@ class Ledger:
             ex._notify_progress("P")
 
     def _projected_call(self, dispatch):
-        """Common candidate capture/result/stop ledger, with offline transports only.
+        """Shared projected ledger with explicit fixture, Native and replay modes.
 
-        Raw synthetic input is transient. The real registered adapter is
-        exercised solely for the exact non-PVE platform route in a delegated
-        fixture. No arbitrary PVE/guest command can run from this mode.
+        Native recording requires the consumed active Context and an owned
+        leaf. Fixture bytes cannot enter that mode; replay never launches.
         """
         op, argv = dispatch.operation, dispatch.argv
         kind = projection_kind(dispatch)
@@ -823,16 +842,39 @@ class Ledger:
         duration = self.admission(op, argv)
         start = {"operation": op, "sequence": self.sequence, "argv": list(argv) if argv is not None else None,
                  "dispatch_family": dispatch.family, "timeout_seconds": dispatch.timeout_seconds,
-                 "transport": "registered-platform-fixture" if actual else "projected-synthetic-fixture",
+                 "transport": "registered-native-v3" if self.native is not None else "registered-platform-fixture" if actual else "projected-synthetic-fixture",
                  "projection_kind": kind, "unavailable_reason": dispatch.unavailable_reason}
+        if self.native is not None:
+            elapsed = self.deadline.elapsed_ns() if self.recording else raw._meta(self.fd, op + ".start.json")["elapsed_start_ns"]
+            if type(elapsed) is not int or not self.native_elapsed_end <= elapsed < 82_800 * ex.NS:
+                raise raw.LocalAuditError("Native capture start outside cutoff")
+            start.update(elapsed_start_ns=elapsed, session=self.native["session"],
+                         source_sha256=ex._digest([self.native["registry_sha256"], dispatch.family, op, start["argv"]]))
         self.put(op + ".start.json", start)
         self.sequence += 1
-        if self.fixtures is None:
+        if not self.recording:
             record = raw._meta(self.fd, op + ".capture.json")
             result = raw._meta(self.fd, op + ".result.json")
         else:
             streams, provenance = {}, None
-            if actual:
+            if self.native is not None:
+                if argv is None:
+                    capture = {"state": "PARTIAL", "reason": dispatch.unavailable_reason or "ACCESS_UNAVAILABLE",
+                               "returncode": None, "released": False, "host_containment_verified": False, "streams": {}}
+                else:
+                    if not duration:
+                        raise raw.LocalAuditError("Native capture admission denied")
+                    transport = ex._capture_registered_candidate(self.fd, node=self.window["node"], window=self.window,
+                        operation=op, plan=self.route_plan, route_index=self.route_index, expected_dispatch=dispatch,
+                        boundary=self.boundary, budget=self.budget, duration_ns=duration,
+                        cap=min(ex.OUTPUT_CAP, ex.RAW_CAP-self.used, self.available()), check=self.check,
+                        stored=self.stored, reserve=self.finalization_reserve, admission=self.native)
+                    if transport["dispatch"] != dispatch or transport["projection_kind"] != kind:
+                        raise raw.LocalAuditError("Native capture dispatch mismatch")
+                    capture = transport["capture"]
+                streams = {k: {**v, "discarded_bytes": 0} for k,v in capture["streams"].items()}
+                provenance = capture.get("projection")
+            elif actual:
                 if not duration or not self.boundary.enforced:
                     raise raw.LocalAuditError("Registered fixture requires bounded delegation")
                 transport = ex._capture_registered_candidate(self.fd, node=self.window["node"], window=self.window,
@@ -901,16 +943,23 @@ class Ledger:
             evidence = {k: capture[k] for k in keys}
             evidence["remote_completion_verified"] = capture.get("remote_completion_verified", False)
             outcome = ex.production_failure(evidence, family=dispatch.family, remote=remote)
-            record = {"fixture_only": True, "transport": start["transport"], "evidence": evidence,
+            record = {"fixture_only": self.native is None, "transport": start["transport"], "evidence": evidence,
                       "projection": provenance, "outcome": outcome}
             result = {"operation": op, "argv_sha256": raw._argv_digest(argv) if argv is not None and evidence["released"] else None,
                       "state": outcome["state"], "returncode": evidence["returncode"],
                       "execution_uncertain": outcome["execution_uncertain"], "streams": streams}
-        # Recompute mapping from the sealed fixture outcome, not a saved PASS
+            if self.native is not None:
+                record.update(elapsed_end_ns=self.deadline.elapsed_ns(), source_sha256=start["source_sha256"])
+        # Recompute mapping from the sealed outcome, not a saved PASS
         # label. This is not independent proof of unretained source bytes.
-        if (type(record) is not dict or set(record) != {"fixture_only","transport","evidence","projection","outcome"}
-                or record["fixture_only"] is not True or record["transport"] != start["transport"]):
+        if (type(record) is not dict or set(record) != {"fixture_only","transport","evidence","projection","outcome"} | ({"elapsed_end_ns", "source_sha256"} if self.native is not None else set())
+                or record["fixture_only"] is not (self.native is None) or record["transport"] != start["transport"]):
             raise raw.LocalAuditError("Projected capture record mismatch")
+        if self.native is not None and (record["source_sha256"] != start["source_sha256"] or
+                type(record["elapsed_end_ns"]) is not int or not start["elapsed_start_ns"] <= record["elapsed_end_ns"] <= 86_400 * ex.NS):
+            raise raw.LocalAuditError("Native capture timing or source binding mismatch")
+        if self.native is not None:
+            self.native_elapsed_end = record["elapsed_end_ns"]
         evidence = record["evidence"]
         if (type(evidence) is not dict or set(evidence) != {"state","reason","returncode","released","host_containment_verified","remote_completion_verified"}
                 or evidence["state"] not in ("OBSERVED","COMMAND_FAILED","PARTIAL","UNCERTAIN_EXECUTION")
@@ -991,7 +1040,7 @@ class Ledger:
         self.put(op + ".start.json", start)
         self.sequence += 1
         digest = raw._argv_digest(argv) if argv is not None else None
-        if self.fixtures is None:
+        if not self.recording:
             result = raw._meta(self.fd, op + ".result.json")
         else:
             value = self.fixtures.get(argv) if argv is not None else None
@@ -1049,7 +1098,7 @@ class Ledger:
         if actual_platform and state != "SUCCESS":
             raise raw.LocalAuditError("C06 fixed platform capture not verified")
         if actual_platform:
-            projection = (raw._meta(self.fd, op + ".projection.json") if self.fixtures is None
+            projection = (raw._meta(self.fd, op + ".projection.json") if not self.recording
                           else capture["projection"])
             if (type(projection) is not dict or set(projection) != {"kind", "state", "input_stdout_bytes",
                     "input_stderr_bytes", "input_stdout_sha256", "projected_stdout_sha256", "source_bytes_retained"}
@@ -1122,7 +1171,7 @@ def _drive(ledger, manifest, deadline):
         unplanned = ({"target": key, "state": "NOT_ATTEMPTED", "reason": str(exc)}
                      for key in (() if ledger.work else ledger.discovery_targets))
         unplanned_pages = _put_rows(ledger, "unplanned-target-page", unplanned) if ledger.paged else 0
-        report = {"profile": PROFILE, "fixture_only": True, "actual_pve": False,
+        report = {**ledger.report_binding(),
                   "state": "PARTIAL", "stop_reason": str(exc), "full_inventory_verified": False,
                   "planned": len(ledger.work), "plan_complete": bool(ledger.work),
                   "discovered": ledger.discovered,
@@ -1136,9 +1185,11 @@ def _drive(ledger, manifest, deadline):
                       "unadmitted_source_reason": None if ledger.work else str(exc)} if ledger.paged else {}),
                   "counts": dict(counts), "completed_operations": ledger.sequence,
                   "raw_bytes": ledger.used, "checkpoint_chain": ledger.batch_chain,
-                  "count_scope": "capture-dispositions-not-observed-fields", "fixed_platform_fixture_recorded": ledger.fixed_platform,
+                  "count_scope": "capture-dispositions-not-observed-fields", **({"fixed_platform_fixture_recorded": ledger.fixed_platform} if ledger.native is None else {}),
                   "chain": ledger.chain,
-                  **({"projected_fixture_recorded": True} if ledger.projected else {})}
+                  **({"projected_fixture_recorded": True} if ledger.projected and ledger.native is None else {})}
+        if ledger.native is not None:
+            report["state"] = {0: "BOUNDED_SUCCESS", 1: "PARTIAL", 3: "REQUIRED_COLLECTION_FAILED"}[_native_exit(ledger, report)]
         ledger.put("partial-report.json", report)
         return report
 
@@ -1199,11 +1250,12 @@ def _systemd_disposition(source, text):
 
 def _collect(ledger, manifest, deadline):
     fd, node, window = ledger.fd, manifest["node"], manifest["window"]
-    if ledger.fixtures is not None and deadline.remaining_ns(collection=True) == 0:
+    if ledger.recording and deadline.remaining_ns(collection=True) == 0:
         ledger.stop("guest-nodes", "COLLECTION_CUTOFF")
     route_index = None
     def route(operation, plan=None):
         index = route_index if plan is not None else None
+        ledger.route_plan, ledger.route_index = plan, index
         if ledger.projected:
             return production_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=index)[0]
         return fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=index)
@@ -1221,6 +1273,8 @@ def _collect(ledger, manifest, deadline):
     try:
         inventory = deep._c06_inventory(nodes, resources, node)
     except ValueError as exc:
+        if ledger.native is not None:
+            ledger.stop("guest-resources", "INVENTORY_UNVERIFIED")
         raise raw.LocalAuditError("C06 authoritative inventory unverified") from exc
     info = raw._meta(fd, "guest-resources.result.json")["streams"]["stdout"]
     plan = dict(node=node, inventory=inventory, origin_run=manifest["session"], origin_inventory_sha256=info["sha256"],
@@ -1263,8 +1317,8 @@ def _collect(ledger, manifest, deadline):
         if ledger.assigned_sources * PLAN_UNIT_ESTIMATE > PLAN_MEMORY_BYTES:
             ledger.stop("guest-inventory", "PLAN_MEMORY_LIMIT")
         reserve = 1024**2 + ledger.assigned_sources * 16384 + len(targets) * 16384
-        if ((ledger.fixtures is not None and ledger.available() < reserve + ledger.assigned_sources * 8192)
-                or (ledger.fixtures is None and ledger.stop_record is not None
+        if ((ledger.recording and ledger.available() < reserve + ledger.assigned_sources * 8192)
+                or (not ledger.recording and ledger.stop_record is not None
                     and ledger.stop_record.get("operation") == "guest-inventory"
                     and ledger.stop_record.get("reason") == "PLAN_STORAGE_LIMIT"
                     and ledger.stop_record.get("sequence") == ledger.sequence)):
@@ -1292,9 +1346,9 @@ def _collect(ledger, manifest, deadline):
     # This is a conservative admission estimate, not an ENOSPC guarantee.
     final_reserve = 1024**2 + len(work) * 16384
     if not ledger.paged:
-        if ledger.fixtures is not None and ledger.available() < final_reserve + len(work) * 8192:
+        if ledger.recording and ledger.available() < final_reserve + len(work) * 8192:
             ledger.stop("guest-inventory", "PLAN_STORAGE_LIMIT")
-        if ledger.fixtures is None and ledger.stop_record is not None and ledger.stop_record.get("operation") == "guest-inventory" and ledger.stop_record.get("reason") == "PLAN_STORAGE_LIMIT":
+        if not ledger.recording and ledger.stop_record is not None and ledger.stop_record.get("operation") == "guest-inventory" and ledger.stop_record.get("reason") == "PLAN_STORAGE_LIMIT":
             ledger.stop("guest-inventory", "PLAN_STORAGE_LIMIT")
         ledger.finalization_reserve = final_reserve
         for i, w in enumerate(work):
@@ -1824,9 +1878,9 @@ def _collect(ledger, manifest, deadline):
 
         for filename, doc in raw._guest_report_pages(row, i):
             ledger.put(filename, doc)
-    report = {"profile": PROFILE, "fixture_only": True, "actual_pve": False, "private_only": True,
-              "delegated_fixture_recorded": manifest["delegated_fixture"],
-              "fixed_platform_fixture_recorded": manifest["fixed_platform_fixture"],
+    report = {**ledger.report_binding(), "private_only": True,
+              **({"delegated_fixture_recorded": manifest["delegated_fixture"],
+                  "fixed_platform_fixture_recorded": manifest["fixed_platform_fixture"]} if ledger.native is None else {}),
               "discovered": len(inventory), "eligible": len(selected), "planned": len(work), "attempted": count,
               "counts": dict(counts), "count_scope": "capture-dispositions-not-observed-fields", "block_rows": len(block),
               "raw_bytes": ledger.used, "chain": ledger.chain, "full_inventory_verified": False,
@@ -1837,7 +1891,9 @@ def _collect(ledger, manifest, deadline):
               "discovery_pages": (len(inventory)+127)//128,
               **({"assignment_pages": ledger.assignment_pages, "assigned_sources": ledger.assigned_sources,
                   "plan_pages": ledger.plan_pages, "disposition_pages": disposition_pages} if ledger.paged else {}),
-              **({"projected_fixture_recorded": True} if ledger.projected else {})}
+              **({"projected_fixture_recorded": True} if ledger.projected and ledger.native is None else {})}
+    if ledger.native is not None:
+        report["state"] = {0: "BOUNDED_SUCCESS", 1: "PARTIAL", 3: "REQUIRED_COLLECTION_FAILED"}[_native_exit(ledger, report)]
     ledger.put("report.json", report)
     return report
 
@@ -2083,3 +2139,160 @@ def verify_receipt(path):
         return receipt
     finally:
         os.close(fd)
+
+
+def _native_manifest(fd, path):
+    from .mvp02_admission import validate_start_manifest
+    manifest = raw._meta(fd, "manifest.json")
+    if (type(manifest) is not dict or set(manifest) != {"schema", "session", "boot", "node", "window", "source_sha256", "admission"}
+            or manifest["schema"] != "pve-deepaudit-native-c06-v1" or manifest["session"] != Path(path).name
+            or manifest["source_sha256"] != _source_sha()):
+        raise raw.LocalAuditError("Native C06 manifest mismatch")
+    admission = validate_start_manifest(manifest["admission"])
+    if (admission["session"] != manifest["session"] or admission["boot"] != manifest["boot"]
+            or admission["registry_sha256"] != manifest["source_sha256"]):
+        raise raw.LocalAuditError("Native C06 admission binding mismatch")
+    raw._page_window(manifest["window"], PAGES)
+    if manifest["window"]["node"] != manifest["node"]:
+        raise raw.LocalAuditError("Native C06 node/window mismatch")
+    return manifest
+
+
+def _native_exit(ledger, report):
+    # Preserve the v2 minimum Host collection semantics, but grade from this
+    # independently reconstructed C06 source ledger and dispositions only.
+    required = ("kernel", "cpu", "block-devices", "interfaces", "pve-version", "guest-nodes", "guest-resources",
+                "pve-storage-config", "host-block-transport")
+    if any(ledger.results.get(op, {}).get("state") != "SUCCESS" for op in required) or ledger.discovered is None:
+        return 3
+    if report["stop_reason"] != "PLAN_EXHAUSTED":
+        return 1
+    host = raw._meta(ledger.fd, "host-report.json")
+    control = host.get("host_control_detail", {}).get("source_states", {})
+    if any(control.get(op) not in ("OBSERVED", "PARTIAL") for op in ("pve-storage-config", "host-block-transport")):
+        return 3
+    pages = raw._meta(ledger.fd, "page-coverage.json")
+    if (report.get("inventory_drift_state") != "ENDPOINTS_MATCH" or not report.get("planned")
+            or sum(report["counts"].values()) != report["planned"]
+            or any(state not in ("OBSERVED", "NOT_APPLICABLE") for state in report["counts"])
+            or pages.get("all_fixed_pages_qualified") is not True):
+        return 1
+    return 0
+
+
+def _native_drive(ledger, manifest, deadline):
+    ledger.put("manifest.json", manifest)
+    report = _drive(ledger, manifest, deadline)
+    receipt = {"schema": "pve-deepaudit-native-deep-receipt-v1", "profile": report["profile"],
+               "session": manifest["session"], "admission_sha256": report["admission_sha256"],
+               "plan_sha256": report["plan_sha256"], "commit": report["commit"],
+               "manifest_sha256": report["manifest_sha256"], "registry_sha256": report["registry_sha256"],
+               "actual_options": report["actual_options"], "actual_options_verified": report["actual_options_verified"],
+               "actual_pve": report["actual_pve"], "observation_scope": report["observation_scope"], "full_inventory_verified": False,
+               "audit_status": report["state"],
+               "exit_code": _native_exit(ledger, report), "report_sha256": ex._digest(report)}
+    ledger.put("native-closure.json", receipt)
+    return receipt
+
+
+def verify_native_session(path, *, expected_admission_sha256):
+    """Read-only exact byte/replay consistency; never a new signature or live observation."""
+    fd = raw._private_dir(path)
+    try:
+        snapshot = raw._file_snapshot(fd)
+        manifest = _native_manifest(fd, path)
+        from .mvp02_admission import _sha, _canonical
+        if not raw._is_sha(expected_admission_sha256) or _sha(_canonical(manifest["admission"])) != expected_admission_sha256:
+            raise raw.LocalAuditError("Native replay admission differs from independently supplied binding")
+        ledger = Ledger(fd, recording=False, native=manifest["admission"], pressure_enabled=True,
+                        delegated=True, kernel_pressure=True, projected=True, window=manifest["window"])
+        receipt = _native_drive(ledger, manifest, SessionDeadline(clock_ns=lambda: 0))
+        if ledger.files != set(snapshot):
+            raise raw.LocalAuditError("Native C06 unexpected or unsealed evidence")
+        raw._finish_snapshot(path, fd, snapshot)
+        return {**receipt, "integrity_verified": True}
+    finally:
+        os.close(fd)
+
+
+def _run_native_session(base, admission, deadline, *, node, window):
+    """Trusted Control candidate: active consumed approval and one owned leaf.
+
+    No public CLI or installation path. All persistence uses existing private
+    ledger primitives and a separate watchdog/replay before a final receipt.
+    """
+    from .mvp02_admission import require_active, native_target_identity, validate_start_manifest
+    require_active(admission, deadline, collection=True)
+    validate_start_manifest(admission)
+    raw._page_window(window, PAGES)
+    if (window["node"] != node or native_target_identity() != (node, admission["target_sha256"])
+            or admission["registry_sha256"] != _source_sha()):
+        raise raw.LocalAuditError("Native C06 source or target binding mismatch")
+    name = admission["session"]
+    parent = raw._private_dir(base)
+    fd = None
+    owner = os.getpid()
+    try:
+        fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fd = raw._new_dir(parent, name)
+        path = Path(base) / name
+        manifest = {"schema": "pve-deepaudit-native-c06-v1", "session": name, "boot": admission["boot"],
+                    "node": node, "window": window, "source_sha256": _source_sha(), "admission": admission}
+        def check():
+            require_active(admission, deadline)
+            if os.getpid() != owner and os.getppid() != owner:
+                raise raw.LocalAuditError("Native C06 supervisor parent lost")
+            raw._check_path_binding(base, parent)
+            raw._check_binding(parent, name, fd)
+            if native_target_identity() != (node, admission["target_sha256"]):
+                raise raw.LocalAuditError("Native C06 target drift")
+            ex._notify_progress()
+        with ex.delegated_leaf(admission=admission, deadline=deadline) as boundary:
+            boundary.check_limits(force=True)
+            def collect_and_verify():
+                check()
+                budget = ex.BatchBudget(deadline, ex.Policy(), boundary.usage())
+                ledger = Ledger(fd, recording=True, native=admission, budget=budget, boundary=boundary,
+                                check=check, deadline=deadline, pressure_enabled=True, delegated=True,
+                                kernel_pressure=True, projected=True, window=window)
+                receipt = _native_drive(ledger, manifest, deadline)
+                replay = ex._bounded_replay(path, deadline, ex.Policy(), boundary, collector=True, native_admission=admission)
+                expected = ex._digest({**receipt, "integrity_verified": True})
+                if replay != {"state": "REPLAY_VERIFIED", "integrity_verified": True, "result_sha256": expected}:
+                    raise raw.LocalAuditError("Native C06 independent replay mismatch")
+                boundary.check_limits(force=True)
+                if boundary.populated():
+                    raise raw.LocalAuditError("Native C06 containment uncertain")
+                check()
+                fs = os.fstatvfs(parent)
+                reserve = max(2 * 1024**3, fs.f_blocks * fs.f_frsize // 10)
+                if ledger.stored + 8192 > ex.DISK_CAP or raw._free(parent) - 8192 < reserve:
+                    raise raw.LocalAuditError("Native C06 receipt storage exhausted")
+                return {**receipt, "integrity_verified": True, "replay": replay}
+            receipt = ex._supervise_fixture(collect_and_verify, boundary=boundary, deadline=deadline,
+                                            policy=ex.Policy(), reserve_ns=30*ex.NS, admission=admission)
+            check()
+            binding = {k: admission[k] for k in ("profile", "session", "commit", "manifest_sha256", "registry_sha256", "plan_sha256")}
+            if (any(receipt.get(k) != v for k,v in binding.items()) or receipt.get("integrity_verified") is not True
+                    or receipt.get("actual_options") != admission["approved_options"]
+                    or receipt.get("actual_options_verified") is not True or receipt.get("full_inventory_verified") is not False
+                    or type(receipt.get("exit_code")) is not int or receipt["exit_code"] not in (0,1,3)
+                    or receipt.get("replay") != {"state": "REPLAY_VERIFIED", "integrity_verified": True,
+                         "result_sha256": ex._digest({k:v for k,v in receipt.items() if k != "replay"})}):
+                raise raw.LocalAuditError("Native C06 receipt binding mismatch")
+        # The owned cgroup must be proved empty and removed before the
+        # final receipt is published. This child only publishes metadata.
+        def publish():
+            check()
+            raw._publish(parent, name + "-native-verification.json", receipt)
+            ex._notify_progress("P")
+            return {"published": True}
+        if ex._supervise_fixture(publish, boundary=ex.FixtureGroup(), deadline=deadline,
+                                 policy=ex.Policy(), admission=admission) != {"published": True}:
+            raise raw.LocalAuditError("Native C06 receipt publication unverified")
+        check()
+        return receipt
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(parent)

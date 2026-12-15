@@ -1217,9 +1217,12 @@ class Leaf:
 
 
 @contextmanager
-def delegated_leaf():
+def delegated_leaf(*, admission=None, deadline=None):
     """Require existing exclusive delegation; never enable controllers."""
-    if Path("/etc/pve").exists():
+    if admission is not None:
+        from .mvp02_admission import require_active
+        require_active(admission, deadline, collection=True)
+    elif Path("/etc/pve").exists():
         raise raw.LocalAuditError("Offline fixture forbidden on PVE")
     if not any(line.split(" - ", 1)[0].split()[4:5] == ["/sys/fs/cgroup"] and
                line.split(" - ", 1)[-1].split()[:1] == ["cgroup2"]
@@ -2467,8 +2470,8 @@ def _p3_pbs_native_receipt(doc):
 
 
 def _p3_pbs_native_worker():
-    # This fixed child is invoked only under the signed Native admission
-    # contract. The current fixture collector never calls it on a real host.
+    # This fixed child requires signed Native admission at the caller.
+    # The fixture collector never invokes this service transport.
     from .autonomous_runtime import load_native_pbs_config
     from .pbs_readonly import _get_json, _origin, _token
     from .safeio import read_regular_bounded
@@ -3334,14 +3337,14 @@ def production_failure(capture, *, family, remote=False):
             "stop_scope": scope, "retry": False}
 
 
-def _prepare_registered_worker(fd, *, node, window, operation, plan=None):
+def _prepare_registered_worker(fd, *, node, window, operation, plan=None, route_index=None):
     """Prepare a fixed exec program from the current canonical route only.
 
     Private adapter; resolving or preparing a command does not authorize
     executing it. No public argv interface or new Native admission.
     """
     from .mvp02_collector import production_dispatch
-    dispatch, projection = production_dispatch(fd, node=node, window=window, operation=operation, plan=plan)
+    dispatch, projection = production_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=route_index)
     if dispatch.argv is None or projection is None:
         return dispatch, None, None
     vector = raw._trusted_vector(dispatch.argv)
@@ -3351,19 +3354,26 @@ def _prepare_registered_worker(fd, *, node, window, operation, plan=None):
         raise raw.LocalAuditError("Fixed worker arguments changed")
     if operation == P3_NATIVE_PBS and dispatch.argv == P3_PBS_VECTOR:
         vector = (*vector, str(Path(__file__).resolve().parents[1]))
+    elif operation in raw.PERSONAL_USB_IDS and dispatch.argv[4] == USB_HEALTH_PROGRAM:
+        # Isolated Python does not import the package via PYTHONPATH. Bind
+        # the worker to the exact independently verified Control source tree.
+        vector = (*vector[:4], "import sys;sys.path.insert(0," + repr(str(Path(__file__).resolve().parents[1])) + ");" + vector[4], *vector[5:])
     return dispatch, projection, (sys.executable, "-I", "-B", "-c",
                                    GATE + "os.execv(sys.argv[1], sys.argv[1:])", *vector)
 
 
 def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary, budget,
-                                  duration_ns, cap, check, stored=0, reserve=0):
+                                  duration_ns, cap, check, stored=0, reserve=0, admission=None, route_index=None, expected_dispatch=None):
     """Internal projected PVE/Guest transport candidate, not a live entrypoint.
 
     The fixed dispatch is rebuilt from current saved evidence before launch.
-    The Native profile/approval handoff is not implemented yet. Fail closed
-    on PVE; only disposable non-PVE tests may exercise this adapter.
+    A live route requires the active consumed Native Context, not an input
+    manifest or caller-supplied argv. No public execution path is added here.
     """
-    if Path("/etc/pve").exists():
+    if admission is not None:
+        from .mvp02_admission import require_active
+        require_active(admission, budget.deadline, collection=True)
+    elif Path("/etc/pve").exists():
         raise raw.LocalAuditError("C06 signed Native admission required")
     if (type(boundary) is not Leaf or not boundary.enforced or
             not 0 < duration_ns <= budget.policy.command_ns or not 0 < cap <= budget.policy.output_cap):
@@ -3372,7 +3382,9 @@ def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary
     boundary.check_limits(force=True)
     from .mvp02_collector import production_dispatch
     dispatch, projection = production_dispatch(fd, node=node, window=window,
-                                               operation=operation, plan=plan)
+                                               operation=operation, plan=plan, route_index=route_index)
+    if expected_dispatch is not None and dispatch != expected_dispatch:
+        raise raw.LocalAuditError("C06 admitted dispatch drift")
     remote = dispatch.argv is not None and dispatch.argv[:3] == ("/usr/sbin/qm", "guest", "exec")
     # No command or segments are created for unavailable, untrusted or
     # unsupported routes. Permission and tool absence are known prelaunch
@@ -3382,19 +3394,21 @@ def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary
                    "released": False, "host_containment_verified": False, "streams": {}}
         return {"dispatch": dispatch, "projection_kind": projection, "capture": capture,
                 "outcome": production_failure(capture, family=dispatch.family, remote=remote)}
-    if projection in (P3_DOCKER, P3_NATIVE_PBS):
+    if admission is None and projection in (P3_DOCKER, P3_NATIVE_PBS):
         return unavailable("ACCESS_UNAVAILABLE")  # real service transport requires signed Native admission
     if operation in P3_RULE_UNITS:
         return unavailable("ACCESS_UNAVAILABLE")  # P4 installed-backend / module identity proof required
     if operation == P2_LVM_OPERATION:
         return unavailable("ACCESS_UNAVAILABLE")  # actual LVM scan requires P4 signed admission and installed-version proof
-    if operation in raw.PERSONAL_USB_IDS:
+    if admission is None and operation in raw.PERSONAL_USB_IDS:
         return unavailable("ACCESS_UNAVAILABLE")  # actual USB execution requires P4 signed Native admission
+    if admission is not None and operation in P3_NIC_IDS:
+        return unavailable("ACCESS_UNAVAILABLE")  # NIC installed identity/drift gate remains unresolved
     if dispatch.argv is None or projection is None:
         return unavailable(dispatch.unavailable_reason or "ACCESS_UNAVAILABLE")
     try:
         checked, kind, command = _prepare_registered_worker(fd, node=node, window=window,
-                                                            operation=operation, plan=plan)
+                                                            operation=operation, plan=plan, route_index=route_index)
     except FileNotFoundError:
         return unavailable("TOOL_MISSING")
     except PermissionError:
@@ -3693,16 +3707,19 @@ class _ProgressPipe:
         self.last = now
 
 
-def _supervise_fixture(run, *, boundary, deadline, policy, reserve_ns=0):
+def _supervise_fixture(run, *, boundary, deadline, policy, reserve_ns=0, admission=None):
     """Independent parent for collection, report publication and replay.
 
-    Only used by the existing disposable fixture entry point. Fork before
-    spawning a worker, with no concurrent Python threads. The parent remains
+    Used by the disposable fixture or active admitted Native runner. Fork
+    before spawning a worker, with no concurrent Python threads. The parent remains
     outside the worker leaf, owns the exact child PID and retains cleanup time.
     Failure never authorizes resume or a verified partial report.
     """
-    if Path("/etc/pve").exists() or threading.active_count() != 1:
-        raise raw.LocalAuditError("Offline supervisor admission denied")
+    if admission is not None:
+        from .mvp02_admission import require_active
+        require_active(admission, deadline)
+    if (admission is None and Path("/etc/pve").exists()) or threading.active_count() != 1:
+        raise raw.LocalAuditError("C06 supervisor admission denied")
     boot = _boot_id()
     deadline.elapsed_ns()
     if type(reserve_ns) is not int or reserve_ns < 0:
@@ -4258,8 +4275,20 @@ COLLECTOR_REPLAY_PROGRAM = REPLAY_PROGRAM.replace(
     "execution._PROGRESS=lambda event: print('P',flush=True) if event=='P' else None")
 
 
-def _bounded_replay(path, deadline, policy, boundary, *, collector=False):
+NATIVE_REPLAY_PROGRAM = COLLECTOR_REPLAY_PROGRAM.replace(
+    "verify_session as verify_fixture_session", "verify_native_session as verify_fixture_session").replace(
+    "verify_fixture_session(sys.argv[2])", "verify_fixture_session(sys.argv[2],expected_admission_sha256=sys.argv[3])")
+
+
+def _bounded_replay(path, deadline, policy, boundary, *, collector=False, native_admission=None):
     """Separate fixed verifier; no arbitrary command or unbounded output."""
+    native_args = ()
+    if native_admission is not None:
+        from .mvp02_admission import require_active, _sha, _canonical
+        require_active(native_admission, deadline)
+        if not collector:
+            raise ValueError("Native replay requires collector verifier")
+        native_args = (_sha(_canonical(native_admission)),)
     if boundary.populated():
         return {"state": "CONTAINMENT_UNCERTAIN", "integrity_verified": False}
     deadline.elapsed_ns()
@@ -4271,8 +4300,8 @@ def _bounded_replay(path, deadline, policy, boundary, *, collector=False):
     result = {"state": "REPLAY_FAILED", "integrity_verified": False}
     try:
         boundary.check_limits(force=True)
-        proc = subprocess.Popen((sys.executable, "-I", "-B", "-c", COLLECTOR_REPLAY_PROGRAM if collector else REPLAY_PROGRAM,
-                                 str(Path(__file__).resolve().parents[1]), str(path)),
+        proc = subprocess.Popen((sys.executable, "-I", "-B", "-c", NATIVE_REPLAY_PROGRAM if native_admission is not None else COLLECTOR_REPLAY_PROGRAM if collector else REPLAY_PROGRAM,
+                                 str(Path(__file__).resolve().parents[1]), str(path), *native_args),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             start_new_session=True, close_fds=True, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
         boundary.attach(proc)

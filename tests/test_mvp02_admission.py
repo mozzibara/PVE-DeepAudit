@@ -137,6 +137,157 @@ class DeepAdmissionTests(unittest.TestCase):
             self.assertEqual(sorted(pool.map(claim, range(2))), [False, True])
         self.assertEqual(len(list(ledger.glob("*.used"))), 1)
 
+    def _admitted_test_manifest(self, deadline):
+        """Disposable mock signature and target, never an operating approval."""
+        from pve_deepaudit import mvp02_collector as c
+        self.review["registry_sha256"] = c._source_sha()
+        self.review.pop("review_sha256")
+        self.review["review_sha256"] = a._sha(a._canonical(self.review))
+        self.raw = a.make_plan(**self.binding, approval_id="1" * 32, issued_at=100, expires_at=200)
+        with patch.object(rm, "_command"):
+            verified = self.verify()
+        return a.start_manifest(verified, session="run-" + "2" * 32, boot=ex._boot_id(), deadline=deadline)
+
+    def test_active_context_cannot_be_copied_changed_or_reused(self):
+        deadline = SessionDeadline()
+        manifest = self._admitted_test_manifest(deadline)
+        self.assertEqual(a.validate_start_manifest(manifest), manifest)
+        with self.assertRaises(rm.ReleaseDenied):
+            a.require_active(manifest, deadline)
+        token = a._ACTIVE.set((manifest, a._canonical(manifest), deadline))
+        try:
+            a.require_active(manifest, deadline)
+            for copied, clock in ((dict(manifest), deadline), (manifest, SessionDeadline())):
+                with self.assertRaises(rm.ReleaseDenied):
+                    a.require_active(copied, clock)
+            manifest["actual_options_verified"] = True
+            with self.assertRaises(rm.ReleaseDenied):
+                a.require_active(manifest, deadline)
+            with self.assertRaises(rm.ReleaseDenied):
+                a.validate_start_manifest(manifest)
+        finally:
+            a._ACTIVE.reset(token)
+        with self.assertRaises(rm.ReleaseDenied):
+            a.require_active(manifest, deadline)
+
+    def test_native_discovery_failure_seals_and_independently_replays(self):
+        # Real private files, forked watchdog and separate isolated Python
+        # verifier. The cgroup and actual PVE transport are mocked; this is
+        # not evidence of live operation or real cgroup enforcement.
+        from pve_deepaudit import mvp02_collector as c, local_audit as raw
+        from types import SimpleNamespace
+        import os
+        deadline = SessionDeadline()
+        manifest = self._admitted_test_manifest(deadline)
+        base = self.folder / "native"
+        base.mkdir(mode=0o700)
+        node = "fixture"
+        window = {"node": node, "since": 1700000000, "until": 1700000000+90*86400}
+        boundary = ex.Leaf(None, lambda: None)
+        sample = dict(memory_kib=1024*1024, cpu_psi=0, memory_psi=0, io_psi=0, cpu_busy=0, load_per_cpu=0)
+        @contextmanager
+        def leaf(**kwargs):
+            self.assertIs(kwargs["admission"], manifest)
+            self.assertIs(kwargs["deadline"], deadline)
+            yield boundary
+        def unavailable(fd, **kwargs):
+            self.assertIs(kwargs["admission"], manifest)
+            self.assertIs(kwargs["budget"].deadline, deadline)
+            dispatch = kwargs["expected_dispatch"]
+            self.assertEqual(dispatch.operation, "guest-nodes")
+            capture = {"state": "PARTIAL", "reason": "ACCESS_UNAVAILABLE", "returncode": None,
+                       "released": False, "host_containment_verified": False, "streams": {}}
+            return {"dispatch": dispatch, "projection_kind": c.projection_kind(dispatch), "capture": capture,
+                    "outcome": ex.production_failure(capture, family=dispatch.family)}
+        token = a._ACTIVE.set((manifest, a._canonical(manifest), deadline))
+        try:
+            with patch.object(a, "native_target_identity", return_value=(node, manifest["target_sha256"])), \
+                 patch.object(ex, "delegated_leaf", side_effect=leaf), \
+                 patch.object(boundary, "check_limits"), patch.object(boundary, "usage", return_value=0), \
+                 patch.object(boundary, "populated", return_value=False), patch.object(boundary, "set_rate"), \
+                 patch.object(boundary, "attach"), \
+                 patch.object(ex.KernelPressureSampler, "sample", autospec=True, side_effect=lambda self, elapsed: (elapsed, sample)), \
+                 patch.object(ex.os, "fstatvfs", return_value=SimpleNamespace(f_blocks=5242880, f_bavail=2621440, f_frsize=4096)), \
+                 patch.object(ex, "_capture_registered_candidate", side_effect=unavailable):
+                receipt = c._run_native_session(base, manifest, deadline, node=node, window=window)
+        finally:
+            a._ACTIVE.reset(token)
+        path = base / manifest["session"]
+        self.assertEqual(receipt["exit_code"], 3)
+        self.assertFalse(receipt["actual_pve"])
+        self.assertTrue(receipt["integrity_verified"])
+        self.assertEqual(receipt["audit_status"], "REQUIRED_COLLECTION_FAILED")
+        self.assertEqual(json.loads((base / (path.name+"-native-verification.json")).read_text()), receipt)
+        start = json.loads((path/"guest-nodes.start.json").read_text())
+        capture = json.loads((path/"guest-nodes.capture.json").read_text())
+        self.assertEqual(start["transport"], "registered-native-v3")
+        self.assertEqual(start["source_sha256"], capture["source_sha256"])
+        self.assertFalse(capture["fixture_only"])
+        self.assertLessEqual(start["elapsed_start_ns"], capture["elapsed_end_ns"])
+        self.assertEqual(c.verify_native_session(path, expected_admission_sha256=receipt["admission_sha256"]),
+                         {k:v for k,v in receipt.items() if k != "replay"})
+        with self.assertRaises(raw.LocalAuditError):
+            c.verify_native_session(path, expected_admission_sha256="0"*64)
+        with self.assertRaises(raw.LocalAuditError):
+            c.verify_session(path)
+        capture["fixture_only"] = True
+        (path/"guest-nodes.capture.json").write_text(json.dumps(capture))
+        with self.assertRaises(raw.LocalAuditError):
+            c.verify_native_session(path, expected_admission_sha256=receipt["admission_sha256"])
+
+    def test_native_fixed_transport_requires_active_context_and_preserves_gates(self):
+        from pve_deepaudit import mvp02_collector as c, local_audit as raw
+        deadline = SessionDeadline()
+        manifest = self._admitted_test_manifest(deadline)
+        leaf = ex.Leaf(None, lambda: None)
+        budget = ex.BatchBudget(deadline, ex.Policy(), 0)
+        window = {"node": "fixture", "since": 1700000000, "until": 1700000000+90*86400}
+        args = dict(node="fixture", window=window, plan=None, boundary=leaf, budget=budget,
+                    duration_ns=30*ex.NS, cap=4096, check=lambda: None, admission=manifest)
+        with patch.object(ex, "_capture_worker") as worker:
+            with self.assertRaises(rm.ReleaseDenied):
+                ex._capture_registered_candidate(None, operation="guest-nodes", **args)
+            worker.assert_not_called()
+        token = a._ACTIVE.set((manifest, a._canonical(manifest), deadline))
+        try:
+            # Test fixed routes only; the worker and cgroup are mocks.
+            for op, kind, eligible in (("guest-nodes", "nodes", True), (ex.P3_NATIVE_PBS, ex.P3_NATIVE_PBS, True),
+                ("p3-docker-inventory", ex.P3_DOCKER, True), (raw.PERSONAL_USB_IDS[0], "usb-health", True),
+                (ex.P2_LVM_OPERATION, ex.P2_LVM_OPERATION, False), (ex.P3_NIC_IDS[0], "p3-nic-link", False),
+                ("p3-nft-rules", "p3-nft-rules", False)):
+                with self.subTest(op=op):
+                    d = c.Dispatch(op, "guest" if op == "p3-docker-inventory" else "host", ("/usr/bin/true",))
+                    capture = dict(state="PARTIAL", reason="ACCESS_UNAVAILABLE", returncode=None,
+                                   released=False, host_containment_verified=False, streams={})
+                    with patch.object(leaf, "check_limits"), patch.object(c, "production_dispatch", return_value=(d, kind)), \
+                         patch.object(ex, "_prepare_registered_worker", return_value=(d, kind, ("/usr/bin/true",))), \
+                         patch.object(ex, "_capture_worker", return_value=capture) as worker:
+                        ex._capture_registered_candidate(None, operation=op, expected_dispatch=d, **args)
+                        self.assertEqual(worker.call_count, int(eligible))
+            with patch.object(leaf, "check_limits"), patch.object(ex, "_capture_worker") as worker:
+                with self.assertRaisesRegex(raw.LocalAuditError, "dispatch drift"):
+                    ex._capture_registered_candidate(None, operation="guest-nodes", expected_dispatch=c.Dispatch("guest-nodes", "discovery", None), **args)
+                worker.assert_not_called()
+        finally:
+            a._ACTIVE.reset(token)
+
+    def test_native_exit_requires_semantic_coverage_not_capture_count(self):
+        from pve_deepaudit import mvp02_collector as c, local_audit as raw
+        from types import SimpleNamespace
+        required = ("kernel", "cpu", "block-devices", "interfaces", "pve-version", "guest-nodes", "guest-resources",
+                    "pve-storage-config", "host-block-transport")
+        ledger = SimpleNamespace(fd=None, discovered=0, results={op:{"state":"SUCCESS"} for op in required})
+        report = {"stop_reason":"PLAN_EXHAUSTED", "inventory_drift_state":"ENDPOINTS_MATCH", "planned":2, "counts":{"OBSERVED":2}}
+        docs = {"host-report.json":{"host_control_detail":{"source_states":{"pve-storage-config":"OBSERVED", "host-block-transport":"OBSERVED"}}},
+                "page-coverage.json":{"all_fixed_pages_qualified":True}}
+        with patch.object(raw, "_meta", side_effect=lambda fd, name: docs[name]):
+            self.assertEqual(c._native_exit(ledger, report), 0)
+            self.assertEqual(c._native_exit(ledger, {**report, "counts":{"OBSERVED":1,"PARTIAL":1}}), 1)
+            self.assertEqual(c._native_exit(ledger, {**report, "inventory_drift_state":"UNKNOWN"}), 1)
+            self.assertEqual(c._native_exit(ledger, {**report, "stop_reason":"COLLECTION_CUTOFF"}), 1)
+            ledger.results["kernel"]["state"] = "ACCESS_UNAVAILABLE"
+            self.assertEqual(c._native_exit(ledger, report), 3)
+
     @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH signing tool required")
     def test_real_disposable_signature_and_namespace(self):
         key = self.folder / "test-key"

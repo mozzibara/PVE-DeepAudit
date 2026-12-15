@@ -16,9 +16,9 @@ spec.loader.exec_module(audit)
 class StaticInventoryTests(unittest.TestCase):
     def test_all_current_source_modules_have_function_and_branch_inventory(self):
         result = audit.inventory()
-        self.assertEqual(result["totals"]["modules"], 100)
-        self.assertEqual(len(result["modules"]), 100)
-        self.assertTrue({"mvp02_collector.py", "mvp02_execution.py", "mvp02_local_audit.py",
+        self.assertEqual(result["totals"]["modules"], 101)
+        self.assertEqual(len(result["modules"]), 101)
+        self.assertTrue({"mvp02_admission.py", "mvp02_collector.py", "mvp02_execution.py", "mvp02_local_audit.py",
                          "mvp02_projection.py", "mvp02_scheduler.py"}
                         <= {x["module"] for x in result["modules"]})
         self.assertIn("local_audit.py", {x["module"] for x in result["modules"]})

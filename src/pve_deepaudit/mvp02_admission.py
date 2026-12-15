@@ -1,7 +1,8 @@
-"""P4 v3 signed admission primitives; no CLI, collector launch or install grant."""
+"""P4 v3 signed admission and private C06 handoff; no public CLI or install grant."""
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict
 import hashlib
 import json
@@ -18,6 +19,7 @@ MANIFEST_SCHEMA = "pve-deepaudit-deep-session-v1"
 NAMESPACE = "pve-deepaudit-deep-execution"
 SCOPE = "all-discovered-local-host-and-guests"
 MAX_PLAN = 16384
+_ACTIVE = ContextVar("mvp02_native_admission", default=None)
 
 
 def _require(condition):
@@ -112,6 +114,7 @@ def start_manifest(verified, *, session, boot, deadline):
             "control_commit": plan["control_commit"], "control_manifest_sha256": plan["control_manifest_sha256"],
             "review_sha256": plan["review_sha256"], "scope": plan["scope"],
             "registry_sha256": plan["registry_sha256"], "plan_sha256": verified["plan_sha256"],
+            "signed_plan": plan,
             "approval_id": plan["approval_id"], "target_sha256": plan["target_sha256"],
             "approved_options": plan["options"], "budget": plan["budget"],
             "start_boottime_ns": end - SESSION_SECONDS * NS, "deadline_boottime_ns": end,
@@ -121,13 +124,16 @@ def start_manifest(verified, *, session, boot, deadline):
 
 
 @contextmanager
-def _native_admission(expected_commit, data, signature, *, target_sha256, session):
-    """Internal future runner boundary; no public invocation or launch path.
+def _native_admission(expected_commit, data, signature, *, target_sha256, session, deadline=None):
+    """Internal runner boundary; no public invocation or launch path.
 
     Caller must derive target_sha256 from independently observed host identity,
     not the signed input. Lock remains held for the entire yielded context.
     Never refund consumption after a failed or interrupted session.
     """
+    _require(_ACTIVE.get() is None)
+    deadline = SessionDeadline() if deadline is None else deadline
+    _require(type(deadline) is SessionDeadline and deadline.remaining_ns(collection=True) > 0)
     rm._require_root()
     rm._verify_control_origin()
     with rm.native_release_session(expected_commit) as release:
@@ -143,7 +149,6 @@ def _native_admission(expected_commit, data, signature, *, target_sha256, sessio
         meta = signature.lstat()
         _require(stat.S_ISREG(meta.st_mode) and meta.st_uid == meta.st_gid == 0
                  and meta.st_nlink == 1 and not meta.st_mode & 0o022)
-        deadline = SessionDeadline()
         verified = verify_plan(data, signature, signers, review=review, control_commit=control_commit,
                                control_manifest_sha256=control["manifest_sha256"], target_sha256=target_sha256,
                                now=int(time.time()))
@@ -154,4 +159,107 @@ def _native_admission(expected_commit, data, signature, *, target_sha256, sessio
         rm._claim_native_session(rm.NATIVE_SESSION_LEDGER, verified["plan"]["approval_id"],
                                  receipt=_canonical({"schema": PLAN_SCHEMA, "plan_sha256": verified["plan_sha256"],
                                                      "session": session, "commit": expected_commit}))
-        yield manifest, deadline
+        token = _ACTIVE.set((manifest, _canonical(manifest), deadline))
+        try:
+            yield manifest, deadline
+        finally:
+            _ACTIVE.reset(token)
+
+
+def require_active(manifest, deadline, *, collection=False):
+    """Only the consumed in-process Context can authorize a native writer.
+
+    The forked supervisor inherits this context; an offline manifest or a
+    copied dictionary is not a grant. The existing lock remains held by the
+    trusted Control process until cleanup and receipt publication terminate.
+    """
+    active = _ACTIVE.get()
+    _require(active is not None and active[0] is manifest and active[2] is deadline
+             and active[1] == _canonical(manifest) and ex._boot_id() == manifest["boot"]
+             and deadline.remaining_ns(collection=collection) > 0)
+
+
+def validate_start_manifest(manifest):
+    """Structural replay binding, not an independent signature/host proof."""
+    if type(manifest) is not dict or type(manifest.get("start_boottime_ns")) is not int:
+        raise rm.ReleaseDenied("Invalid Native admission manifest")
+    plan = manifest.get("signed_plan")
+    _require(type(plan) is dict)
+    review = {"schema": "pve-deepaudit-deep-profile-review-v1", "profile": plan.get("profile"),
+              "commit": plan.get("commit"), "release_id": plan.get("release_id"),
+              "manifest_sha256": plan.get("manifest_sha256"), "registry_sha256": plan.get("registry_sha256"),
+              "requested_options": plan.get("options"), "budget": plan.get("budget"),
+              "signature_valid": True, "review_only": True, "installation_authorized": False,
+              "execution_authorized": False, "actual_options_verified": False, "actual_pve": False,
+              "review_sha256": plan.get("review_sha256")}
+    try:
+        expected = make_plan(review, control_commit=plan["control_commit"],
+                             control_manifest_sha256=plan["control_manifest_sha256"],
+                             target_sha256=plan["target_sha256"], approval_id=plan["approval_id"],
+                             issued_at=plan["issued_at"], expires_at=plan["expires_at"])
+        _require(expected == _canonical(plan))
+        start = manifest["start_boottime_ns"]
+        rebuilt = start_manifest({"plan": plan, "plan_sha256": _sha(expected)}, session=manifest["session"],
+                                 boot=manifest["boot"], deadline=SessionDeadline(clock_ns=lambda: start))
+        _require(_canonical(rebuilt) == _canonical(manifest))
+    except (KeyError, TypeError, ValueError, UnicodeError, RecursionError) as exc:
+        raise rm.ReleaseDenied("Invalid Native admission manifest") from exc
+    return manifest
+
+
+def native_result_binding(manifest, discovered):
+    """Bind effective configuration separately from observed source coverage."""
+    _require(type(discovered) is bool)
+    return {"schema": "pve-deepaudit-native-deep-report-v1", "profile": manifest["profile"],
+            "fixture_only": False, "session": manifest["session"], "boot": manifest["boot"],
+            "commit": manifest["commit"], "manifest_sha256": manifest["manifest_sha256"],
+            "registry_sha256": manifest["registry_sha256"], "plan_sha256": manifest["plan_sha256"],
+            "admission_sha256": _sha(_canonical(manifest)), "approval_id": manifest["approval_id"],
+            "target_sha256": manifest["target_sha256"], "actual_options": manifest["approved_options"],
+            "actual_options_verified": True, "actual_pve": discovered,
+            "observation_scope": "recorded-native-discovery-not-live-replay"}
+
+
+def native_target_identity():
+    """Independent fixed local host binding; raw machine identity stays private."""
+    from . import local_audit as raw
+    node = raw._local_node()
+    _require(type(node) is str and Path("/etc/pve").is_dir())
+    path = Path("/etc/machine-id")
+    rm._protected_parent(path.parent)
+    meta = path.lstat()
+    _require(stat.S_ISREG(meta.st_mode) and meta.st_uid == meta.st_gid == 0
+             and meta.st_nlink == 1 and not meta.st_mode & 0o022)
+    machine = rm.read_regular_bounded(path, 33, min_bytes=32, require_single_link=True).decode("ascii").rstrip("\n")
+    _require(_hex(machine, 32) and machine != "0" * 32)
+    return node, _sha(_canonical(["pve-deepaudit-native-target-v1", node, machine]))
+
+
+def _native_deep_exec(expected_commit, data, signature):
+    """Private Control candidate; no public CLI, install or signing operation.
+
+    Entry starts the single deadline before trust and target observation.
+    Actual operator integration/approval remains a separate gate.
+    """
+    import uuid
+    from . import mvp02_collector as collector, local_audit as raw
+    admitted = False
+    try:
+        deadline = SessionDeadline()
+        rm._require_root()
+        rm._verify_control_origin()
+        node, target = native_target_identity()
+        until = int(time.time())
+        window = {"node": node, "since": until - 90 * 86400, "until": until}
+        raw._page_window(window, collector.PAGES)
+        session = "run-" + uuid.uuid4().hex
+        with _native_admission(expected_commit, data, signature, target_sha256=target,
+                               session=session, deadline=deadline) as (manifest, _):
+            admitted = True
+            return collector._run_native_session(rm.native_audit_root(), manifest, deadline, node=node, window=window)
+    except KeyboardInterrupt:
+        return {"profile": rm.DEEP_PROFILE, "exit_code": 130, "integrity_verified": False}
+    except (rm.ReleaseDenied, raw.LocalAuditError, OSError, ValueError, RuntimeError):
+        # No verified receipt or retry. A consumed slot remains consumed.
+        return {"profile": rm.DEEP_PROFILE, "exit_code": 4 if admitted else 2,
+                "integrity_verified": False}
