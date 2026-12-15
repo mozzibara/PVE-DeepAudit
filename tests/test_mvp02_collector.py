@@ -742,6 +742,23 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(rows,[{"pool":"tank","size":"100G","allocated":"20G","free":"80G","health":"ONLINE"}])
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
+    def test_p2_storage_dataset_dm_routes_and_replay(self):
+        _, _, data = self.fixtures(0)
+        vectors = lambda name: raw._fixed_host_vectors(name, v2=False, window=self.window)[0]
+        data[vectors("personal-zfs-list")] = b"tank/data\t10G\t80G\t/tank/data\n"
+        data[vectors("personal-dm-info")] = b"vg-lv|253|0|LVM-PRIVATE_SENTINEL|L--w\n"
+        data[vectors("personal-dm-deps")] = b"vg-lv: 1 dependencies : (8, 1)\n"
+        path = self.run_case(data, projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        rows = lambda field: json.loads((path/f"host-control-p2_passive-{field}-0000.json").read_text())["rows"]
+        self.assertEqual(rows("zfs_datasets"), [{"dataset":"tank/data","used":"10G","available":"80G","mountpoint":"/tank/data"}])
+        self.assertEqual(rows("device_mapper"), [{"name":"vg-lv","major":253,"minor":0,"attributes":"L--w"}])
+        self.assertEqual(rows("device_mapper_dependencies"), [{"name":"vg-lv","reported_dependencies":[[8,1]]}])
+        dispositions = {r["source"]:r for r in (json.loads(f.read_text()) for f in path.glob("disposition-*.json"))}
+        for source in ("personal-zfs-list", "personal-dm-info", "personal-dm-deps"):
+            self.assertEqual(dispositions[source]["state"], "OBSERVED")
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(f.read_bytes() for f in path.iterdir()))
+
     def test_p2_backup_metadata_guarded_routes_and_replay(self):
         _, _, data = self.fixtures(0)
         stores=[{"storage":"local-test","type":"dir","path":"/mnt/test","content":"backup","is_mountpoint":1,"password":"PRIVATE_SENTINEL"},
@@ -783,6 +800,35 @@ class CollectorTests(unittest.TestCase):
         self.assertIsNone(json.loads((path/"personal-backup-2.start.json").read_text())["argv"])
         self.assertEqual(dispositions["personal-backup-2"]["state"],"NOT_APPLICABLE")
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
+
+    def test_p2_backup_target_and_entry_limits_not_complete(self):
+        _, _, data = self.fixtures(0)
+        stores = [{"storage":f"local-{i}","type":"dir","path":f"/mnt/t{i}","content":"backup","is_mountpoint":1}
+                  for i in range(len(raw.PERSONAL_BACKUP_IDS)+1)]
+        mounts = "1 1 0:1 / / rw - overlay overlay rw\n" + "".join(
+            f"{i+2} 1 0:{i+2} / /mnt/t{i} rw - tmpfs tmpfs rw\n" for i in range(len(stores)))
+        data[raw._fixed_host_vectors("pve-storage-config",v2=False,window=self.window)[0]] = blob(stores)
+        data[raw._fixed_host_vectors("host-mountinfo",v2=False,window=self.window)[0]] = mounts.encode()
+        targets = raw._storage_artifact_targets(stores,mounts,self.window,mounted_local=True)
+        for i, row in enumerate(r for r in targets if r.get("operation")):
+            payload = json.dumps([row["path"],row["mounts"],raw.BACKUP_ARTIFACT_NAME,raw.BACKUP_ARTIFACT_LIMIT],sort_keys=True,separators=(",",":"))
+            vector = ("/usr/bin/python3","-I","-B","-c",raw.BACKUP_ARTIFACT_PROGRAM,payload)
+            data[vector] = blob({"state":"LIMIT_REACHED" if i==0 else "OBSERVED",
+                "examined":raw.BACKUP_ARTIFACT_LIMIT if i==0 else 0,"unqualified":0,"artifacts":[]})
+        path = self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        detail = json.loads((path/"host-report.json").read_text())["host_control_detail"]["observations"]["p2_backup"]
+        self.assertFalse(detail["full_inventory_verified"])
+        self.assertFalse(detail["content_read"])
+        rows = json.loads((path/"host-control-p2_backup-targets-0000.json").read_text())["rows"]
+        limited = [row for row in rows if row["selection_state"] == "TARGET_LIMIT"]
+        self.assertEqual(len(limited),1)
+        self.assertNotIn("evidence_id",limited[0])
+        capped = [row for row in rows if row.get("observation",{}).get("state") == "LIMIT_REACHED"]
+        self.assertEqual(len(capped),1)
+        self.assertFalse(capped[0]["observation"]["snapshot_complete"])
+        dispositions = {r["source"]:r for r in (json.loads(f.read_text()) for f in path.glob("disposition-*.json"))}
+        self.assertEqual(dispositions[capped[0]["evidence_id"]]["state"],"PARTIAL")
 
     def test_projected_guard_wrong_vmid_never_qualifies_guest(self):
         _, _, data = self.fixtures(1)

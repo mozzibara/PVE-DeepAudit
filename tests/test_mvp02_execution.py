@@ -396,6 +396,20 @@ class ExecutionTests(unittest.TestCase):
         self.assertTrue(e._verify_projected_stdout("packages-freebsd",data,node="fixture"))
         self.assertFalse(e._verify_projected_stdout("usb-tree-summary",b'{"root_hub_rows":1}',node="fixture"))
 
+    def test_p2_storage_projection_rejects_malformed_and_duplicate_rows(self):
+        for kind, data in (
+            ("zfs-datasets", b"tank/data\t10G\t80G\t/tank/data\n" * 2),
+            ("zfs-datasets", b"tank/data\twrong\t80G\t/tank/data\n"),
+            ("dm-info", b"vg-lv|253|0|LVM-abc|L--w\n" * 2),
+            ("dm-deps", b"vg-lv: 2 dependencies : (8, 1)\n")):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                e._project_stdout(kind, data, node="fixture")
+        state, data = e._project_stdout("dm-info", b"vg-lv|253|0|LVM-PRIVATE_SENTINEL|L--w\n", node="fixture")
+        self.assertEqual(state, "SUCCESS")
+        self.assertNotIn(b"PRIVATE_SENTINEL", data)
+        self.assertTrue(e._verify_projected_stdout("dm-info", data, node="fixture"))
+        self.assertFalse(e._verify_projected_stdout("dm-info", b"vg-lv|253|0|LVM-PRIVATE_SENTINEL|L--w\n", node="fixture"))
+
     def test_normalized_network_and_block_projection_is_replayable(self):
         for kind, raw_bytes, excluded in (
             ("network-ip-route", b'[{"dst":"default","gateway":"PRIVATE"}]', b"PRIVATE"),

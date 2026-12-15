@@ -46,6 +46,26 @@ PARENT = Path("/sys/fs/cgroup/pve-deepaudit-local")
 FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
+# Existing local-only, non-activating storage vectors. UUIDs are not needed
+# for the C06 structural observation; no physical membership is inferred.
+P2_STORAGE = MappingProxyType({
+    "zfs-datasets": ("personal-zfs-list", "zfs_datasets"),
+    "dm-info": ("personal-dm-info", "device_mapper"),
+    "dm-deps": ("personal-dm-deps", "device_mapper_dependencies"),
+})
+
+
+def _p2_storage_rows(kind, text):
+    source, field = P2_STORAGE[kind]
+    result = raw._personal_extended_host_detail(lambda op: text if op == source else None, {source: "SUCCESS"})
+    if result["source_states"][source] != "OBSERVED":
+        raise ValueError("Unqualified storage metadata")
+    rows = result["rows"][field]
+    if kind == "dm-info":
+        return [{k: v for k, v in row.items() if k != "reported_lvm_uuid"} for row in rows]
+    return rows
+
+
 @dataclass(frozen=True)
 class Policy:
     # Accelerated settings are explicitly fixture-only, never a live profile.
@@ -550,6 +570,16 @@ def _project_stdout(kind, data, *, node):
             seen.add(cols[0])
             rows.append("\t".join(cols))
         return "SUCCESS", ("\n".join(rows)+("\n" if rows else "")).encode("ascii")
+    if kind in P2_STORAGE:
+        rows = _p2_storage_rows(kind, data.decode("ascii", "strict"))
+        if kind == "zfs-datasets":
+            lines = ["\t".join(row[k] for k in ("dataset", "used", "available", "mountpoint")) for row in rows]
+        elif kind == "dm-info":
+            lines = [f"{r['name']}|{r['major']}|{r['minor']}||{r['attributes']}" for r in rows]
+        else:
+            lines = [f"{r['name']}: {len(r['reported_dependencies'])} dependencies : " +
+                     " ".join(f"({a}, {b})" for a, b in r['reported_dependencies']) for r in rows]
+        return "SUCCESS", ("\n".join(lines)+("\n" if lines else "")).encode("ascii")
     if kind.startswith("packages-"):
         manager = kind.removeprefix("packages-")
         text = data.decode("ascii", "strict")

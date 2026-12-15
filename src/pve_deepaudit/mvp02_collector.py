@@ -186,6 +186,7 @@ def projection_kind(dispatch):
         projection = {"host-platform": "kernel", "host-os-release": "os-release",
                       "host-memory": "memory", "pve-node-status": "node-status",
                       "cpu": "cpu-topology", "usb-tree": "usb-tree-summary", "personal-zpool-list": "zpool-capacity",
+                      **{source: kind for kind, (source, _) in ex.P2_STORAGE.items()},
                       "pve-storage-config": "backup-storage-config", "pve-backup-jobs": "backup-jobs",
                       **{op:"backup-artifact" for op in raw.PERSONAL_BACKUP_IDS},
                       "cluster-status": "cluster-status", "host-packages": "packages-deb",
@@ -1177,6 +1178,17 @@ def _collect(ledger, manifest, deadline):
                                            for line in data.decode("ascii").splitlines()]
             else:
                 p2[source.replace("-", "_")] = json.loads(data)
+        except (ValueError, TypeError, UnicodeError, RecursionError):
+            continue
+    for kind, (source, field) in ex.P2_STORAGE.items():
+        state, data = raw._guest_saved(fd, source, ex.SEGMENT)
+        if state != "SUCCESS":
+            continue
+        try:
+            if not ledger.projected:
+                state, data = ex._project_stdout(kind, data, node=node)
+            if state == "SUCCESS" and ex._verify_projected_stdout(kind, data, node=node):
+                p2[field] = ex._p2_storage_rows(kind, data.decode("ascii"))
         except (ValueError, TypeError, UnicodeError, RecursionError):
             continue
     host["host_control_detail"]["observations"]["p2_passive"] = p2
