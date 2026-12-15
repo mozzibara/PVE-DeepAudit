@@ -28,7 +28,7 @@ CORE = ("kernel", "cpu", "block-devices", "interfaces", "systemd-units", "pve-ve
 DETAIL = tuple(dict.fromkeys((*raw.HOST_DOMAIN_REGISTRY, *raw.HOST_EXTRA_REGISTRY,
                              *raw.HOST_INVENTORY_REGISTRY, *raw.HOST_RUNTIME_REGISTRY, "usb-tree", *ex.P2_HOST_VECTORS)))
 DEEP = ("pve-storage-config", "pve-backup-jobs", *raw.HOST_PERSONAL_REGISTRY, *raw.HOST_PERSONAL_EXTENDED_REGISTRY,
-        *raw.PERSONAL_USB_IDS, ex.P2_LVM_OPERATION, *ex.P2_MOUNT_IDS, *raw.PERSONAL_BACKUP_IDS)
+        *raw.PERSONAL_USB_IDS, ex.P2_LVM_OPERATION, *ex.P2_MOUNT_IDS, *raw.PERSONAL_BACKUP_IDS, *ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS)
 PAGES = raw.ADAPTIVE_PAGE_IDS
 # 512 is now a document-layout threshold, never a target admission limit.
 PAGED_INVENTORY_THRESHOLD = 512
@@ -282,6 +282,12 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
             if len(payload.encode("utf-8")) <= 8192:
                 vector = ("/usr/bin/python3", "-I", "-B", "-c", raw.BACKUP_ARTIFACT_PROGRAM, payload)
         return Dispatch(operation, "host", vector)
+    if operation in ex.P3_PVE_PATHS:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}", node):
+            raise raw.LocalAuditError("Unqualified P3 node")
+        return Dispatch(operation, "host", ("/usr/bin/pvesh", "get", ex.P3_PVE_PATHS[operation].format(node=node), "--output-format", "json"))
+    if operation in ex.P3_HOST_VECTORS:
+        return Dispatch(operation, "host", ex.P3_HOST_VECTORS[operation])
     if operation in ex.P2_HOST_VECTORS:
         return Dispatch(operation, "host", ex.P2_HOST_VECTORS[operation])
     if operation in (*CORE, *DETAIL, *DEEP, *PAGES):
@@ -350,7 +356,8 @@ def projection_kind(dispatch):
                       "cluster-status": "cluster-status", "host-packages": "packages-deb",
                       **{op: "usb-health" for op in raw.PERSONAL_USB_IDS},
                       "host-block-transport": "usb-block-topology", "block-devices": "block-topology",
-                      "interfaces": "linux-interfaces", "ip-route": "network-ip-route", "ip-links": "network-ip-links",
+                      "interfaces": "linux-interfaces", "ip-route": "network-ip-route", "ip-links": "p3-links",
+                      "bridge-vlan-runtime": "p3-bridge-vlan", **{op: op for op in (*ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS)},
                       "host-mountinfo":"mountinfo-guard",
                       **{"host-"+p: "count-linux-"+p for p in ("process-names", "listeners")},
                       **{p: p for p in ("pressure-cpu", "pressure-memory", "pressure-io")},
@@ -387,6 +394,8 @@ def projection_kind(dispatch):
                             if tool in vector:
                                 projection = kind
                                 break
+                    elif not remote and probe in (*ex.P3_PBS, *ex.P3_UNITS) and vector[4:] == raw.GUEST_APPLIANCE_REGISTRY[probe]:
+                        projection = probe
                     elif probe in ("service-files", "service-units", "timer-files", "timer-units"):
                         projection = probe
                     elif remote and probe in deep.C06_FREEBSD_VECTORS and vector[9:] == deep.C06_FREEBSD_VECTORS[probe]:
@@ -403,6 +412,43 @@ def projection_kind(dispatch):
                     if projection is not None and remote:
                         projection = "qga-" + (probe if probe in raw.DEB_PAGES else projection)
     return projection
+
+
+def _p3_saved(fd, source, kind, *, node, projected):
+    state, data = raw._guest_saved(fd, source, ex.SEGMENT)
+    if state != "SUCCESS":
+        return None
+    try:
+        if not projected:
+            state, data = ex._project_stdout(kind, data, node=node)
+        if state == "SUCCESS" and ex._verify_projected_stdout(kind, data, node=node):
+            return json.loads(data)
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        pass
+    return None
+
+
+def _p3_guest_network(config, links, *, node):
+    # No effective guest configuration or connectivity inference. Match only
+    # a declared bridge label to a qualified host-side observation.
+    if type(config) is not dict or config.get("lock") not in (None, ""):
+        return None
+    _, projected = ex._project_stdout("guard-config", json.dumps(config).encode(), node=node)
+    host = {r["ifname"]: r for r in links or []}
+    rows = []
+    for slot, value in json.loads(projected).items():
+        if not re.fullmatch(r"net[0-9]{1,3}", slot):
+            continue
+        fields = dict(c.split("=", 1) for c in value.split(","))
+        name = fields["bridge"]
+        match = host.get(name)
+        rows.append({"slot": slot, "bridge": name, "vlan_tag": int(fields["tag"]) if "tag" in fields else None,
+                     "firewall_declared": fields.get("firewall"),
+                     "bridge_label_observed": match is not None and match["linkinfo"]["info_kind"] == "bridge",
+                     "effective_attachment_verified": False, "connectivity_verified": False})
+    if len(rows) > 32:
+        return None  # no qualified declaration under the bounded slot contract
+    return rows
 
 
 def _source_sha():
@@ -1207,6 +1253,10 @@ def _collect(ledger, manifest, deadline):
             state, why = ("OBSERVED", "CAPTURE_COMPLETE") if capture == "SUCCESS" else (
                 "UNCERTAIN_EXECUTION" if ledger.last_outcome and ledger.last_outcome["execution_uncertain"] else "PARTIAL",
                 ledger.last_outcome["reason"] if ledger.last_outcome else capture)
+            if state == "OBSERVED" and w.source in (*ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS, "ip-links", "bridge-vlan-runtime"):
+                kind = {"ip-links":"p3-links", "bridge-vlan-runtime":"p3-bridge-vlan"}.get(w.source,w.source)
+                detail = _p3_saved(fd, w.slot, kind, node=node, projected=ledger.projected)
+                state, why = "PARTIAL", "P3_CALLER_VISIBLE_METADATA" if detail is not None else "P3_METADATA_UNQUALIFIED"
             if state == "OBSERVED" and w.source in ("p2-dmi","p2-pci"):
                 try:
                     _, data = raw._guest_saved(fd,w.slot,ex.SEGMENT)
@@ -1318,6 +1368,10 @@ def _collect(ledger, manifest, deadline):
                 elif observed == "OBSERVED":
                     guards[unit.target] = after
                     state, why = "OBSERVED", "GUARDED_CAPTURE_COMPLETE"
+                    if w.source in ex.P3_PBS:
+                        # These local list sources are bounded / ACL-limited;
+                        # successful capture does not prove complete PBS scope.
+                        state, why = "PARTIAL", "PBS_CALLER_VISIBLE_METADATA"
                     if w.source == "init-kind":
                         try:
                             if ex._p2_init_kind(value.encode("ascii")) in ("unknown\n", "init\n"):
@@ -1537,6 +1591,16 @@ def _collect(ledger, manifest, deadline):
                "full_history_verified": False})
     host["host_control_detail"]["backup_task_index"] = summary
     host["host_control_detail"]["observations"]["control"]["backup_tasks"] = task_rows
+    p3 = {"full_inventory_verified": False, "connectivity_verified": False,
+          "docker_inventory_state": "ACCESS_UNAVAILABLE", "docker_activation_excluded_verified": False}
+    for source, kind in (("ip-links", "p3-links"), ("bridge-vlan-runtime", "p3-bridge-vlan"),
+                         *((op, op) for op in (*ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS))):
+        p3[source] = _p3_saved(fd, source, kind, node=node, projected=ledger.projected)
+    vlans = p3["bridge-vlan-runtime"]
+    if vlans is not None:
+        p3["bridge_vlan_interface_count"] = len(vlans)
+        p3["bridge-vlan-runtime"] = [{"ifname": r["ifname"], **v} for r in vlans for v in r["vlans"]]
+    host["host_control_detail"]["observations"]["p3"] = p3
     block = host["host_control_detail"]["observations"]["control"]["block_inventory"]
     for filename, doc in raw._host_report_documents(host, "host-report.json"):
         ledger.put(filename, doc)
@@ -1572,6 +1636,7 @@ def _collect(ledger, manifest, deadline):
                 row["p2_volume_membership"] = _p2_backend_membership(doc, stores, lvm, p2.get("p2_zfs_properties"), node=node)
                 for member in row["p2_volume_membership"]:
                     member["evidence_ids"][:0] = ops
+                row["p3_network_declaration"] = _p3_guest_network(doc, p3["ip-links"], node=node)
         if external_config and ledger.projected and config.get("state") == "OBSERVED":
             # The guard projection drops arbitrary config details; omitted
             # passthrough, options and mounts cannot be reported as absent.
@@ -1582,6 +1647,10 @@ def _collect(ledger, manifest, deadline):
                 row["p2_volume_membership"]=_p2_backend_membership(docs[0],stores,lvm,p2.get("p2_zfs_properties"),node=node)
                 for member in row["p2_volume_membership"]:
                     member["evidence_ids"][:0]=ops
+                row["p3_network_declaration"] = _p3_guest_network(docs[0], p3["ip-links"], node=node)
+        if key not in blocked and row.get("state") not in ("GUEST_STOPPED", "TARGET_CHANGED", "UNKNOWN", "ACCESS_UNAVAILABLE"):
+            row["p3_docker_scope"] = {"inventory_state": "ACCESS_UNAVAILABLE", "activation_excluded_verified": False,
+                                       "actual_transport_verified": False}
         for filename, doc in raw._guest_report_pages(row, i):
             ledger.put(filename, doc)
     report = {"profile": PROFILE, "fixture_only": True, "actual_pve": False, "private_only": True,

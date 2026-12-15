@@ -937,7 +937,7 @@ def _host_domain_detail(fd, verdict):
             value = raw.decode("utf-8", errors="strict")
             if verdict.get("projected_fixture") is True and op in ("ip-route", "ip-links"):
                 from . import mvp02_execution as execution
-                if not execution._verify_projected_stdout("network-"+op, raw, node=verdict["page_window"]["node"]):
+                if not execution._verify_projected_stdout("p3-links" if op == "ip-links" and verdict.get("collector_profile") == C06_PLAN else "network-"+op, raw, node=verdict["page_window"]["node"]):
                     raise ValueError("Invalid normalized network receipt")
             elif op in ("cluster-status", "ip-route", "ip-links", "bridge-vlan-runtime"):
                 obj = json.loads(value, object_pairs_hook=_unique_pairs,
@@ -987,7 +987,7 @@ def _host_domain_detail(fd, verdict):
         coverage["mdstat"] = "DEFERRED_OR_PARSE_FAILED"
     network = {}
     for op in ("ip-route", "ip-links"):
-        projected = (records[op]["_stdout"] if verdict.get("projected_fixture") is True else
+        projected = (records[op]["_stdout"] if verdict.get("projected_fixture") is True and not (op == "ip-links" and verdict.get("collector_profile") == C06_PLAN) else
                      project_network_metadata(records[op]["_stdout"], op)) if op in records else None
         network[op] = json.loads(projected) if projected is not None else None
         if op in records and projected is None:
@@ -1992,7 +1992,8 @@ def _guest_expected_argv(fd, plan, op, size, *, route_index=None):
             # A positively recorded pre-release unavailability of a new
             # independent optional source cannot erase other sources. A
             # released/uncertain read still needs every original guard.
-            if (plan.get("collector_profile") == C06_PLAN and prior in (*C06_FREEBSD_VECTORS, "init-kind")
+            if (plan.get("collector_profile") == C06_PLAN and
+                    (prior in (*C06_FREEBSD_VECTORS, "init-kind") or probe in GUEST_APPLIANCE_REGISTRY)
                     and read_doc.get("state") in ("ACCESS_UNAVAILABLE", "TOOL_MISSING")
                     and read_doc.get("execution_uncertain") is False and not read_doc.get("streams")):
                 continue

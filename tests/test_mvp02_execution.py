@@ -380,6 +380,82 @@ class ExecutionTests(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_p3_network_management_projection_and_privacy(self):
+        def project(kind, obj):
+            data=json.dumps(obj).encode()
+            state, value=e._project_stdout(kind, data, node="fixture")
+            self.assertEqual(state,"SUCCESS")
+            self.assertTrue(e._verify_projected_stdout(kind,value,node="fixture"))
+            self.assertNotIn(b"PRIVATE_SENTINEL",value)
+            return json.loads(value)
+        links=project("p3-links",[{"ifname":"vmbr0","ifindex":3,"linkinfo":{"info_kind":"bridge","info_data":{"vlan_filtering":1}},"address":"PRIVATE_SENTINEL"},
+                                 {"ifname":"eno1","ifindex":2,"master":"vmbr0","mtu":1500},
+                                 {"ifname":"vlan20","ifindex":4,"linkinfo":{"info_kind":"vlan","info_data":{"id":20}}}])
+        self.assertEqual(links[0]["linkinfo"]["info_data"],{"vlan_filtering":True})
+        self.assertEqual(links[1]["master"],"vmbr0")
+        self.assertEqual(links[2]["linkinfo"]["info_data"],{"id":20})
+        self.assertEqual(project("p3-bridge-vlan",[{"ifname":"vmbr0","vlans":[{"vlan":20,"vlanEnd":30,"flags":["PVID"]}]}])[0]["vlans"][0]["vlanEnd"],30)
+        self.assertEqual(project("p3-network-config",[{"iface":"vmbr0","type":"bridge","bridge_ports":"eno1","method6":"static","address":"PRIVATE_SENTINEL"}])[0]["bridge_ports"],"eno1")
+        self.assertEqual(project("p3-dns",{"dns1":"192.0.2.1","dns2":"2001:db8::1","search":"PRIVATE_SENTINEL"}),{"dns1":"ipv4","dns2":"ipv6"})
+        self.assertEqual(project("p3-firewall-options",{"enable":1,"policy_in":"DROP","log_level_in":"PRIVATE_SENTINEL"}),{"enable":True,"policy_in":"DROP"})
+        self.assertEqual(project("p3-users",[{"userid":"PRIVATE_SENTINEL@pam","enable":1,"expire":0,"email":"PRIVATE_SENTINEL"}]),[{"enable":True,"expire":0}])
+        self.assertEqual(project("p3-roles",[{"roleid":"PRIVATE_SENTINEL","privs":"VM.Audit,Sys.Audit"}]),[{"privilege_count":2}])
+        self.assertEqual(project("p3-acl",[{"type":"user","path":"/vms/100","ugid":"PRIVATE_SENTINEL","propagate":1}]),[{"type":"user","path_scope":"vms","propagate":True}])
+        self.assertEqual(project("p3-sdn-vnets",[{"vnet":"vnet20","zone":"zone1","tag":20,"alias":"PRIVATE_SENTINEL"}]),[{"vnet":"vnet20","zone":"zone1","tag":20}])
+        self.assertEqual(project("p3-sdn-zones",[{"zone":"zone1","type":"vlan","ipam":"PRIVATE_SENTINEL"}]),[{"zone":"zone1","type":"vlan"}])
+        self.assertEqual(project("p3-ha",[{"sid":"vm:100","state":"started","max_restart":1,"comment":"PRIVATE_SENTINEL"}]),[{"state":"started","max_restart":1}])
+        self.assertEqual(project("p3-replication",[{"id":"100-0","type":"local","disable":1,"target":"PRIVATE_SENTINEL"}]),[{"type":"local","disable":True}])
+        self.assertEqual(project("p3-time",{"time":1700000000,"localtime":1700000001,"timezone":"PRIVATE_SENTINEL"}),{"time":1700000000,"localtime":1700000001})
+        self.assertEqual(project("p3-subscription",{"status":"active","key":"PRIVATE_SENTINEL"}),{"status":"active"})
+        for kind,data,expected in (("p3-time-sync", b"NTP=yes\nNTPSynchronized=no\n", {"NTP":True,"NTPSynchronized":False}),
+                                   ("p3-kernel-log", b'{"__REALTIME_TIMESTAMP":"1700000000000000","PRIORITY":"4","MESSAGE":"PRIVATE_SENTINEL"}\n', [{"priority":4,"realtime_usec":1700000000000000}])):
+            state, receipt = e._project_stdout(kind,data,node="fixture")
+            self.assertEqual(state,"SUCCESS")
+            self.assertTrue(e._verify_projected_stdout(kind,receipt,node="fixture"))
+            self.assertEqual(json.loads(receipt),expected)
+            self.assertNotIn(b"PRIVATE_SENTINEL",receipt)
+        for kind,data in (("p3-time-sync",b"NTP=yes\nNTP=no\n"),("p3-kernel-log",b'{"PRIORITY":"7","__REALTIME_TIMESTAMP":"1"}'),("p3-users",b'[{}]')):
+            with self.assertRaises(ValueError):
+                e._project_stdout(kind,data,node="fixture")
+        for kind,payload in (("p3-links",[{"ifname":"eno1","ifindex":2},{"ifname":"eno1","ifindex":3}]),
+                             ("p3-bridge-vlan",[{"ifname":"eno1","vlans":[{"vlan":4095}]}]),
+                             ("p3-network-config",[{"iface":"../etc"}]),("p3-dns",{"dns1":"not-an-address"})):
+            with self.subTest(kind=kind),self.assertRaises((ValueError,TypeError)):
+                e._project_stdout(kind,json.dumps(payload).encode(),node="fixture")
+
+    def test_p3_pbs_projection_and_docker_guarded_candidate(self):
+        for kind,payload in (("pbs-datastores",[{"name":"store1","path":"/PRIVATE_SENTINEL"}]),
+                             ("pbs-verify",[{"id":"verify1","store":"store1","schedule":"PRIVATE_SENTINEL","ns":"PRIVATE_SENTINEL","ignore-verified":True}]),
+                             ("pbs-prune",[{"id":"prune1","store":"store1","schedule":"PRIVATE_SENTINEL","keep-last":2}]),
+                             ("pbs-gc",[{"store":"store1","comment":"PRIVATE_SENTINEL"}]),
+                             ("pbs-sync",[{"store":"store1","remote":"PRIVATE_SENTINEL"}]),
+                             ("pbs-tasks",[{"status":"ERROR: PRIVATE_SENTINEL","upid":"PRIVATE_SENTINEL"}])):
+            state,data=e._project_stdout(kind,json.dumps(payload).encode(),node="fixture")
+            self.assertEqual(state,"SUCCESS")
+            self.assertTrue(e._verify_projected_stdout(kind,data,node="fixture"))
+            self.assertNotIn(b"PRIVATE_SENTINEL",data)
+        with self.assertRaises(ValueError):
+            e._project_stdout("pbs-prune",b'[{"id":"p","store":"s","schedule":"daily","keep-last":"PRIVATE_SENTINEL"}]',node="fixture")
+        unit=b"Id=docker.service\nLoadState=loaded\nActiveState=active\nMainPID=42\nControlGroup=/PRIVATE_SENTINEL\n"
+        state,data=e._project_stdout("app-docker-unit",unit,node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertTrue(e._verify_projected_stdout("app-docker-unit",data,node="fixture"))
+        self.assertNotIn(b"PRIVATE_SENTINEL",data)
+        container={"Id":"a"*64,"ImageID":"sha256:"+"b"*64,"State":"running","Ports":[{"PrivatePort":80,"PublicPort":8080,"Type":"tcp","IP":"PRIVATE_SENTINEL"}],
+                   "Mounts":[{"Type":"volume","Name":"data","Source":"PRIVATE_SENTINEL"},{"Type":"bind","Source":"PRIVATE_SENTINEL"}],
+                   "NetworkSettings":{"Networks":{"default":{"IPAddress":"PRIVATE_SENTINEL"}}},"Labels":{"com.docker.compose.project":"proj","private":"PRIVATE_SENTINEL"},"Env":["PRIVATE_SENTINEL"]}
+        for active,excluded in ((False,True),(True,False),(False,False)):
+            with self.assertRaises(ValueError):
+                e._p3_docker_projection("containers",[container],daemon_active=active,activation_excluded=excluded)
+        doc=e._p3_docker_projection("containers",[container],daemon_active=True,activation_excluded=True)
+        self.assertFalse(doc["transport_verified"])
+        self.assertEqual(doc["rows"][0]["ports"],[{"protocol":"tcp","private_port":80,"public_port":8080}])
+        self.assertEqual(doc["rows"][0]["mount_types"],["bind","volume"])
+        self.assertIsNone(doc["rows"][0]["restart_policy"])
+        self.assertNotIn("PRIVATE_SENTINEL",json.dumps(doc))
+        with self.assertRaises(ValueError):
+            e._p3_docker_projection("containers",[container,container],daemon_active=True,activation_excluded=True)
+
     def test_p2_passive_and_freebsd_projection_negatives(self):
         for kind,payload in (("kernel",b"FreeBSD 14.2 amd64\n"),
                              ("packages-freebsd",b"pkg\t2.0\npkg\t3.0\n"),

@@ -1357,6 +1357,356 @@ def capture_fixture(fd, prefix, mode, *, boundary, budget, duration_ns, cap, che
 PROJECTION_CAP = 1024 * 1024
 
 
+# P3 candidate routes: passive, fixed local GETs; no new credential or
+# daemon access, no caller-supplied path. Scope is caller-visible metadata.
+P3_PVE_PATHS = MappingProxyType({
+    "p3-network-config": "/nodes/{node}/network",
+    "p3-dns": "/nodes/{node}/dns",
+    "p3-firewall-options": "/cluster/firewall/options",
+    "p3-sdn-vnets": "/cluster/sdn/vnets",
+    "p3-sdn-zones": "/cluster/sdn/zones",
+    "p3-users": "/access/users",
+    "p3-roles": "/access/roles",
+    "p3-acl": "/access/acl",
+    "p3-ha": "/cluster/ha/resources",
+    "p3-replication": "/cluster/replication",
+    "p3-time": "/nodes/{node}/time",
+    "p3-subscription": "/nodes/{node}/subscription",
+})
+P3_PBS = frozenset(("pbs-datastores", "pbs-tasks", "pbs-verify", "pbs-prune", "pbs-gc", "pbs-sync"))
+P3_UNITS = MappingProxyType({"app-docker-unit": "docker.service", "app-pbs-unit": "proxmox-backup-proxy.service"})
+P3_HOST_VECTORS = MappingProxyType({
+    "p3-time-sync": ("/usr/bin/timedatectl", "show", "--property=NTP", "--property=NTPSynchronized"),
+    "p3-kernel-log": ("/usr/bin/journalctl", "-k", "--no-pager", "-p", "warning", "-n", "200", "-o", "json"),
+})
+
+
+def _p3_host_metadata(kind, data, *, projected=False):
+    if kind == "p3-time-sync":
+        keys = {"NTP", "NTPSynchronized"}
+        if projected:
+            doc = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs)
+            if type(doc) is not dict or set(doc) != keys or any(type(v) is not bool for v in doc.values()):
+                raise ValueError("Unqualified time sync receipt")
+            return doc
+        rows = data.decode("ascii").splitlines()
+        pairs = [line.split("=", 1) for line in rows]
+        if len(pairs) != 2 or any(len(pair) != 2 for pair in pairs):
+            raise ValueError("Unqualified time sync output")
+        doc = dict(pairs)
+        if set(doc) != keys or any(v not in ("yes", "no") for v in doc.values()):
+            raise ValueError("Unqualified time sync fields")
+        return {k: v == "yes" for k, v in doc.items()}
+    if projected:
+        rows = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs)
+    else:
+        lines = data.decode("utf-8", "strict").splitlines()
+        if len(lines) > 200:
+            raise ValueError("Kernel log bound")
+        rows = []
+        for line in lines:
+            row = json.loads(line, object_pairs_hook=raw._unique_pairs)
+            if type(row) is not dict:
+                raise ValueError("Unqualified log row")
+            t, priority = row.get("__REALTIME_TIMESTAMP"), row.get("PRIORITY")
+            if type(t) is not str or not re.fullmatch(r"[0-9]{1,16}", t) or priority not in ("0", "1", "2", "3", "4"):
+                raise ValueError("Unqualified log fields")
+            rows.append({"realtime_usec": int(t), "priority": int(priority)})
+    if type(rows) is not list or len(rows) > 200 or any(type(r) is not dict or set(r) != {"realtime_usec", "priority"} or not _p2_uint(r["realtime_usec"], 4102444800000000) or not _p2_uint(r["priority"], 4) for r in rows):
+        raise ValueError("Unqualified log receipt")
+    return rows
+
+P3_LINK_KINDS = frozenset(("bridge", "bond", "vlan", "veth", "tun", "tap", "dummy", "vrf", "vxlan", "wireguard", "macvlan", "ipvlan", "other"))
+P3_NET_TYPES = frozenset(("eth", "bridge", "bond", "vlan", "OVSBridge", "OVSPort", "OVSIntPort", "OVSBond", "unknown"))
+
+
+def _p3_ifname(value):
+    return type(value) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}", value) is not None
+
+
+def _p3_token(value):
+    return type(value) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,100}", value) is not None
+
+
+def _p3_flag(value):
+    if type(value) in (int, bool, str) and value in (0, 1, "0", "1"):
+        return value in (1, "1")
+    return None
+
+
+def _p3_rows(value, limit=256):
+    if type(value) is not list or len(value) > limit or any(type(r) is not dict for r in value):
+        raise ValueError("Unqualified P3 row set")
+    return value
+
+
+def _p3_unit(kind, data):
+    unit = P3_UNITS[kind]
+    observation = raw._personal_unit_observation(data.decode("ascii", "strict"), unit, None)
+    if observation["state"] != "OBSERVED":
+        raise ValueError("Unqualified application unit")
+    # Do not retain InvocationID, arbitrary paths, or control-group strings.
+    return (f"Id={unit}\nLoadState={observation['load_state']}\nActiveState={observation['active_state']}\n"
+            f"MainPID={observation['main_pid'] or 0}\n").encode("ascii")
+
+
+def _p3_pbs(kind, value):
+    # Preserve the reviewed local PBS parser's source-compatible structural
+    # fields, not raw paths, owners, auth IDs, schedules or task messages.
+    rows = _p3_rows(value, 64 if kind == "pbs-tasks" else 256)
+    out, seen = [], set()
+    from .pbs_job_assurance import project_job_config
+    for r in rows:
+        if kind == "pbs-tasks":
+            status = r.get("status")
+            out.append({"status": "OK" if status == "OK" else "ERROR" if type(status) is str and status.startswith(("ERROR", "FAIL")) else "UNKNOWN"})
+            continue
+        if kind == "pbs-datastores":
+            name = r.get("name")
+            if not _p3_token(name) or name in seen:
+                raise ValueError("Unqualified PBS datastore identity")
+            seen.add(name)
+            out.append({"name": name})
+            continue
+        store = r.get("store")
+        if not _p3_token(store):
+            raise ValueError("Unqualified PBS job store")
+        item = {"store": store}
+        if kind in ("pbs-verify", "pbs-prune"):
+            ident = r.get("id")
+            if not _p3_token(ident) or (store, ident) in seen:
+                raise ValueError("Unqualified PBS job identity")
+            seen.add((store, ident))
+            item["id"] = ident
+            # Existing parser uses only presence of schedule/namespace. Use a
+            # fixed redaction marker; do not imply an actual schedule or path.
+            for k in ("schedule", "ns"):
+                if k in r and r[k] is not None:
+                    if type(r[k]) is not str or not 0 < len(r[k]) <= 256:
+                        raise ValueError("Unqualified PBS job field")
+                    item[k] = "present"
+            fields = ("max-depth", "ignore-verified", "outdated-after") if kind == "pbs-verify" else (
+                "max-depth", "disable", "keep-last", "keep-hourly", "keep-daily", "keep-weekly", "keep-monthly", "keep-yearly")
+            for k in fields:
+                if k in r:
+                    if k in ("ignore-verified", "disable") and type(r[k]) is not bool or k not in ("ignore-verified", "disable") and not _p2_uint(r[k], 100000):
+                        raise ValueError("Unqualified PBS typed setting")
+                    item[k] = r[k]
+        out.append(item)
+    if kind in ("pbs-verify", "pbs-prune") and project_job_config(out, kind[4:]) is None:
+        raise ValueError("Unqualified PBS job configuration")
+    return out
+
+
+def _p3_link_rows(value):
+    rows, seen = [], set()
+    indexes = set()
+    for r in _p3_rows(value):
+        name, index = r.get("ifname"), r.get("ifindex")
+        if not _p3_ifname(name) or not _p2_uint(index, 2**31-1) or not index or name in seen or index in indexes:
+            raise ValueError("Unqualified network interface")
+        seen.add(name)
+        indexes.add(index)
+        link = r.get("linkinfo", {})
+        if type(link) is not dict:
+            raise ValueError("Unqualified linkinfo")
+        info = link.get("info_data", {})
+        if type(info) is not dict:
+            raise ValueError("Unqualified link data")
+        kind = link.get("info_kind")
+        out = {"ifname": name, "ifindex": index, "linkinfo": {"info_kind": kind if kind in P3_LINK_KINDS else "other"}}
+        if _p3_ifname(r.get("master")):
+            out["master"] = r["master"]
+        if _p3_ifname(r.get("link")):
+            out["link"] = r["link"]
+        if _p2_uint(r.get("mtu"), 2**31-1) and r["mtu"]:
+            out["mtu"] = r["mtu"]
+        if r.get("operstate") in ("UP", "DOWN", "UNKNOWN", "DORMANT", "LOWERLAYERDOWN", "NOTPRESENT", "TESTING"):
+            out["operstate"] = r["operstate"]
+        if kind == "vlan" and _p2_uint(info.get("id"), 4094):
+            out["linkinfo"]["info_data"] = {"id": info["id"]}
+        if kind == "bridge" and _p3_flag(info.get("vlan_filtering")) is not None:
+            out["linkinfo"]["info_data"] = {"vlan_filtering": _p3_flag(info["vlan_filtering"])}
+        if kind == "bond" and info.get("mode") in ("balance-rr", "active-backup", "balance-xor", "broadcast", "802.3ad", "balance-tlb", "balance-alb"):
+            out["linkinfo"]["info_data"] = {"mode": info["mode"]}
+        rows.append(out)
+    return rows
+
+
+def _p3_vlan_rows(value):
+    rows, seen, entries = [], set(), 0
+    for r in _p3_rows(value):
+        name, vlans = r.get("ifname"), r.get("vlans")
+        if not _p3_ifname(name) or name in seen:
+            raise ValueError("Unqualified VLAN interface")
+        seen.add(name)
+        clean = []
+        for v in _p3_rows(vlans, 4094):
+            entries += 1
+            if entries > 8192:
+                raise ValueError("VLAN source cap")
+            vid, end = v.get("vlan"), v.get("vlanEnd", v.get("vlan"))
+            if not _p2_uint(vid, 4094) or not vid or not _p2_uint(end, 4094) or end < vid:
+                raise ValueError("Unqualified VLAN range")
+            flags = v.get("flags", [])
+            if type(flags) is not list or any(f not in ("PVID", "Egress Untagged") for f in flags):
+                raise ValueError("Unqualified VLAN flags")
+            clean.append({"vlan": vid, **({"vlanEnd": end} if end != vid else {}), "flags": sorted(set(flags))})
+        rows.append({"ifname": name, "vlans": clean})
+    return rows
+
+
+def _p3_pve(kind, value, *, projected=False):
+    if kind in ("p3-dns", "p3-firewall-options", "p3-time", "p3-subscription"):
+        if type(value) is not dict:
+            raise ValueError("Unqualified PVE metadata")
+        if kind == "p3-dns":
+            import ipaddress
+            # Retain only address family and configured slot, no resolver IP/domain.
+            out = {}
+            for k in ("dns1", "dns2", "dns3"):
+                if k in value:
+                    v = value[k]
+                    if projected and v in ("ipv4", "ipv6"):
+                        out[k] = v
+                    elif type(v) is str:
+                        out[k] = "ipv" + str(ipaddress.ip_address(v).version)
+                    else:
+                        raise ValueError("Unqualified DNS value")
+            return out
+        if kind == "p3-firewall-options":
+            out = {k: _p3_flag(value[k]) for k in ("enable", "ebtables", "nftables") if k in value and _p3_flag(value[k]) is not None}
+            out.update({k: value[k] for k in ("policy_in", "policy_out", "policy_forward") if value.get(k) in ("ACCEPT", "DROP", "REJECT")})
+            return out
+        if kind == "p3-time":
+            return {k: value[k] for k in ("time", "localtime") if _p2_uint(value.get(k), 4102444800)}
+        return {"status": value["status"]} if value.get("status") in ("active", "new", "notfound", "expired", "invalid", "unknown") else {}
+    out, seen = [], set()
+    for r in _p3_rows(value):
+        item = {}
+        if kind == "p3-network-config":
+            name = r.get("iface")
+            if not _p3_ifname(name) or name in seen:
+                raise ValueError("Unqualified network declaration")
+            seen.add(name)
+            item = {"iface": name, "type": r["type"] if r.get("type") in P3_NET_TYPES else "unknown"}
+            for k in ("active", "autostart", "bridge_vlan_aware"):
+                if k in r and _p3_flag(r[k]) is not None:
+                    item[k] = _p3_flag(r[k])
+            for k in ("bridge_ports", "bond_slaves"):
+                v = r.get(k)
+                if type(v) is str and len(v) <= 512 and all(_p3_ifname(n) for n in v.split()):
+                    item[k] = " ".join(v.split())
+            for k in ("method", "method6"):
+                if r.get(k) in ("manual", "static", "dhcp", "auto", "loopback"):
+                    item[k] = r[k]
+        elif kind in ("p3-sdn-vnets", "p3-sdn-zones"):
+            k = "vnet" if kind.endswith("vnets") else "zone"
+            ident = r.get(k)
+            if not _p3_token(ident) or ident in seen:
+                raise ValueError("Unqualified SDN declaration")
+            seen.add(ident)
+            item[k] = ident
+            if k == "vnet" and _p3_token(r.get("zone")):
+                item["zone"] = r["zone"]
+            if _p2_uint(r.get("tag"), 16777215):
+                item["tag"] = r["tag"]
+            if r.get("type") in ("simple", "vlan", "qinq", "vxlan", "evpn", "vnet"):
+                item["type"] = r["type"]
+        elif kind == "p3-users":
+            # Never persist account names, emails, tokens, group strings.
+            if not projected and (type(r.get("userid")) is not str or "@" not in r["userid"] or r["userid"] in seen):
+                raise ValueError("Unqualified account row")
+            if not projected:
+                seen.add(r["userid"])
+            if projected and set(r) - {"enable", "expire"}:
+                raise ValueError("Unqualified account receipt")
+            if _p3_flag(r.get("enable")) is not None:
+                item["enable"] = _p3_flag(r["enable"])
+            if _p2_uint(r.get("expire"), 4102444800):
+                item["expire"] = r["expire"]
+        elif kind == "p3-roles":
+            if not projected:
+                if type(r.get("roleid")) is not str or not r["roleid"] or r["roleid"] in seen:
+                    raise ValueError("Unqualified role identity")
+                seen.add(r["roleid"])
+                v = r.get("privs")
+                if type(v) is not str or len(v) > 8192:
+                    raise ValueError("Unqualified privilege list")
+                privs = v.split(",") if v else []
+                if any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9.]{0,63}", p) for p in privs):
+                    raise ValueError("Unqualified privilege")
+                item["privilege_count"] = len(set(privs))
+            elif _p2_uint(r.get("privilege_count"), 1024):
+                item["privilege_count"] = r["privilege_count"]
+        elif kind == "p3-acl":
+            if r.get("type") in ("user", "group", "token"):
+                item["type"] = r["type"]
+            if _p3_flag(r.get("propagate")) is not None:
+                item["propagate"] = _p3_flag(r["propagate"])
+            path = r.get("path")
+            if type(path) is str and path.startswith("/"):
+                category = path.split("/")[1]
+                item["path_scope"] = "root" if path == "/" else category if category in ("vms", "nodes", "storage", "pool", "sdn", "access", "mapping") else "other"
+            elif r.get("path_scope") in ("root", "vms", "nodes", "storage", "pool", "sdn", "access", "mapping", "other"):
+                item["path_scope"] = r["path_scope"]
+        elif kind == "p3-ha":
+            if r.get("state") in ("started", "stopped", "enabled", "disabled", "ignored"):
+                item["state"] = r["state"]
+            for k in ("max_restart", "max_relocate"):
+                if _p2_uint(r.get(k), 100000):
+                    item[k] = r[k]
+        elif kind == "p3-replication":
+            for k in ("disable", "remove_job"):
+                if _p3_flag(r.get(k)) is not None:
+                    item[k] = _p3_flag(r[k])
+            if r.get("type") == "local":
+                item["type"] = "local"
+        else:
+            raise ValueError("Unregistered P3 projection")
+        # Empty partial rows preserve the caller-visible row count, not a
+        # claim that unknown fields are absent or that access is complete.
+        out.append(item)
+    return out
+
+
+def _p3_docker_projection(resource, value, *, daemon_active, activation_excluded):
+    """Pure candidate projection; callers cannot turn booleans into live authority."""
+    from .admin_readonly_runtime import fixed_docker_get_candidate
+    from .docker_proxy_guard import minimize_docker_response
+    from .guest_readonly_collector import _docker_list, project_docker_images
+    _, route = fixed_docker_get_candidate(resource, daemon_active=daemon_active, activation_excluded=activation_excluded)
+    minimized = json.loads(minimize_docker_response(route, json.dumps(value, allow_nan=False).encode("utf-8")))
+    if resource == "images":
+        doc = project_docker_images(minimized, "observed")
+        if doc["status"] != "observed":
+            raise ValueError("Unqualified Docker images")
+        rows = doc["images"]
+    else:
+        rows, bad = _docker_list(minimized, resource)
+        if bad:
+            raise ValueError("Unqualified Docker list")
+        if resource == "containers":
+            if len({r["id"] for r in rows}) != len(rows):
+                raise ValueError("Duplicate Docker identity")
+            for r, original in zip(rows, value):
+                ports = original.get("Ports")
+                clean = []
+                for p in _p3_rows(ports, 256):
+                    if (p.get("Type") not in ("tcp", "udp", "sctp") or not _p2_uint(p.get("PrivatePort"), 65535) or not p["PrivatePort"]):
+                        raise ValueError("Unqualified Docker port")
+                    port = {"protocol": p["Type"], "private_port": p["PrivatePort"]}
+                    if "PublicPort" in p:
+                        if not _p2_uint(p["PublicPort"], 65535) or not p["PublicPort"]:
+                            raise ValueError("Unqualified Docker published port")
+                        port["public_port"] = p["PublicPort"]
+                    clean.append(port)
+                r["ports"] = clean
+                r["mount_types"] = sorted(m["Type"] if type(m) is dict and m.get("Type") in ("bind", "volume", "tmpfs", "npipe", "cluster") else "unknown" for m in original["Mounts"])
+                r["restart_policy"] = None  # list cannot establish inspect-only policy
+    return {"rows": rows, "full_inventory_verified": False, "daemon_activation_performed": False, "transport_verified": False}
+
+
 def _normalized_count_kind(kind):
     return kind in ("count-linux-process-names", "count-linux-listeners", "count-linux-mountinfo",
                     "count-qga-network-get-interfaces", "count-qga-get-fsinfo")
@@ -1573,6 +1923,10 @@ def _verify_projected_stdout(kind, data, *, node):
         base = kind[4:] if kind.startswith("qga-") and kind != "qga-capabilities" else kind
         if kind == "usb-boot-digest":
             return re.fullmatch(rb"[0-9a-f]{64}", data) is not None
+        if kind in P3_HOST_VECTORS or kind in P3_PVE_PATHS:
+            value = (_p3_host_metadata(kind, data, projected=True) if kind in P3_HOST_VECTORS else
+                     _p3_pve(kind, json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs), projected=True))
+            return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data
         if kind == P2_LVM_OPERATION:
             value = _p2_lvm_result(json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs), projected=True)
             return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data
@@ -1668,6 +2022,18 @@ def _project_stdout(kind, data, *, node):
     def parsed():
         return json.loads(data.decode("utf-8", "strict"), object_pairs_hook=raw._unique_pairs,
                           parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
+    if kind in P3_HOST_VECTORS:
+        return "SUCCESS", encoded(_p3_host_metadata(kind, data))
+    if kind in P3_PBS:
+        return "SUCCESS", encoded(_p3_pbs(kind, parsed()))
+    if kind in P3_UNITS:
+        return "SUCCESS", _p3_unit(kind, data)
+    if kind == "p3-links":
+        return "SUCCESS", encoded(_p3_link_rows(parsed()))
+    if kind == "p3-bridge-vlan":
+        return "SUCCESS", encoded(_p3_vlan_rows(parsed()))
+    if kind in P3_PVE_PATHS:
+        return "SUCCESS", encoded(_p3_pve(kind, parsed()))
     if _qga_exec_projection(kind):
         state, output = deep.qga_completion(data, encoding="pve-text")
         page = kind[4:] if kind[4:] in raw.DEB_PAGES else None
@@ -2091,6 +2457,19 @@ def _project_stdout(kind, data, *, node):
             parsed=volume_target(selector)
             if parsed is not None and re.fullmatch(r"(?:vm|base|subvol)-[1-9][0-9]{2,8}-(?:disk-[0-9]{1,9}|cloudinit)",parsed[1]) and not any(c.startswith(("file=","volume=")) for c in cells[1:]):
                 result[key]=selector
+        for key, v in value.items():
+            if not re.fullmatch(r"net[0-9]{1,3}", key) or type(v) is not str or len(v) > 4096:
+                continue
+            pairs = [cell.split("=", 1) for cell in v.split(",") if "=" in cell]
+            selected = {}
+            for field in ("bridge", "tag", "firewall"):
+                values = [part for k, part in pairs if k == field]
+                if len(values) == 1 and (field == "bridge" and _p3_ifname(values[0]) or
+                        field == "tag" and re.fullmatch(r"[0-9]{1,4}", values[0]) and 1 <= int(values[0]) <= 4094 or
+                        field == "firewall" and values[0] in ("0", "1")):
+                    selected[field] = values[0]
+            if "bridge" in selected:
+                result[key] = ",".join(k+"="+v for k,v in sorted(selected.items()))
         return "SUCCESS", encoded(result)
     if kind == "guard-status":
         fields = {}
@@ -2724,7 +3103,7 @@ def _memory_ready():
 
 
 def _source_digest():
-    names = ("mvp02_execution.py", "mvp02_scheduler.py", "local_audit.py")
+    names = ("mvp02_execution.py", "mvp02_scheduler.py", "local_audit.py", "pbs_job_assurance.py", "guest_readonly_collector.py", "docker_proxy_guard.py")
     return _digest([(n, hashlib.sha256(Path(__file__).with_name(n).read_bytes()).hexdigest()) for n in names])
 
 

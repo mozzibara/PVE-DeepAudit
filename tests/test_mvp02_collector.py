@@ -692,6 +692,55 @@ class CollectorTests(unittest.TestCase):
             self.assertTrue(capture["evidence"]["remote_completion_verified"])
             self.assertEqual(capture["projection"]["kind"],"qga-"+page)
 
+    def test_p3_host_management_network_and_guest_declaration_replay(self):
+        _,_,data=self.fixtures(0,1)
+        target={"type":"lxc","vmid":"100"}
+        data[_target_path("fixture",target,"config")]=blob({"digest":"a"*40,"vmid":100,"net0":"name=eth0,bridge=vmbr0,tag=20,hwaddr=PRIVATE_SENTINEL,firewall=1"})
+        data[raw._fixed_host_vectors("ip-links",v2=False,window=self.window)[0]]=blob([{"ifname":"vmbr0","ifindex":3,"linkinfo":{"info_kind":"bridge"},"address":"PRIVATE_SENTINEL"}])
+        data[raw._fixed_host_vectors("bridge-vlan-runtime",v2=False,window=self.window)[0]]=blob([{"ifname":"vmbr0","vlans":[{"vlan":20}]}])
+        for op,value in (("p3-network-config",[{"iface":"vmbr0","type":"bridge","bridge_ports":"eno1"}]),
+                         ("p3-users",[{"userid":"PRIVATE_SENTINEL@pam","enable":1,"expire":0}]),("p3-firewall-options",{"enable":1}),
+                         ("p3-sdn-vnets",[{"vnet":"vnet20","zone":"zone1","tag":20}])):
+            vector=("/usr/bin/pvesh","get",ex.P3_PVE_PATHS[op].format(node="fixture"),"--output-format","json")
+            data[vector]=blob(value)
+        data[ex.P3_HOST_VECTORS["p3-time-sync"]]=b"NTP=yes\nNTPSynchronized=no\n"
+        data[ex.P3_HOST_VECTORS["p3-kernel-log"]]=b'{"__REALTIME_TIMESTAMP":"1700000000000000","PRIORITY":"4","MESSAGE":"PRIVATE_SENTINEL"}\n'
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_session(path)["integrity_verified"])
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        row=json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(row["state"],"GUEST_STOPPED")
+        self.assertEqual(row["p3_network_declaration"],[{"slot":"net0","bridge":"vmbr0","vlan_tag":20,"firewall_declared":"1","bridge_label_observed":True,"effective_attachment_verified":False,"connectivity_verified":False}])
+        host=json.loads((path/"host-report.json").read_text())["host_control_detail"]
+        self.assertFalse(host["observations"]["p3"]["connectivity_verified"])
+        self.assertIsNone(host["observations"]["p3"]["p3-time"])
+        self.assertEqual(host["observations"]["p3"]["p3-time-sync"],{"NTP":True,"NTPSynchronized":False})
+        page=json.loads((path/"host-control-p3-p3-users-0000.json").read_text())
+        self.assertEqual(page["rows"],[{"enable":True,"expire":0}])
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_p3_pbs_existing_debian_lxc_routes_and_replay(self):
+        _,_,data=self.fixtures(1)
+        target={"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
+        data[fixed_lxc_argv(target,Operation.DEB)]=b"proxmox-backup-server\t3.4.0\tamd64\tii \t\n"
+        for op,value in (("pbs-datastores",[{"name":"store1","path":"/PRIVATE_SENTINEL"}]),
+                         ("pbs-verify",[{"id":"v1","store":"store1","schedule":"daily","comment":"PRIVATE_SENTINEL"}]),
+                         ("pbs-prune",[{"id":"p1","store":"store1","schedule":"daily","keep-last":2}]),
+                         ("pbs-gc",[{"store":"store1"}]),("pbs-sync",[{"store":"store1"}]),
+                         ("pbs-tasks",[{"status":"ERROR: PRIVATE_SENTINEL"}])):
+            data[("/usr/sbin/pct","exec","100","--",*raw.GUEST_APPLIANCE_REGISTRY[op])]=blob(value)
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_session(path)["integrity_verified"])
+        row=json.loads((path/"guest-000.json").read_text())
+        pbs=row["personal_appliance"]["pbs"]
+        self.assertEqual(pbs["datastores"]["visible_count"],1)
+        self.assertFalse(pbs["datastores"]["all_datastores_visible_proven"])
+        self.assertEqual(pbs["jobs"]["verify"]["visible_count"],1)
+        self.assertEqual(pbs["history"]["failure"],1)
+        self.assertEqual(pbs["snapshot_scope"],"not-collected")
+        self.assertTrue(all(row["source_states"][op]=="PARTIAL" for op in ex.P3_PBS))
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+
     def test_p2_freebsd_kernel_and_package_route(self):
         from pve_deepaudit.admin_readonly_runtime import fixed_qga_argv, fixed_appliance_candidate, ApplianceOperation
         _, _, data = self.fixtures(1, kind="qemu")
