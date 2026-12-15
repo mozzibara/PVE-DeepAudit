@@ -12,6 +12,17 @@ from ops.worker import prepare_kit, operator_bootstrap
 
 @unittest.skipUnless(shutil.which("git"), "Git required")
 class OperatorKitTests(unittest.TestCase):
+    def test_full_fixed_suite_interpreter_selection_is_closed(self):
+        from ops.worker import ci_full_fixed_suite as full
+        argv = ["script", "python3.11", "python3.13", "/fixture/kit"]
+        self.assertEqual(full.selected_interpreters(argv), ("python311", "python313"))
+        for name in ("python311", "python313"):
+            self.assertEqual(full.selected_interpreters(argv + [name]), (name,))
+        for invalid in (argv[:3], argv + [""], argv + ["all"],
+                        argv + ["python311", "python313"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                full.selected_interpreters(invalid)
+
     def test_exact_object_kit_does_not_use_dirty_checkout(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -16,9 +16,18 @@ from ops.worker import isolated_runner as sandbox, pipeline, approval_issuer as 
 
 UID = 39101
 
+def selected_interpreters(argv):
+    if len(argv) == 4:
+        return tuple(sandbox.PYTHON)
+    if len(argv) == 5 and argv[4] in sandbox.PYTHON:
+        return (argv[4],)
+    raise ValueError("Expected exact Python interpreter selector")
+
+
 def main():
+    interpreters = selected_interpreters(sys.argv)
     if (os.geteuid()!=0 or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted"
-            or os.environ.get("GITHUB_ACTIONS")!="true" or len(sys.argv)!=4
+            or os.environ.get("GITHUB_ACTIONS")!="true"
             or Path("/etc/pve").exists() or Path("/usr/sbin/pveversion").exists()
             or co.TRUSTED.exists() or co.ROOT.exists()):
         raise RuntimeError("Clean disposable hosted Linux only")
@@ -47,7 +56,7 @@ def main():
     ci.add_fixture_tools(root)
     ci.require(bool(co.rootfs_digest(root)),"closed full-suite rootfs digest")
     ci.require(pipeline.fixed_suite_digest(sandbox.FIXED) == json.loads((kit/"pins.json").read_bytes())["fixed_suite_sha256"],"complete exact pinned fixed-suite digest")
-    for interp in sandbox.PYTHON:
+    for interp in interpreters:
         ci.run_probe(source,interp,"test","probe")
         for action in ("security","tests"):
             ok=sandbox.run_fixed(source,interp,action,uid=UID,gid=UID)
@@ -67,7 +76,9 @@ def main():
                     print("FIXTURE DIAGNOSTIC TIMEOUT",interp,action,
                           (exc.stdout or b"")[-16000:].decode("utf-8","replace"),flush=True)
             ci.require(ok,interp+" actual full "+action)
-    print("ACTUAL_FULL_FIXED_SUITE_VERIFIED",flush=True)
+        print("ACTUAL_FIXED_INTERPRETER_VERIFIED",interp,flush=True)
+    if len(interpreters) == len(sandbox.PYTHON):
+        print("ACTUAL_FULL_FIXED_SUITE_VERIFIED",flush=True)
 
 if __name__=="__main__":
     main()
