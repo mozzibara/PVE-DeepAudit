@@ -336,6 +336,50 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             e._project_stdout("pressure-cpu", b"some avg10=1 avg10=2\n", node="fixture")
 
+    def test_p1_qga_selector_and_typed_systemd_projection(self):
+        page=raw.DEB_PAGES[0]
+        empty={"exited":1,"exitcode":1,"out-data":"","err-data":"dpkg-query: no packages found matching "+raw._deb_pattern(page)+"\n"}
+        state,value=e._project_stdout("qga-"+page,json.dumps(empty).encode(),node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertEqual(json.loads(value)["exitcode"],1)
+        self.assertTrue(e._verify_projected_stdout("qga-"+page,value,node="fixture"))
+        for wrong in ({**empty,"err-data":"PRIVATE"},{**empty,"out-truncated":1},{**empty,"exitcode":2}):
+            self.assertNotEqual(e._project_stdout("qga-"+page,json.dumps(wrong).encode(),node="fixture")[0],"SUCCESS")
+        with self.assertRaises(ValueError):
+            e._project_stdout("qga-"+page,json.dumps({"exited":1,"exitcode":0,"out-data":"bash\t5.2\tamd64\tii \t\n"}).encode(),node="fixture")
+        payload=b"foo\\x2dbar.service enabled\nbad/PRIVATE.service enabled\n"
+        state,value=e._project_stdout("service-files",payload,node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertEqual(value,b"foo\\x2dbar.service enabled\n!mvp02-rejected-unit-row!\n")
+        self.assertTrue(e._verify_projected_stdout("service-files",value,node="fixture"))
+        self.assertNotIn(b"PRIVATE",value)
+        for kind in ("qga-kernel","qga-os-release","qga-service-files","qga-packages-rpm","qga-"+page):
+            self.assertTrue(e._qga_exec_projection(kind))
+        for kind in ("qga-capabilities","direct-osinfo","qga-unregistered"):
+            self.assertFalse(e._qga_exec_projection(kind))
+
+    def test_p1_actual_worker_remote_completion_is_not_kernel_containment(self):
+        import sys
+        fd=raw._private_dir(self.base)
+        try:
+            boundary=e.FixtureGroup()
+            budget=e.BatchBudget(SessionDeadline(),self.policy,boundary.usage())
+            for i,(kind,value,expected) in enumerate((
+                    ("qga-service-files",{"exited":1,"exitcode":0,"out-data":"ssh.service enabled\n"},True),
+                    ("qga-service-files",{"exited":1,"exitcode":0,"out-truncated":1,"out-data":"ssh.service enabled\n"},False),
+                    ("qga-capabilities",{"supported_commands":[{"name":"guest-exec","enabled":True}]},False))):
+                payload=json.dumps(value).encode()
+                program=e.GATE+"sys.stdout.buffer.write("+repr(payload)+")"
+                result=e._capture_worker(fd,"p1-"+str(i),(sys.executable,"-I","-B","-c",program),
+                    mode="fixed-registered",expected=None,boundary=boundary,budget=budget,
+                    duration_ns=self.policy.command_ns,cap=self.policy.output_cap,check=lambda:None,
+                    stored=0,reserve=0,projection=kind,node="fixture")
+                self.assertEqual(result["remote_completion_verified"],expected)
+                self.assertFalse(result["host_containment_verified"])
+                self.assertNotEqual(e.production_failure(result,family="guest",remote=True)["state"],"SUCCESS")
+        finally:
+            os.close(fd)
+
     def test_normalized_network_and_block_projection_is_replayable(self):
         for kind, raw_bytes, excluded in (
             ("network-ip-route", b'[{"dst":"default","gateway":"PRIVATE"}]', b"PRIVATE"),

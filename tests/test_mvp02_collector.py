@@ -605,6 +605,93 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises(raw.LocalAuditError):
             c.verify_session(path)
 
+    def test_p1_projected_systemd_application_and_block_dispositions(self):
+        _, _, data = self.fixtures(1)
+        target = {"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
+        data[fixed_lxc_argv(target, Operation.DEB)] = b"bash\t5.2\tamd64\tii \t\n"
+        service = b"credential-agent.service enabled\nfoo\\x2dbar.service enabled\nbad/PRIVATE_SENTINEL.service enabled\n"
+        data[fixed_lxc_argv(target, Operation.SERVICE_FILES)] = service
+        data[fixed_lxc_argv(target, Operation.SERVICE_UNITS)] = b"ssh.service loaded active running PRIVATE_SENTINEL\n"
+        data[fixed_lxc_argv(target, Operation.TIMER_FILES)] = b"example.timer enabled\n"
+        data[fixed_lxc_argv(target, Operation.TIMER_UNITS)] = b"example.timer loaded active waiting\n"
+        for op, payload in (("host-service-files",service),("host-service-units",b"ssh.service loaded active running\n"),
+                            ("host-timer-files",b"example.timer enabled\n"),("host-timer-units",b"example.timer loaded active waiting\n")):
+            data[raw._fixed_host_vectors(op,v2=False,window=self.window)[0]] = payload
+        data[raw._fixed_host_vectors("host-block-transport",v2=False,window=self.window)[0]] = blob({"blockdevices":[
+            {"name":f"zd{i}","type":"disk","size":1000,"serial":"PRIVATE_SENTINEL"} for i in range(4)]})
+        path = self.run_case(data, projected=True)
+        proof = c.verify_session(path)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        guest = json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(guest["observations"]["systemd"]["installed"],
+            [{"unit":"credential-agent.service","state":"enabled"},{"unit":r"foo\x2dbar.service","state":"enabled"}])
+        self.assertEqual(guest["operations"]["service-files"], "PARTIAL")
+        self.assertEqual(guest["source_states"]["service-files"], "PARTIAL")
+        self.assertEqual(guest["systemd_coverage"]["timers"], "OBSERVED")
+        for op in raw.GUEST_APPLIANCE_REGISTRY:
+            self.assertEqual(guest["operations"][op], "NOT_APPLICABLE")
+            self.assertEqual(guest["source_states"][op], "NOT_APPLICABLE")
+            start=json.loads((path/("g000-"+op+"-read.start.json")).read_text())
+            self.assertIsNone(start["argv"])
+        self.assertEqual(proof["block_rows"], 4)
+        topology=json.loads((path/"host-control-control-block_inventory-0000.json").read_text())["rows"]
+        self.assertEqual([row["family"] for row in topology],["ZFS_ZVOL"]*4)
+        self.assertTrue(all(not row["smart_candidate"] and not row["execution_authorized"] for row in topology))
+        host=json.loads((path/"host-report.json").read_text())
+        self.assertEqual(host["host_inventory_detail"]["systemd_coverage"]["services"], "PARTIAL")
+        self.assertEqual(host["host_inventory_detail"]["systemd_coverage"]["timers"], "OBSERVED")
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_p1_projected_application_unknown_and_installed_denial(self):
+        _, _, data=self.fixtures(2)
+        for vmid,payload in (("100",b"bad package row\n"),("101",b"docker.io\t1.0\tamd64\tii \t\n")):
+            target={"vmid":vmid,"type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
+            data[fixed_lxc_argv(target,Operation.DEB)]=payload
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        first=json.loads((path/"guest-000.json").read_text())
+        second=json.loads((path/"guest-001.json").read_text())
+        self.assertEqual(first["application_applicability"]["app-docker-unit"],"UNKNOWN")
+        self.assertEqual(first["operations"]["app-docker-unit"],"UNKNOWN")
+        self.assertEqual(first["source_states"]["app-docker-unit"],"PARTIAL")
+        self.assertEqual(second["application_applicability"]["app-docker-unit"],"ELIGIBLE")
+        self.assertEqual(second["operations"]["app-docker-unit"],"ACCESS_UNAVAILABLE")
+        self.assertEqual(second["source_states"]["app-docker-unit"],"PARTIAL")
+        # Detail route still requires BAK-12 review. No app command is released.
+        for slot in ("g000","g001"):
+            capture=json.loads((path/(slot+"-app-docker-unit-read.capture.json")).read_text())
+            self.assertFalse(capture["evidence"]["released"])
+
+    def test_p1_projected_qga_partition_and_followup(self):
+        from pve_deepaudit.admin_readonly_runtime import fixed_qga_argv
+        _, _, data = self.fixtures(1, kind="qemu")
+        target={"vmid":"100","type":"qemu","route":"qga-probe","state":"running","reason":"candidate-only"}
+        caps=frozenset(("guest-exec","guest-exec-status","guest-get-osinfo"))
+        data[("/usr/sbin/qm","guest","cmd","100","info")]=blob({"supported_commands":[{"name":n,"enabled":True} for n in sorted(caps)]})
+        data[("/usr/sbin/qm","guest","cmd","100","get-osinfo")]=blob({"id":"debian"})
+        def envelope(value):
+            return blob({"exited":1,"exitcode":0,"out-data":value})
+        for op,value in ((Operation.KERNEL,"Linux 6.1 x86_64\n"),(Operation.OS,"ID=debian\nVERSION_ID=12\n"),
+                         (Operation.SERVICE_FILES,"credential-agent.service enabled\n")):
+            data[fixed_qga_argv(target,op,caps)]=envelope(value)
+        for page in raw.DEB_PAGES:
+            vector=raw._partition_argv(fixed_qga_argv(target,Operation.DEB,caps),page)
+            data[vector]=(envelope("bash\t5.2\tamd64\tii \t\n") if page==raw.DEB_PAGES[1] else blob({
+                "exited":1,"exitcode":1,"out-data":"","err-data":"dpkg-query: no packages found matching "+raw._deb_pattern(page)+"\n"}))
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        row=json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(row["operations"]["kernel"],"OBSERVED")
+        self.assertEqual(row["operations"]["os"],"OBSERVED")
+        self.assertEqual(row["operations"]["packages"],"OBSERVED")
+        self.assertEqual(row["operations"]["service-files"],"OBSERVED")
+        self.assertTrue(row["package_partitions"]["all_selectors_observed"])
+        self.assertEqual([p["name"] for p in row["observations"]["packages"]["packages"]],["bash"])
+        for page in raw.DEB_PAGES:
+            capture=json.loads((path/("g000-"+page+"-read.capture.json")).read_text())
+            self.assertTrue(capture["evidence"]["remote_completion_verified"])
+            self.assertEqual(capture["projection"]["kind"],"qga-"+page)
+
     def test_projected_guard_wrong_vmid_never_qualifies_guest(self):
         _, _, data = self.fixtures(1)
         target = {"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}

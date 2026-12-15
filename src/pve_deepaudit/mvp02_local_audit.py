@@ -1731,6 +1731,16 @@ def _guest_metadata_packages(fd, plan, target, prefix, size, partition):
         return _merge_deb_partitions(values)[0]
     return _qualify_local_packages(_project_local_packages("deb", *values["packages"]))
 
+def _guest_application_state(fd, plan, target, prefix, probe, size):
+    """Only the reviewed Debian LXC package gate proves app applicability."""
+    from .admin_readonly_runtime import LINUX_DISTRIBUTION_MANAGERS
+    if (plan.get("appliance_profile") != GUEST_APPLIANCE_PROFILE or target["type"] != "lxc" or
+            LINUX_DISTRIBUTION_MANAGERS.get(_guest_platform(fd, plan, target, prefix, size)["distribution_id"]) != "deb"):
+        return "UNKNOWN"
+    packages = _guest_metadata_packages(fd, plan, target, prefix, size, False)
+    return application_route_state(packages, probe, capture_state="OBSERVED")
+
+
 def _guest_operation(fd, plan, target, prefix, probe, size):
     from .admin_readonly_runtime import Operation, LINUX_DISTRIBUTION_MANAGERS, project_qga_capabilities
     if target["type"] == "qemu" and plan.get("qga_metadata_profile") == QGA_DIRECT_PROFILE:
@@ -1755,8 +1765,7 @@ def _guest_operation(fd, plan, target, prefix, probe, size):
     if probe in GUEST_APPLIANCE_REGISTRY:
         if plan.get("appliance_profile") != GUEST_APPLIANCE_PROFILE or target["type"] != "lxc" or manager != "deb":
             return None
-        packages = _guest_metadata_packages(fd, plan, target, prefix, size, partition)
-        return probe if application_route_state(packages, probe, capture_state="OBSERVED") == "ELIGIBLE" else None
+        return probe if _guest_application_state(fd, plan, target, prefix, probe, size) == "ELIGIBLE" else None
     if probe in (*GUEST_METADATA_PROBES, GUEST_RUNTIME_PROBE):
         if probe == GUEST_RUNTIME_PROBE and plan.get("runtime_profile") != GUEST_RUNTIME_PROFILE:
             return None
@@ -2209,7 +2218,8 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
         if plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE and target["type"] == "lxc":
             applicability = {}
             for probe in GUEST_APPLIANCE_REGISTRY:
-                state = application_route_state(accepted.get("packages"), probe, capture_state=row["operations"]["packages"])
+                state = (application_route_state(accepted.get("packages"), probe, capture_state=row["operations"]["packages"])
+                         if manager == "deb" else "UNKNOWN")
                 applicability[probe] = state
                 # Only a resolver denial without argv or streams can be reclassified.
                 # A launched failure or budget cutoff remains its actual disposition.

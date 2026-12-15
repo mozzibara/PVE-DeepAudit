@@ -361,6 +361,16 @@ def _normalized_count(kind, data):
     return value
 
 
+def _qga_exec_projection(kind):
+    # Only reviewed synchronous qm guest exec projections may qualify remote
+    # completion; direct guest cmd and capability replies are not envelopes.
+    return kind in {"qga-"+name for name in (
+        "kernel", "os-release", "packages-deb", "packages-rpm", "packages-apk",
+        "service-files", "service-units", "timer-files", "timer-units",
+        "linux-interfaces", "count-linux-process-names", "count-linux-listeners", "count-linux-mountinfo",
+        *raw.DEB_PAGES)}
+
+
 def _verify_projected_stdout(kind, data, *, node):
     """Revalidate normalized evidence without treating it as raw source bytes."""
     try:
@@ -410,11 +420,20 @@ def _project_stdout(kind, data, *, node):
     def parsed():
         return json.loads(data.decode("utf-8", "strict"), object_pairs_hook=raw._unique_pairs,
                           parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
-    if kind.startswith("qga-") and kind != "qga-capabilities":
+    if _qga_exec_projection(kind):
         state, output = deep.qga_completion(data, encoding="pve-text")
+        page = kind[4:] if kind[4:] in raw.DEB_PAGES else None
+        if page is not None and state == "COMMAND_FAILED" and deep._empty_deb_partition(data, page):
+            # Preserve the exact qualified no-match envelope, not a fabricated
+            # zero exit or unreviewed stderr. Replay must validate the selector.
+            return "SUCCESS", encoded({"exited":1,"exitcode":1,"out-truncated":0,
+                "out-data":"","err-data":"dpkg-query: no packages found matching "+raw._deb_pattern(page)+"\n"})
         if state != "SUCCESS" or type(output) is not str:
             return state, b""
-        state, value = _project_stdout(kind[4:], output.encode("utf-8"), node=node)
+        state, value = _project_stdout("packages-deb" if page is not None else kind[4:], output.encode("utf-8"), node=node)
+        if page is not None and any(line[0] not in raw.DEB_GROUPS[raw.DEB_PAGES.index(page)]
+                                    for line in value.decode("ascii").splitlines() if line):
+            raise ValueError("Package row outside fixed selector")
         if state != "SUCCESS":
             return state, b""
         return "SUCCESS", encoded({"exited": 1, "exitcode": 0, "out-truncated": 0,
@@ -492,22 +511,33 @@ def _project_stdout(kind, data, *, node):
                     raise ValueError("Unqualified RPM package row")
             elif manager != "apk" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+_.-]*-[0-9][A-Za-z0-9_.+~:-]*-r[0-9]+", line):
                 raise ValueError("Unqualified APK package row")
-        qualified = raw._project_local_packages(manager, text, "observed")
+        qualified = raw._qualify_local_packages(raw._project_local_packages(manager, text, "observed"))
         if qualified["status"] != "observed":
             raise ValueError("Incomplete package projection")
         return "SUCCESS", ("\n".join(lines)+("\n" if lines else "")).encode("ascii")
     if kind in ("service-files", "service-units", "timer-files", "timer-units"):
-        from .guest_readonly_collector import UNIT, NAME
+        from .guest_readonly_collector import NAME
+        from .mvp02_projection import unit_name
         family, mode = kind.split("-")
-        rows, seen = [], set()
-        for line in data.decode("utf-8", "strict").splitlines():
+        rows = []
+        lines = data.decode("utf-8", "strict").splitlines()
+        if len(lines) > 5000:
+            raise ValueError("Systemd projection cap")
+        for line in lines:
             parts = line.lstrip("● ").split(maxsplit=4)
             n = 2 if mode == "files" else 4
-            if (len(parts) < n or not UNIT.fullmatch(parts[0]) or not parts[0].endswith("."+family)
-                    or parts[0] in seen or any(not NAME.fullmatch(p) for p in parts[1:n]) or len(rows) >= 5000):
-                raise ValueError("Unqualified systemd row")
-            seen.add(parts[0])
-            # Descriptions and preset/free-form trailing data are not retained.
+            try:
+                if len(parts) < n or any(not NAME.fullmatch(p) for p in parts[1:n]):
+                    raise ValueError("Unqualified systemd fields")
+                unit_name(parts[0], kind=family)
+            except ValueError:
+                # Canonical rejection marker contains no original bytes. The
+                # typed parser counts it as malformed, preserving PARTIAL on
+                # replay while retaining independently valid sibling rows.
+                rows.append("!mvp02-rejected-unit-row!")
+                continue
+            # Duplicate typed rows remain visible to the existing duplicate
+            # rejection logic; never select an arbitrary first occurrence.
             rows.append(" ".join(parts[:n]))
         return "SUCCESS", ("\n".join(rows)+("\n" if rows else "")).encode("ascii")
     if kind.startswith("network-"):
@@ -971,7 +1001,7 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
                                 "input_stdout_sha256": source_hash.hexdigest(),
                                 "projected_stdout_sha256": hashes["stdout"].hexdigest(),
                                 "source_bytes_retained": False}
-        result["remote_completion_verified"] = (projection in ("qga-kernel", "qga-os-release")
+        result["remote_completion_verified"] = (_qga_exec_projection(projection)
                                                   and projected_state == "SUCCESS" and reason == "COMMAND_COMPLETE")
     return result
 

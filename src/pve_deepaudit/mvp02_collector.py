@@ -216,7 +216,7 @@ def projection_kind(dispatch):
                     elif probe in ("process-names", "listeners", "mountinfo"):
                         projection = "count-linux-" + probe
                     if projection is not None and remote:
-                        projection = "qga-" + projection
+                        projection = "qga-" + (probe if probe in raw.DEB_PAGES else projection)
     return projection
 
 
@@ -584,7 +584,7 @@ class Ledger:
                                 capture["reason"] = "STORAGE_LIMIT"
                             else:
                                 capture.update(state="OBSERVED", reason="COMMAND_COMPLETE",
-                                               remote_completion_verified=remote)
+                                               remote_completion_verified=remote and ex._qga_exec_projection(kind))
                                 for name, data in (("stdout", qualified), ("stderr", b"")):
                                     sink = raw._SegmentSink(self.fd, op+"."+name, ex.SEGMENT)
                                     try:
@@ -884,6 +884,20 @@ def _inventory_drift(ledger, route, inventory, node):
     return state
 
 
+def _systemd_disposition(source, text):
+    """Qualify the same independent source used by the private report."""
+    name = source.removeprefix("host-")
+    family, mode = name.split("-")
+    index = 0 if mode == "files" else 1
+    sources = {k: [(None,"unavailable"), (None,"unavailable")] for k in ("service","timer")}
+    sources[family][index] = (text, "observed")
+    projection = deep.systemd_projection({k:tuple(v) for k,v in sources.items()})
+    key = {"service-files":"unit_files_status", "service-units":"runtime_status",
+           "timer-files":"timer_files_status", "timer-units":"timer_runtime_status"}[name]
+    state = deep.systemd_source_state(projection, key, "OBSERVED")
+    return ("OBSERVED", "CAPTURE_COMPLETE") if state == "OBSERVED" else ("PARTIAL", "SYSTEMD_SOURCE_PARTIAL")
+
+
 def _collect(ledger, manifest, deadline):
     fd, node, window = ledger.fd, manifest["node"], manifest["window"]
     if ledger.fixtures is not None and deadline.remaining_ns(collection=True) == 0:
@@ -1008,6 +1022,12 @@ def _collect(ledger, manifest, deadline):
             state, why = ("OBSERVED", "CAPTURE_COMPLETE") if capture == "SUCCESS" else (
                 "UNCERTAIN_EXECUTION" if ledger.last_outcome and ledger.last_outcome["execution_uncertain"] else "PARTIAL",
                 ledger.last_outcome["reason"] if ledger.last_outcome else capture)
+            if state == "OBSERVED" and w.source in ("host-service-files","host-service-units","host-timer-files","host-timer-units"):
+                _, data = raw._guest_saved(fd, w.slot, ex.SEGMENT)
+                try:
+                    state, why = _systemd_disposition(w.source, data.decode("utf-8", "strict"))
+                except (AttributeError, UnicodeError, ValueError):
+                    state, why = "PARTIAL", "SYSTEMD_SOURCE_PARTIAL"
         elif w.source == "external-config":
             capture = ledger.call(route(w.slot, plan))
             state, why = ("OBSERVED", "CONFIG_CAPTURE_ONLY") if capture == "SUCCESS" else (
@@ -1049,17 +1069,26 @@ def _collect(ledger, manifest, deadline):
                     state, why = "UNCERTAIN_EXECUTION", ledger.last_outcome["state"]
                     break
             if state != "UNCERTAIN_EXECUTION":
-                observed, _ = deep._guest_observation(fd, plan, target, w.slot, ex.SEGMENT)
+                observed, value = deep._guest_observation(fd, plan, target, w.slot, ex.SEGMENT)
                 after = deep._guest_guard(fd, plan, target, w.slot, "post", ex.SEGMENT)
                 if observed == "TARGET_CHANGED" or (after is not None and not deep._guest_same(guards[unit.target], after)):
                     state, why = "UNCERTAIN_EXECUTION", "TARGET_GENERATION_CHANGED"
                 elif observed == "OBSERVED":
                     guards[unit.target] = after
                     state, why = "OBSERVED", "GUARDED_CAPTURE_COMPLETE"
+                    if w.source in ("service-files","service-units","timer-files","timer-units"):
+                        state, why = _systemd_disposition(w.source, value)
                 elif launched and (after is None or (target["type"] == "qemu" and observed == "UNKNOWN")):
                     state, why = "UNCERTAIN_EXECUTION", "POST_GUARD_OR_REMOTE_COMPLETION_UNVERIFIED"
                 else:
                     state, why = "PARTIAL", read_reason if read_reason == "PROJECTION_UNREVIEWED" else observed
+                    if (w.source in raw.GUEST_APPLIANCE_REGISTRY and not launched and observed == "ACCESS_UNAVAILABLE"
+                            and read_reason != "PROJECTION_UNREVIEWED"):
+                        applicability = deep._guest_application_state(fd, plan, target, w.slot.split("-",1)[0]+"-", w.source, ex.SEGMENT)
+                        if applicability == "NOT_APPLICABLE":
+                            state, why = "NOT_APPLICABLE", "APPLICATION_ABSENCE_QUALIFIED"
+                        elif applicability == "UNKNOWN":
+                            state, why = "PARTIAL", "APPLICATION_APPLICABILITY_UNKNOWN"
         fair.settle(unit.key, state)
         if state == "UNCERTAIN_EXECUTION":
             blocked.add(unit.target)
