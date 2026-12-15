@@ -410,6 +410,24 @@ class ExecutionTests(unittest.TestCase):
         self.assertTrue(e._verify_projected_stdout("dm-info", data, node="fixture"))
         self.assertFalse(e._verify_projected_stdout("dm-info", b"vg-lv|253|0|LVM-PRIVATE_SENTINEL|L--w\n", node="fixture"))
 
+    def test_p2_usb_binding_drift_and_thin_negative(self):
+        block = {"blockdevices":[{"name":"sdb","type":"disk","tran":"usb"},{"name":"sdb1","type":"part","tran":"usb"}]}
+        snap = {"blockdevices":[{"name":"sdb","kname":"sdb","type":"disk","tran":"usb","maj:min":"8:16","disk-seq":3}]}
+        for after, boot_after in ((None,"a"*64),(snap,"b"*64),
+            ({"blockdevices":[{**snap["blockdevices"][0],"disk-seq":4}]},"a"*64)):
+            rows = e._p2_usb_binding(block,snap,after,"a"*64,boot_after)
+            self.assertEqual(len(rows),1)
+            self.assertEqual(rows[0]["instance_state"],"UNQUALIFIED")
+            self.assertFalse(rows[0]["smart_execution_authorized"])
+        for data in (b"vg: 0 1024 thin-pool 1 11/10 1/2 rw\n", b"vg: 0 1024 thin-pool Fail\n",
+                     b"vg: 0 1024 linear 8:1 0\n"*2):
+            with self.assertRaises(ValueError):
+                e._project_stdout("dm-status",data,node="fixture")
+        for kind,data in (("freebsd-process-names",b"sshd --secret\n"),
+                          ("freebsd-listeners",b"tcp LISTEN 0 0 *:22 *:*\n")):
+            with self.assertRaises(ValueError):
+                e._project_stdout(kind,data,node="fixture")
+
     def test_normalized_network_and_block_projection_is_replayable(self):
         for kind, raw_bytes, excluded in (
             ("network-ip-route", b'[{"dst":"default","gateway":"PRIVATE"}]', b"PRIVATE"),

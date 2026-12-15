@@ -52,6 +52,7 @@ P2_STORAGE = MappingProxyType({
     "zfs-datasets": ("personal-zfs-list", "zfs_datasets"),
     "dm-info": ("personal-dm-info", "device_mapper"),
     "dm-deps": ("personal-dm-deps", "device_mapper_dependencies"),
+    "dm-status": ("personal-dm-status", "device_mapper_targets"),
 })
 
 
@@ -63,6 +64,60 @@ def _p2_storage_rows(kind, text):
     rows = result["rows"][field]
     if kind == "dm-info":
         return [{k: v for k, v in row.items() if k != "reported_lvm_uuid"} for row in rows]
+    return rows
+
+
+def _p2_usb_instances(value):
+    disks = raw._kernel_disk_snapshot(value)
+    if disks is None:
+        raise ValueError("Unqualified disk instance snapshot")
+    return {"blockdevices": [{"name": n, "kname": n, "type": "disk", "maj:min": dev,
+            "disk-seq": seq, "tran": tran} for n, (dev, seq, tran) in sorted(disks.items())
+            if tran == "usb" and re.fullmatch(r"sd[a-z]+", n)]}
+
+
+def _p2_usb_binding(block, before, after, boot_before, boot_after):
+    # This is endpoint evidence only, not a bound fd or a SMART launch permit.
+    if not raw._validated_block_tree(block):
+        return []
+    left = raw._kernel_disk_snapshot(before)
+    right = raw._kernel_disk_snapshot(after)
+    boot_ok = (type(boot_before) is str and re.fullmatch(r"[0-9a-f]{64}", boot_before)
+               and boot_before == boot_after)
+    candidates = raw._device_probe_candidates(block)
+    return [{"reported_name": row["reported_name"],
+             "instance_state": ("ENDPOINTS_MATCH" if boot_ok and left is not None and right is not None
+                and row["state"] != "AMBIGUOUS_REPORTED_IDENTITY" and left.get(row["reported_name"]) is not None
+                and left[row["reported_name"]][2] == "usb"
+                and left[row["reported_name"]] == right.get(row["reported_name"]) else "UNQUALIFIED"),
+             "bridge_verified": False, "power_verified": False, "smart_execution_authorized": False,
+             "physical_identity_verified": False, "no_wake_verified": False}
+            for row in candidates if row["candidate_family"] == "USB_BRIDGE"]
+
+
+def _p2_thin_rows(rows):
+    # Preserve typed kernel counters, not target-specific free-form status.
+    if type(rows) is not list or len(rows) > 2048:
+        raise ValueError("Unqualified DM status rows")
+    seen = set()
+    for row in rows:
+        base = {"name", "start_sector", "sector_count", "target"}
+        if (type(row) is not dict or not base <= set(row) or
+                type(row["name"]) is not str or not re.fullmatch(r"[A-Za-z0-9_.+-]{1,255}", row["name"]) or
+                type(row["target"]) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", row["target"]) or
+                any(type(row[k]) is not int or not 0 <= row[k] < 2**64 for k in ("start_sector", "sector_count")) or
+                row["sector_count"] == 0 or (row["name"], row["start_sector"]) in seen):
+            raise ValueError("Unqualified DM target")
+        seen.add((row["name"], row["start_sector"]))
+        if row["target"] == "thin-pool":
+            if set(row) != base | {"metadata_blocks", "data_blocks", "reported_failure"} or type(row["reported_failure"]) is not bool:
+                raise ValueError("Incomplete thin-pool counters")
+            for k in ("metadata_blocks", "data_blocks"):
+                v = row[k]
+                if type(v) is not list or len(v) != 2 or any(type(n) is not int for n in v) or not 0 <= v[0] <= v[1] < 2**64 or not v[1]:
+                    raise ValueError("Unqualified thin-pool ratio")
+        elif set(row) != base:
+            raise ValueError("Unexpected DM fields")
     return rows
 
 
@@ -381,6 +436,39 @@ def _normalized_count(kind, data):
     return value
 
 
+def _p2_freebsd_metadata(kind, data, *, projected=False):
+    from .admin_readonly_projection import (_PROCESS, project_freebsd_listeners, validate_freebsd_listeners)
+    text = data.decode("ascii", "strict")
+    if projected:
+        value = json.loads(text, object_pairs_hook=raw._unique_pairs)
+        if kind == "freebsd-listeners":
+            validate_freebsd_listeners(value)
+        elif (type(value) is not dict or set(value) != {"status", "items_observed"} or
+                type(value["items_observed"]) is not int or not 1 <= value["items_observed"] <= 1024):
+            raise ValueError("Unqualified FreeBSD process count")
+    elif kind == "freebsd-process-names":
+        rows = text.splitlines()
+        if not 1 <= len(rows) <= 1024 or not all(_PROCESS.fullmatch(row.strip()) for row in rows):
+            raise ValueError("Unqualified FreeBSD process list")
+        value = {"status": "observed", "items_observed": len(rows)}
+    else:
+        # sockstat may report an account name rather than a numeric UID.
+        # Validate the name's grammar, then remove it before reusing the parser.
+        lines = text.splitlines()
+        if not lines or len(lines) > 1025:
+            raise ValueError("Unqualified FreeBSD socket list")
+        normalized = [lines[0]]
+        for line in lines[1:]:
+            fields = line.split()
+            if len(fields) != 7 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", fields[0]):
+                raise ValueError("Unqualified FreeBSD socket row")
+            normalized.append(" ".join(["0", *fields[1:]]))
+        value = project_freebsd_listeners("\n".join(normalized))
+    if value["status"] != "observed":
+        raise ValueError("Unqualified FreeBSD metadata")
+    return value
+
+
 def _qga_exec_projection(kind):
     # Only reviewed synchronous qm guest exec projections may qualify remote
     # completion; direct guest cmd and capability replies are not envelopes.
@@ -388,6 +476,7 @@ def _qga_exec_projection(kind):
         "kernel", "os-release", "packages-deb", "packages-rpm", "packages-apk", "packages-freebsd",
         "service-files", "service-units", "timer-files", "timer-units",
         "linux-interfaces", "count-linux-process-names", "count-linux-listeners", "count-linux-mountinfo",
+        "freebsd-process-names", "freebsd-listeners",
         *raw.DEB_PAGES)}
 
 
@@ -395,6 +484,11 @@ def _verify_projected_stdout(kind, data, *, node):
     """Revalidate normalized evidence without treating it as raw source bytes."""
     try:
         base = kind[4:] if kind.startswith("qga-") and kind != "qga-capabilities" else kind
+        if kind == "usb-boot-digest":
+            return re.fullmatch(rb"[0-9a-f]{64}", data) is not None
+        if kind == "dm-status":
+            rows = _p2_thin_rows(json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs))
+            return json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("ascii") == data
         if kind == "usb-tree-summary":
             value = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs)
             keys = ("root_hub_rows", "interface_rows", "mass_storage_interface_rows", "uas_interface_rows", "usb_storage_interface_rows")
@@ -404,6 +498,21 @@ def _verify_projected_stdout(kind, data, *, node):
                     and value[keys[3]] + value[keys[4]] <= value[keys[2]] <= value[keys[1]]
                     and value["disk_attachment_verified"] is False and value["evidence_id"] == "usb-tree"
                     and json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data)
+        if base in ("freebsd-process-names", "freebsd-listeners"):
+            if kind != base:
+                from . import mvp02_local_audit as deep
+                state, output = deep.qga_completion(data, encoding="pve-text")
+                if state != "SUCCESS":
+                    return False
+                inner = output.encode("ascii")
+            else:
+                inner = data
+            value = _p2_freebsd_metadata(base, inner, projected=True)
+            canonical = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+            if kind != base:
+                canonical = json.dumps({"exited":1,"exitcode":0,"out-truncated":0,"out-data":canonical.decode("ascii")},
+                                       sort_keys=True,separators=(",", ":")).encode("ascii")
+            return canonical == data
         if _normalized_count_kind(base) or base in ("network-ip-route", "network-ip-links"):
             if base != kind:
                 from . import mvp02_local_audit as deep
@@ -519,6 +628,8 @@ def _project_stdout(kind, data, *, node):
         if next((m["status"] for m in metrics if "pressure-"+m["resource"] == kind), None) != "observed":
             raise ValueError("Unqualified pressure observation")
         return "SUCCESS", projected.encode("ascii")
+    if kind in ("freebsd-process-names", "freebsd-listeners"):
+        return "SUCCESS", encoded(_p2_freebsd_metadata(kind, data))
     if kind == "packages-freebsd":
         from .admin_readonly_projection import project_freebsd_packages
         result = project_freebsd_packages(data.decode("ascii", "strict"))
@@ -570,8 +681,17 @@ def _project_stdout(kind, data, *, node):
             seen.add(cols[0])
             rows.append("\t".join(cols))
         return "SUCCESS", ("\n".join(rows)+("\n" if rows else "")).encode("ascii")
+    if kind == "usb-boot-digest":
+        boot = data.decode("ascii", "strict").strip()
+        if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot) or boot == "00000000-0000-0000-0000-000000000000":
+            raise ValueError("Unqualified boot identity")
+        return "SUCCESS", hashlib.sha256(boot.encode("ascii")).hexdigest().encode("ascii")
+    if kind == "usb-instances":
+        return "SUCCESS", encoded(_p2_usb_instances(parsed()))
     if kind in P2_STORAGE:
         rows = _p2_storage_rows(kind, data.decode("ascii", "strict"))
+        if kind == "dm-status":
+            return "SUCCESS", encoded(_p2_thin_rows(rows))
         if kind == "zfs-datasets":
             lines = ["\t".join(row[k] for k in ("dataset", "used", "available", "mountpoint")) for row in rows]
         elif kind == "dm-info":

@@ -23,7 +23,8 @@ from .mvp02_scheduler import FairPlan, SessionDeadline, Unit
 
 PROFILE = deep.C06_PLAN
 CORE = ("kernel", "cpu", "block-devices", "interfaces", "systemd-units", "pve-version",
-        "host-platform", "host-os-release", "host-block-transport", "host-memory", "pve-node-status")
+        "host-platform", "host-os-release", "device-boot-before", "device-instance-before",
+        "host-block-transport", "device-instance-after", "device-boot-after", "host-memory", "pve-node-status")
 DETAIL = tuple(dict.fromkeys((*raw.HOST_DOMAIN_REGISTRY, *raw.HOST_EXTRA_REGISTRY,
                              *raw.HOST_INVENTORY_REGISTRY, *raw.HOST_RUNTIME_REGISTRY, "usb-tree")))
 DEEP = ("pve-storage-config", "pve-backup-jobs", *raw.HOST_PERSONAL_REGISTRY, *raw.HOST_PERSONAL_EXTENDED_REGISTRY,
@@ -186,6 +187,8 @@ def projection_kind(dispatch):
         projection = {"host-platform": "kernel", "host-os-release": "os-release",
                       "host-memory": "memory", "pve-node-status": "node-status",
                       "cpu": "cpu-topology", "usb-tree": "usb-tree-summary", "personal-zpool-list": "zpool-capacity",
+                      **{op: "usb-boot-digest" for op in ("device-boot-before", "device-boot-after")},
+                      **{op: "usb-instances" for op in ("device-instance-before", "device-instance-after")},
                       **{source: kind for kind, (source, _) in ex.P2_STORAGE.items()},
                       "pve-storage-config": "backup-storage-config", "pve-backup-jobs": "backup-jobs",
                       **{op:"backup-artifact" for op in raw.PERSONAL_BACKUP_IDS},
@@ -231,6 +234,9 @@ def projection_kind(dispatch):
                         projection = probe
                     elif probe == "interfaces":
                         projection = "linux-interfaces"
+                    elif remote and probe in ("process-names", "listeners") and vector[9:] in (
+                            ("/bin/ps", "-ax", "-o", "comm="), ("/usr/bin/sockstat", "-46ln", "-P", "tcp,udp")):
+                        projection = "freebsd-" + probe
                     elif probe in ("process-names", "listeners", "mountinfo"):
                         projection = "count-linux-" + probe
                     if projection is not None and remote:
@@ -1104,7 +1110,13 @@ def _collect(ledger, manifest, deadline):
                     guards[unit.target] = after
                     state, why = "OBSERVED", "GUARDED_CAPTURE_COMPLETE"
                     if w.source in ("service-files","service-units","timer-files","timer-units"):
-                        state, why = _systemd_disposition(w.source, value)
+                        if (w.source == "service-units" and deep._guest_platform(fd, plan, target,
+                                w.slot.split("-",1)[0]+"-", ex.SEGMENT)["distribution_id"] == "haos"):
+                            from .admin_readonly_projection import project_haos_runtime
+                            state, why = "PARTIAL", ("HAOS_LIMITED_RUNTIME" if project_haos_runtime(value)["status"] == "partial"
+                                                     else "HAOS_RUNTIME_UNQUALIFIED")
+                        else:
+                            state, why = _systemd_disposition(w.source, value)
                 elif launched and (after is None or (target["type"] == "qemu" and observed == "UNKNOWN")):
                     state, why = "UNCERTAIN_EXECUTION", "POST_GUARD_OR_REMOTE_COMPLETION_UNVERIFIED"
                 else:
@@ -1188,9 +1200,25 @@ def _collect(ledger, manifest, deadline):
             if not ledger.projected:
                 state, data = ex._project_stdout(kind, data, node=node)
             if state == "SUCCESS" and ex._verify_projected_stdout(kind, data, node=node):
-                p2[field] = ex._p2_storage_rows(kind, data.decode("ascii"))
+                p2[field] = (ex._p2_thin_rows(json.loads(data)) if kind == "dm-status" else
+                             ex._p2_storage_rows(kind, data.decode("ascii")))
         except (ValueError, TypeError, UnicodeError, RecursionError):
             continue
+    def identity(source, kind):
+        state, data = raw._guest_saved(fd, source, ex.SEGMENT)
+        if state != "SUCCESS":
+            return None
+        try:
+            if not ledger.projected:
+                state, data = ex._project_stdout(kind, data, node=node)
+            if state == "SUCCESS" and ex._verify_projected_stdout(kind, data, node=node):
+                return data.decode("ascii") if kind == "usb-boot-digest" else json.loads(data)
+        except (ValueError, TypeError, UnicodeError, RecursionError):
+            pass
+        return None
+    p2["usb_instance_binding"] = ex._p2_usb_binding(raw._guest_json(fd, "host-block-transport", ex.SEGMENT),
+        identity("device-instance-before", "usb-instances"), identity("device-instance-after", "usb-instances"),
+        identity("device-boot-before", "usb-boot-digest"), identity("device-boot-after", "usb-boot-digest"))
     host["host_control_detail"]["observations"]["p2_passive"] = p2
     # Every candidate storage is represented, including unmounted/shared,
     # unsupported and the existing finite eight-slot limit. No content read.

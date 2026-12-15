@@ -759,6 +759,59 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(dispositions[source]["state"], "OBSERVED")
         self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(f.read_bytes() for f in path.iterdir()))
 
+    def test_p2_usb_identity_and_dm_status_replay(self):
+        _, _, data = self.fixtures(0)
+        vectors = lambda name: raw._fixed_host_vectors(name, v2=False, window=self.window)[0]
+        data[vectors("host-block-transport")] = blob({"blockdevices":[{"name":"sdb","type":"disk","tran":"usb","serial":"PRIVATE_SENTINEL"},
+            {"name":"sdb1","type":"part","tran":"usb"},{"name":"zd0","type":"disk","tran":"usb"}]})
+        snap = blob({"blockdevices":[{"name":"sdb","kname":"sdb","type":"disk","tran":"usb","maj:min":"8:16","disk-seq":3}]})
+        data[vectors("device-instance-before")] = snap
+        boot = b"12345678-1234-1234-1234-123456789abc\n"
+        data[vectors("device-boot-before")] = boot
+        data[vectors("personal-dm-status")] = b"vg-thin: 0 1024 thin-pool 1 9/10 20/100 - rw PRIVATE_SENTINEL\n"
+        path = self.run_case(data, projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        rows = lambda field: json.loads((path/f"host-control-p2_passive-{field}-0000.json").read_text())["rows"]
+        self.assertEqual(rows("usb_instance_binding"), [{"reported_name":"sdb","instance_state":"ENDPOINTS_MATCH",
+            "bridge_verified":False,"power_verified":False,"smart_execution_authorized":False,
+            "physical_identity_verified":False,"no_wake_verified":False}])
+        self.assertEqual(rows("device_mapper_targets")[0]["metadata_blocks"], [9,10])
+        self.assertEqual(rows("device_mapper_targets")[0]["data_blocks"], [20,100])
+        all_bytes = b"".join(f.read_bytes() for f in path.iterdir())
+        self.assertNotIn(b"PRIVATE_SENTINEL", all_bytes)
+        self.assertNotIn(boot.strip(), all_bytes)
+
+    def test_p2_freebsd_process_listener_and_haos_runtime(self):
+        from pve_deepaudit.admin_readonly_runtime import fixed_qga_argv, ApplianceOperation, _APPLIANCE_FIXED
+        _, _, data = self.fixtures(2, kind="qemu")
+        caps = frozenset(("guest-exec","guest-exec-status"))
+        reply = lambda text: blob({"exited":1,"exitcode":0,"out-data":text})
+        for vmid, os_name in (("100","FreeBSD"),("101","Linux")):
+            target = {"vmid":vmid,"type":"qemu","route":"qga-probe","state":"running","reason":"candidate-only"}
+            data[("/usr/sbin/qm","guest","cmd",vmid,"info")] = blob({"supported_commands":[{"name":n,"enabled":True} for n in sorted(caps)]})
+            data[fixed_qga_argv(target,Operation.KERNEL,caps)] = reply(os_name+" 14.2 amd64\n")
+            if vmid == "100":
+                prefix = fixed_qga_argv(target,Operation.KERNEL,caps)[:-2]
+                for op, text in ((ApplianceOperation.FREEBSD_PACKAGES,"pkg\t2.0\n"),
+                                 (ApplianceOperation.FREEBSD_PROCESSES,"PRIVATE_SENTINEL\nsshd\n"),
+                                 (ApplianceOperation.FREEBSD_LISTENERS,"USER COMMAND PID FD PROTO LOCAL ADDRESS FOREIGN ADDRESS\nroot sshd 12 3 tcp4 *:22 *:*\n")):
+                    data[(*prefix,*_APPLIANCE_FIXED[op][1])] = reply(text)
+            else:
+                data[fixed_qga_argv(target,Operation.OS,caps)] = reply("ID=haos\nVERSION_ID=14.2\n")
+                data[fixed_qga_argv(target,Operation.SERVICE_UNITS,caps)] = reply("docker.service loaded active running PRIVATE_SENTINEL\n")
+        path = self.run_case(data, projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        b = json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(b["observations"]["freebsd_metadata"]["process-names"]["items_observed"], 2)
+        self.assertEqual(b["observations"]["freebsd_metadata"]["listeners"]["tcp_rows"], 1)
+        self.assertEqual(b["operations"]["listeners"], "OBSERVED")
+        self.assertEqual(b["source_states"]["listeners"], "OBSERVED")
+        h = json.loads((path/"guest-001.json").read_text())
+        self.assertEqual(h["observations"]["haos_runtime"]["units"]["docker.service"]["active"], "active")
+        self.assertEqual(h["operations"]["service-units"], "PARTIAL")
+        self.assertEqual(h["source_states"]["service-units"], "PARTIAL")
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(f.read_bytes() for f in path.iterdir()))
+
     def test_p2_backup_metadata_guarded_routes_and_replay(self):
         _, _, data = self.fixtures(0)
         stores=[{"storage":"local-test","type":"dir","path":"/mnt/test","content":"backup","is_mountpoint":1,"password":"PRIVATE_SENTINEL"},

@@ -1787,6 +1787,11 @@ def _guest_operation(fd, plan, target, prefix, probe, size):
         if plan.get("appliance_profile") != GUEST_APPLIANCE_PROFILE or target["type"] != "lxc" or manager != "deb":
             return None
         return probe if _guest_application_state(fd, plan, target, prefix, probe, size) == "ELIGIBLE" else None
+    if (plan.get("collector_profile") == C06_PLAN and target["type"] == "qemu" and
+            platform["distribution_id"] == "freebsd" and probe in ("process-names", "listeners")):
+        from .admin_readonly_runtime import ApplianceOperation
+        return {"process-names": ApplianceOperation.FREEBSD_PROCESSES,
+                "listeners": ApplianceOperation.FREEBSD_LISTENERS}[probe]
     if probe in (*GUEST_METADATA_PROBES, GUEST_RUNTIME_PROBE):
         if probe == GUEST_RUNTIME_PROBE and plan.get("runtime_profile") != GUEST_RUNTIME_PROFILE:
             return None
@@ -1796,6 +1801,9 @@ def _guest_operation(fd, plan, target, prefix, probe, size):
         if _guest_metadata_eligibility(packages, probe) != "ELIGIBLE":
             return None
         return GUEST_RUNTIME_PROBE if probe == GUEST_RUNTIME_PROBE else Operation("linux-" + probe)
+    if (plan.get("collector_profile") == C06_PLAN and target["type"] == "qemu" and
+            platform["distribution_id"] == "haos" and probe == "service-units"):
+        return Operation.SERVICE_UNITS
     if manager in ("deb", "rpm"):
         return Operation("linux-" + probe)
     return None
@@ -1960,6 +1968,12 @@ def _guest_expected_argv(fd, plan, op, size, *, route_index=None):
             from .admin_readonly_runtime import ApplianceOperation, fixed_appliance_candidate
             if (plan.get("collector_profile") == C06_PLAN and operation is ApplianceOperation.FREEBSD_PACKAGES):
                 argv = fixed_appliance_candidate(target, operation, reviewed_platform="freebsd", capabilities=caps)
+            elif (plan.get("collector_profile") == C06_PLAN and operation in
+                    (ApplianceOperation.FREEBSD_PROCESSES, ApplianceOperation.FREEBSD_LISTENERS)):
+                from .admin_readonly_runtime import _APPLIANCE_FIXED, Operation
+                # The platform was independently qualified above. Reuse only
+                # these exact FreeBSD vectors, not the OPNsense identity.
+                argv = (*fixed_qga_argv(target, Operation.KERNEL, caps)[:-2], *_APPLIANCE_FIXED[operation][1])
             else:
                 argv = (("/usr/sbin/qm", "guest", "cmd", target["vmid"], operation)
                         if probe in QGA_DIRECT_PROBES else fixed_qga_argv(target, operation, caps))
@@ -2117,6 +2131,12 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
                 for probe, key in (("service-files", "unit_files_status"), ("service-units", "runtime_status"),
                                    ("timer-files", "timer_files_status"), ("timer-units", "timer_runtime_status")):
                     row["operations"][probe] = systemd_source_state(obs["systemd"], key, row["operations"][probe])
+        if plan.get("collector_profile") == C06_PLAN and obs["platform"]["distribution_id"] == "haos":
+            from .admin_readonly_projection import project_haos_runtime
+            value, state = values["service-units"]
+            obs["haos_runtime"] = project_haos_runtime(value if state == "observed" else None)
+            if row["operations"]["service-units"] == "OBSERVED":
+                row["operations"]["service-units"] = "PARTIAL" if obs["haos_runtime"]["status"] == "partial" else "PARSE_FAILED"
         for page in DEB_PAGES:
             row["operations"].pop(page, None)
         if manager == "apk":
@@ -2130,6 +2150,21 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
         if plan.get("metadata_profile") == GUEST_METADATA_PROFILE:
             metadata, reasons = {}, {}
             for probe in GUEST_METADATA_PROBES:
+                if (plan.get("collector_profile") == C06_PLAN and obs["platform"]["distribution_id"] == "freebsd"
+                        and probe in ("process-names", "listeners")):
+                    from . import mvp02_execution as execution
+                    value, state = values[probe]
+                    reasons[probe] = "FREEBSD_FIXED_ROUTE"
+                    try:
+                        detail = execution._p2_freebsd_metadata("freebsd-"+probe, value.encode("ascii"),
+                            projected=verdict.get("projected_fixture") is True) if state == "observed" else None
+                    except (ValueError, TypeError, UnicodeError, RecursionError):
+                        detail = None
+                    if detail is not None:
+                        obs.setdefault("freebsd_metadata", {})[probe] = detail
+                    elif row["operations"][probe] == "OBSERVED":
+                        row["operations"][probe] = "PARSE_FAILED"
+                    continue
                 eligibility = (_guest_metadata_eligibility(obs.get("packages"), probe)
                                if manager == "deb" else "PLATFORM_NOT_REVIEWED")
                 reasons[probe] = eligibility
@@ -2216,7 +2251,8 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
         section_probes = {"platform": GUEST_PROBES[:2],
                           "packages": GUEST_PROBES[2:3],
                           "systemd": GUEST_PROBES[3:], "linux_metadata": GUEST_METADATA_PROBES,
-                          "qga_metadata": QGA_DIRECT_PROBES, "runtime_executables": (GUEST_RUNTIME_PROBE,)}
+                          "qga_metadata": QGA_DIRECT_PROBES, "runtime_executables": (GUEST_RUNTIME_PROBE,),
+                          "freebsd_metadata": ("process-names", "listeners"), "haos_runtime": ("service-units",)}
         failures = {}
         for section, detail in obs.items():
             if section not in section_probes:
@@ -2226,7 +2262,7 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
                 # Already qualified by the separate fixed FreeBSD parser.
                 row["observations"][section] = detail
                 continue
-            if section in ("qga_metadata", "runtime_executables", "systemd"):
+            if section in ("qga_metadata", "runtime_executables", "systemd", "freebsd_metadata", "haos_runtime"):
                 # Each detail is a closed enum/count projection, not raw metadata.
                 row["observations"][section] = detail
                 continue
