@@ -1051,7 +1051,11 @@ def _host_inventory_detail(fd, verdict):
         value, state = values[op]
         if verdict.get("projected_fixture") is True and state == "observed":
             from . import mvp02_execution as execution
-            item = execution._normalized_count("count-linux-"+op.removeprefix("host-"), value.encode("ascii"))
+            if op == "host-mountinfo" and verdict.get("collector_profile") == C06_PLAN:
+                # C06 now retains the bounded, guard-only mount structure.
+                item = _local_linux_metadata("linux-mountinfo", value)
+            else:
+                item = execution._normalized_count("count-linux-"+op.removeprefix("host-"), value.encode("ascii"))
         else:
             item = _local_linux_metadata("linux-" + op.removeprefix("host-"),
                                             value if state == "observed" else None)
@@ -1719,7 +1723,20 @@ def _guest_platform(fd, plan, target, prefix, size):
     from .admin_readonly_runtime import _platform
     kernel = _guest_observation(fd, plan, target, prefix + "kernel", size)[1]
     os_text = _guest_observation(fd, plan, target, prefix + "os", size)[1]
+    return _c06_platform(plan, os_text, kernel)
+
+
+def _c06_platform(plan, os_text, kernel):
+    from .admin_readonly_runtime import _platform
+    if plan.get("collector_profile") == C06_PLAN and type(kernel) is str:
+        parts = kernel.strip().split()
+        if (len(parts) == 3 and parts[0] == "FreeBSD" and all(
+                re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+~:-]{0,127}", v) for v in parts[1:])):
+            # uname does not identify an appliance or userland version.
+            return {"status":"partial", "distribution_id":"freebsd", "distribution_version":None,
+                    "kernel_release":parts[1], "architecture":parts[2]}
     return _platform(os_text, kernel)
+
 
 def _guest_metadata_packages(fd, plan, target, prefix, size, partition):
     probes = DEB_PAGES if partition else ("packages",)
@@ -1761,6 +1778,10 @@ def _guest_operation(fd, plan, target, prefix, probe, size):
     if probe in DEB_PAGES:
         return Operation.DEB if partition else None
     if probe == "packages":
+        if (plan.get("collector_profile") == C06_PLAN and target["type"] == "qemu" and
+                platform["distribution_id"] == "freebsd"):
+            from .admin_readonly_runtime import ApplianceOperation
+            return ApplianceOperation.FREEBSD_PACKAGES
         return Operation("linux-" + manager) if manager and not partition else None
     if probe in GUEST_APPLIANCE_REGISTRY:
         if plan.get("appliance_profile") != GUEST_APPLIANCE_PROFILE or target["type"] != "lxc" or manager != "deb":
@@ -1936,8 +1957,12 @@ def _guest_expected_argv(fd, plan, op, size, *, route_index=None):
             argv = fixed_lxc_argv(target, operation)
         else:
             caps = project_qga_capabilities(_guest_json(fd, prefix + "capabilities", size))
-            argv = (("/usr/sbin/qm", "guest", "cmd", target["vmid"], operation)
-                    if probe in QGA_DIRECT_PROBES else fixed_qga_argv(target, operation, caps))
+            from .admin_readonly_runtime import ApplianceOperation, fixed_appliance_candidate
+            if (plan.get("collector_profile") == C06_PLAN and operation is ApplianceOperation.FREEBSD_PACKAGES):
+                argv = fixed_appliance_candidate(target, operation, reviewed_platform="freebsd", capabilities=caps)
+            else:
+                argv = (("/usr/sbin/qm", "guest", "cmd", target["vmid"], operation)
+                        if probe in QGA_DIRECT_PROBES else fixed_qga_argv(target, operation, caps))
             if probe in DEB_PAGES:
                 argv = _partition_argv(argv, probe)
     except ValueError:
@@ -2066,8 +2091,15 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
             values[probe] = (value, {"OBSERVED": "observed", "TIMEOUT": "timeout",
                 "OUTPUT_TRUNCATED": "truncated", "GUEST_OUTPUT_TRUNCATED": "truncated"}.get(state, "unavailable"))
         from .admin_readonly_runtime import _platform
-        obs["platform"] = _platform(values["os"][0], values["kernel"][0])
+        obs["platform"] = _c06_platform(plan, values["os"][0], values["kernel"][0])
         manager = LINUX_DISTRIBUTION_MANAGERS.get(obs["platform"]["distribution_id"])
+        if obs["platform"]["distribution_id"] == "freebsd" and plan.get("collector_profile") == C06_PLAN:
+            from .admin_readonly_projection import project_freebsd_packages
+            value, state = values["packages"]
+            detail = project_freebsd_packages(value if state == "observed" else None)
+            obs["packages"] = {**detail, "manager":"freebsd"}
+            if row["operations"]["packages"] == "OBSERVED" and detail["status"] != "observed":
+                row["operations"]["packages"] = "PARTIAL"
         if manager:
             if manager == "deb" and plan.get("partition_profile") == PARTITION_PROFILE and target["type"] == "qemu":
                 obs["packages"], row["package_partitions"] = _merge_deb_partitions(values)
@@ -2090,11 +2122,11 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
         if manager == "apk":
             for probe in GUEST_PROBES[3:]:
                 # The reviewed APK profile has no systemd probe. Keep the
-                # raw capture state separately even if allocation stopped
-                # before these inapplicable slots were visited.
+                # raw capture state separately: absent support is not
+                # proof that systemd is absent on an APK system.
                 if (row["operations"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "UNKNOWN", "DEADLINE_NOT_STARTED") and
                         row["capture_states"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "DEADLINE_NOT_STARTED")):
-                    row["operations"][probe] = "NOT_APPLICABLE"
+                    row["operations"][probe] = "UNSUPPORTED" if plan.get("collector_profile") == C06_PLAN else "NOT_APPLICABLE"
         if plan.get("metadata_profile") == GUEST_METADATA_PROFILE:
             metadata, reasons = {}, {}
             for probe in GUEST_METADATA_PROBES:
@@ -2189,6 +2221,11 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
         for section, detail in obs.items():
             if section not in section_probes:
                 raise LocalAuditError("Unregistered local guest detail section")
+            if (section == "packages" and plan.get("collector_profile") == C06_PLAN and
+                    detail.get("manager") == "freebsd"):
+                # Already qualified by the separate fixed FreeBSD parser.
+                row["observations"][section] = detail
+                continue
             if section in ("qga_metadata", "runtime_executables", "systemd"):
                 # Each detail is a closed enum/count projection, not raw metadata.
                 row["observations"][section] = detail

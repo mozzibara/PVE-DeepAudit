@@ -692,6 +692,98 @@ class CollectorTests(unittest.TestCase):
             self.assertTrue(capture["evidence"]["remote_completion_verified"])
             self.assertEqual(capture["projection"]["kind"],"qga-"+page)
 
+    def test_p2_freebsd_kernel_and_package_route(self):
+        from pve_deepaudit.admin_readonly_runtime import fixed_qga_argv, fixed_appliance_candidate, ApplianceOperation
+        _, _, data = self.fixtures(1, kind="qemu")
+        target={"vmid":"100","type":"qemu","route":"qga-probe","state":"running","reason":"candidate-only"}
+        caps=frozenset(("guest-exec","guest-exec-status","guest-get-osinfo"))
+        data[("/usr/sbin/qm","guest","cmd","100","info")]=blob({"supported_commands":[{"name":n,"enabled":True} for n in sorted(caps)]})
+        data[("/usr/sbin/qm","guest","cmd","100","get-osinfo")]=blob({"id":"freebsd","name":"PRIVATE_SENTINEL"})
+        data[fixed_qga_argv(target,Operation.KERNEL,caps)]=blob({"exited":1,"exitcode":0,"out-data":"FreeBSD 14.2-RELEASE-p3 amd64\n"})
+        vector=fixed_appliance_candidate(target,ApplianceOperation.FREEBSD_PACKAGES,reviewed_platform="freebsd",capabilities=caps)
+        data[vector]=blob({"exited":1,"exitcode":0,"out-data":"pkg\t2.0.0_1,1\n","err-data":"PRIVATE_SENTINEL"})
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        row=json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(row["observations"]["platform"],{"status":"partial","distribution_id":"freebsd","distribution_version":None,"kernel_release":"14.2-RELEASE-p3","architecture":"amd64"})
+        self.assertEqual(row["operations"]["packages"],"OBSERVED")
+        self.assertEqual(row["observations"]["packages"]["packages"],[{"name":"pkg","version":"2.0.0_1,1"}])
+        for probe in ("os","service-files","timer-files",*raw.DEB_PAGES):
+            self.assertIsNone(json.loads((path/("g000-"+probe+"-read.start.json")).read_text())["argv"])
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_p2_apk_does_not_assert_systemd_absence(self):
+        _, _, data=self.fixtures(1)
+        target={"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
+        data[fixed_lxc_argv(target,Operation.OS)]=b"ID=alpine\nVERSION_ID=3.20\n"
+        data[fixed_lxc_argv(target,Operation.APK)]=b"busybox-1.36.1-r1\n"
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        guest=json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(guest["operations"]["packages"],"OBSERVED")
+        self.assertEqual(guest["operations"]["service-files"],"UNSUPPORTED")
+        self.assertIsNone(json.loads((path/"g000-service-files-read.start.json").read_text())["argv"])
+        self.assertEqual(guest["source_states"]["service-files"],"UNSUPPORTED")
+
+    def test_p2_passive_host_cpu_usb_zpool(self):
+        _, _, data=self.fixtures(0)
+        vectors=lambda name:raw._fixed_host_vectors(name,v2=False,window=self.window)[0]
+        data[vectors("cpu")]=blob({"lscpu":[{"field":"Architecture:","data":"x86_64"},{"field":"CPU(s):","data":"4"},{"field":"Socket(s):","data":"1"},{"field":"Model name:","data":"PRIVATE_SENTINEL"}]})
+        data[vectors("usb-tree")]=b"/:  Bus 01.Port 1: Dev 1, Class=root_hub, Driver=xhci_hcd/2p, 480M\n    |__ Port 2: Dev 2, If 0, Class=Mass Storage, Driver=uas, 5000M\n"
+        data[vectors("personal-zpool-list")]=b"tank\t100G\t20G\t80G\tONLINE\n"
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        detail=json.loads((path/"host-report.json").read_text())["host_control_detail"]
+        obs=detail["observations"]["p2_passive"]
+        self.assertEqual(obs["cpu"]["lscpu"][1],{"field":"CPU(s):","data":"4"})
+        self.assertEqual(obs["usb_tree"]["uas_interface_rows"],1)
+        self.assertFalse(obs["usb_tree"]["disk_attachment_verified"])
+        rows=json.loads((path/"host-control-p2_passive-zfs_pool_capacity-0000.json").read_text())["rows"]
+        self.assertEqual(rows,[{"pool":"tank","size":"100G","allocated":"20G","free":"80G","health":"ONLINE"}])
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_p2_backup_metadata_guarded_routes_and_replay(self):
+        _, _, data = self.fixtures(0)
+        stores=[{"storage":"local-test","type":"dir","path":"/mnt/test","content":"backup","is_mountpoint":1,"password":"PRIVATE_SENTINEL"},
+                {"storage":"remote-test","type":"dir","path":"/mnt/remote","content":"backup"},
+                {"storage":"stale-test","type":"dir","path":"/mnt/stale","content":"backup"},
+                {"storage":"shared-test","type":"dir","path":"/mnt/test","content":"backup","shared":1},
+                {"storage":"change-test","type":"dir","path":"/mnt/changed","content":"backup","is_mountpoint":1}]
+        mounts=("1 1 0:1 / / rw - overlay overlay rw\n"
+                "2 1 8:1 / /mnt/test rw - ext4 /dev/sda1 rw\n"
+                "3 1 0:3 / /mnt/remote rw - nfs PRIVATE_SENTINEL rw\n"
+                "4 1 0:4 / /mnt/changed rw - tmpfs tmpfs rw\n")
+        data[raw._fixed_host_vectors("pve-storage-config",v2=False,window=self.window)[0]]=blob(stores)
+        data[raw._fixed_host_vectors("host-mountinfo",v2=False,window=self.window)[0]]=mounts.encode()
+        targets=raw._storage_artifact_targets(stores,mounts,self.window,mounted_local=True)
+        selected={row["storage"]:row for row in targets if row.get("operation")}
+        self.assertEqual(set(selected),{"local-test","change-test"})
+        name="vzdump-qemu-100-2026_01_02-03_04_05.vma.zst"
+        for storage,row in selected.items():
+            payload=json.dumps([row["path"],row["mounts"],raw.BACKUP_ARTIFACT_NAME,raw.BACKUP_ARTIFACT_LIMIT],sort_keys=True,separators=(",",":"))
+            vector=("/usr/bin/python3","-I","-B","-c",raw.BACKUP_ARTIFACT_PROGRAM,payload)
+            data[vector]=blob({"state":"OBSERVED","examined":1,"unqualified":0,"artifacts":[[name,1024,1234]]} if storage=="local-test" else
+                              {"state":"MOUNT_OR_PATH_CHANGED","examined":0,"unqualified":0,"artifacts":[]})
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        doc=json.loads((path/"host-report.json").read_text())["host_control_detail"]
+        self.assertFalse(doc["observations"]["p2_backup"]["content_read"])
+        rows=json.loads((path/"host-control-p2_backup-targets-0000.json").read_text())["rows"]
+        by={r["storage"]:r for r in rows}
+        self.assertEqual(by["local-test"]["observation"]["state"],"OBSERVED")
+        self.assertEqual(by["change-test"]["observation"]["state"],"MOUNT_OR_PATH_CHANGED")
+        self.assertEqual(by["remote-test"]["selection_state"],"BACKING_OR_POWER_POLICY_UNVERIFIED")
+        self.assertEqual(by["stale-test"]["selection_state"],"REQUIRED_MOUNT_NOT_QUALIFIED")
+        self.assertEqual(by["shared-test"]["selection_state"],"DISABLED_OR_SHARED")
+        files=json.loads((path/"host-control-p2_backup-files-0000.json").read_text())["rows"]
+        self.assertEqual(files,[{"storage":"local-test","filename":name,"size_bytes":1024,"mtime_ns":1234}])
+        dispositions={r["source"]:r for r in (json.loads(f.read_text()) for f in path.glob("disposition-*.json"))}
+        self.assertEqual(dispositions[selected["local-test"]["operation"]]["state"],"OBSERVED")
+        self.assertEqual(dispositions[selected["change-test"]["operation"]]["state"],"PARTIAL")
+        self.assertIsNone(json.loads((path/"personal-backup-2.start.json").read_text())["argv"])
+        self.assertEqual(dispositions["personal-backup-2"]["state"],"NOT_APPLICABLE")
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
+
     def test_projected_guard_wrong_vmid_never_qualifies_guest(self):
         _, _, data = self.fixtures(1)
         target = {"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}

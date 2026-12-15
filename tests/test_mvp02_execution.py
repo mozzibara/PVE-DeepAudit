@@ -380,6 +380,22 @@ class ExecutionTests(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_p2_passive_and_freebsd_projection_negatives(self):
+        for kind,payload in (("kernel",b"FreeBSD 14.2 amd64\n"),
+                             ("packages-freebsd",b"pkg\t2.0\npkg\t3.0\n"),
+                             ("packages-freebsd",b"pkg\tPRIVATE/SECRET\n"),
+                             ("usb-tree-summary",b"unqualified device path\n"),
+                             ("zpool-capacity",b"tank 100G 20G 80G ONLINE\ntank 100G 20G 80G ONLINE\n"),
+                             ("cpu-topology",b'{"lscpu":[{"field":"CPU(s):","data":"4"},{"field":"CPU(s):","data":"8"}]}')):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                e._project_stdout(kind,payload,node="fixture")
+        state,data=e._project_stdout("qga-kernel",b'{"exited":1,"exitcode":0,"out-data":"FreeBSD 14.2 amd64"}',node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertTrue(e._verify_projected_stdout("qga-kernel",data,node="fixture"))
+        state,data=e._project_stdout("packages-freebsd",b"pkg\t2.0_1,1\n",node="fixture")
+        self.assertTrue(e._verify_projected_stdout("packages-freebsd",data,node="fixture"))
+        self.assertFalse(e._verify_projected_stdout("usb-tree-summary",b'{"root_hub_rows":1}',node="fixture"))
+
     def test_normalized_network_and_block_projection_is_replayable(self):
         for kind, raw_bytes, excluded in (
             ("network-ip-route", b'[{"dst":"default","gateway":"PRIVATE"}]', b"PRIVATE"),

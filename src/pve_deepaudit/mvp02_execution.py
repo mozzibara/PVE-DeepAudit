@@ -365,7 +365,7 @@ def _qga_exec_projection(kind):
     # Only reviewed synchronous qm guest exec projections may qualify remote
     # completion; direct guest cmd and capability replies are not envelopes.
     return kind in {"qga-"+name for name in (
-        "kernel", "os-release", "packages-deb", "packages-rpm", "packages-apk",
+        "kernel", "os-release", "packages-deb", "packages-rpm", "packages-apk", "packages-freebsd",
         "service-files", "service-units", "timer-files", "timer-units",
         "linux-interfaces", "count-linux-process-names", "count-linux-listeners", "count-linux-mountinfo",
         *raw.DEB_PAGES)}
@@ -375,6 +375,15 @@ def _verify_projected_stdout(kind, data, *, node):
     """Revalidate normalized evidence without treating it as raw source bytes."""
     try:
         base = kind[4:] if kind.startswith("qga-") and kind != "qga-capabilities" else kind
+        if kind == "usb-tree-summary":
+            value = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs)
+            keys = ("root_hub_rows", "interface_rows", "mass_storage_interface_rows", "uas_interface_rows", "usb_storage_interface_rows")
+            return (type(value) is dict and set(value) == set(keys) | {"disk_attachment_verified", "evidence_id"}
+                    and all(type(value[k]) is int and 0 <= value[k] <= 1000 for k in keys)
+                    and 0 < value[keys[0]] and value[keys[0]] + value[keys[1]] <= 1000
+                    and value[keys[3]] + value[keys[4]] <= value[keys[2]] <= value[keys[1]]
+                    and value["disk_attachment_verified"] is False and value["evidence_id"] == "usb-tree"
+                    and json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data)
         if _normalized_count_kind(base) or base in ("network-ip-route", "network-ip-links"):
             if base != kind:
                 from . import mvp02_local_audit as deep
@@ -430,7 +439,8 @@ def _project_stdout(kind, data, *, node):
                 "out-data":"","err-data":"dpkg-query: no packages found matching "+raw._deb_pattern(page)+"\n"})
         if state != "SUCCESS" or type(output) is not str:
             return state, b""
-        state, value = _project_stdout("packages-deb" if page is not None else kind[4:], output.encode("utf-8"), node=node)
+        inner = "packages-deb" if page is not None else "guest-kernel" if kind == "qga-kernel" else kind[4:]
+        state, value = _project_stdout(inner, output.encode("utf-8"), node=node)
         if page is not None and any(line[0] not in raw.DEB_GROUPS[raw.DEB_PAGES.index(page)]
                                     for line in value.decode("ascii").splitlines() if line):
             raise ValueError("Package row outside fixed selector")
@@ -438,9 +448,9 @@ def _project_stdout(kind, data, *, node):
             return state, b""
         return "SUCCESS", encoded({"exited": 1, "exitcode": 0, "out-truncated": 0,
                                    "out-data": value.decode("ascii")})
-    if kind == "kernel":
+    if kind in ("kernel", "guest-kernel"):
         value = data.decode("ascii", "strict").strip().split()
-        if (len(value) != 3 or value[0] != "Linux" or
+        if (len(value) != 3 or value[0] not in (("Linux", "FreeBSD") if kind == "guest-kernel" else ("Linux",)) or
                 not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+~:-]{0,127}", v) for v in value[1:])):
             raise ValueError("Unqualified platform response")
         return "SUCCESS", (" ".join(value) + "\n").encode("ascii")
@@ -489,6 +499,57 @@ def _project_stdout(kind, data, *, node):
         if next((m["status"] for m in metrics if "pressure-"+m["resource"] == kind), None) != "observed":
             raise ValueError("Unqualified pressure observation")
         return "SUCCESS", projected.encode("ascii")
+    if kind == "packages-freebsd":
+        from .admin_readonly_projection import project_freebsd_packages
+        result = project_freebsd_packages(data.decode("ascii", "strict"))
+        if result["status"] != "observed":
+            raise ValueError("Unqualified FreeBSD package inventory")
+        return "SUCCESS", "".join(row["name"]+"\t"+row["version"]+"\n" for row in result["packages"]).encode("ascii")
+    if kind == "mountinfo-guard":
+        # Only selectors used by the existing mounted-directory helper.
+        # Mount options and arbitrary remote source identifiers are discarded.
+        lines = data.decode("ascii", "strict").splitlines()
+        if not 0 < len(lines) <= 1024:
+            raise ValueError("Mount guard row cap")
+        rows, seen = [], set()
+        def path(value):
+            return (len(value) <= 512 and re.fullmatch(r"/(?:[A-Za-z0-9_.@+-]+/)*[A-Za-z0-9_.@+-]*", value)
+                    and all(part not in (".", "..") for part in value.split("/")))
+        for line in lines:
+            left, sep, right = line.partition(" - ")
+            a, b = left.split(), right.split()
+            if (not sep or len(a) < 6 or len(b) != 3 or not all(re.fullmatch(r"[1-9][0-9]{0,9}", k) for k in a[:2])
+                    or a[0] in seen or not re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}", a[2])
+                    or not all(path(v) for v in a[3:5]) or not re.fullmatch(r"[A-Za-z0-9_.+-]{1,32}", b[0])):
+                raise ValueError("Unqualified mount guard")
+            seen.add(a[0])
+            fs, source = b[:2]
+            local = (fs in ("ext4","xfs","btrfs") and source.startswith("/dev/") and path(source)
+                     or fs == "zfs" and re.fullmatch(r"[A-Za-z0-9_.+@:-]+(?:/[A-Za-z0-9_.+@:-]+)*", source) and len(source) <= 512
+                     or (fs, source) in (("tmpfs","tmpfs"),("tmpfs","none"),("devtmpfs","udev"),("devtmpfs","devtmpfs"),("overlay","overlay")))
+            rows.append(" ".join((*a[:5], "guard-only", "-", fs, source if local else "unqualified", "guard-only")))
+        if not any(row.split()[4] == "/" for row in rows):
+            raise ValueError("Missing root mount")
+        return "SUCCESS", ("\n".join(rows)+"\n").encode("ascii")
+    if kind == "usb-tree-summary":
+        result = raw._usb_tree_observation(data.decode("ascii", "strict"))
+        if result is None:
+            raise ValueError("Unqualified USB tree")
+        return "SUCCESS", encoded(result)
+    if kind == "zpool-capacity":
+        lines = data.decode("ascii", "strict").splitlines()
+        if len(lines) > 128 or len(data) > 65536:
+            raise ValueError("Pool inventory cap")
+        rows, seen = [], set()
+        for line in lines:
+            cols = line.split()
+            if (len(cols) != 5 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", cols[0]) or cols[0] in seen or
+                    not all(re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?[KMGTPEZY]?[B]?|-)", v) for v in cols[1:4]) or
+                    cols[4] not in ("ONLINE","DEGRADED","FAULTED","OFFLINE","UNAVAIL","SUSPENDED","REMOVED")):
+                raise ValueError("Unqualified pool inventory")
+            seen.add(cols[0])
+            rows.append("\t".join(cols))
+        return "SUCCESS", ("\n".join(rows)+("\n" if rows else "")).encode("ascii")
     if kind.startswith("packages-"):
         manager = kind.removeprefix("packages-")
         text = data.decode("ascii", "strict")
@@ -552,6 +613,62 @@ def _project_stdout(kind, data, *, node):
             raise ValueError("Unqualified Linux metadata")
         return "SUCCESS", encoded(result)
     value = parsed()
+    if kind == "backup-storage-config":
+        # Reuse the existing minimal storage projection, retaining only typed
+        # private selector fields needed by the guarded local backup helper.
+        _, base = _project_stdout("storage-config", data, node=node)
+        rows = json.loads(base)
+        if len(rows) != len(value):
+            raise ValueError("Storage selection mismatch")
+        for item, original in zip(rows, value):
+            if item["storage"] != original.get("storage"):
+                raise ValueError("Storage selection identity mismatch")
+            if item.get("type") != "dir":
+                continue
+            path = original.get("path")
+            if (type(path) is str and len(path) <= 512 and len(path.split("/")) <= 32
+                    and re.fullmatch(r"/(?:[A-Za-z0-9_.@-]+/)*[A-Za-z0-9_.@-]+", path)
+                    and all(p not in (".","..") for p in path.split("/"))):
+                item["path"] = path
+            for field in ("disable","shared"):
+                if field in original:
+                    v = original[field]
+                    item[field] = v if type(v) in (bool,int,str) and v in (0,1,"0","1",False,True) else "unqualified"
+            if "nodes" in original:
+                v = original["nodes"]
+                item["nodes"] = v if type(v) is str and len(v) <= 4096 and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}", n) for n in v.split(",")) else ""
+            if "is_mountpoint" in original:
+                v = original["is_mountpoint"]
+                item["is_mountpoint"] = v if type(v) in (bool,int,str) and (v in (0,1,"0","1","yes","no",False,True) or v == item.get("path")) else "unqualified"
+            if "content-dirs" in original:
+                item["content-dirs"] = True  # presence only, never arbitrary override
+        return "SUCCESS", encoded(rows)
+    if kind == "backup-artifact":
+        if raw._storage_artifact_observation(value) is None:
+            raise ValueError("Unqualified backup metadata")
+        return "SUCCESS", encoded(value)
+    if kind == "cpu-topology":
+        fields = {"CPU(s):", "On-line CPU(s) list:", "Thread(s) per core:", "Core(s) per socket:", "Socket(s):", "NUMA node(s):", "Architecture:"}
+        if type(value) is not dict or type(value.get("lscpu")) is not list or len(value["lscpu"]) > 256:
+            raise ValueError("Unqualified CPU inventory")
+        rows, seen = [], set()
+        for row in value["lscpu"]:
+            if type(row) is not dict or type(row.get("field")) is not str:
+                raise ValueError("Unqualified CPU row")
+            key = row["field"]
+            if key not in fields:
+                continue
+            data_value = row.get("data")
+            pattern = r"[A-Za-z0-9_+-]{1,32}" if key == "Architecture:" else r"[0-9,-]{1,256}" if key == "On-line CPU(s) list:" else r"[0-9]{1,7}"
+            if key in seen or type(data_value) is not str or not re.fullmatch(pattern, data_value):
+                raise ValueError("Unqualified CPU field")
+            if key not in ("Architecture:", "On-line CPU(s) list:", "NUMA node(s):") and int(data_value) < 1:
+                raise ValueError("Nonpositive CPU topology count")
+            seen.add(key)
+            rows.append({"field": key, "data": data_value})
+        if "CPU(s):" not in seen or "Architecture:" not in seen:
+            raise ValueError("Missing CPU identity")
+        return "SUCCESS", encoded({"lscpu": rows})
     if kind.startswith("count-qga-"):
         from .admin_readonly_projection import project_admin_qga_metadata
         result = project_admin_qga_metadata(kind.removeprefix("count-qga-"), value)

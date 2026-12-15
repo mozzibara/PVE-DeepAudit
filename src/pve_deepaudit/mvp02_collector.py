@@ -25,8 +25,9 @@ PROFILE = deep.C06_PLAN
 CORE = ("kernel", "cpu", "block-devices", "interfaces", "systemd-units", "pve-version",
         "host-platform", "host-os-release", "host-block-transport", "host-memory", "pve-node-status")
 DETAIL = tuple(dict.fromkeys((*raw.HOST_DOMAIN_REGISTRY, *raw.HOST_EXTRA_REGISTRY,
-                             *raw.HOST_INVENTORY_REGISTRY, *raw.HOST_RUNTIME_REGISTRY)))
-DEEP = ("pve-storage-config", "pve-backup-jobs", *raw.HOST_PERSONAL_REGISTRY, *raw.HOST_PERSONAL_EXTENDED_REGISTRY)
+                             *raw.HOST_INVENTORY_REGISTRY, *raw.HOST_RUNTIME_REGISTRY, "usb-tree")))
+DEEP = ("pve-storage-config", "pve-backup-jobs", *raw.HOST_PERSONAL_REGISTRY, *raw.HOST_PERSONAL_EXTENDED_REGISTRY,
+        *raw.PERSONAL_BACKUP_IDS)
 PAGES = raw.ADAPTIVE_PAGE_IDS
 # 512 is now a document-layout threshold, never a target admission limit.
 PAGED_INVENTORY_THRESHOLD = 512
@@ -118,6 +119,18 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
     if operation in (*raw.GUEST_DISCOVERY, "guest-nodes-final", "guest-resources-final"):
         original = operation.removesuffix("-final")
         return Dispatch(operation, "discovery", (_NODES, _RESOURCES)[raw.GUEST_DISCOVERY.index(original)])
+    if operation in raw.PERSONAL_BACKUP_IDS:
+        # Exact existing guarded helper; selectors come only from sealed
+        # source evidence and never from the caller or an arbitrary path.
+        targets = raw._storage_artifact_inputs(fd, window, ex.SEGMENT, mounted_local=True)
+        target = next((r for r in targets or () if r.get("operation") == operation), None)
+        vector = None
+        if target is not None:
+            payload = json.dumps([target["path"], target["mounts"], raw.BACKUP_ARTIFACT_NAME, raw.BACKUP_ARTIFACT_LIMIT],
+                                 sort_keys=True, separators=(",", ":"))
+            if len(payload.encode("utf-8")) <= 8192:
+                vector = ("/usr/bin/python3", "-I", "-B", "-c", raw.BACKUP_ARTIFACT_PROGRAM, payload)
+        return Dispatch(operation, "host", vector)
     if operation in (*CORE, *DETAIL, *DEEP, *PAGES):
         try:
             vector = raw._fixed_host_vectors(operation, v2=False, window=window)[0]
@@ -172,11 +185,14 @@ def projection_kind(dispatch):
     elif dispatch.family == "host":
         projection = {"host-platform": "kernel", "host-os-release": "os-release",
                       "host-memory": "memory", "pve-node-status": "node-status",
-                      "pve-storage-config": "storage-config", "pve-backup-jobs": "backup-jobs",
+                      "cpu": "cpu-topology", "usb-tree": "usb-tree-summary", "personal-zpool-list": "zpool-capacity",
+                      "pve-storage-config": "backup-storage-config", "pve-backup-jobs": "backup-jobs",
+                      **{op:"backup-artifact" for op in raw.PERSONAL_BACKUP_IDS},
                       "cluster-status": "cluster-status", "host-packages": "packages-deb",
                       "host-block-transport": "block-topology", "block-devices": "block-topology",
                       "interfaces": "linux-interfaces", "ip-route": "network-ip-route", "ip-links": "network-ip-links",
-                      **{"host-"+p: "count-linux-"+p for p in ("process-names", "listeners", "mountinfo")},
+                      "host-mountinfo":"mountinfo-guard",
+                      **{"host-"+p: "count-linux-"+p for p in ("process-names", "listeners")},
                       **{p: p for p in ("pressure-cpu", "pressure-memory", "pressure-io")},
                       **{"host-"+p: p for p in ("service-files", "service-units", "timer-files", "timer-units")}}.get(operation)
     elif dispatch.family == "guest" and dispatch.argv is not None:
@@ -205,7 +221,8 @@ def projection_kind(dispatch):
                 elif remote or vector[:2] == ("/usr/sbin/pct", "exec"):
                     if probe == "packages" or probe in raw.DEB_PAGES:
                         for tool, kind in (("/usr/bin/dpkg-query", "packages-deb"),
-                                           ("/usr/bin/rpm", "packages-rpm"), ("/sbin/apk", "packages-apk")):
+                                           ("/usr/bin/rpm", "packages-rpm"), ("/sbin/apk", "packages-apk"),
+                                           ("/usr/local/sbin/pkg-static", "packages-freebsd")):
                             if tool in vector:
                                 projection = kind
                                 break
@@ -1028,6 +1045,15 @@ def _collect(ledger, manifest, deadline):
                     state, why = _systemd_disposition(w.source, data.decode("utf-8", "strict"))
                 except (AttributeError, UnicodeError, ValueError):
                     state, why = "PARTIAL", "SYSTEMD_SOURCE_PARTIAL"
+            if w.source in raw.PERSONAL_BACKUP_IDS:
+                backup_candidates = raw._storage_artifact_inputs(fd, window, ex.SEGMENT, mounted_local=True)
+                backup_target = next((r for r in backup_candidates or () if r.get("operation") == w.source), None)
+                if backup_target is None and backup_candidates is not None and state != "UNCERTAIN_EXECUTION":
+                    state, why = "NOT_APPLICABLE", "NO_QUALIFIED_BACKUP_TARGET_FOR_SLOT"
+                elif state == "OBSERVED":
+                    detail = raw._storage_artifact_observation(raw._guest_json(fd, w.slot, ex.SEGMENT))
+                    if detail is None or detail["state"] != "OBSERVED":
+                        state, why = "PARTIAL", detail["state"] if detail is not None else "BACKUP_METADATA_UNQUALIFIED"
         elif w.source == "external-config":
             capture = ledger.call(route(w.slot, plan))
             state, why = ("OBSERVED", "CONFIG_CAPTURE_ONLY") if capture == "SUCCESS" else (
@@ -1089,6 +1115,10 @@ def _collect(ledger, manifest, deadline):
                             state, why = "NOT_APPLICABLE", "APPLICATION_ABSENCE_QUALIFIED"
                         elif applicability == "UNKNOWN":
                             state, why = "PARTIAL", "APPLICATION_APPLICABILITY_UNKNOWN"
+                    if (w.source in raw.GUEST_PROBES[3:] and not launched and observed == "ACCESS_UNAVAILABLE"
+                            and read_reason != "PROJECTION_UNREVIEWED" and
+                            deep._guest_platform(fd, plan, target, w.slot.split("-", 1)[0]+"-", ex.SEGMENT)["distribution_id"] == "alpine"):
+                        state, why = "UNSUPPORTED", "SYSTEMD_PROFILE_UNSUPPORTED"
         fair.settle(unit.key, state)
         if state == "UNCERTAIN_EXECUTION":
             blocked.add(unit.target)
@@ -1129,6 +1159,47 @@ def _collect(ledger, manifest, deadline):
             "host_control_detail": deep._host_control_detail(fd, host_view),
             "operations": [{"operation": w.source, "capture_state": ledger.results.get(w.slot, {}).get("state", "NOT_ATTEMPTED")}
                            for w in work if w.unit.target == "host"], "full_inventory_verified": False}
+    # Keep newly qualified passive hardware/storage evidence independently
+    # sourced; USB tree counts do not establish disk-to-bridge identity.
+    p2 = {}
+    for source, kind in (("cpu", "cpu-topology"), ("usb-tree", "usb-tree-summary"),
+                         ("personal-zpool-list", "zpool-capacity")):
+        state, data = raw._guest_saved(fd, source, ex.SEGMENT)
+        if state != "SUCCESS":
+            continue
+        try:
+            if not ledger.projected:
+                state, data = ex._project_stdout(kind, data, node=node)
+            if state != "SUCCESS" or not ex._verify_projected_stdout(kind, data, node=node):
+                continue
+            if source == "personal-zpool-list":
+                p2["zfs_pool_capacity"] = [dict(zip(("pool","size","allocated","free","health"), line.split("\t")))
+                                           for line in data.decode("ascii").splitlines()]
+            else:
+                p2[source.replace("-", "_")] = json.loads(data)
+        except (ValueError, TypeError, UnicodeError, RecursionError):
+            continue
+    host["host_control_detail"]["observations"]["p2_passive"] = p2
+    # Every candidate storage is represented, including unmounted/shared,
+    # unsupported and the existing finite eight-slot limit. No content read.
+    backup_targets = raw._storage_artifact_inputs(fd, window, ex.SEGMENT, mounted_local=True)
+    backup_rows, backup_files = [], []
+    for target in backup_targets or ():
+        row = {k:target[k] for k in ("storage","selection_state")}
+        op = target.get("operation")
+        if op is not None:
+            value = raw._guest_json(fd, op, ex.SEGMENT)
+            detail = raw._storage_artifact_observation(value)
+            row.update(evidence_id=op, observation=detail,
+                       capture_state=ledger.results.get(op, {}).get("state","NOT_ATTEMPTED"))
+            if detail is not None:
+                backup_files.extend({"storage":target["storage"],"filename":name,"size_bytes":size,"mtime_ns":mtime}
+                                    for name,size,mtime in value["artifacts"])
+        backup_rows.append(row)
+    host["host_control_detail"]["observations"]["p2_backup"] = {
+        "inventory_qualified":backup_targets is not None, "target_limit":len(raw.PERSONAL_BACKUP_IDS),
+        "entry_limit_per_target":raw.BACKUP_ARTIFACT_LIMIT, "targets":backup_rows,"files":backup_files,
+        "content_read":False,"full_inventory_verified":False}
     pages = {}
     for op in PAGES:
         state, data = raw._guest_saved(fd, op, ex.SEGMENT)
