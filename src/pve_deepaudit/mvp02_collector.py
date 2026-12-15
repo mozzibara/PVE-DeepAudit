@@ -28,7 +28,7 @@ CORE = ("kernel", "cpu", "block-devices", "interfaces", "systemd-units", "pve-ve
 DETAIL = tuple(dict.fromkeys((*raw.HOST_DOMAIN_REGISTRY, *raw.HOST_EXTRA_REGISTRY,
                              *raw.HOST_INVENTORY_REGISTRY, *raw.HOST_RUNTIME_REGISTRY, "usb-tree", *ex.P2_HOST_VECTORS)))
 DEEP = ("pve-storage-config", "pve-backup-jobs", *raw.HOST_PERSONAL_REGISTRY, *raw.HOST_PERSONAL_EXTENDED_REGISTRY,
-        *raw.PERSONAL_USB_IDS, ex.P2_LVM_OPERATION, *ex.P2_MOUNT_IDS, *raw.PERSONAL_BACKUP_IDS, *ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS)
+        *raw.PERSONAL_USB_IDS, ex.P2_LVM_OPERATION, *ex.P2_MOUNT_IDS, *raw.PERSONAL_BACKUP_IDS, *ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS, *ex.P3_NIC_IDS)
 PAGES = raw.ADAPTIVE_PAGE_IDS
 # 512 is now a document-layout threshold, never a target admission limit.
 PAGED_INVENTORY_THRESHOLD = 512
@@ -60,10 +60,13 @@ def _work_specs(plan, selected, external):
         key = target["type"] + ":" + target["vmid"]
         prefix = f"g{i:03d}-"
         for probe in deep._guest_probes(plan, target):
-            stage = 1 if probe in (*raw.QGA_DIRECT_PROBES, "kernel", "os") else 3 if probe in raw.GUEST_APPLIANCE_REGISTRY else 2
+            stage = 1 if probe in (*raw.QGA_DIRECT_PROBES, "kernel", "os") else 3 if probe in (*raw.GUEST_APPLIANCE_REGISTRY, *deep.C06_PBS_VECTORS) else 2
             yield key, stage, probe, prefix + probe, raw.DEB_PAGES.index(probe) if probe in raw.DEB_PAGES else None
     for i, target in enumerate(external):
         yield target["type"] + ":" + target["vmid"], 1, "external-config", f"e{i:03d}-config", None
+    for i, target in enumerate((*selected, *external)):
+        for source in ex.P3_TARGET_METADATA:
+            yield target["type"] + ":" + target["vmid"], 3, source, f"x{i:03d}-{source}", None
 
 
 def build_plan(plan, generations, host_generation, *, route_index=None):
@@ -244,6 +247,20 @@ def _p2_backend_membership(config, stores, lvm, zfs, *, node):
     return rows
 
 
+def _p3_nic_targets(fd, node):
+    # Use only a qualified previously observed host interface inventory.
+    # "other" is not proof of physical hardware; the driver reply separately
+    # distinguishes PCI/USB/unknown. No carrier or network probe is issued.
+    state, data = raw._guest_saved(fd, "ip-links", ex.SEGMENT)
+    if state != "SUCCESS":
+        return None
+    try:
+        links = ex._p3_link_rows(json.loads(data, object_pairs_hook=raw._unique_pairs))
+        return sorted((r for r in links if r["ifname"] != "lo" and r["linkinfo"]["info_kind"] == "other"), key=lambda r:r["ifindex"])
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        return None
+
+
 def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
     """Canonical typed dispatch candidate; never accepts caller argv.
 
@@ -282,10 +299,31 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
             if len(payload.encode("utf-8")) <= 8192:
                 vector = ("/usr/bin/python3", "-I", "-B", "-c", raw.BACKUP_ARTIFACT_PROGRAM, payload)
         return Dispatch(operation, "host", vector)
+    if operation in ex.P3_NIC_IDS:
+        targets = _p3_nic_targets(fd, node)
+        index = int(operation[-2:])
+        if targets is None or index >= len(targets):
+            return Dispatch(operation, "host", None)
+        name = targets[index]["ifname"]
+        args = ("-i", name) if "-driver-" in operation else (name,)
+        return Dispatch(operation, "host", ("/usr/sbin/ethtool", *args))
     if operation in ex.P3_PVE_PATHS:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}", node):
             raise raw.LocalAuditError("Unqualified P3 node")
         return Dispatch(operation, "host", ("/usr/bin/pvesh", "get", ex.P3_PVE_PATHS[operation].format(node=node), "--output-format", "json"))
+    if operation in ex.P3_RULE_UNITS:
+        source = ex.P3_RULE_UNITS[operation]
+        state, data = raw._guest_saved(fd, source, ex.SEGMENT)
+        qualified = False
+        if state == "SUCCESS":
+            for projected in (True, False):
+                try:
+                    doc = ex._p3_host_metadata(source, data, projected=projected)
+                    qualified = doc["LoadState"] == "loaded" and doc["ActiveState"] == "active"
+                    break
+                except (ValueError, TypeError, UnicodeError, RecursionError):
+                    pass
+        return Dispatch(operation, "host", ex.P3_HOST_VECTORS[operation] if qualified else None)
     if operation in ex.P3_HOST_VECTORS:
         return Dispatch(operation, "host", ex.P3_HOST_VECTORS[operation])
     if operation in ex.P2_HOST_VECTORS:
@@ -298,6 +336,29 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
         return Dispatch(operation, "host", vector)
     if type(plan) is not dict or plan.get("collector_profile") != PROFILE or plan.get("node") != node:
         raise raw.LocalAuditError("C06 guest dispatch requires bound plan")
+    metadata = re.fullmatch(r"x(" + deep.C06_SLOT_PATTERN + r")-(p3-snapshot|p3-pending)", operation)
+    if metadata:
+        if route_index is not None and type(route_index) is not deep.C06RouteIndex:
+            raise raw.LocalAuditError("Invalid C06 route index")
+        fresh = deep._guest_fresh(fd, plan, ex.SEGMENT) if route_index is None else route_index.fresh(fd, plan, ex.SEGMENT)
+        selected = deep._guest_selected(plan) if route_index is None else route_index.selected
+        external = deep._guest_external_targets(plan) if route_index is None else route_index.external
+        index = int(metadata[1])
+        all_targets = (*selected, *external)
+        if index >= len(all_targets):
+            raise raw.LocalAuditError("Unregistered P3 target slot")
+        if not fresh:
+            return Dispatch(operation, "guest", None)
+        target = all_targets[index]
+        config_op = f"g{index:03d}-generation-pre-config" if index < len(selected) else f"e{index-len(selected):03d}-config"
+        config = raw._guest_json(fd, config_op, ex.SEGMENT)
+        if (type(config) is not dict or config.get("lock") not in (None, "") or
+                not re.fullmatch(r"[0-9a-f]{40}", str(config.get("digest", ""))) or
+                ("vmid" in config and str(config["vmid"]) != target["vmid"])):
+            return Dispatch(operation, "guest", None)
+        base = _target_path(node, target, "config")
+        endpoint = metadata[2].removeprefix("p3-")
+        return Dispatch(operation, "guest", (*base[:2], base[2].removesuffix("config")+endpoint, *base[3:]))
     if not re.fullmatch(r"(?:g" + deep.C06_SLOT_PATTERN + r"-.+|e" + deep.C06_SLOT_PATTERN + r"-config)", operation):
         raise raw.LocalAuditError("Unregistered C06 guest slot")
     initial = re.fullmatch(r"g(" + deep.C06_SLOT_PATTERN + r")-generation-pre-(config|status)", operation)
@@ -342,6 +403,8 @@ def projection_kind(dispatch):
     if dispatch.family == "discovery":
         projection = {"guest-nodes": "nodes", "guest-resources": "resources"}[operation.removesuffix("-final")]
     elif dispatch.family == "host":
+        if operation in ex.P3_NIC_IDS:
+            return "p3-nic-driver" if "-driver-" in operation else "p3-nic-link"
         projection = {"host-platform": "kernel", "host-os-release": "os-release",
                       "host-memory": "memory", "pve-node-status": "node-status",
                       "cpu": "cpu-topology", "usb-tree": "usb-tree-summary", "personal-zpool-list": "zpool-capacity",
@@ -363,6 +426,9 @@ def projection_kind(dispatch):
                       **{p: p for p in ("pressure-cpu", "pressure-memory", "pressure-io")},
                       **{"host-"+p: p for p in ("service-files", "service-units", "timer-files", "timer-units")}}.get(operation)
     elif dispatch.family == "guest" and dispatch.argv is not None:
+        metadata = re.fullmatch(r"x" + deep.C06_SLOT_PATTERN + r"-(p3-snapshot|p3-pending)", operation)
+        if metadata:
+            return metadata[1]
         if (re.fullmatch(r"e" + deep.C06_SLOT_PATTERN + r"-config", operation) or
                 re.fullmatch(r"g" + deep.C06_SLOT_PATTERN + r"-.+-(?:pre|post)-config", operation)):
             projection = "guard-config"
@@ -394,7 +460,7 @@ def projection_kind(dispatch):
                             if tool in vector:
                                 projection = kind
                                 break
-                    elif not remote and probe in (*ex.P3_PBS, *ex.P3_UNITS) and vector[4:] == raw.GUEST_APPLIANCE_REGISTRY[probe]:
+                    elif not remote and probe in (*ex.P3_PBS, *ex.P3_UNITS) and vector[4:] == (raw.GUEST_APPLIANCE_REGISTRY.get(probe) or deep.C06_PBS_VECTORS.get(probe)):
                         projection = probe
                     elif probe in ("service-files", "service-units", "timer-files", "timer-units"):
                         projection = probe
@@ -1253,6 +1319,14 @@ def _collect(ledger, manifest, deadline):
             state, why = ("OBSERVED", "CAPTURE_COMPLETE") if capture == "SUCCESS" else (
                 "UNCERTAIN_EXECUTION" if ledger.last_outcome and ledger.last_outcome["execution_uncertain"] else "PARTIAL",
                 ledger.last_outcome["reason"] if ledger.last_outcome else capture)
+            if w.source in ex.P3_NIC_IDS and state != "UNCERTAIN_EXECUTION":
+                candidates = _p3_nic_targets(fd, node)
+                if candidates is not None and int(w.source[-2:]) >= len(candidates):
+                    state, why = "NOT_APPLICABLE", "NO_QUALIFIED_NIC_FOR_SLOT"
+                elif state == "OBSERVED":
+                    kind = "p3-nic-driver" if "-driver-" in w.source else "p3-nic-link"
+                    detail = _p3_saved(fd, w.slot, kind, node=node, projected=ledger.projected)
+                    state, why = "PARTIAL", "P3_NIC_METADATA" if detail is not None else "P3_NIC_UNQUALIFIED"
             if state == "OBSERVED" and w.source in (*ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS, "ip-links", "bridge-vlan-runtime"):
                 kind = {"ip-links":"p3-links", "bridge-vlan-runtime":"p3-bridge-vlan"}.get(w.source,w.source)
                 detail = _p3_saved(fd, w.slot, kind, node=node, projected=ledger.projected)
@@ -1320,6 +1394,14 @@ def _collect(ledger, manifest, deadline):
                     detail = raw._storage_artifact_observation(raw._guest_json(fd, w.slot, ex.SEGMENT))
                     if detail is None or detail["state"] != "OBSERVED":
                         state, why = "PARTIAL", detail["state"] if detail is not None else "BACKUP_METADATA_UNQUALIFIED"
+        elif w.source in ex.P3_TARGET_METADATA:
+            capture = ledger.call(route(w.slot, plan))
+            if ledger.last_outcome and ledger.last_outcome["execution_uncertain"]:
+                state, why = "UNCERTAIN_EXECUTION", ledger.last_outcome["reason"]
+            elif capture == "SUCCESS" and _p3_saved(fd, w.slot, w.source, node=node, projected=ledger.projected) is not None:
+                state, why = "PARTIAL", "PVE_DECLARATION_METADATA_ONLY"
+            else:
+                state, why = "ACCESS_UNAVAILABLE", ledger.last_outcome["reason"] if ledger.last_outcome else capture
         elif w.source == "external-config":
             capture = ledger.call(route(w.slot, plan))
             state, why = ("OBSERVED", "CONFIG_CAPTURE_ONLY") if capture == "SUCCESS" else (
@@ -1390,7 +1472,7 @@ def _collect(ledger, manifest, deadline):
                     state, why = "UNCERTAIN_EXECUTION", "POST_GUARD_OR_REMOTE_COMPLETION_UNVERIFIED"
                 else:
                     state, why = "PARTIAL", read_reason if read_reason == "PROJECTION_UNREVIEWED" else observed
-                    if (w.source in raw.GUEST_APPLIANCE_REGISTRY and not launched and observed == "ACCESS_UNAVAILABLE"
+                    if (w.source in (*raw.GUEST_APPLIANCE_REGISTRY, *deep.C06_PBS_VECTORS) and not launched and observed == "ACCESS_UNAVAILABLE"
                             and read_reason != "PROJECTION_UNREVIEWED"):
                         applicability = deep._guest_application_state(fd, plan, target, w.slot.split("-",1)[0]+"-", w.source, ex.SEGMENT)
                         if applicability == "NOT_APPLICABLE":
@@ -1600,12 +1682,34 @@ def _collect(ledger, manifest, deadline):
     if vlans is not None:
         p3["bridge_vlan_interface_count"] = len(vlans)
         p3["bridge-vlan-runtime"] = [{"ifname": r["ifname"], **v} for r in vlans for v in r["vlans"]]
+    candidates = _p3_nic_targets(fd, node)
+    p3["nic_candidate_count"] = len(candidates) if candidates is not None else None
+    p3["nic_candidate_unplanned"] = max(0, len(candidates)-8) if candidates is not None else None
+    p3["nic_identity_stability_verified"] = False
+    p3["nic_metadata"] = [dict(ifname=r["ifname"], ifindex=r["ifindex"],
+        driver=_p3_saved(fd,f"p3-nic-driver-{i:02d}","p3-nic-driver",node=node,projected=ledger.projected),
+        link=_p3_saved(fd,f"p3-nic-link-{i:02d}","p3-nic-link",node=node,projected=ledger.projected))
+        for i,r in enumerate((candidates or [])[:8])]
+    links = p3["ip-links"]
+    vnets = p3["p3-sdn-vnets"]
+    p3["sdn_runtime_label_relations"] = None if links is None or vnets is None else [
+        {"vnet": r["vnet"], "bridge_label_observed": any(l["ifname"] == r["vnet"] and l["linkinfo"]["info_kind"] == "bridge" for l in links),
+         "effective_sdn_verified": False} for r in vnets]
+    # A service being active does not prove rules are applied or traffic filtered.
+    p3["firewall_rules_effective_verified"] = False
+    p3["boot_time_estimate"] = None
+    uptime, timestamp = p3["p3-uptime"], p3["p3-time"]
+    if uptime is not None and timestamp is not None and timestamp.get("time", -1) >= uptime["uptime_seconds"]:
+        p3["boot_time_estimate"] = timestamp["time"] - uptime["uptime_seconds"]
+    p3["boot_time_exact_verified"] = False
     host["host_control_detail"]["observations"]["p3"] = p3
     block = host["host_control_detail"]["observations"]["control"]["block_inventory"]
     for filename, doc in raw._host_report_documents(host, "host-report.json"):
         ledger.put(filename, doc)
     guest_verdict = ({**verdict, "outcomes": dict(verdict["outcomes"])}
                      if route_index is not None else verdict)
+    metadata_slots = {t["type"]+":"+t["vmid"]: i for i,t in enumerate((*selected,*external))}
+    acl_slots = {w.unit.target: w.slot for w in work if w.source == "pbs-acl"}
     for i, (key, target) in enumerate(targets.items()):
         row = deep._project_guest_ledger(fd, guest_verdict, only=key, route_index=route_index)["guests"][0]
         row["generation"] = generations[key]
@@ -1648,9 +1752,37 @@ def _collect(ledger, manifest, deadline):
                 for member in row["p2_volume_membership"]:
                     member["evidence_ids"][:0]=ops
                 row["p3_network_declaration"] = _p3_guest_network(docs[0], p3["ip-links"], node=node)
+        if key not in blocked:
+            j = metadata_slots[key]
+            # Publish bounded summary, not snapshot names or pending values.
+            snapshot = _p3_saved(fd, f"x{j:03d}-p3-snapshot", "p3-snapshot", node=node, projected=ledger.projected)
+            pending = _p3_saved(fd, f"x{j:03d}-p3-pending", "p3-pending", node=node, projected=ledger.projected)
+            row["p3_pve_metadata"] = {"snapshot_count": None if snapshot is None else sum(not r["current"] for r in snapshot),
+                "snapshot_times": None if snapshot is None else [r["snaptime"] for r in snapshot if not r["current"] and "snaptime" in r],
+                "pending_count": None if pending is None else sum(r["pending"] or r["delete"] for r in pending),
+                "pending_categories": None if pending is None else dict(Counter(r["category"] for r in pending if r["pending"] or r["delete"])),
+                "evidence_operations": [f"x{j:03d}-{source}" for source in ex.P3_TARGET_METADATA],
+                "configuration_consistency_verified": False, "full_inventory_verified": False}
         if key not in blocked and row.get("state") not in ("GUEST_STOPPED", "TARGET_CHANGED", "UNKNOWN", "ACCESS_UNAVAILABLE"):
             row["p3_docker_scope"] = {"inventory_state": "ACCESS_UNAVAILABLE", "activation_excluded_verified": False,
                                        "actual_transport_verified": False}
+            if target["type"] == "lxc" and "pbs-acl" in by_target[key]:
+                prefix = acl_slots.get(key)
+                # The source is published only from a guarded, sealed read.
+                acl = None
+                if prefix is not None and by_target[key]["pbs-acl"] == "PARTIAL":
+                    state, data = deep._guest_observation(fd, plan, target, prefix, ex.SEGMENT)
+                    if state == "OBSERVED":
+                        try:
+                            if ledger.projected:
+                                if ex._verify_projected_stdout("pbs-acl", data.encode("ascii"), node=node):
+                                    acl = json.loads(data)
+                            else:
+                                acl = ex._p3_pbs_acl(json.loads(data, object_pairs_hook=raw._unique_pairs))
+                        except (ValueError, TypeError, UnicodeError, RecursionError):
+                            pass
+                row["p3_pbs_acl"] = {"metadata": acl, "all_acl_paths_visible_proven": False}
+
         for filename, doc in raw._guest_report_pages(row, i):
             ledger.put(filename, doc)
     report = {"profile": PROFILE, "fixture_only": True, "actual_pve": False, "private_only": True,

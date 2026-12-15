@@ -719,6 +719,39 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(page["rows"],[{"enable":True,"expire":0}])
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
+    def test_p3_residual_network_and_pve_target_metadata_replay(self):
+        _,_,data=self.fixtures(0,1)
+        target={"type":"lxc","vmid":"100"}
+        data[_target_path("fixture",target,"config")]=blob({"digest":"a"*40,"vmid":100})
+        data[raw._fixed_host_vectors("ip-links",v2=False,window=self.window)[0]]=blob([{"ifname":"eno1","ifindex":2},{"ifname":"vnet20","ifindex":3,"linkinfo":{"info_kind":"bridge"}}])
+        data[("/usr/sbin/ethtool","-i","eno1")]=b"driver: igc\nfirmware-version: 1.2.3\nbus-info: 0000:01:00.0\n"
+        data[("/usr/sbin/ethtool","eno1")]=b"Speed: 2500Mb/s\nDuplex: Full\nLink detected: yes\n"
+        data[ex.P3_HOST_VECTORS["p3-ipv6-runtime"]]=blob([{"ifname":"eno1","ifindex":2,"addr_info":[{"family":"inet6","local":"2001:db8::1","prefixlen":64,"scope":"global"}]}])
+        data[ex.P3_HOST_VECTORS["p3-uptime"]]=b"86400.25 100.0\n"
+        data[ex.P3_HOST_VECTORS["p3-firewall-legacy"]]=b"Id=pve-firewall.service\nLoadState=loaded\nActiveState=active\nSubState=running\n"
+        data[ex.P3_HOST_VECTORS["p3-iptables-rules"]]=b"*filter\n:INPUT DROP [0:0]\n-A INPUT -m comment --comment PRIVATE_SENTINEL -j ACCEPT\nCOMMIT\n"
+        for op,value in (("p3-time",{"time":1700000000}),("p3-sdn-vnets",[{"vnet":"vnet20","zone":"z1"}]),("p3-repositories",{"files":[{"repositories":[{"Enabled":True,"URIs":["PRIVATE_SENTINEL"]}]}],"errors":[]})):
+            data[("/usr/bin/pvesh","get",ex.P3_PVE_PATHS[op].format(node="fixture"),"--output-format","json")]=blob(value)
+        for endpoint,value in (("snapshot",[{"name":"snap1","snaptime":1700000000,"description":"PRIVATE_SENTINEL"},{"name":"current","running":0}]),("pending",[{"key":"memory","pending":2048,"value":1024},{"key":"description","pending":"PRIVATE_SENTINEL"}])):
+            data[("/usr/bin/pvesh","get","/nodes/fixture/lxc/100/"+endpoint,"--output-format","json")]=blob(value)
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        row=json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(row["state"],"GUEST_STOPPED")
+        self.assertEqual(row["p3_pve_metadata"]["snapshot_count"],1)
+        self.assertEqual(row["p3_pve_metadata"]["pending_count"],2)
+        self.assertFalse(row["p3_pve_metadata"]["configuration_consistency_verified"])
+        p3=json.loads((path/"host-report.json").read_text())["host_control_detail"]["observations"]["p3"]
+        self.assertEqual(p3["boot_time_estimate"],1699913600)
+        self.assertFalse(p3["firewall_rules_effective_verified"])
+        self.assertEqual(p3["p3-iptables-rules"]["rules"],1)
+        self.assertIsNone(p3["p3-nft-rules"])
+        self.assertEqual(p3["nic_candidate_count"],1)
+        page=json.loads((path/"host-control-p3-nic_metadata-0000.json").read_text())
+        self.assertEqual(page["rows"][0]["driver"]["driver"],"igc")
+        self.assertEqual(page["rows"][0]["link"]["speed_mbps"],2500)
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+
     def test_p3_pbs_existing_debian_lxc_routes_and_replay(self):
         _,_,data=self.fixtures(1)
         target={"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
@@ -729,9 +762,12 @@ class CollectorTests(unittest.TestCase):
                          ("pbs-gc",[{"store":"store1"}]),("pbs-sync",[{"store":"store1"}]),
                          ("pbs-tasks",[{"status":"ERROR: PRIVATE_SENTINEL"}])):
             data[("/usr/sbin/pct","exec","100","--",*raw.GUEST_APPLIANCE_REGISTRY[op])]=blob(value)
+        data[("/usr/sbin/pct","exec","100","--",*deep.C06_PBS_VECTORS["pbs-acl"])]=blob([{"path":"/datastore/PRIVATE_SENTINEL","ugid":"PRIVATE_SENTINEL@pbs","roleid":"DatastoreReader","propagate":1}])
         path=self.run_case(data,projected=True)
         self.assertTrue(c.verify_session(path)["integrity_verified"])
         row=json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(row["p3_pbs_acl"]["metadata"],[{"scope":"datastore","principal_type":"user","role":"DatastoreReader","propagate":True}])
+        self.assertFalse(row["p3_pbs_acl"]["all_acl_paths_visible_proven"])
         pbs=row["personal_appliance"]["pbs"]
         self.assertEqual(pbs["datastores"]["visible_count"],1)
         self.assertFalse(pbs["datastores"]["all_datastores_visible_proven"])

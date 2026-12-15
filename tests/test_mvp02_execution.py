@@ -423,6 +423,35 @@ class ExecutionTests(unittest.TestCase):
             with self.subTest(kind=kind),self.assertRaises((ValueError,TypeError)):
                 e._project_stdout(kind,json.dumps(payload).encode(),node="fixture")
 
+    def test_p3_residual_network_and_management_metadata(self):
+        for kind,value in (("p3-nft-rules",json.dumps({"nftables":[{"metainfo":{}},{"table":{"family":"inet","name":"PRIVATE_SENTINEL"}},{"chain":{"family":"inet","name":"PRIVATE_SENTINEL"}},{"rule":{"family":"inet","expr":["PRIVATE_SENTINEL"]}}]}).encode()),("p3-iptables-rules",b"*filter\n:INPUT DROP [0:0]\n-A INPUT -m comment --comment PRIVATE_SENTINEL -j ACCEPT\nCOMMIT\n")):
+            state,projected=e._project_stdout(kind,value,node="fixture")
+            self.assertEqual(state,"SUCCESS")
+            self.assertTrue(e._verify_projected_stdout(kind,projected,node="fixture"))
+            self.assertEqual(json.loads(projected),{"tables":1,"chains":1,"rules":1,"other_objects":0,"effective_rules_verified":False})
+            self.assertNotIn(b"PRIVATE_SENTINEL",projected)
+        with self.assertRaises(ValueError):
+            e._p3_rule_counts("p3-iptables-rules",b"*filter\n-A INPUT -j ACCEPT\n")
+        def project(kind, raw):
+            if not isinstance(raw,bytes): raw=json.dumps(raw).encode()
+            state, data=e._project_stdout(kind, raw, node="fixture")
+            self.assertEqual(state,"SUCCESS")
+            self.assertTrue(e._verify_projected_stdout(kind,data,node="fixture"))
+            self.assertNotIn(b"PRIVATE_SENTINEL",data)
+            return json.loads(data)
+        self.assertEqual(project("p3-ipv6-runtime",[{"ifname":"eno1","ifindex":2,"addr_info":[{"family":"inet6","local":"2001:db8::1","prefixlen":64,"scope":"global","dynamic":True,"label":"PRIVATE_SENTINEL"}]}]),[{"ifname":"eno1","ifindex":2,"addresses":[{"prefixlen":64,"scope":"global","dynamic":True}]}])
+        self.assertEqual(project("p3-nic-driver",b"driver: igc\nfirmware-version: 1.2.3\nbus-info: 0000:01:00.0\nprivate: PRIVATE_SENTINEL\n"),{"driver":"igc","firmware_version":"1.2.3","bus_kind":"pci"})
+        self.assertEqual(project("p3-nic-link",b"Settings for eno1:\n Speed: 2500Mb/s\n Duplex: Full\n Link detected: yes\n"),{"speed_mbps":2500,"duplex":"full","link_detected":True})
+        self.assertIsNone(project("p3-nic-driver",b"driver: igc\nfirmware-version: PRIVATE_SENTINEL\n")["firmware_version"])
+        self.assertEqual(project("p3-uptime",b"86400.25 1234.5\n"),{"uptime_seconds":86400})
+        self.assertEqual(project("p3-firewall-nft",b"Id=proxmox-firewall.service\nLoadState=loaded\nActiveState=active\nSubState=running\n")["ActiveState"],"active")
+        self.assertEqual(project("p3-repositories",{"files":[{"path":"PRIVATE_SENTINEL","repositories":[{"Enabled":True,"URIs":["PRIVATE_SENTINEL"]},{"Enabled":False},{"URIs":["PRIVATE_SENTINEL"]}]}],"errors":[]}),{"files":1,"entries":3,"enabled":1,"disabled":1,"unknown":1,"errors":0,"complete":False})
+        self.assertEqual(project("p3-snapshot",[{"name":"private_snapshot","snaptime":1700000000,"description":"PRIVATE_SENTINEL"},{"name":"current","parent":"private_snapshot","running":0}]),[{"current":False,"parent_present":False,"snaptime":1700000000},{"current":True,"parent_present":True,"running":False}])
+        self.assertEqual(project("p3-pending",[{"key":"memory","value":512,"pending":1024},{"key":"net0","value":"PRIVATE_SENTINEL","delete":1}]),[{"category":"memory","pending":True,"delete":False,"current_present":True},{"category":"network","pending":False,"delete":True,"current_present":True}])
+        for kind, value in (("p3-ipv6-runtime",[{"ifname":"eno1","ifindex":2,"addr_info":[{"family":"inet6","local":"192.0.2.1","scope":"global","prefixlen":64}]}]),("p3-snapshot",[{"name":"current"},{"name":"current"}]),("p3-pending",[{"key":"memory"},{"key":"memory"}]),("p3-repositories",{"files":[{}]}),("p3-nic-driver",b"driver: igc\ndriver: bad\n"),("p3-firewall-nft",b"Id=other.service\nLoadState=loaded\nActiveState=active\nSubState=running\n")):
+            with self.subTest(kind=kind),self.assertRaises(ValueError):
+                e._project_stdout(kind,value if isinstance(value,bytes) else json.dumps(value).encode(),node="fixture")
+
     def test_p3_pbs_projection_and_docker_guarded_candidate(self):
         for kind,payload in (("pbs-datastores",[{"name":"store1","path":"/PRIVATE_SENTINEL"}]),
                              ("pbs-verify",[{"id":"verify1","store":"store1","schedule":"PRIVATE_SENTINEL","ns":"PRIVATE_SENTINEL","ignore-verified":True}]),
@@ -455,6 +484,51 @@ class ExecutionTests(unittest.TestCase):
         self.assertNotIn("PRIVATE_SENTINEL",json.dumps(doc))
         with self.assertRaises(ValueError):
             e._p3_docker_projection("containers",[container,container],daemon_active=True,activation_excluded=True)
+
+    def test_p3_pbs_detail_and_docker_inspect_projection_candidates(self):
+        acl=[{"path":"/datastore/PRIVATE_SENTINEL","ugid":"PRIVATE_SENTINEL@pbs!token","roleid":"DatastoreReader","propagate":1}]
+        state,data=e._project_stdout("pbs-acl",json.dumps(acl).encode(),node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertTrue(e._verify_projected_stdout("pbs-acl",data,node="fixture"))
+        self.assertNotIn(b"PRIVATE_SENTINEL",data)
+        with self.assertRaises(ValueError):
+            e._p3_pbs_acl(acl+acl)
+        self.assertEqual(e._p3_pbs_detail_candidate("version",{"version":"4.2.0","repoid":"PRIVATE_SENTINEL"}),{"version":"4.2.0","transport_verified":False})
+        self.assertEqual(e._p3_pbs_detail_candidate("status",{"total":100,"used":20,"avail":80})["total"],100)
+        self.assertEqual(e._p3_pbs_detail_candidate("groups",[{"backup-type":"vm","backup-count":2}])["reported_snapshots"],2)
+        self.assertEqual(e._p3_pbs_detail_candidate("namespace",[{"ns":"PRIVATE_SENTINEL"}])["visible_namespaces"],1)
+        rows=[{"backup-type":"vm","backup-id":"100","backup-time":1700000000,"owner":"PRIVATE_SENTINEL@pbs","protected":True,"verification":{"state":"ok"}}]
+        detail=e._p3_pbs_detail_candidate("snapshots",rows)
+        self.assertTrue(detail["rows"][0]["owner_present"])
+        self.assertTrue(detail["rows"][0]["protected"])
+        self.assertFalse(detail["all_namespaces_visible_proven"])
+        self.assertNotIn("PRIVATE_SENTINEL",json.dumps(detail))
+        with self.assertRaises(ValueError):
+            e._p3_pbs_detail_candidate("snapshots",rows+rows)
+        ident="a"*64
+        payload={"Id":ident,"HostConfig":{"RestartPolicy":{"Name":"on-failure","MaximumRetryCount":3},"Binds":["PRIVATE_SENTINEL"]},"Config":{"Env":["PRIVATE_SENTINEL"]}}
+        detail=e._p3_docker_inspect_candidate(ident,payload,selected_ids=[ident])
+        self.assertEqual(detail["restart_policy"],{"name":"on-failure","maximum_retry_count":3})
+        self.assertFalse(detail["transport_verified"])
+        self.assertNotIn("PRIVATE_SENTINEL",json.dumps(detail))
+        with self.assertRaises(ValueError):
+            e._p3_docker_inspect_candidate(ident,payload,selected_ids=["b"*64])
+        responses={"version":{"version":"4.2.0"},"admin/datastore":[{"store":"store1"}],
+                   "admin/datastore/store1/namespace?max-depth=1":[{"ns":"private_ns"}],
+                   "admin/datastore/store1/snapshots?ns=private_ns":rows}
+        scope=e._p3_pbs_query_candidate(responses)
+        self.assertEqual(scope["planned_requests"],8)
+        self.assertFalse(scope["transport_verified"])
+        self.assertNotIn("private_ns",json.dumps(scope))
+        self.assertTrue(any(r["state"]=="ACCESS_UNAVAILABLE" for r in scope["results"]))
+        with self.assertRaises(ValueError):
+            e._p3_pbs_query_candidate({**responses,"admin/datastore/other/status":{}})
+        container={"Id":ident,"ImageID":"sha256:"+"b"*64,"State":"running","Ports":[],"Mounts":[],"NetworkSettings":{"Networks":{}},"Labels":{}}
+        docker=e._p3_docker_query_candidate({"/containers/json?all=1":[container],f"/containers/{ident}/json":payload},daemon_active=True,activation_excluded=True)
+        self.assertEqual(docker["inventory"]["containers"]["rows"][0]["restart_policy"]["name"],"on-failure")
+        self.assertFalse(docker["transport_verified"])
+        with self.assertRaises(ValueError):
+            e._p3_docker_query_candidate({f"/containers/{ident}/json":payload},daemon_active=True,activation_excluded=True)
 
     def test_p2_passive_and_freebsd_projection_negatives(self):
         for kind,payload in (("kernel",b"FreeBSD 14.2 amd64\n"),
