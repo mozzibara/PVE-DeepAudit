@@ -1,8 +1,8 @@
-"""C06 executable offline session harness. No PVE command or Native admission.
+"""C06 bounded execution and fixture harness with separate Native admission.
 
 The worker boundary is separate from the supervising Python process. The
 fixture-only process-group backend is explicitly NOT cgroup containment.
-The I03 Raw/Report engine stays disabled until its trusted adapter is reviewed.
+Native queries require the consumed Context, owned leaf and fixed projection.
 """
 from __future__ import annotations
 
@@ -589,6 +589,8 @@ def _p2_lvm_capture_candidate(selectors, *, binding, report):
         return {**result,"state":"CAPTURED","report":value}
     except FileNotFoundError:
         return {**result,"state":"TOOL_MISSING"}
+    except LvmVersionUnsupported:
+        return {**result,"state":"UNSUPPORTED"}
     except PermissionError:
         return {**result,"state":"POWER_UNQUALIFIED"}
     except (OSError,ValueError,TypeError,UnicodeError,RecursionError,subprocess.TimeoutExpired):
@@ -600,7 +602,8 @@ def _p2_lvm_confined_report(selected, binding, argv):
 
     No fallback to the host LVM configuration or global device view. The
     optional existing Bubblewrap tool must isolate /dev, /etc and /run.
-    Kernel/installed-LVM compatibility and actual admission remain P4 gates.
+    Installed-version qualification precedes device binding; actual compatibility
+    and same-device reopen behaviour remain live gates.
     """
     from contextlib import ExitStack
     _p2_lvm_selector_set(selected)
@@ -610,6 +613,7 @@ def _p2_lvm_confined_report(selected, binding, argv):
     executable = raw._trusted_vector(argv)[0]
     if not Path(executable).is_relative_to("/usr"):
         raise PermissionError("Unsupported LVM executable layout")
+    executable_stamp = _executable_stamp(argv[0])
     boot, endpoints = binding
     if [x[0] for x in endpoints] != [x[0] for x in selected]:
         raise PermissionError("LVM endpoint set changed")
@@ -622,6 +626,13 @@ def _p2_lvm_confined_report(selected, binding, argv):
                "--tmpfs", "/run", "--dir", "/run/lvm", "--tmpfs", "/tmp",
                "--tmpfs", "/var", "--dev", "/dev", "--proc", "/proc",
                "--ro-bind", "/sys", "/sys", "--chdir", "/"]
+    # Version observation happens before a single host device is bound.
+    # The same 15s limit covers version and report; no host config fallback.
+    end = time.monotonic()+15
+    _p2_lvm_version(_guarded_stdout([*command, "--", executable, "version", "--driverloaded", "n"],
+                                    end=end, cap=4096))
+    if _executable_stamp(argv[0]) != executable_stamp:
+        raise PermissionError("LVM executable drift before device binding")
     # Hold qualified read-only handles through the command. The bind source
     # uses the opened device node, not a second caller-provided alias. LVM
     # still reopens the node: never claim the same open file description.
@@ -636,41 +647,72 @@ def _p2_lvm_confined_report(selected, binding, argv):
         if _p2_lvm_live_binding(selected) != binding:
             raise PermissionError("LVM endpoint drift before launch")
         command.extend(("--", executable, *argv[1:]))
-        # Bounded stream and timeout in the same existing cgroup leaf. Any
-        # wrapper/command failure is unavailable; never retry or scan broadly.
-        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, pass_fds=tuple(handles),
-                              env={"PATH":"/usr/bin:/usr/sbin","LC_ALL":"C"},cwd="/") as proc:
-            payload=bytearray()
-            end=time.monotonic()+15
-            try:
-                with selectors.DefaultSelector() as poll:
-                    poll.register(proc.stdout, selectors.EVENT_READ)
-                    while True:
-                        remaining=end-time.monotonic()
-                        if remaining<=0 or not poll.select(remaining):
-                            raise TimeoutError("LVM report deadline")
-                        data=os.read(proc.stdout.fileno(),min(65536,PROJECTION_CAP+1-len(payload)))
-                        if not data:
-                            break
-                        payload.extend(data)
-                        if len(payload)>PROJECTION_CAP:
-                            raise ValueError("LVM report output cap")
-                if proc.wait(timeout=max(.01,end-time.monotonic()))!=0:
-                    raise OSError("LVM confined report failed")
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait(timeout=2)
-        return bytes(payload)
+        # Same private namespace and remaining absolute worker budget.
+        payload = _guarded_stdout(command, end=end, handles=tuple(handles))
+        if _executable_stamp(argv[0]) != executable_stamp:
+            raise PermissionError("LVM executable drift")
+        return payload
+
+
+def _guarded_stdout(command, *, end, handles=(), cap=None, executable=None):
+    """Transient fixed worker output, under the already-owned C06 leaf."""
+    cap = PROJECTION_CAP if cap is None else cap
+    if not 0 < cap <= PROJECTION_CAP or time.monotonic() >= end:
+        raise TimeoutError("Guarded worker budget exhausted")
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, pass_fds=handles, executable=executable,
+                          env={"PATH":"/usr/bin:/usr/sbin","LC_ALL":"C"}, cwd="/") as proc:
+        payload = bytearray()
+        try:
+            with selectors.DefaultSelector() as poll:
+                poll.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = end-time.monotonic()
+                    if remaining <= 0 or not poll.select(remaining):
+                        raise TimeoutError("Guarded worker deadline")
+                    data = os.read(proc.stdout.fileno(), min(65536, cap+1-len(payload)))
+                    if not data:
+                        break
+                    payload.extend(data)
+                    if len(payload)>cap:
+                        raise ValueError("Guarded worker output cap")
+            if proc.wait(timeout=max(.01,end-time.monotonic())) != 0:
+                raise OSError("Guarded worker failed")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2)
+    return bytes(payload)
+
+
+def _executable_stamp(path):
+    resolved = raw._trusted_vector((path,))[0]
+    st = Path(resolved).stat()
+    return (resolved, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+class LvmVersionUnsupported(PermissionError):
+    """Version gate did not identify an explicitly qualified release family."""
+
+
+def _p2_lvm_version(data):
+    """Only the documented Debian 12/13 LVM fullreport release families.
+
+    This is a capability gate, not live compatibility or no-wake evidence.
+    """
+    lines = data.decode("ascii", "strict").splitlines()
+    versions = [line.strip().split(":",1)[1].strip() for line in lines
+                if line.strip().startswith("LVM version:")]
+    if len(versions) != 1 or not re.fullmatch(r"2\.03\.(?:16|31)(?:\(2\))?(?: \([0-9-]{10}\))?", versions[0]):
+        raise LvmVersionUnsupported("LVM installed version unqualified")
+    return versions[0]
 
 
 def _p2_lvm_worker():
     if len(sys.argv) != 2:
         raise ValueError("Fixed LVM selector required")
     selected = _p2_lvm_selector_set(json.loads(sys.argv[1]))
-    # The production C06 dispatcher still refuses this operation until P4.
-    # This private worker has no public CLI or Native entry point.
+    # Private worker: the parent fixed dispatcher requires consumed admission.
     observed = []
     def binding(value):
         result = _p2_lvm_live_binding(value)
@@ -3337,7 +3379,93 @@ def production_failure(capture, *, family, remote=False):
             "stop_scope": scope, "retry": False}
 
 
-def _prepare_registered_worker(fd, *, node, window, operation, plan=None, route_index=None):
+
+def _native_netns_stamp():
+    current, initial = os.stat("/proc/self/ns/net"), os.stat("/proc/1/ns/net")
+    if (current.st_dev, current.st_ino) != (initial.st_dev, initial.st_ino):
+        raise PermissionError("Native host network namespace required")
+    return (_boot_id(), current.st_dev, current.st_ino)
+
+
+def _native_nic_binding(name, index):
+    if not _p3_ifname(name) or not _p2_uint(index, 2**31-1) or not index or name == "lo":
+        raise PermissionError("Unqualified NIC selector")
+    link = (Path("/sys/class/net") / name).resolve(strict=True)
+    device = (link / "device").resolve(strict=True)
+    driver = (device / "driver").resolve(strict=True)
+    if (not link.is_relative_to("/sys/devices") or link.is_relative_to("/sys/devices/virtual")
+            or link.name != name or not device.is_relative_to("/sys/devices")
+            or not driver.is_relative_to("/sys/bus") or not _p3_token(driver.name)
+            or _p2_usb_field(link / "ifindex") != str(index)
+            or _p2_usb_field(link / "iflink") != str(index)
+            or _p2_usb_field(device / "power/runtime_status") != "active"):
+        raise PermissionError("NIC identity or power unqualified")
+    return (_native_netns_stamp(), tuple((str(p), p.stat().st_dev, p.stat().st_ino)
+                                         for p in (link, device, driver)))
+
+
+def _native_firewall_binding(operation, *, end):
+    if operation not in P3_RULE_UNITS:
+        raise PermissionError("Unqualified firewall selector")
+    # A present module alone is not a no-autoload guarantee. Never modify
+    # modules_disabled; only admit a host already enforcing this boundary.
+    if _p2_usb_field(Path("/proc/sys/kernel/modules_disabled")) != "1":
+        raise PermissionError("Firewall module activation not excluded")
+    units = {}
+    for source in P3_FIREWALL_UNITS:
+        command = raw._trusted_vector(P3_HOST_VECTORS[source])
+        units[source] = _p3_host_metadata(source, _guarded_stdout(command, end=end, cap=4096))
+    selected = P3_RULE_UNITS[operation]
+    if (units[selected]["LoadState"] != "loaded" or units[selected]["ActiveState"] != "active"
+            or any(v["ActiveState"] not in ("inactive", "failed") for k,v in units.items() if k != selected)):
+        raise PermissionError("Firewall backend ambiguous or inactive")
+    modules = {"p3-nft-rules": ("nf_tables",), "p3-iptables-rules": ("x_tables", "ip_tables"),
+               "p3-ip6tables-rules": ("x_tables", "ip6_tables")}[operation]
+    stamps = []
+    for name in modules:
+        path = Path("/sys/module") / name
+        if _p2_usb_field(path / "initstate") != "live":
+            raise PermissionError("Firewall module not live")
+        st = path.stat()
+        stamps.append((name, st.st_dev, st.st_ino))
+    return (_native_netns_stamp(), units, tuple(stamps))
+
+
+def _native_guarded_network_worker():
+    """Exact NIC/firewall query in the admitted leaf; discard on drift."""
+    if len(sys.argv) != 2:
+        raise ValueError("Guarded network selector required")
+    selector = json.loads(sys.argv[1])
+    if type(selector) is not list or not selector:
+        raise ValueError("Guarded network selector malformed")
+    end = time.monotonic()+12
+    operation = selector[0]
+    if type(operation) is str and operation in P3_NIC_IDS and len(selector) == 3:
+        _, name, index = selector
+        binding = lambda: _native_nic_binding(name, index)
+        argv = ("/usr/sbin/ethtool", "-i", name) if "-driver-" in operation else ("/usr/sbin/ethtool", name)
+    elif type(operation) is str and operation in P3_RULE_UNITS and len(selector) == 1:
+        binding = lambda: _native_firewall_binding(operation, end=end)
+        argv = P3_HOST_VECTORS[operation]
+    else:
+        raise ValueError("Guarded network selector denied")
+    before = binding()
+    stamp = _executable_stamp(argv[0])
+    # xtables legacy save is a multicall executable: preserve its exact
+    # fixed invocation name while exec uses the trusted resolved binary.
+    # An nft alternative or an unexpected backend is not interchangeable.
+    names = {"p3-nft-rules": {"nft"}, "p3-iptables-rules": {"iptables-legacy-save", "xtables-legacy-multi"},
+             "p3-ip6tables-rules": {"ip6tables-legacy-save", "xtables-legacy-multi"}}
+    if Path(stamp[0]).name not in names.get(operation, {"ethtool"}):
+        raise PermissionError("Unexpected installed network executable")
+    data = _guarded_stdout(argv, end=end, executable=stamp[0])
+    if binding() != before or _executable_stamp(argv[0]) != stamp:
+        raise PermissionError("Guarded network identity drift")
+    # Only the parent projection can persist the transient output.
+    sys.stdout.buffer.write(data)
+
+
+def _prepare_registered_worker(fd, *, node, window, operation, plan=None, route_index=None, native=False):
     """Prepare a fixed exec program from the current canonical route only.
 
     Private adapter; resolving or preparing a command does not authorize
@@ -3352,9 +3480,23 @@ def _prepare_registered_worker(fd, *, node, window, operation, plan=None, route_
     # every fixed argument and must not add a shell or another command.
     if type(vector) is not tuple or not vector or vector[1:] != dispatch.argv[1:]:
         raise raw.LocalAuditError("Fixed worker arguments changed")
-    if operation == P3_NATIVE_PBS and dispatch.argv == P3_PBS_VECTOR:
+    if native and operation in (*P3_NIC_IDS, *P3_RULE_UNITS):
+        selector = [operation]
+        if operation in P3_NIC_IDS:
+            from .mvp02_collector import _p3_nic_targets
+            targets = _p3_nic_targets(fd, node)
+            index = int(operation[-2:])
+            if targets is None or index >= len(targets) or targets[index]["ifname"] != dispatch.argv[-1]:
+                raise PermissionError("NIC saved identity unqualified")
+            selector.extend((targets[index]["ifname"], targets[index]["ifindex"]))
+        vector = (sys.executable, "-I", "-B", "-c",
+                  "import sys;sys.path.insert(0," + repr(str(Path(__file__).resolve().parents[1])) + ");"
+                  "from pve_deepaudit.mvp02_execution import _native_guarded_network_worker;_native_guarded_network_worker()",
+                  json.dumps(selector,separators=(",",":")))
+    elif operation == P3_NATIVE_PBS and dispatch.argv == P3_PBS_VECTOR:
         vector = (*vector, str(Path(__file__).resolve().parents[1]))
-    elif operation in raw.PERSONAL_USB_IDS and dispatch.argv[4] == USB_HEALTH_PROGRAM:
+    elif (operation == P2_LVM_OPERATION and dispatch.argv[4] == P2_LVM_PROGRAM
+          or operation in raw.PERSONAL_USB_IDS and dispatch.argv[4] == USB_HEALTH_PROGRAM):
         # Isolated Python does not import the package via PYTHONPATH. Bind
         # the worker to the exact independently verified Control source tree.
         vector = (*vector[:4], "import sys;sys.path.insert(0," + repr(str(Path(__file__).resolve().parents[1])) + ");" + vector[4], *vector[5:])
@@ -3396,19 +3538,15 @@ def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary
                 "outcome": production_failure(capture, family=dispatch.family, remote=remote)}
     if admission is None and projection in (P3_DOCKER, P3_NATIVE_PBS):
         return unavailable("ACCESS_UNAVAILABLE")  # real service transport requires signed Native admission
-    if operation in P3_RULE_UNITS:
-        return unavailable("ACCESS_UNAVAILABLE")  # P4 installed-backend / module identity proof required
-    if operation == P2_LVM_OPERATION:
-        return unavailable("ACCESS_UNAVAILABLE")  # actual LVM scan requires P4 signed admission and installed-version proof
+    if admission is None and (operation in P3_RULE_UNITS or operation == P2_LVM_OPERATION):
+        return unavailable("ACCESS_UNAVAILABLE")  # installed guard runs only under Native admission
     if admission is None and operation in raw.PERSONAL_USB_IDS:
         return unavailable("ACCESS_UNAVAILABLE")  # actual USB execution requires P4 signed Native admission
-    if admission is not None and operation in P3_NIC_IDS:
-        return unavailable("ACCESS_UNAVAILABLE")  # NIC installed identity/drift gate remains unresolved
     if dispatch.argv is None or projection is None:
         return unavailable(dispatch.unavailable_reason or "ACCESS_UNAVAILABLE")
     try:
         checked, kind, command = _prepare_registered_worker(fd, node=node, window=window,
-                                                            operation=operation, plan=plan, route_index=route_index)
+                                                            operation=operation, plan=plan, route_index=route_index, native=admission is not None)
     except FileNotFoundError:
         return unavailable("TOOL_MISSING")
     except PermissionError:

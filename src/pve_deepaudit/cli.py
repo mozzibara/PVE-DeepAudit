@@ -670,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
     local_invocation = False
 
     def is_local_command(command: str) -> bool:
-        return command in ("personal-audit", "native-personal-exec", "native-deep-review") or command.startswith("local-")
+        return command in ("personal-audit", "native-personal-exec", "native-deep-review", "native-deep-plan", "native-deep-exec") or command.startswith("local-")
 
     class AuditArgumentParser(argparse.ArgumentParser):
         def error(self, message):
@@ -1272,6 +1272,28 @@ def main(argv: list[str] | None = None) -> int:
                                             expected_manifest_sha256=a.manifest_sha256),sort_keys=True))
         return 0
     p_deep_review.set_defaults(func=do_deep_review)
+    p_deep_plan = commands.add_parser("native-deep-plan", help="Prepare unsigned exact local v3 execution plan; no execution")
+    p_deep_plan.add_argument("--expected-commit", required=True)
+    p_deep_plan.add_argument("--approval-id", required=True)
+    p_deep_plan.add_argument("--issued-at", required=True, type=int)
+    p_deep_plan.add_argument("--expires-at", required=True, type=int)
+    def do_deep_plan(a):
+        from .mvp02_admission import native_deep_plan
+        sys.stdout.write(native_deep_plan(a.expected_commit, a.approval_id, a.issued_at, a.expires_at).decode("ascii"))
+        return 0
+    p_deep_plan.set_defaults(func=do_deep_plan)
+    p_deep_exec = commands.add_parser("native-deep-exec", help="Trusted local Control: consume exact signed v3 approval once")
+    p_deep_exec.add_argument("--expected-commit", required=True)
+    p_deep_exec.add_argument("--plan", type=Path, required=True)
+    p_deep_exec.add_argument("--signature", type=Path, required=True)
+    p_deep_exec.add_argument("--plan-sha256", required=True)
+    p_deep_exec.add_argument("--confirm", required=True)
+    def do_deep_exec(a):
+        from .mvp02_admission import native_deep_exec
+        result = native_deep_exec(a.expected_commit, a.plan, a.signature, a.plan_sha256, a.confirm)
+        print(json.dumps(result, sort_keys=True))
+        return result["exit_code"]
+    p_deep_exec.set_defaults(func=do_deep_exec)
     p_session = commands.add_parser("native-session-stdio", help="Trusted local control, one inherited approved Unix connection")
     def do_native_session(a):
         from .release_management import native_session_stdio

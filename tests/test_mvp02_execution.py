@@ -727,14 +727,19 @@ class ExecutionTests(unittest.TestCase):
         proc.stdout.fileno.return_value=99
         poll=MagicMock(); poll.__enter__.return_value=poll; poll.select.return_value=[1]
         with patch.object(raw,"_trusted_vector",side_effect=lambda a:a), \
+                patch.object(e,"_executable_stamp",return_value=("same",)), \
                 patch.object(e.os,"open",return_value=77) as op, \
                 patch.object(e.os,"close"), \
                 patch.object(raw,"_bound_health_handle",return_value=nullcontext(78)), \
                 patch.object(e,"_p2_lvm_live_binding",return_value=binding), \
                 patch.object(e.subprocess,"Popen",return_value=proc) as launch, \
                 patch.object(e.selectors,"DefaultSelector",return_value=poll), \
-                patch.object(e.os,"read",side_effect=[b"{}",b""]):
+                patch.object(e.os,"read",side_effect=[b"  LVM version: 2.03.16(2) (2022-05-18)\n",b"",b"{}",b""]):
             self.assertEqual(e._p2_lvm_confined_report(selected,binding,argv),b"{}")
+            self.assertEqual(launch.call_count,2)
+            preflight=launch.call_args_list[0].args[0]
+            self.assertNotIn("--dev-bind",preflight)
+            self.assertEqual(preflight[-3:],["version","--driverloaded","n"])
             command=launch.call_args.args[0]
             self.assertEqual(command[command.index("--dev-bind")+1:command.index("--dev-bind")+3],
                              ["/proc/self/fd/78","/dev/nvme0n1p3"])
@@ -746,6 +751,110 @@ class ExecutionTests(unittest.TestCase):
                 patch.object(e.os,"open",side_effect=AssertionError("no device access")):
             with self.assertRaises(FileNotFoundError):
                 e._p2_lvm_confined_report(selected,binding,argv)
+
+    def test_native_lvm_version_before_bound_device_access(self):
+        self.assertEqual(e._p2_lvm_version(b"LVM version: 2.03.31(2) (2025-03-04)\n"),"2.03.31(2) (2025-03-04)")
+        for payload in (b"", b"LVM version: 2.03.99\n", b"LVM version: 2.03.16\nLVM version: 2.03.31\n"):
+            with self.assertRaises(PermissionError):
+                e._p2_lvm_version(payload)
+        selected=[["nvme0n1p3","nvme0n1","259:0",4,"a"*64]]
+        binding=("boot",(("nvme0n1p3",(259,3),4,(),"pv","pci"),))
+        with patch.object(raw,"_trusted_vector",side_effect=lambda a:a), \
+                patch.object(e,"_executable_stamp",return_value=("same",)), \
+                patch.object(e,"_guarded_stdout",return_value=b"LVM version: 2.03.99\n") as query, \
+                patch.object(e.os,"open",side_effect=AssertionError("device opened before version gate")):
+            with self.assertRaises(PermissionError):
+                e._p2_lvm_confined_report(selected,binding,e._p2_lvm_vector(selected))
+            self.assertEqual(query.call_count,1)
+            self.assertNotIn("--dev-bind",query.call_args.args[0])
+
+    def test_native_network_worker_discards_drifted_output(self):
+        import io
+        for selector, helper, expected in ((["p3-nic-driver-00","eno1",2],"_native_nic_binding",("/usr/sbin/ethtool","-i","eno1")),
+                                           (["p3-nft-rules"],"_native_firewall_binding",e.P3_HOST_VECTORS["p3-nft-rules"]),
+                                           (["p3-iptables-rules"],"_native_firewall_binding",e.P3_HOST_VECTORS["p3-iptables-rules"])):
+            for drift in (False,True):
+                output=io.BytesIO()
+                with patch.object(e.sys,"argv",["-c",json.dumps(selector)]), \
+                        patch.object(e.sys,"stdout",SimpleNamespace(buffer=output)), \
+                        patch.object(e,helper,side_effect=[("before",),("after" if drift else "before",)]), \
+                        patch.object(e,"_executable_stamp",return_value=("/usr/sbin/xtables-legacy-multi" if selector[0]=="p3-iptables-rules" else expected[0],)), \
+                        patch.object(raw,"_trusted_vector",side_effect=lambda argv:argv), \
+                        patch.object(e,"_guarded_stdout",return_value=b"projectable transient") as query:
+                    if drift:
+                        with self.assertRaises(PermissionError):
+                            e._native_guarded_network_worker()
+                    else:
+                        e._native_guarded_network_worker()
+                    self.assertEqual(output.getvalue(),b"" if drift else b"projectable transient")
+                    self.assertEqual(query.call_args.args[0],expected)
+                    self.assertEqual(query.call_args.kwargs["executable"],"/usr/sbin/xtables-legacy-multi" if selector[0]=="p3-iptables-rules" else expected[0])
+
+    def test_native_firewall_rejects_possible_module_activation(self):
+        with patch.object(e,"_p2_usb_field",return_value="0"), \
+                patch.object(e,"_guarded_stdout") as query:
+            with self.assertRaises(PermissionError):
+                e._native_firewall_binding("p3-nft-rules",end=123)
+            query.assert_not_called()
+
+    def test_native_firewall_backend_and_module_qualification(self):
+        def service(source, active):
+            return ("Id="+e.P3_FIREWALL_UNITS[source]+"\nLoadState=loaded\nActiveState="+active+
+                    "\nSubState="+("running" if active=="active" else "dead")+"\n").encode()
+        legacy=service("p3-firewall-legacy","inactive")
+        nft=service("p3-firewall-nft","active")
+        def field(path):
+            return "1" if path.name=="modules_disabled" else "live"
+        with patch.object(e,"_p2_usb_field",side_effect=field), \
+                patch.object(raw,"_trusted_vector",side_effect=lambda argv:argv), \
+                patch.object(e,"_guarded_stdout",side_effect=[legacy,nft]), \
+                patch.object(e,"_native_netns_stamp",return_value=("boot",1,2)), \
+                patch.object(e.Path,"stat",return_value=SimpleNamespace(st_dev=1,st_ino=2)):
+            stamp=e._native_firewall_binding("p3-nft-rules",end=123)
+            self.assertEqual(stamp[2],(("nf_tables",1,2),))
+        with patch.object(e,"_p2_usb_field",side_effect=field), \
+                patch.object(raw,"_trusted_vector",side_effect=lambda argv:argv), \
+                patch.object(e,"_guarded_stdout",side_effect=[service("p3-firewall-legacy","active"),nft]):
+            with self.assertRaises(PermissionError):
+                e._native_firewall_binding("p3-nft-rules",end=123)
+        with patch.object(e,"_p2_usb_field",side_effect=lambda path: "1" if path.name=="modules_disabled" else "coming"), \
+                patch.object(raw,"_trusted_vector",side_effect=lambda argv:argv), \
+                patch.object(e,"_guarded_stdout",side_effect=[legacy,nft]):
+            with self.assertRaises(PermissionError):
+                e._native_firewall_binding("p3-nft-rules",end=123)
+
+    def test_native_nic_saved_index_and_physical_binding(self):
+        link=Path("/sys/devices/pci0/eth/net/eno1")
+        device=Path("/sys/devices/pci0/eth")
+        driver=Path("/sys/bus/pci/drivers/igc")
+        resolved={"/sys/class/net/eno1":link,str(link/"device"):device,str(device/"driver"):driver}
+        with patch.object(e.Path,"resolve",autospec=True,side_effect=lambda path,**kw:resolved[str(path)]), \
+                patch.object(e.Path,"stat",return_value=SimpleNamespace(st_dev=1,st_ino=2)), \
+                patch.object(e,"_p2_usb_field",side_effect=lambda path:"active" if path.name=="runtime_status" else "2"), \
+                patch.object(e,"_native_netns_stamp",return_value=("boot",1,2)):
+            stamp=e._native_nic_binding("eno1",2)
+            self.assertEqual(stamp[1][2][0],str(driver))
+            with self.assertRaises(PermissionError):
+                e._native_nic_binding("eno1",3)
+            with self.assertRaises(PermissionError):
+                e._native_nic_binding("../eno1",2)
+
+    def test_native_worker_prepares_fixed_selectors_not_caller_argv(self):
+        from pve_deepaudit import mvp02_collector as c
+        window={"node":"fixture","since":1700000000,"until":1700000000+90*86400}
+        op=e.P3_NIC_IDS[0]
+        dispatch=c.Dispatch(op,"host",("/usr/sbin/ethtool","-i","eno1"))
+        with patch.object(c,"production_dispatch",return_value=(dispatch,"p3-nic-driver")), \
+                patch.object(c,"_p3_nic_targets",return_value=[{"ifname":"eno1","ifindex":2}]), \
+                patch.object(raw,"_trusted_vector",side_effect=lambda argv:argv):
+            _,_,command=e._prepare_registered_worker(None,node="fixture",window=window,operation=op,native=True)
+            self.assertEqual(json.loads(command[-1]),[op,"eno1",2])
+            self.assertIn("_native_guarded_network_worker",command[-2])
+        with patch.object(c,"production_dispatch",return_value=(dispatch,"p3-nic-driver")), \
+                patch.object(c,"_p3_nic_targets",return_value=[{"ifname":"eno2","ifindex":3}]), \
+                patch.object(raw,"_trusted_vector",side_effect=lambda argv:argv):
+            with self.assertRaises(PermissionError):
+                e._prepare_registered_worker(None,node="fixture",window=window,operation=op,native=True)
 
     def test_p2_cached_usb_inventory_drift_and_path_guard(self):
         devices=self.base/"devices"; root=self.base/"usb"; devices.mkdir(); root.mkdir()

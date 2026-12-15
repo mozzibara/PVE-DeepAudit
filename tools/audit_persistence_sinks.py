@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 200
+EXPECTED_CALLSITES = 202
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -35,8 +35,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("fixed-usb-device-read", "exact sealed sd disk, O_RDONLY/O_NONBLOCK/O_NOFOLLOW/CLOEXEC; same open description, explicit SAT power guard", "offline-host-read", "review-candidate"),
     ("mvp02_execution", "_p2_lvm_confined_report", "os.open"):
         ("fixed-lvm-device-read", "sealed eligible NVMe PV only; read-only/no-follow/nonblocking handle, before/after identity; not same-OFD LVM proof", "offline-host-read", "review-candidate"),
-    ("mvp02_execution", "_p2_lvm_confined_report", "subprocess.Popen"):
-        ("fixed-lvm-isolated-report", "exact scoped readonly argv; private device/config/runtime namespace, bounded pipe and deadline; production route denied pending P4", "private-fixture", "review-candidate"),
+    ("mvp02_execution", "_guarded_stdout", "subprocess.Popen"):
+        ("fixed-native-guarded-query", "fixed scoped LVM or NIC/firewall query in admitted leaf; transient bounded output and exact pre/post identity; no raw persistence", "private-session-pipe", "native-v3-candidate"),
     ("mvp02_execution", "read_pressure_summary", "open"):
         ("kernel-pressure-read", "six fixed procfs summaries, read-only ASCII, 64KiB cap; normalized counters only", "offline-host-read", "offline-fixture"),
     ("mvp02_execution", "_write_control", "os.open"):
@@ -65,6 +65,10 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("fixed-offline-replay", "private session path, fixed verifier, exact independent admission digest for Native, bounded receipt", "private-session", "fixture-or-native-candidate"),
     ("mvp02_execution", "_bounded_replay", "os.write"):
         ("fixed-replay-gate", "single release byte to just-created verifier pipe", "private-fixture", "offline-fixture"),
+    ("cli", "do_deep_plan", "sys.stdout.write"):
+        ("private-unsigned-plan", "canonical local v3 plan only; no signing, private key or actual audit result", "local-operator-stdout", "native-v3-candidate"),
+    ("mvp02_execution", "_native_guarded_network_worker", "sys.stdout.buffer.write"):
+        ("guarded-worker-pipe", "bounded fixed NIC/firewall output only after pre/post identity equality; parent projects before persistence", "private-session-pipe", "native-v3-candidate"),
     # UC STEP 02: 18 explicitly reviewed local-only sites (13 keys).
     # Raw persistence is NOT a portable/AI output and never changes legacy gates.
     ("local_audit", "_control_read", "os.open"):

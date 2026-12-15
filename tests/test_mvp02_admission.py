@@ -253,8 +253,8 @@ class DeepAdmissionTests(unittest.TestCase):
             # Test fixed routes only; the worker and cgroup are mocks.
             for op, kind, eligible in (("guest-nodes", "nodes", True), (ex.P3_NATIVE_PBS, ex.P3_NATIVE_PBS, True),
                 ("p3-docker-inventory", ex.P3_DOCKER, True), (raw.PERSONAL_USB_IDS[0], "usb-health", True),
-                (ex.P2_LVM_OPERATION, ex.P2_LVM_OPERATION, False), (ex.P3_NIC_IDS[0], "p3-nic-link", False),
-                ("p3-nft-rules", "p3-nft-rules", False)):
+                (ex.P2_LVM_OPERATION, ex.P2_LVM_OPERATION, True), (ex.P3_NIC_IDS[0], "p3-nic-link", True),
+                ("p3-nft-rules", "p3-nft-rules", True)):
                 with self.subTest(op=op):
                     d = c.Dispatch(op, "guest" if op == "p3-docker-inventory" else "host", ("/usr/bin/true",))
                     capture = dict(state="PARTIAL", reason="ACCESS_UNAVAILABLE", returncode=None,
@@ -270,6 +270,46 @@ class DeepAdmissionTests(unittest.TestCase):
                 worker.assert_not_called()
         finally:
             a._ACTIVE.reset(token)
+
+    def test_native_public_entry_checks_exact_private_plan_and_deadline(self):
+        commit="a"*40
+        digest=a._sha(self.raw)
+        confirmation="DEEP:"+commit+":"+digest
+        with patch.object(rm,"_require_root"), patch.object(rm,"_verify_control_origin"), \
+                patch.object(a,"_private_approval_input",side_effect=[self.raw,b"fixture signature"]) as read, \
+                patch.object(a,"_native_deep_exec",return_value={"exit_code":1}) as execute:
+            self.assertEqual(a.native_deep_exec(commit,self.folder/"plan",self.signature,digest,"wrong")["exit_code"],2)
+            read.assert_not_called()
+            execute.assert_not_called()
+            self.assertEqual(a.native_deep_exec(commit,self.folder/"plan",self.signature,digest,confirmation)["exit_code"],1)
+            self.assertEqual(execute.call_args.args,(commit,self.raw,self.signature))
+            self.assertIsInstance(execute.call_args.kwargs["deadline"],SessionDeadline)
+        with patch.object(rm,"_require_root"), patch.object(rm,"_verify_control_origin"), \
+                patch.object(a,"_private_approval_input",side_effect=[b"changed",b"fixture signature"]), \
+                patch.object(a,"_native_deep_exec") as execute:
+            self.assertEqual(a.native_deep_exec(commit,self.folder/"plan",self.signature,digest,confirmation)["exit_code"],2)
+            execute.assert_not_called()
+
+    def test_native_cli_deep_and_v2_remain_separate(self):
+        from pve_deepaudit import cli
+        import io
+        commit="a"*40
+        digest=a._sha(self.raw)
+        with patch.object(a,"native_deep_exec",return_value={"exit_code":1}) as execute, \
+                patch.object(rm,"native_personal_exec",return_value={"exit_code":0}) as old, \
+                patch("sys.stdout",new_callable=io.StringIO):
+            self.assertEqual(cli.main(["native-deep-exec","--expected-commit",commit,"--plan",str(self.folder/"plan"),
+                "--signature",str(self.signature),"--plan-sha256",digest,"--confirm","DEEP:"+commit+":"+digest]),1)
+            execute.assert_called_once()
+            old.assert_not_called()
+            self.assertEqual(cli.main(["native-personal-exec","--expected-commit",commit,"--confirm","PERSONAL:"+commit]),0)
+            old.assert_called_once()
+        with patch.object(a,"native_deep_plan",return_value=self.raw) as prepare, \
+                patch("sys.stdout",new_callable=io.StringIO) as stdout:
+            self.assertEqual(cli.main(["native-deep-plan","--expected-commit",commit,"--approval-id","1"*32,
+                "--issued-at","100","--expires-at","200"]),0)
+            self.assertEqual(stdout.getvalue().encode("ascii"),self.raw)
+            prepare.assert_called_once_with(commit,"1"*32,100,200)
 
     def test_native_exit_requires_semantic_coverage_not_capture_count(self):
         from pve_deepaudit import mvp02_collector as c, local_audit as raw

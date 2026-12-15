@@ -1,4 +1,4 @@
-"""P4 v3 signed admission and private C06 handoff; no public CLI or install grant."""
+"""P4 v3 signed admission and local Control C06 handoff; no install grant."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -235,17 +235,16 @@ def native_target_identity():
     return node, _sha(_canonical(["pve-deepaudit-native-target-v1", node, machine]))
 
 
-def _native_deep_exec(expected_commit, data, signature):
-    """Private Control candidate; no public CLI, install or signing operation.
+def _native_deep_exec(expected_commit, data, signature, *, deadline=None):
+    """Internal Control runner; only the separate v3 plan admits collection.
 
-    Entry starts the single deadline before trust and target observation.
-    Actual operator integration/approval remains a separate gate.
+    The local entrypoint hands off its original deadline. No install or signing.
     """
     import uuid
     from . import mvp02_collector as collector, local_audit as raw
     admitted = False
     try:
-        deadline = SessionDeadline()
+        deadline = SessionDeadline() if deadline is None else deadline
         rm._require_root()
         rm._verify_control_origin()
         node, target = native_target_identity()
@@ -259,7 +258,53 @@ def _native_deep_exec(expected_commit, data, signature):
             return collector._run_native_session(rm.native_audit_root(), manifest, deadline, node=node, window=window)
     except KeyboardInterrupt:
         return {"profile": rm.DEEP_PROFILE, "exit_code": 130, "integrity_verified": False}
-    except (rm.ReleaseDenied, raw.LocalAuditError, OSError, ValueError, RuntimeError):
+    except Exception:
         # No verified receipt or retry. A consumed slot remains consumed.
         return {"profile": rm.DEEP_PROFILE, "exit_code": 4 if admitted else 2,
                 "integrity_verified": False}
+
+
+def _private_approval_input(path, cap):
+    path = Path(path)
+    rm._protected_parent(path.parent)
+    meta = path.lstat()
+    _require(stat.S_ISREG(meta.st_mode) and meta.st_uid == meta.st_gid == 0
+             and meta.st_nlink == 1 and not meta.st_mode & 0o077)
+    return rm.read_regular_bounded(path, cap, min_bytes=1, require_private=True, require_single_link=True)
+
+
+def native_deep_exec(expected_commit, plan, signature, plan_sha256, confirmation):
+    """Local trusted Control entry; no key use, signing, installation or retry."""
+    try:
+        deadline = SessionDeadline()
+        _require(_hex(expected_commit,40) and _hex(plan_sha256,64)
+                 and confirmation == "DEEP:" + expected_commit + ":" + plan_sha256)
+        rm._require_root()
+        rm._verify_control_origin()
+        data = _private_approval_input(plan, MAX_PLAN)
+        _private_approval_input(signature, 8192)
+        _require(_sha(data) == plan_sha256 and deadline.remaining_ns(collection=True)>0)
+        return _native_deep_exec(expected_commit, data, Path(signature), deadline=deadline)
+    except KeyboardInterrupt:
+        return {"profile": rm.DEEP_PROFILE, "exit_code": 130, "integrity_verified": False}
+    except (rm.ReleaseDenied, OSError, ValueError, RuntimeError):
+        return {"profile": rm.DEEP_PROFILE, "exit_code": 2, "integrity_verified": False}
+
+
+def native_deep_plan(expected_commit, approval_id, issued_at, expires_at):
+    """Prepare unsigned canonical bytes from installed, independent trust.
+
+    This does not reserve or consume approval, sign, or run an audit.
+    """
+    rm._require_root()
+    rm._verify_control_origin()
+    with rm.native_release_session(expected_commit) as release:
+        signers, control_commit = rm._control_anchor()
+        control = rm.verify_bundle(rm.CONTROL, signers, require_root_owned=True)
+        _require(control["commit"] == control_commit and rm.native_services_inactive())
+        review = rm.review_deep_profile(rm.BASE / "releases" / release["release_id"], rm.TRUST,
+                                        expected_commit=expected_commit, expected_manifest_sha256=release["manifest_sha256"])
+        _, target = native_target_identity()
+        _require(type(issued_at) is int and type(expires_at) is int and issued_at <= int(time.time()) < expires_at)
+        return make_plan(review, control_commit=control_commit, control_manifest_sha256=control["manifest_sha256"],
+                         target_sha256=target, approval_id=approval_id, issued_at=issued_at, expires_at=expires_at)
