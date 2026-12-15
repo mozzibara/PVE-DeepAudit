@@ -132,7 +132,7 @@ from .local_audit import (
     _guest_json,
     _guest_metadata_eligibility,
     _guest_min_timeout,
-    _guest_probes,
+    _guest_probes as _legacy_guest_probes,
     _guest_report_documents,
     _guest_same,
     _guest_saved,
@@ -193,7 +193,7 @@ from .local_audit import (
     _raw_inputs,
     _read_blob,
     _read_segments,
-    _registered_local_guest_argv,
+    _registered_local_guest_argv as _legacy_registered_guest_argv,
     _reported_disk_keys,
     _runtime_service_label_observation,
     _sealed_backup_archive_relations,
@@ -1719,6 +1719,42 @@ def _guest_observation(fd, plan, target, prefix, size):
         return "TARGET_CHANGED" if before is not None and after is not None else "UNKNOWN", None
     return state, value
 
+# C06-only source additions; frozen local_audit.py and legacy command digests stay intact.
+C06_FREEBSD_VECTORS = MappingProxyType({
+    "interfaces": ("/sbin/ifconfig", "-l"),
+    "mountinfo": ("/sbin/mount", "-p"),
+    "freebsd-route": ("/usr/bin/netstat", "-rn"),
+    "freebsd-df": ("/bin/df", "-n", "-l", "-k", "-i"),
+    "freebsd-pf": ("/sbin/pfctl", "-s", "info"),
+    "freebsd-userland": ("/bin/freebsd-version", "-u"),
+})
+C06_INIT_VECTOR = ("/usr/bin/cat", "/proc/1/comm")
+
+
+def _guest_probes(plan, target):
+    base = _legacy_guest_probes(plan, target)
+    if plan.get("collector_profile") != C06_PLAN:
+        return base
+    pos = base.index("os") + 1
+    extra = ("freebsd-route", "freebsd-df", "freebsd-pf", "freebsd-userland") if target["type"] == "qemu" else ()
+    return (*base[:pos], "init-kind", *base[pos:], *extra)
+
+
+def _registered_local_guest_argv(argv, *, c06=False):
+    if _legacy_registered_guest_argv(argv):
+        return True
+    if not c06 or type(argv) is not tuple:
+        return False
+    from .admin_readonly_runtime import COMMAND_SECONDS
+    if (len(argv) >= 6 and argv[:2] == ("/usr/sbin/pct", "exec") and
+            re.fullmatch(r"[1-9][0-9]{2,8}", argv[2]) and argv[3:] == ("--", *C06_INIT_VECTOR)):
+        return True
+    return (len(argv) > 9 and argv[:3] == ("/usr/sbin/qm", "guest", "exec") and
+            re.fullmatch(r"[1-9][0-9]{2,8}", argv[3]) is not None and
+            argv[4:9] == ("--synchronous", "1", "--timeout", str(COMMAND_SECONDS), "--") and
+            argv[9:] in (*C06_FREEBSD_VECTORS.values(), C06_INIT_VECTOR))
+
+
 def _guest_platform(fd, plan, target, prefix, size):
     from .admin_readonly_runtime import _platform
     kernel = _guest_observation(fd, plan, target, prefix + "kernel", size)[1]
@@ -1738,7 +1774,7 @@ def _c06_platform(plan, os_text, kernel):
     return _platform(os_text, kernel)
 
 
-def _guest_metadata_packages(fd, plan, target, prefix, size, partition):
+def _guest_metadata_packages(fd, plan, target, prefix, size, partition, manager="deb"):
     probes = DEB_PAGES if partition else ("packages",)
     values = {}
     for probe in probes:
@@ -1746,7 +1782,22 @@ def _guest_metadata_packages(fd, plan, target, prefix, size, partition):
         values[probe] = (value, "observed" if state == "OBSERVED" else "unavailable")
     if partition:
         return _merge_deb_partitions(values)[0]
-    return _qualify_local_packages(_project_local_packages("deb", *values["packages"]))
+    return _qualify_local_packages(_project_local_packages(manager, *values["packages"]))
+
+
+# Keep Debian's existing dependency contract; only observed package evidence
+# qualifies the same fixed vectors on RPM/APK. Missing packages are not absence.
+def _c06_metadata_eligibility(plan, packages, probe, manager):
+    if manager == "deb":
+        return _guest_metadata_eligibility(packages, probe)
+    if plan.get("collector_profile") != C06_PLAN or manager not in ("rpm", "apk") or probe == GUEST_RUNTIME_PROBE:
+        return "PLATFORM_NOT_REVIEWED"
+    if type(packages) is not dict or packages.get("manager") != manager or packages.get("status") != "observed":
+        return "PACKAGE_INVENTORY_UNVERIFIED"
+    required = {"process-names": ("procps-ng",) if manager == "rpm" else ("procps-ng", "procps"),
+                "interfaces": ("iproute", "iproute2"), "listeners": ("iproute", "iproute2"),
+                "mountinfo": ("coreutils",)}[probe]
+    return "ELIGIBLE" if any(row["name"] in required for row in packages["packages"]) else "REQUIRED_PACKAGE_NOT_OBSERVED"
 
 def _guest_application_state(fd, plan, target, prefix, probe, size):
     """Only the reviewed Debian LXC package gate proves app applicability."""
@@ -1774,6 +1825,18 @@ def _guest_operation(fd, plan, target, prefix, probe, size):
         return Operation.OS if type(kernel) is str and kernel.startswith("Linux ") else None
     platform = _guest_platform(fd, plan, target, prefix, size)
     manager = LINUX_DISTRIBUTION_MANAGERS.get(platform["distribution_id"])
+    if plan.get("collector_profile") == C06_PLAN:
+        if probe == "init-kind":
+            kernel = _guest_observation(fd, plan, target, prefix + "kernel", size)[1]
+            return probe if type(kernel) is str and kernel.startswith("Linux ") else None
+        if probe in C06_FREEBSD_VECTORS and target["type"] == "qemu" and platform["distribution_id"] == "freebsd":
+            return probe
+        if probe.startswith("freebsd-"):
+            return None
+        if probe in GUEST_PROBES[3:]:
+            init = _guest_observation(fd, plan, target, prefix + "init-kind", size)[1]
+            if init in ("openrc-init\n", "busybox\n", "runit\n", "s6-svscan\n"):
+                return None
     partition = plan.get("partition_profile") == PARTITION_PROFILE and target["type"] == "qemu" and manager == "deb"
     if probe in DEB_PAGES:
         return Operation.DEB if partition else None
@@ -1795,10 +1858,10 @@ def _guest_operation(fd, plan, target, prefix, probe, size):
     if probe in (*GUEST_METADATA_PROBES, GUEST_RUNTIME_PROBE):
         if probe == GUEST_RUNTIME_PROBE and plan.get("runtime_profile") != GUEST_RUNTIME_PROFILE:
             return None
-        if manager != "deb" or plan.get("metadata_profile") != GUEST_METADATA_PROFILE:
+        if (manager != "deb" and not (plan.get("collector_profile") == C06_PLAN and manager in ("rpm", "apk") and probe != GUEST_RUNTIME_PROBE)) or plan.get("metadata_profile") != GUEST_METADATA_PROFILE:
             return None
-        packages = _guest_metadata_packages(fd, plan, target, prefix, size, partition)
-        if _guest_metadata_eligibility(packages, probe) != "ELIGIBLE":
+        packages = _guest_metadata_packages(fd, plan, target, prefix, size, partition, manager)
+        if _c06_metadata_eligibility(plan, packages, probe, manager) != "ELIGIBLE":
             return None
         return GUEST_RUNTIME_PROBE if probe == GUEST_RUNTIME_PROBE else Operation("linux-" + probe)
     if (plan.get("collector_profile") == C06_PLAN and target["type"] == "qemu" and
@@ -1926,6 +1989,13 @@ def _guest_expected_argv(fd, plan, op, size, *, route_index=None):
         except FileNotFoundError:
             return None
         if read_doc.get("argv_sha256") is None:
+            # A positively recorded pre-release unavailability of a new
+            # independent optional source cannot erase other sources. A
+            # released/uncertain read still needs every original guard.
+            if (plan.get("collector_profile") == C06_PLAN and prior in (*C06_FREEBSD_VECTORS, "init-kind")
+                    and read_doc.get("state") in ("ACCESS_UNAVAILABLE", "TOOL_MISSING")
+                    and read_doc.get("execution_uncertain") is False and not read_doc.get("streams")):
+                continue
             if _guest_operation(fd, plan, target, prefix, prior, size) is not None:
                 return None
             continue
@@ -1961,6 +2031,19 @@ def _guest_expected_argv(fd, plan, op, size, *, route_index=None):
             else:
                 argv = ("/usr/sbin/qm", "guest", "exec", target["vmid"], "--synchronous", "1",
                         "--timeout", str(COMMAND_SECONDS), "--", *GUEST_RUNTIME_ARGV)
+        elif plan.get("collector_profile") == C06_PLAN and operation in (*C06_FREEBSD_VECTORS, "init-kind"):
+            from .admin_readonly_runtime import COMMAND_SECONDS
+            vector = C06_INIT_VECTOR if operation == "init-kind" else C06_FREEBSD_VECTORS[operation]
+            if target["type"] == "lxc" and operation == "init-kind":
+                argv = ("/usr/sbin/pct", "exec", target["vmid"], "--", *vector)
+            elif target["type"] == "qemu":
+                caps = project_qga_capabilities(_guest_json(fd, prefix + "capabilities", size))
+                if not {"guest-exec", "guest-exec-status"} <= caps:
+                    return None
+                argv = ("/usr/sbin/qm", "guest", "exec", target["vmid"], "--synchronous", "1",
+                        "--timeout", str(COMMAND_SECONDS), "--", *vector)
+            else:
+                return None
         elif target["type"] == "lxc":
             argv = fixed_lxc_argv(target, operation)
         else:
@@ -1981,7 +2064,7 @@ def _guest_expected_argv(fd, plan, op, size, *, route_index=None):
                 argv = _partition_argv(argv, probe)
     except ValueError:
         return None
-    if not _registered_local_guest_argv(argv):
+    if not _registered_local_guest_argv(argv, c06=plan.get("collector_profile") == C06_PLAN):
         raise LocalAuditError("Unregistered guest argv")
     return argv
 
@@ -2137,6 +2220,31 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
             obs["haos_runtime"] = project_haos_runtime(value if state == "observed" else None)
             if row["operations"]["service-units"] == "OBSERVED":
                 row["operations"]["service-units"] = "PARTIAL" if obs["haos_runtime"]["status"] == "partial" else "PARSE_FAILED"
+        if plan.get("collector_profile") == C06_PLAN:
+            from . import mvp02_execution as execution
+            init, init_state = values["init-kind"]
+            if init_state == "observed":
+                try:
+                    kind = execution._p2_init_kind(init.encode("ascii"))
+                    obs["init_metadata"] = {"reported_init":kind.strip(), "reported_systemd_comm":kind == "systemd\n"}
+                    if kind in ("unknown\n", "init\n"):
+                        row["operations"]["init-kind"] = "PARTIAL"
+                except (ValueError, TypeError, UnicodeError):
+                    row["operations"]["init-kind"] = "PARSE_FAILED"
+            if init in ("openrc-init\n", "busybox\n", "runit\n", "s6-svscan\n"):
+                for probe in GUEST_PROBES[3:]:
+                    if row["capture_states"][probe] in ("ACCESS_UNAVAILABLE", "NOT_ATTEMPTED", "DEADLINE_NOT_STARTED"):
+                        row["operations"][probe] = "UNSUPPORTED"
+            if obs["platform"]["distribution_id"] == "freebsd":
+                for probe in ("freebsd-route", "freebsd-df", "freebsd-pf", "freebsd-userland"):
+                    value, state = values.get(probe, (None,"unavailable"))
+                    if state != "observed":
+                        continue
+                    try:
+                        obs.setdefault("freebsd_metadata", {})[probe] = execution._p2_freebsd_metadata(
+                            probe, value.encode("ascii"), projected=verdict.get("projected_fixture") is True)
+                    except (ValueError, TypeError, UnicodeError, RecursionError):
+                        row["operations"][probe] = "PARSE_FAILED"
         for page in DEB_PAGES:
             row["operations"].pop(page, None)
         if manager == "apk":
@@ -2151,7 +2259,7 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
             metadata, reasons = {}, {}
             for probe in GUEST_METADATA_PROBES:
                 if (plan.get("collector_profile") == C06_PLAN and obs["platform"]["distribution_id"] == "freebsd"
-                        and probe in ("process-names", "listeners")):
+                        and probe in ("process-names", "listeners", "interfaces", "mountinfo")):
                     from . import mvp02_execution as execution
                     value, state = values[probe]
                     reasons[probe] = "FREEBSD_FIXED_ROUTE"
@@ -2165,8 +2273,7 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
                     elif row["operations"][probe] == "OBSERVED":
                         row["operations"][probe] = "PARSE_FAILED"
                     continue
-                eligibility = (_guest_metadata_eligibility(obs.get("packages"), probe)
-                               if manager == "deb" else "PLATFORM_NOT_REVIEWED")
+                eligibility = _c06_metadata_eligibility(plan, obs.get("packages"), probe, manager)
                 reasons[probe] = eligibility
                 # Never normalize unqualified or failed reads, even if a
                 # synthetic/old capture returned bytes for an ineligible route.
@@ -2252,7 +2359,8 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
                           "packages": GUEST_PROBES[2:3],
                           "systemd": GUEST_PROBES[3:], "linux_metadata": GUEST_METADATA_PROBES,
                           "qga_metadata": QGA_DIRECT_PROBES, "runtime_executables": (GUEST_RUNTIME_PROBE,),
-                          "freebsd_metadata": ("process-names", "listeners"), "haos_runtime": ("service-units",)}
+                          "freebsd_metadata": ("process-names", "listeners", "interfaces", "mountinfo", "freebsd-route", "freebsd-df", "freebsd-pf", "freebsd-userland"),
+                          "init_metadata": ("init-kind",), "haos_runtime": ("service-units",)}
         failures = {}
         for section, detail in obs.items():
             if section not in section_probes:
@@ -2262,7 +2370,7 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
                 # Already qualified by the separate fixed FreeBSD parser.
                 row["observations"][section] = detail
                 continue
-            if section in ("qga_metadata", "runtime_executables", "systemd", "freebsd_metadata", "haos_runtime"):
+            if section in ("qga_metadata", "runtime_executables", "systemd", "freebsd_metadata", "init_metadata", "haos_runtime"):
                 # Each detail is a closed enum/count projection, not raw metadata.
                 row["observations"][section] = detail
                 continue

@@ -410,6 +410,60 @@ class ExecutionTests(unittest.TestCase):
         self.assertTrue(e._verify_projected_stdout("dm-info", data, node="fixture"))
         self.assertFalse(e._verify_projected_stdout("dm-info", b"vg-lv|253|0|LVM-PRIVATE_SENTINEL|L--w\n", node="fixture"))
 
+    def test_p2_mount_capacity_fixed_child_and_drift(self):
+        import subprocess
+        text = Path("/proc/self/mountinfo").read_text()
+        rows = {}
+        for line in text.splitlines():
+            left, sep, right = line.partition(" - ")
+            a, b = left.split(), right.split()
+            if not sep or len(a) < 6 or len(b) != 3:
+                self.fail("Unqualified disposable mount fixture")
+            rows.setdefault(a[4], []).append([a[0], a[2], a[3], b[0], b[1]])
+        base = next((p for p in ("/dev/shm", "/tmp") if len(rows.get(p, [])) == 1 and rows[p][0][3] == "tmpfs" and Path(p).is_dir()), None)
+        self.assertIsNotNone(base, "No supported memory-backed fixture mount")
+        with tempfile.TemporaryDirectory(dir=base) as fixture:
+            path = str(Path(fixture) / "data")
+            Path(path).mkdir()
+            chain = {p:v[0] for p,v in rows.items() if p == "/" or path == p or path.startswith(p+"/")}
+            self.assertTrue(all(len(rows[p]) == 1 for p in chain))
+            def run(target, expected):
+                payload = json.dumps([target,expected,"",0],separators=(",", ":"))
+                result = subprocess.run(("/usr/bin/python3","-I","-B","-c",e.P2_MOUNT_PROGRAM,payload),capture_output=True,check=True,timeout=10)
+                return e._p2_mount_result(json.loads(result.stdout))
+            self.assertEqual(run(path,chain)["state"],"OBSERVED")
+            drift = {**chain, base:["0",*chain[base][1:]]}
+            self.assertEqual(run(path,drift)["state"],"ACCESS_UNAVAILABLE")
+            link = Path(fixture)/"link"; link.symlink_to(path)
+            self.assertEqual(run(str(link),chain)["state"],"ACCESS_UNAVAILABLE")
+
+    def test_p2_hardware_storage_and_freebsd_negative_projections(self):
+        for kind,data in (("p2-dmi",b"No SMBIOS available\n"),
+                          ("p2-pci",b"0000:00:01.0 0106: 8086:1234\n0000:00:01.0 0106: 8086:1234\n"),
+                          ("p2-usb-ids",b'[{"bus":"001","device":"001","vid":"1234","pid":"5678","serial":"SECRET"}]'),
+                          ("p2-sensors",b'{"chip":{"channel":{"temp1_input":NaN}}}'),
+                          ("p2-zfs-snapshots",b"tank/data@s1\t10\t20\tbad\n"),
+                          ("freebsd-route",b"default via 192.0.2.1 dev eth0\n"),
+                          ("freebsd-mountinfo",b"1 1 8:1 / / rw - ext4 /dev/sda rw\n"),
+                          ("freebsd-df",b"Filesystem 1K-blocks Used Available Use% Mounted on\n")):
+            with self.subTest(kind=kind),self.assertRaises((ValueError,TypeError)):
+                e._project_stdout(kind,data,node="fixture")
+        with self.assertRaises(ValueError):
+            e._p2_mount_result({"state":"OBSERVED","counters":{"f_frsize":1,"f_blocks":1,"f_bfree":2,"f_bavail":1,"f_files":0,"f_ffree":0,"f_favail":0}})
+        self.assertFalse(e._verify_projected_stdout("p2-pci",b"[]",node="fixture"))
+        self.assertEqual(e._project_stdout("init-kind",b"PRIVATE_SENTINEL\n",node="fixture"),("SUCCESS",b"unknown\n"))
+
+    def test_p2_cached_usb_inventory_drift_and_path_guard(self):
+        devices=self.base/"devices"; root=self.base/"usb"; devices.mkdir(); root.mkdir()
+        usb=devices/"1-1";usb.mkdir()
+        for k,v in {"busnum":"1","devnum":"2","idVendor":"152d","idProduct":"0578","serial":"PRIVATE_SENTINEL"}.items():
+            (usb/k).write_text(v+"\n")
+        (root/"1-1").symlink_to(usb)
+        self.assertEqual(e._p2_usb_inventory(root,devices),[{"bus":"001","device":"002","vid":"152d","pid":"0578"}])
+        (root/"1-2").symlink_to(self.base)
+        with self.assertRaises(ValueError):
+            e._p2_usb_inventory(root,devices)
+
     def test_p2_usb_sysfs_attachment_and_power(self):
         bridge = Path("/sys/devices/pci0000:00/usb1/1-2")
         interface = bridge / "1-2:1.0"

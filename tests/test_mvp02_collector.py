@@ -846,6 +846,90 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(h["source_states"]["service-units"], "PARTIAL")
         self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(f.read_bytes() for f in path.iterdir()))
 
+    def test_p2_hardware_zfs_mount_capacity_and_replay(self):
+        _, _, data = self.fixtures(0)
+        hw = {"p2-dmi": b"Handle 0x0000, DMI type 0, 24 bytes\nBIOS Information\n\tVersion: 1.2\n\tRelease Date: 01/02/2024\nHandle 0x0001, DMI type 17, 40 bytes\nMemory Device\n\tSize: 16 GB\n\tSpeed: 3200 MT/s\n\tSerial Number: PRIVATE_SENTINEL\nHandle 0x0002, DMI type 17, 40 bytes\nMemory Device\n\tSize: No Module Installed\n",
+              "p2-pci": b"0000:00:01.0 0106: 8086:1234 (rev 02)\n\tKernel driver in use: ahci\n",
+              "p2-usb-ids": blob([{"bus":"001","device":"002","vid":"152d","pid":"0578"}]),
+              "p2-sensors": blob({"PRIVATE_SENTINEL":{"Adapter":"ISA adapter","fan label":{"fan1_input":1200},"temp label":{"temp1_input":42.5}}}),
+              "p2-zfs-properties": b"tank/data\tfilesystem\t100\t200\t50\t-\t0\t0\n",
+              "p2-zfs-snapshots": b"tank/data@s1\t10\t40\t1700000000\n"}
+        for op, payload in hw.items():
+            data[ex.P2_HOST_VECTORS[op]] = payload
+        data[raw._fixed_host_vectors("personal-zpool-status",v2=False,window=self.window)[0]] = (
+            b"  pool: tank\n state: ONLINE\n  scan: scrub repaired 0B in 00:01:00 with 0 errors\nconfig:\n        tank ONLINE 0 0 0\n          /dev/disk/by-id/PRIVATE_SENTINEL ONLINE 0 0 0\n")
+        mounts=("1 1 0:1 / / rw - overlay overlay rw\n2 1 8:1 / /mnt/local rw - ext4 /dev/sda1 rw\n"
+                "3 1 0:3 / /mnt/remote rw - nfs PRIVATE_SENTINEL rw\n4 3 8:2 / /mnt/remote/local rw - ext4 /dev/sdb1 rw\n"
+                "5 1 0:4 / /mnt/auto rw - autofs systemd rw\n6 5 8:3 / /mnt/auto/local rw - ext4 /dev/sdc1 rw\n")
+        data[raw._fixed_host_vectors("host-mountinfo",v2=False,window=self.window)[0]]=mounts.encode()
+        _, sealed = ex._project_stdout("mountinfo-guard", mounts.encode(),node="fixture")
+        selected = [r for r in ex._p2_mount_targets(sealed) if r["selection_state"]=="SELECTED"]
+        self.assertEqual([r["mountpoint"] for r in selected],["/mnt/local"])
+        counters={"f_frsize":4096,"f_blocks":100,"f_bfree":50,"f_bavail":40,"f_files":10,"f_ffree":8,"f_favail":8}
+        data[("/usr/bin/python3","-I","-B","-c",ex.P2_MOUNT_PROGRAM,selected[0]["payload"])]=blob({"state":"OBSERVED","counters":counters})
+        data[raw._fixed_host_vectors("pve-storage-config",v2=False,window=self.window)[0]]=blob([{"storage":"vg-test","type":"lvmthin","vgname":"vg","thinpool":"thin","password":"PRIVATE_SENTINEL"}])
+        data[raw._fixed_host_vectors("host-block-transport",v2=False,window=self.window)[0]]=blob({"blockdevices":[{"name":"sda","type":"disk","children":[{"name":"vg-thin","type":"lvm"}]}]})
+        path = self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        rows=lambda field:json.loads((path/f"host-control-p2_passive-{field}-0000.json").read_text())["rows"]
+        self.assertEqual(rows("p2_dmi")[1]["size_bytes"],16*1024**3)
+        self.assertEqual(rows("p2_pci")[0]["driver"],"ahci")
+        self.assertEqual(rows("p2_usb_ids")[0]["vid"],"152d")
+        self.assertEqual(rows("p2_sensors")[1]["milli_value"],42500)
+        self.assertEqual(rows("p2_zfs_properties")[0]["referenced"],50)
+        self.assertEqual(rows("p2_zfs_snapshots")[0]["creation"],1700000000)
+        self.assertEqual(rows("p2_zpool_status")[0]["scan"],"SCRUB_COMPLETED")
+        self.assertEqual([r["selection_state"] for r in rows("mount_capacity")],["MOUNT_UNQUALIFIED","SELECTED","MOUNT_UNQUALIFIED"])
+        self.assertEqual(rows("mount_capacity")[1]["observation"]["counters"],counters)
+        relation=json.loads((path/"host-control-control-storage_backing_labels-0000.json").read_text())["rows"][0]
+        self.assertTrue(relation["thinpool_label_observed"])
+        self.assertFalse(relation["backend_membership_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
+
+    def test_p2_freebsd_remaining_sources_and_linux_init(self):
+        from pve_deepaudit.admin_readonly_runtime import fixed_qga_argv, ApplianceOperation, _APPLIANCE_FIXED
+        _, _, data = self.fixtures(3, kind="qemu")
+        caps = frozenset(("guest-exec","guest-exec-status"))
+        reply=lambda text:blob({"exited":1,"exitcode":0,"out-data":text})
+        for vmid in ("100","101","102"):
+            target={"vmid":vmid,"type":"qemu","route":"qga-probe","state":"running","reason":"candidate-only"}
+            data[("/usr/sbin/qm","guest","cmd",vmid,"info")]=blob({"supported_commands":[{"name":n,"enabled":True} for n in sorted(caps)]})
+            kernel=fixed_qga_argv(target,Operation.KERNEL,caps);prefix=kernel[:-2]
+            data[kernel]=reply("FreeBSD 14.2 amd64\n" if vmid=="100" else "Linux 6.1 x86_64\n")
+            if vmid=="100":
+                for op, text in ((ApplianceOperation.FREEBSD_PACKAGES,"pkg\t2.0\n"),(ApplianceOperation.FREEBSD_PROCESSES,"sshd\n"),(ApplianceOperation.FREEBSD_LISTENERS,"USER COMMAND PID FD PROTO LOCAL ADDRESS FOREIGN ADDRESS\nroot sshd 12 3 tcp4 *:22 *:*\n")):
+                    data[(*prefix,*_APPLIANCE_FIXED[op][1])]=reply(text)
+                for probe, text in {"interfaces":"em0 lo0\n","mountinfo":"/dev/ada0p2 / ufs rw 1 1\nPRIVATE_SENTINEL /tmp tmpfs rw 0 0\n",
+                    "freebsd-route":"Routing tables\nInternet:\nDestination Gateway Flags Netif Expire\ndefault 192.0.2.1 UGS em0\n",
+                    "freebsd-df":"Filesystem 1024-blocks Used Avail Capacity iused ifree %iused Mounted on\n/dev/ada0p2 100 20 80 20% 10 90 10% /\n",
+                    "freebsd-pf":"Status: Enabled for 0 days\n  current entries 2\n", "freebsd-userland":"14.2-RELEASE-p1\n"}.items():
+                    data[(*prefix,*deep.C06_FREEBSD_VECTORS[probe])]=reply(text)
+            else:
+                data[fixed_qga_argv(target,Operation.OS,caps)]=reply("ID=fedora\nVERSION_ID=40\n" if vmid=="101" else "ID=unreviewed\nVERSION_ID=1\n")
+                data[(*prefix,*deep.C06_INIT_VECTOR)]=reply("openrc-init\n" if vmid=="101" else "PRIVATE_SENTINEL\n")
+                if vmid=="101":
+                    data[fixed_qga_argv(target,Operation.RPM,caps)]=reply("bash\t5.2\tx86_64\nprocps-ng\t4.0\tx86_64\n")
+                    data[fixed_qga_argv(target,Operation.PROCESS_NAMES,caps)]=reply("sshd\n")
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        guest=json.loads((path/"guest-000.json").read_text());obs=guest["observations"]["freebsd_metadata"]
+        self.assertEqual(obs["interfaces"]["items_observed"],2)
+        self.assertEqual(obs["mountinfo"]["items_observed"],2)
+        self.assertEqual(obs["freebsd-route"]["default_rows"],1)
+        self.assertEqual(obs["freebsd-df"]["rows"][0]["inodes_free"],90)
+        self.assertEqual(obs["freebsd-pf"]["state_entries"],2)
+        self.assertEqual(obs["freebsd-userland"]["version"],"14.2-RELEASE-p1")
+        r=json.loads((path/"guest-001.json").read_text())
+        self.assertEqual(r["observations"]["packages"]["manager"],"rpm")
+        self.assertEqual(r["observations"]["init_metadata"]["reported_init"],"openrc-init")
+        self.assertEqual(r["observations"]["linux_metadata"]["linux-process-names"]["items_observed"],1)
+        self.assertEqual(r["source_states"]["service-units"],"UNSUPPORTED")
+        u=json.loads((path/"guest-002.json").read_text())
+        self.assertEqual(u["observations"]["init_metadata"]["reported_init"],"unknown")
+        self.assertEqual(u["source_states"]["init-kind"],"PARTIAL")
+        self.assertIsNone(json.loads((path/"g002-packages-read.start.json").read_text())["argv"])
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
+
     def test_p2_backup_metadata_guarded_routes_and_replay(self):
         _, _, data = self.fixtures(0)
         stores=[{"storage":"local-test","type":"dir","path":"/mnt/test","content":"backup","is_mountpoint":1,"password":"PRIVATE_SENTINEL"},

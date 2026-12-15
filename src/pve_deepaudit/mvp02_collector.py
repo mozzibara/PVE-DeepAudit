@@ -26,9 +26,9 @@ CORE = ("kernel", "cpu", "block-devices", "interfaces", "systemd-units", "pve-ve
         "host-platform", "host-os-release", "device-boot-before", "device-instance-before",
         "host-block-transport", "device-instance-after", "device-boot-after", "host-memory", "pve-node-status")
 DETAIL = tuple(dict.fromkeys((*raw.HOST_DOMAIN_REGISTRY, *raw.HOST_EXTRA_REGISTRY,
-                             *raw.HOST_INVENTORY_REGISTRY, *raw.HOST_RUNTIME_REGISTRY, "usb-tree")))
+                             *raw.HOST_INVENTORY_REGISTRY, *raw.HOST_RUNTIME_REGISTRY, "usb-tree", *ex.P2_HOST_VECTORS)))
 DEEP = ("pve-storage-config", "pve-backup-jobs", *raw.HOST_PERSONAL_REGISTRY, *raw.HOST_PERSONAL_EXTENDED_REGISTRY,
-        *raw.PERSONAL_USB_IDS, *raw.PERSONAL_BACKUP_IDS)
+        *raw.PERSONAL_USB_IDS, *ex.P2_MOUNT_IDS, *raw.PERSONAL_BACKUP_IDS)
 PAGES = raw.ADAPTIVE_PAGE_IDS
 # 512 is now a document-layout threshold, never a target admission limit.
 PAGED_INVENTORY_THRESHOLD = 512
@@ -59,7 +59,7 @@ def _work_specs(plan, selected, external):
     for i, target in enumerate(selected):
         key = target["type"] + ":" + target["vmid"]
         prefix = f"g{i:03d}-"
-        for probe in raw._guest_probes(plan, target):
+        for probe in deep._guest_probes(plan, target):
             stage = 1 if probe in (*raw.QGA_DIRECT_PROBES, "kernel", "os") else 3 if probe in raw.GUEST_APPLIANCE_REGISTRY else 2
             yield key, stage, probe, prefix + probe, raw.DEB_PAGES.index(probe) if probe in raw.DEB_PAGES else None
     for i, target in enumerate(external):
@@ -128,6 +128,17 @@ def _p2_usb_inputs(fd, node):
         qualified("device-boot-after", "usb-boot-digest"))
 
 
+def _p2_mount_inputs(fd, node):
+    state, data = raw._guest_saved(fd, "host-mountinfo", ex.SEGMENT)
+    if state != "SUCCESS":
+        return None
+    try:
+        state, projected = ex._project_stdout("mountinfo-guard", data, node=node)
+        return ex._p2_mount_targets(projected) if state == "SUCCESS" else None
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        return None
+
+
 def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
     """Canonical typed dispatch candidate; never accepts caller argv.
 
@@ -146,6 +157,10 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
         vector = None if target is None else ("/usr/bin/python3", "-I", "-B", "-c", ex.USB_HEALTH_PROGRAM,
             json.dumps(target["selector"], separators=(",", ":")))
         return Dispatch(operation, "host", vector)
+    if operation in ex.P2_MOUNT_IDS:
+        target = next((r for r in _p2_mount_inputs(fd,node) or () if r.get("operation") == operation), None)
+        vector = None if target is None else ("/usr/bin/python3", "-I", "-B", "-c", ex.P2_MOUNT_PROGRAM, target["payload"])
+        return Dispatch(operation, "host", vector)
     if operation in raw.PERSONAL_BACKUP_IDS:
         # Exact existing guarded helper; selectors come only from sealed
         # source evidence and never from the caller or an arbitrary path.
@@ -158,6 +173,8 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
             if len(payload.encode("utf-8")) <= 8192:
                 vector = ("/usr/bin/python3", "-I", "-B", "-c", raw.BACKUP_ARTIFACT_PROGRAM, payload)
         return Dispatch(operation, "host", vector)
+    if operation in ex.P2_HOST_VECTORS:
+        return Dispatch(operation, "host", ex.P2_HOST_VECTORS[operation])
     if operation in (*CORE, *DETAIL, *DEEP, *PAGES):
         try:
             vector = raw._fixed_host_vectors(operation, v2=False, window=window)[0]
@@ -181,7 +198,7 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
         vector = _target_path(node, selected[index], "config" if initial[2] == "config" else "status/current")
     else:
         vector = deep._guest_expected_argv(fd, plan, operation, ex.SEGMENT, route_index=route_index)
-    if vector is not None and not raw._registered_local_guest_argv(vector):
+    if vector is not None and not deep._registered_local_guest_argv(vector, c06=True):
         raise raw.LocalAuditError("C06 unregistered fixed guest vector")
     if vector is not None and raw._guest_min_timeout((*raw.RESOURCE_WRAPPER, *vector)) > 30:
         raise raw.LocalAuditError("C06 fixed guest timeout unsupported")
@@ -216,8 +233,11 @@ def projection_kind(dispatch):
                       **{op: "usb-boot-digest" for op in ("device-boot-before", "device-boot-after")},
                       **{op: "usb-instances" for op in ("device-instance-before", "device-instance-after")},
                       **{source: kind for kind, (source, _) in ex.P2_STORAGE.items()},
+                      **{op: op for op in ex.P2_HOST_VECTORS},
+                      "personal-zpool-status": "p2-zpool-status",
                       "pve-storage-config": "backup-storage-config", "pve-backup-jobs": "backup-jobs",
                       **{op:"backup-artifact" for op in raw.PERSONAL_BACKUP_IDS},
+                      **{op:"p2-mount-capacity" for op in ex.P2_MOUNT_IDS},
                       "cluster-status": "cluster-status", "host-packages": "packages-deb",
                       **{op: "usb-health" for op in raw.PERSONAL_USB_IDS},
                       "host-block-transport": "usb-block-topology", "block-devices": "block-topology",
@@ -259,6 +279,10 @@ def projection_kind(dispatch):
                                 break
                     elif probe in ("service-files", "service-units", "timer-files", "timer-units"):
                         projection = probe
+                    elif remote and probe in deep.C06_FREEBSD_VECTORS and vector[9:] == deep.C06_FREEBSD_VECTORS[probe]:
+                        projection = probe if probe.startswith("freebsd-") else "freebsd-" + probe
+                    elif probe == "init-kind" and vector[9 if remote else 4:] == deep.C06_INIT_VECTOR:
+                        projection = "init-kind"
                     elif probe == "interfaces":
                         projection = "linux-interfaces"
                     elif remote and probe in ("process-names", "listeners") and vector[9:] in (
@@ -1073,6 +1097,17 @@ def _collect(ledger, manifest, deadline):
             state, why = ("OBSERVED", "CAPTURE_COMPLETE") if capture == "SUCCESS" else (
                 "UNCERTAIN_EXECUTION" if ledger.last_outcome and ledger.last_outcome["execution_uncertain"] else "PARTIAL",
                 ledger.last_outcome["reason"] if ledger.last_outcome else capture)
+            if state == "OBSERVED" and w.source in ("p2-dmi","p2-pci"):
+                try:
+                    _, data = raw._guest_saved(fd,w.slot,ex.SEGMENT)
+                    rows = ex._p2_host_typed(w.source,data,projected=ledger.projected)
+                    if (w.source == "p2-pci" and any(r["driver"] is None for r in rows) or
+                        w.source == "p2-dmi" and (not {"bios","memory-slot"} <= {r["kind"] for r in rows} or any(
+                            (r["kind"] == "bios" and (r["version"] is None or r["date"] is None)) or
+                            (r["kind"] == "memory-slot" and (r["size_bytes"] is None or r["size_bytes"] != 0 and r["speed"] is None)) for r in rows))):
+                        state, why = "PARTIAL", "HARDWARE_FIELDS_UNQUALIFIED"
+                except (ValueError, TypeError, UnicodeError, RecursionError):
+                    state, why = "PARTIAL", "HARDWARE_FIELDS_UNQUALIFIED"
             if state == "OBSERVED" and w.source in ("host-service-files","host-service-units","host-timer-files","host-timer-units"):
                 _, data = raw._guest_saved(fd, w.slot, ex.SEGMENT)
                 try:
@@ -1093,6 +1128,18 @@ def _collect(ledger, manifest, deadline):
                                  "ACCESS_UNAVAILABLE" if why == "ACCESS_UNAVAILABLE" else "PARTIAL")
                     except (ValueError, TypeError, UnicodeError, RecursionError):
                         state, why = "PARTIAL", "USB_HEALTH_UNQUALIFIED"
+            if w.source in ex.P2_MOUNT_IDS:
+                mount_candidates = _p2_mount_inputs(fd,node)
+                target = next((r for r in mount_candidates or () if r.get("operation") == w.source), None)
+                if target is None and mount_candidates is not None and state != "UNCERTAIN_EXECUTION":
+                    state, why = "NOT_APPLICABLE", "NO_QUALIFIED_MOUNT_FOR_SLOT"
+                elif state == "OBSERVED":
+                    try:
+                        detail = ex._p2_mount_result(raw._guest_json(fd,w.slot,ex.SEGMENT))
+                        if detail["state"] != "OBSERVED":
+                            state, why = "PARTIAL", detail["state"]
+                    except (ValueError, TypeError, UnicodeError, RecursionError):
+                        state, why = "PARTIAL", "MOUNT_CAPACITY_UNQUALIFIED"
             if w.source in raw.PERSONAL_BACKUP_IDS:
                 backup_candidates = raw._storage_artifact_inputs(fd, window, ex.SEGMENT, mounted_local=True)
                 backup_target = next((r for r in backup_candidates or () if r.get("operation") == w.source), None)
@@ -1113,7 +1160,7 @@ def _collect(ledger, manifest, deadline):
             launched = False
             read_reason = None
             for phase in raw.GUEST_PHASES:
-                if phase == "read" and target["type"] == "qemu" and w.source == raw._guest_probes(plan, target)[0]:
+                if phase == "read" and target["type"] == "qemu" and w.source == deep._guest_probes(plan, target)[0]:
                     op = w.slot.split("-", 1)[0] + "-capabilities"
                     dispatch = route(op, plan)
                     if not deep._guest_same(guards[unit.target], deep._guest_guard(fd, plan, target, w.slot, "pre", ex.SEGMENT)):
@@ -1150,6 +1197,12 @@ def _collect(ledger, manifest, deadline):
                 elif observed == "OBSERVED":
                     guards[unit.target] = after
                     state, why = "OBSERVED", "GUARDED_CAPTURE_COMPLETE"
+                    if w.source == "init-kind":
+                        try:
+                            if ex._p2_init_kind(value.encode("ascii")) in ("unknown\n", "init\n"):
+                                state, why = "PARTIAL", "INIT_KIND_UNQUALIFIED"
+                        except (ValueError, TypeError, UnicodeError, AttributeError):
+                            state, why = "PARTIAL", "INIT_KIND_UNQUALIFIED"
                     if w.source in ("service-files","service-units","timer-files","timer-units"):
                         if (w.source == "service-units" and deep._guest_platform(fd, plan, target,
                                 w.slot.split("-",1)[0]+"-", ex.SEGMENT)["distribution_id"] == "haos"):
@@ -1169,10 +1222,16 @@ def _collect(ledger, manifest, deadline):
                             state, why = "NOT_APPLICABLE", "APPLICATION_ABSENCE_QUALIFIED"
                         elif applicability == "UNKNOWN":
                             state, why = "PARTIAL", "APPLICATION_APPLICABILITY_UNKNOWN"
-                    if (w.source in raw.GUEST_PROBES[3:] and not launched and observed == "ACCESS_UNAVAILABLE"
-                            and read_reason != "PROJECTION_UNREVIEWED" and
-                            deep._guest_platform(fd, plan, target, w.slot.split("-", 1)[0]+"-", ex.SEGMENT)["distribution_id"] == "alpine"):
-                        state, why = "UNSUPPORTED", "SYSTEMD_PROFILE_UNSUPPORTED"
+                    if (not launched and observed == "ACCESS_UNAVAILABLE" and read_reason != "PROJECTION_UNREVIEWED"
+                            and (w.source in raw.GUEST_PROBES[3:] or w.source.startswith("freebsd-"))):
+                        prefix = w.slot.split("-", 1)[0] + "-"
+                        platform = deep._guest_platform(fd, plan, target, prefix, ex.SEGMENT)
+                        if w.source in raw.GUEST_PROBES[3:]:
+                            init = deep._guest_observation(fd, plan, target, prefix+"init-kind", ex.SEGMENT)[1]
+                            if platform["distribution_id"] == "alpine" or init in ("openrc-init\n", "busybox\n", "runit\n", "s6-svscan\n"):
+                                state, why = "UNSUPPORTED", "SYSTEMD_PROFILE_UNSUPPORTED"
+                        if w.source.startswith("freebsd-") and platform["distribution_id"] not in (None, "freebsd"):
+                            state, why = "NOT_APPLICABLE", "FREEBSD_PLATFORM_NOT_MATCHED"
         fair.settle(unit.key, state)
         if state == "UNCERTAIN_EXECUTION":
             blocked.add(unit.target)
@@ -1245,6 +1304,18 @@ def _collect(ledger, manifest, deadline):
                              ex._p2_storage_rows(kind, data.decode("ascii")))
         except (ValueError, TypeError, UnicodeError, RecursionError):
             continue
+    for source in (*ex.P2_HOST_VECTORS, "personal-zpool-status"):
+        state, data = raw._guest_saved(fd, source, ex.SEGMENT)
+        if state != "SUCCESS":
+            continue
+        kind = source if source in ex.P2_HOST_VECTORS else "p2-zpool-status"
+        try:
+            if not ledger.projected:
+                state, data = ex._project_stdout(kind, data, node=node)
+            if state == "SUCCESS" and ex._verify_projected_stdout(kind, data, node=node):
+                p2[kind.replace("-", "_")] = json.loads(data)
+        except (ValueError, TypeError, UnicodeError, RecursionError):
+            continue
     def identity(source, kind):
         state, data = raw._guest_saved(fd, source, ex.SEGMENT)
         if state != "SUCCESS":
@@ -1276,6 +1347,20 @@ def _collect(ledger, manifest, deadline):
                        capture_state=ledger.results.get(op, {}).get("state", "NOT_ATTEMPTED"))
         usb_rows.append(row)
     p2["usb_health"] = usb_rows
+    mount_rows = []
+    mount_targets = _p2_mount_inputs(fd,node)
+    for target in mount_targets or ():
+        row = {k:target[k] for k in ("mountpoint","selection_state")}
+        op = target.get("operation")
+        if op is not None:
+            row.update(evidence_id=op, capture_state=ledger.results.get(op,{}).get("state","NOT_ATTEMPTED"))
+            try:
+                row["observation"] = ex._p2_mount_result(raw._guest_json(fd,op,ex.SEGMENT))
+            except (ValueError, TypeError, UnicodeError, RecursionError):
+                row["observation"] = None
+        mount_rows.append(row)
+    p2["mount_capacity"] = mount_rows
+    p2["mount_capacity_scope"] = {"inventory_qualified":mount_targets is not None,"target_limit":len(ex.P2_MOUNT_IDS),"full_inventory_verified":False}
     host["host_control_detail"]["observations"]["p2_passive"] = p2
     # Every candidate storage is represented, including unmounted/shared,
     # unsupported and the existing finite eight-slot limit. No content read.

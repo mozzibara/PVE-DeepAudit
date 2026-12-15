@@ -56,6 +56,253 @@ P2_STORAGE = MappingProxyType({
 })
 
 
+# C06-only fixed observations; no filesystem activation, generic shell, or broad LVM scan.
+P2_HOST_VECTORS = MappingProxyType({
+    "p2-dmi": ("/usr/sbin/dmidecode", "--dev-mem", "/dev/null", "--type", "0,17"),
+    "p2-pci": ("/usr/bin/lspci", "-A", "linux-sysfs", "-D", "-n", "-k"),
+    "p2-usb-ids": ("/usr/bin/python3", "-I", "-B", "-c",
+                   "from pve_deepaudit.mvp02_execution import _p2_usb_inventory_worker; _p2_usb_inventory_worker()"),
+    "p2-sensors": ("/usr/bin/sensors", "-j"),
+    "p2-zfs-properties": ("/usr/sbin/zfs", "list", "-H", "-p", "-t", "filesystem,volume",
+                         "-o", "name,type,used,avail,refer,volsize,quota,reservation"),
+    "p2-zfs-snapshots": ("/usr/sbin/zfs", "list", "-H", "-p", "-t", "snapshot",
+                         "-o", "name,used,refer,creation"),
+})
+P2_HOST_TYPED = frozenset((*P2_HOST_VECTORS, "p2-zpool-status"))
+P2_FREEBSD_TYPED = frozenset(("freebsd-process-names", "freebsd-listeners", "freebsd-interfaces",
+    "freebsd-mountinfo", "freebsd-route", "freebsd-df", "freebsd-pf", "freebsd-userland"))
+
+
+def _p2_init_kind(data):
+    value = data.decode("ascii", "strict").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.+-]{1,64}", value):
+        raise ValueError("Unqualified init comm")
+    return (value if value in ("systemd", "openrc-init", "init", "busybox", "runit", "s6-svscan") else "unknown") + "\n"
+
+
+def _p2_uint(value, maximum=2**64-1):
+    return type(value) is int and 0 <= value <= maximum
+
+
+def _p2_num(text):
+    if not re.fullmatch(r"[0-9]{1,20}", text) or int(text) >= 2**64:
+        raise ValueError("Counter outside bound")
+    return int(text)
+
+
+def _p2_name(value):
+    return type(value) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:+@/-]{0,511}", value) is not None and all(
+        part not in ("", ".", "..") for part in value.split("/"))
+
+
+def _p2_host_typed(kind, data, *, projected=False):
+    import math
+    text = data.decode("ascii", "strict")
+    if len(text) > PROJECTION_CAP:
+        raise ValueError("P2 source cap")
+    if projected:
+        rows = json.loads(text, object_pairs_hook=raw._unique_pairs, parse_constant=raw._invalid_constant,
+                          parse_float=raw._finite_float)
+    elif kind == "p2-dmi":
+        rows = []
+        blocks = re.split(r"(?m)^Handle 0x[0-9A-Fa-f]{4}, DMI type (0|17), [0-9]+ bytes\s*$", text)
+        for k, block in zip(blocks[1::2], blocks[2::2]):
+            fields = {}
+            for line in block.splitlines():
+                key, sep, val = line.strip().partition(":")
+                if sep and key in ("Version", "Release Date", "Size", "Speed", "Configured Memory Speed"):
+                    if key in fields:
+                        raise ValueError("Duplicate DMI field")
+                    fields[key] = val.strip()
+            if k == "0":
+                version, date = fields.get("Version", ""), fields.get("Release Date", "")
+                rows.append({"kind":"bios", "version":version if re.fullmatch(r"[A-Za-z0-9_.+ -]{1,64}", version) else None,
+                             "date":date if re.fullmatch(r"[0-9]{2}/[0-9]{2}/[0-9]{4}", date) else None})
+            else:
+                size = fields.get("Size", "")
+                m = re.fullmatch(r"([0-9]{1,10}) (kB|MB|GB|TB)", size)
+                amount = 0 if size == "No Module Installed" else int(m[1])*1024**("kB MB GB TB".split().index(m[2])+1) if m else None
+                speed = re.fullmatch(r"([0-9]{1,7}) (MT/s|MHz)", fields.get("Configured Memory Speed", fields.get("Speed", "")))
+                rows.append({"kind":"memory-slot", "slot":sum(r["kind"]=="memory-slot" for r in rows), "size_bytes":amount,
+                             "speed":int(speed[1]) if speed else None, "speed_unit":speed[2] if speed else None})
+        if not rows:
+            raise ValueError("DMI unavailable")
+    elif kind == "p2-pci":
+        rows = []
+        for line in text.splitlines():
+            m = re.fullmatch(r"([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]) ([0-9a-f]{4}): ([0-9a-f]{4}):([0-9a-f]{4})(?: \(rev [0-9a-f]{2}\))?", line)
+            if m:
+                rows.append(dict(zip(("address","class","vendor","device"),m.groups()), driver=None))
+            elif rows and (m := re.fullmatch(r"\s+Kernel driver in use: ([A-Za-z0-9_-]{1,64})", line)):
+                if rows[-1]["driver"] is not None:
+                    raise ValueError("Duplicate PCI driver")
+                rows[-1]["driver"] = m[1]
+            elif not (rows and re.fullmatch(r"\s+(?:Subsystem: [0-9a-f]{4}:[0-9a-f]{4}|Kernel modules: [A-Za-z0-9_, -]{1,512})", line)):
+                raise ValueError("Unqualified PCI row")
+        if not rows:
+            raise ValueError("No PCI rows")
+    elif kind == "p2-usb-ids":
+        rows = json.loads(text, object_pairs_hook=raw._unique_pairs)
+    elif kind == "p2-sensors":
+        rows = []
+        source = json.loads(text, object_pairs_hook=raw._unique_pairs, parse_constant=raw._invalid_constant,
+                            parse_float=raw._finite_float)
+        if type(source) is not dict or len(source) > 128:
+            raise ValueError("Sensor source shape")
+        for ci, chip in enumerate(source.values()):
+            if type(chip) is not dict or len(chip) > 256:
+                raise ValueError("Sensor chip shape")
+            for channel in chip.values():
+                if type(channel) is not dict:
+                    continue  # Adapter label is not sensor evidence.
+                for key,val in channel.items():
+                    m = re.fullmatch(r"(temp|fan|in|power|curr|energy|humidity)([0-9]{1,4})_input", key)
+                    if m:
+                        if type(val) not in (int,float) or not -10**9 <= val <= 10**9 or not math.isfinite(val):
+                            raise ValueError("Unqualified sensor value")
+                        rows.append({"chip":ci, "kind":m[1], "channel":int(m[2]), "milli_value":round(val*1000)})
+        if not rows:
+            raise ValueError("No supported sensor rows")
+    elif kind == "p2-zpool-status":
+        from .storage_risk_assurance import _POOL, _VDEV
+        result = raw._personal_extended_host_detail(lambda op: text if op == "personal-zpool-status" else None,
+                                                    {"personal-zpool-status":"SUCCESS"})
+        if result["source_states"]["personal-zpool-status"] != "OBSERVED":
+            raise ValueError("Unqualified pool status")
+        rows, pool = [], None
+        for line in text.splitlines():
+            if (m := _POOL.match(line)):
+                pool = m[1]
+                rows.append({"pool":pool,"vdev_rows":0,"row_read_error_sum":0,"row_write_error_sum":0,"row_checksum_error_sum":0,"scan":"UNKNOWN"})
+            elif (m := re.fullmatch(r"\s*scan:\s*(.*)", line)) and pool is not None:
+                v = m[1].lower()
+                rows[-1]["scan"] = ("SCRUB_RUNNING" if v.startswith("scrub in progress") else "SCRUB_COMPLETED" if v.startswith("scrub repaired") else
+                                    "RESILVER_RUNNING" if v.startswith("resilver in progress") else "RESILVER_COMPLETED" if v.startswith("resilvered") else
+                                    "NONE_REPORTED" if v == "none requested" else "UNKNOWN")
+        by_pool = {r["pool"]:r for r in rows}
+        if len(by_pool) != len(rows):
+            raise ValueError("Duplicate pool")
+        for v in result["rows"]["zfs_vdevs"]:
+            r = by_pool[v["pool"]]; r["vdev_rows"] += 1
+            for key, source in (("row_read_error_sum","read_errors"),("row_write_error_sum","write_errors"),("row_checksum_error_sum","checksum_errors")):
+                r[key] += v[source]
+    else:
+        rows = []
+        keys = ("name","type","used","available","referenced","volsize","quota","reservation") if kind == "p2-zfs-properties" else ("name","used","referenced","creation")
+        for line in text.splitlines():
+            cells = line.split("\t")
+            if len(cells) != len(keys):
+                raise ValueError("ZFS column shape")
+            row = dict(zip(keys,cells))
+            for key in keys:
+                if key not in ("name","type"):
+                    row[key] = None if row[key] == "-" else _p2_num(row[key])
+            rows.append(row)
+    if (type(rows) is not list or len(rows) > 1024 or
+            (kind in ("p2-dmi","p2-pci","p2-sensors") and not rows)):
+        raise ValueError("P2 row bound")
+    seen = set()
+    for row in rows:
+        if type(row) is not dict:
+            raise ValueError("P2 row shape")
+        if kind == "p2-dmi":
+            if row.get("kind") == "bios":
+                ok = set(row)=={"kind","version","date"} and (row["version"] is None or type(row["version"]) is str and re.fullmatch(r"[A-Za-z0-9_.+ -]{1,64}",row["version"])) and (row["date"] is None or type(row["date"]) is str and re.fullmatch(r"[0-9]{2}/[0-9]{2}/[0-9]{4}",row["date"]))
+                identity = ("bios",)
+            else:
+                ok = (set(row)=={"kind","slot","size_bytes","speed","speed_unit"} and row["kind"]=="memory-slot" and _p2_uint(row["slot"],1023) and
+                      (row["size_bytes"] is None or _p2_uint(row["size_bytes"])) and
+                      ((row["speed"] is None and row["speed_unit"] is None) or (_p2_uint(row["speed"],9999999) and row["speed_unit"] in ("MT/s","MHz"))))
+                identity = ("memory-slot",row.get("slot"))
+        elif kind == "p2-pci":
+            ok = (set(row)=={"address","class","vendor","device","driver"} and type(row["address"]) is str and re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]",row["address"]) and
+                  all(type(row[k]) is str and re.fullmatch(r"[0-9a-f]{4}",row[k]) for k in ("class","vendor","device")) and
+                  (row["driver"] is None or type(row["driver"]) is str and re.fullmatch(r"[A-Za-z0-9_-]{1,64}",row["driver"])))
+            identity = row.get("address")
+        elif kind == "p2-usb-ids":
+            ok = set(row)=={"bus","device","vid","pid"} and all(type(row[k]) is str and re.fullmatch(r"[0-9]{3}",row[k]) for k in ("bus","device")) and all(type(row[k]) is str and re.fullmatch(r"[0-9a-f]{4}",row[k]) for k in ("vid","pid"))
+            identity = (row.get("bus"),row.get("device"))
+        elif kind == "p2-sensors":
+            ok = (set(row)=={"chip","kind","channel","milli_value"} and _p2_uint(row["chip"],127) and _p2_uint(row["channel"],9999) and row["kind"] in ("temp","fan","in","power","curr","energy","humidity") and type(row["milli_value"]) is int and abs(row["milli_value"]) <= 10**12)
+            identity = (row.get("chip"),row.get("kind"),row.get("channel"))
+        elif kind == "p2-zpool-status":
+            ok = (set(row)=={"pool","vdev_rows","row_read_error_sum","row_write_error_sum","row_checksum_error_sum","scan"} and _p2_name(row["pool"]) and _p2_uint(row["vdev_rows"],1024) and row["vdev_rows"] > 0 and all(_p2_uint(row[k]) for k in ("row_read_error_sum","row_write_error_sum","row_checksum_error_sum")) and row["scan"] in ("SCRUB_RUNNING","SCRUB_COMPLETED","RESILVER_RUNNING","RESILVER_COMPLETED","NONE_REPORTED","UNKNOWN"))
+            identity = row.get("pool")
+        else:
+            keys = {"name","type","used","available","referenced","volsize","quota","reservation"} if kind == "p2-zfs-properties" else {"name","used","referenced","creation"}
+            ok = set(row)==keys and _p2_name(row["name"]) and all(row[k] is None or _p2_uint(row[k]) for k in keys-{"name","type"})
+            if ok:
+                ok = (row["type"] in ("filesystem","volume") and "@" not in row["name"]) if kind == "p2-zfs-properties" else row["name"].count("@")==1 and not row["name"].endswith("@") and row["creation"] is not None
+            identity = row.get("name")
+        if not ok or identity in seen:
+            raise ValueError("Unqualified or duplicate P2 row")
+        seen.add(identity)
+    return rows
+
+
+P2_MOUNT_IDS = tuple("p2-mount-capacity-" + str(i) for i in range(8))
+# Reuse the existing private directory/mount-id guard verbatim except the
+# root mount has no component to open. Never enumerate directory contents.
+P2_MOUNT_PROGRAM = raw.BACKUP_ARTIFACT_PROGRAM.split("result = {'state':", 1)[0].replace(
+    "for part in path[1:].split('/'):", "for part in filter(None, path[1:].split('/')):") + r'''result = {"state":"ACCESS_UNAVAILABLE","counters":None}
+try:
+    with ExitStack() as stack:
+        pinned = open_path(stack)
+        before = os.fstat(pinned)
+        info = os.fstatvfs(pinned)
+        after = open_path(stack)
+        if not os.path.samestat(before, os.fstat(after)) or mounts() != expected:
+            raise ValueError('mount changed')
+        result = {"state":"OBSERVED","counters":{k:getattr(info,k) for k in
+            ("f_frsize","f_blocks","f_bfree","f_bavail","f_files","f_ffree","f_favail")}}
+except (OSError, ValueError):
+    pass
+print(json.dumps(result, sort_keys=True, separators=(',', ':')))
+'''
+
+
+def _p2_mount_targets(data):
+    # Input is already sealed and normalized by mountinfo-guard.
+    rows = {}
+    for line in data.decode("ascii").splitlines():
+        left, _, right = line.partition(" - ")
+        a,b = left.split(),right.split()
+        rows.setdefault(a[4],[]).append([a[0],a[2],a[3],b[0],b[1]])
+    local = {"ext4","xfs","btrfs","zfs","tmpfs"}
+    allowed = local | {"overlay","devtmpfs"}
+    result, count = [], 0
+    for path, mounts in sorted(rows.items()):
+        if not any(m[3] in local for m in mounts):
+            continue
+        matching = {p: m for p,m in rows.items() if p == "/" or path == p or path.startswith(p+"/")}
+        entry = {"mountpoint":path,"selection_state":"MOUNT_UNQUALIFIED"}
+        if len(matching) <= 32 and all(len(v)==1 and v[0][3] in allowed and v[0][4] != "unqualified" for v in matching.values()):
+            if count >= len(P2_MOUNT_IDS):
+                entry["selection_state"] = "TARGET_LIMIT"
+            else:
+                chain = {p:v[0] for p,v in matching.items()}
+                payload = json.dumps([path,chain,"",0],sort_keys=True,separators=(",", ":"))
+                if len(payload.encode("ascii")) <= 8192:
+                    entry.update(selection_state="SELECTED",operation=P2_MOUNT_IDS[count],payload=payload)
+                    count += 1
+        result.append(entry)
+    return result
+
+
+def _p2_mount_result(value):
+    if type(value) is not dict or set(value) != {"state","counters"}:
+        raise ValueError("Unqualified capacity receipt")
+    state, c = value["state"],value["counters"]
+    if state == "ACCESS_UNAVAILABLE" and c is None:
+        return value
+    keys = {"f_frsize","f_blocks","f_bfree","f_bavail","f_files","f_ffree","f_favail"}
+    if (state != "OBSERVED" or type(c) is not dict or set(c) != keys or not all(_p2_uint(v) for v in c.values()) or
+            not 0 < c["f_frsize"] <= 2**32 or not 0 <= c["f_bavail"] <= c["f_bfree"] <= c["f_blocks"] or
+            not 0 <= c["f_favail"] <= c["f_ffree"] <= c["f_files"]):
+        raise ValueError("Unqualified capacity counters")
+    return value
+
+
 def _p2_storage_rows(kind, text):
     source, field = P2_STORAGE[kind]
     result = raw._personal_extended_host_detail(lambda op: text if op == source else None, {source: "SUCCESS"})
@@ -157,6 +404,31 @@ def _p2_usb_field(path):
     if len(data) > 128:
         raise ValueError("USB sysfs field bound")
     return data.decode("ascii", "strict").strip()
+
+
+def _p2_usb_inventory(root=Path("/sys/bus/usb/devices"), devices=Path("/sys/devices")):
+    def snapshot():
+        rows = []
+        entries = sorted(p for p in root.iterdir() if re.fullmatch(r"(?:usb[0-9]+|[0-9]+-[0-9]+(?:\.[0-9]+)*)",p.name))
+        if len(entries) > 1024:
+            raise ValueError("USB inventory cap")
+        for path in entries:
+            resolved = path.resolve(strict=True)
+            if devices not in resolved.parents:
+                raise ValueError("USB sysfs path unqualified")
+            bus, dev, vid, pid = (_p2_usb_field(resolved/k) for k in ("busnum","devnum","idVendor","idProduct"))
+            if not all(re.fullmatch(r"[0-9]{1,3}",n) and 0 < int(n) <= 999 for n in (bus,dev)):
+                raise ValueError("USB address unqualified")
+            rows.append({"bus":f"{int(bus):03d}","device":f"{int(dev):03d}","vid":vid,"pid":pid})
+        return rows
+    before = snapshot()
+    if before != snapshot():
+        raise ValueError("USB sysfs inventory changed")
+    return _p2_host_typed("p2-usb-ids", json.dumps(before).encode("ascii"), projected=True)
+
+
+def _p2_usb_inventory_worker():
+    print(json.dumps(_p2_usb_inventory(), sort_keys=True, separators=(",", ":")))
 
 
 def _p2_usb_sysfs(name, dev, seq):
@@ -733,9 +1005,91 @@ def _normalized_count(kind, data):
     return value
 
 
+def _p2_freebsd_extra(kind, text, projected):
+    from .admin_readonly_projection import project_pf_info
+    if projected:
+        value = json.loads(text, object_pairs_hook=raw._unique_pairs)
+    elif kind == "freebsd-userland":
+        value = {"status":"observed", "version":text.strip()}
+    elif kind == "freebsd-pf":
+        value = project_pf_info(text)
+    elif kind == "freebsd-interfaces":
+        names = text.split()
+        if not names or len(names) != len(set(names)) or not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,31}", n) for n in names):
+            raise ValueError("FreeBSD interface list")
+        value = {"status":"observed","items_observed":len(names)}
+    elif kind == "freebsd-route":
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        if not lines or lines.pop(0) != "Routing tables":
+            raise ValueError("FreeBSD route header")
+        counts, defaults, family, header = {"Internet:":0,"Internet6:":0}, 0, None, False
+        seen = set()
+        for line in lines:
+            if line in counts and line not in seen:
+                family, header = line, False; seen.add(line)
+            elif family is not None and not header and line.split()[:3] == ["Destination","Gateway","Flags"] and "Netif" in line.split():
+                header = True
+            elif family is not None and header:
+                cols = line.split()
+                if not 4 <= len(cols) <= 9 or not re.fullmatch(r"[A-Za-z]+", cols[2]):
+                    raise ValueError("FreeBSD route row")
+                counts[family] += 1; defaults += cols[0] == "default"
+            else:
+                raise ValueError("FreeBSD route section")
+        if not seen or not header:
+            raise ValueError("Incomplete route table")
+        value = {"status":"observed","ipv4_rows":counts["Internet:"],"ipv6_rows":counts["Internet6:"],"default_rows":defaults}
+    elif kind == "freebsd-mountinfo":
+        seen, rows = set(), 0
+        for line in text.splitlines():
+            cols = line.split()
+            if (len(cols)!=6 or not cols[1].startswith("/") or cols[1] in seen or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",cols[2]) or
+                    not all(re.fullmatch(r"[0-9]{1,10}", x) for x in cols[4:])):
+                raise ValueError("FreeBSD mount row")
+            seen.add(cols[1]); rows += 1
+        if "/" not in seen:
+            raise ValueError("FreeBSD root mount missing")
+        value = {"status":"observed","items_observed":rows}
+    elif kind == "freebsd-df":
+        lines = text.splitlines()
+        if not lines or lines[0].split() != ["Filesystem","1024-blocks","Used","Avail","Capacity","iused","ifree","%iused","Mounted","on"]:
+            raise ValueError("FreeBSD df header")
+        seen, rows = set(), []
+        for line in lines[1:]:
+            cells = line.split()
+            if len(cells)!=9 or not cells[8].startswith("/") or cells[8] in seen or not all(re.fullmatch(r"-?[0-9]{1,20}%",cells[i]) or cells[i]=="-" for i in (4,7)):
+                raise ValueError("FreeBSD df row")
+            seen.add(cells[8])
+            available = int(cells[3]) if re.fullmatch(r"-?[0-9]{1,20}",cells[3]) else None
+            rows.append({"blocks_kib":_p2_num(cells[1]),"used_kib":_p2_num(cells[2]),"available_kib":available,
+                         "inodes_used":_p2_num(cells[5]),"inodes_free":_p2_num(cells[6])})
+        value = {"status":"observed","cached_only":True,"rows":rows}
+    else:
+        raise ValueError("Unregistered FreeBSD projection")
+    if type(value) is not dict or value.get("status") != "observed":
+        raise ValueError("FreeBSD metadata unqualified")
+    if kind == "freebsd-userland":
+        ok = set(value)=={"status","version"} and type(value["version"]) is str and re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}-(?:RELEASE|STABLE|CURRENT)(?:-p[0-9]{1,6})?",value["version"]) is not None
+    elif kind == "freebsd-pf":
+        ok = set(value)=={"status","enabled","state_entries"} and type(value["enabled"]) is bool and _p2_uint(value["state_entries"],10**12-1)
+    elif kind == "freebsd-route":
+        ok = set(value)=={"status","ipv4_rows","ipv6_rows","default_rows"} and all(_p2_uint(value[k],1024) for k in ("ipv4_rows","ipv6_rows","default_rows")) and value["default_rows"] <= value["ipv4_rows"]+value["ipv6_rows"] <= 1024
+    elif kind == "freebsd-df":
+        ok = (set(value)=={"status","cached_only","rows"} and value["cached_only"] is True and type(value["rows"]) is list and 0 < len(value["rows"]) <= 128 and
+              all(type(r) is dict and set(r)=={"blocks_kib","used_kib","available_kib","inodes_used","inodes_free"} and
+                  all(_p2_uint(r[k]) for k in ("blocks_kib","used_kib","inodes_used","inodes_free")) and type(r["available_kib"]) is int and abs(r["available_kib"])<2**64 for r in value["rows"]))
+    else:
+        ok = set(value)=={"status","items_observed"} and _p2_uint(value["items_observed"],1024) and value["items_observed"] > 0
+    if not ok:
+        raise ValueError("FreeBSD metadata shape")
+    return value
+
+
 def _p2_freebsd_metadata(kind, data, *, projected=False):
     from .admin_readonly_projection import (_PROCESS, project_freebsd_listeners, validate_freebsd_listeners)
     text = data.decode("ascii", "strict")
+    if kind not in ("freebsd-process-names", "freebsd-listeners"):
+        return _p2_freebsd_extra(kind, text, projected)
     if projected:
         value = json.loads(text, object_pairs_hook=raw._unique_pairs)
         if kind == "freebsd-listeners":
@@ -773,7 +1127,7 @@ def _qga_exec_projection(kind):
         "kernel", "os-release", "packages-deb", "packages-rpm", "packages-apk", "packages-freebsd",
         "service-files", "service-units", "timer-files", "timer-units",
         "linux-interfaces", "count-linux-process-names", "count-linux-listeners", "count-linux-mountinfo",
-        "freebsd-process-names", "freebsd-listeners",
+        *P2_FREEBSD_TYPED, "init-kind",
         *raw.DEB_PAGES)}
 
 
@@ -813,7 +1167,9 @@ def _verify_projected_stdout(kind, data, *, node):
                     and value[keys[3]] + value[keys[4]] <= value[keys[2]] <= value[keys[1]]
                     and value["disk_attachment_verified"] is False and value["evidence_id"] == "usb-tree"
                     and json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data)
-        if base in ("freebsd-process-names", "freebsd-listeners"):
+        if kind in P2_HOST_TYPED:
+            return json.dumps(_p2_host_typed(kind, data, projected=True), sort_keys=True, separators=(",", ":")).encode("ascii") == data
+        if base in P2_FREEBSD_TYPED:
             if kind != base:
                 from . import mvp02_local_audit as deep
                 state, output = deep.qga_completion(data, encoding="pve-text")
@@ -943,7 +1299,11 @@ def _project_stdout(kind, data, *, node):
         if next((m["status"] for m in metrics if "pressure-"+m["resource"] == kind), None) != "observed":
             raise ValueError("Unqualified pressure observation")
         return "SUCCESS", projected.encode("ascii")
-    if kind in ("freebsd-process-names", "freebsd-listeners"):
+    if kind == "init-kind":
+        return "SUCCESS", _p2_init_kind(data).encode("ascii")
+    if kind in P2_HOST_TYPED:
+        return "SUCCESS", encoded(_p2_host_typed(kind, data))
+    if kind in P2_FREEBSD_TYPED:
         return "SUCCESS", encoded(_p2_freebsd_metadata(kind, data))
     if kind == "packages-freebsd":
         from .admin_readonly_projection import project_freebsd_packages
@@ -1088,6 +1448,12 @@ def _project_stdout(kind, data, *, node):
         for item, original in zip(rows, value):
             if item["storage"] != original.get("storage"):
                 raise ValueError("Storage selection identity mismatch")
+            if item.get("type") in ("lvm", "lvmthin", "zfspool"):
+                for field in (("pool",) if item["type"] == "zfspool" else ("vgname", "thinpool")):
+                    label = original.get(field)
+                    if (type(label) is str and len(label) <= 240 and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,126}", part) for part in label.split("/")) and
+                            (field == "pool" or "/" not in label)):
+                        item[field] = label
             if item.get("type") != "dir":
                 continue
             path = original.get("path")
@@ -1108,6 +1474,8 @@ def _project_stdout(kind, data, *, node):
             if "content-dirs" in original:
                 item["content-dirs"] = True  # presence only, never arbitrary override
         return "SUCCESS", encoded(rows)
+    if kind == "p2-mount-capacity":
+        return "SUCCESS", encoded(_p2_mount_result(value))
     if kind == "backup-artifact":
         if raw._storage_artifact_observation(value) is None:
             raise ValueError("Unqualified backup metadata")
