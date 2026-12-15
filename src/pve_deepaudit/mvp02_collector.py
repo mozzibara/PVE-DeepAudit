@@ -28,7 +28,7 @@ CORE = ("kernel", "cpu", "block-devices", "interfaces", "systemd-units", "pve-ve
 DETAIL = tuple(dict.fromkeys((*raw.HOST_DOMAIN_REGISTRY, *raw.HOST_EXTRA_REGISTRY,
                              *raw.HOST_INVENTORY_REGISTRY, *raw.HOST_RUNTIME_REGISTRY, "usb-tree", *ex.P2_HOST_VECTORS)))
 DEEP = ("pve-storage-config", "pve-backup-jobs", *raw.HOST_PERSONAL_REGISTRY, *raw.HOST_PERSONAL_EXTENDED_REGISTRY,
-        *raw.PERSONAL_USB_IDS, *ex.P2_MOUNT_IDS, *raw.PERSONAL_BACKUP_IDS)
+        *raw.PERSONAL_USB_IDS, ex.P2_LVM_OPERATION, *ex.P2_MOUNT_IDS, *raw.PERSONAL_BACKUP_IDS)
 PAGES = raw.ADAPTIVE_PAGE_IDS
 # 512 is now a document-layout threshold, never a target admission limit.
 PAGED_INVENTORY_THRESHOLD = 512
@@ -139,6 +139,111 @@ def _p2_mount_inputs(fd, node):
         return None
 
 
+def _p2_lvm_inputs(fd, node):
+    def saved(source, kind):
+        state,data=raw._guest_saved(fd,source,ex.SEGMENT)
+        if state!="SUCCESS":
+            return None
+        try:
+            if not ex._verify_projected_stdout(kind,data,node=node):
+                state,data=ex._project_stdout(kind,data,node=node)
+            if state=="SUCCESS" and ex._verify_projected_stdout(kind,data,node=node):
+                return data.decode("ascii") if kind=="usb-boot-digest" else json.loads(data)
+        except (ValueError,TypeError,UnicodeError,RecursionError):
+            return None
+    block=saved("host-block-transport","usb-block-topology")
+    if block is None:
+        return None
+    return ex._p2_lvm_selectors({"blockdevices":block["blockdevices"]},
+        saved("device-instance-before","usb-instances"),saved("device-instance-after","usb-instances"),
+        saved("device-boot-before","usb-boot-digest"),saved("device-boot-after","usb-boot-digest"))
+
+
+def _p2_lvm_observation(fd,node,*,projected):
+    selected=_p2_lvm_inputs(fd,node)
+    value=raw._guest_json(fd,ex.P2_LVM_OPERATION,ex.SEGMENT)
+    if not selected or value is None:
+        return None
+    try:
+        receipt=ex._p2_lvm_result(value,projected=projected)
+        if receipt["devices"]!=sorted(r[0] for r in selected):
+            return None
+        return receipt
+    except (ValueError,TypeError,UnicodeError,RecursionError):
+        return None
+
+
+def _p2_backend_membership(config, stores, lvm, zfs, *, node):
+    """Exact declared volid -> typed backend metadata, never live attachment."""
+    from .storage_detail_preview import volume_target
+    if type(config) is not dict or type(stores) is not list:
+        return []
+    inventory={r["storage"]:r for r in stores}
+    rows=[]
+    for slot, value in sorted(config.items()):
+        if not re.fullmatch(r"(?:ide|sata|scsi|virtio|unused|mp)[0-9]{1,3}|rootfs|efidisk0|tpmstate0",slot):
+            continue
+        if type(value) is not str or len(value)>4096:
+            continue
+        cells=value.split(",")
+        selector=cells[0].removeprefix("file=").removeprefix("volume=")
+        parsed=volume_target(selector)
+        if parsed is None or any(v.startswith(("file=","volume=")) for v in cells[1:]):
+            continue
+        store_id, volume=parsed
+        row={"slot":slot,"storage":store_id,"volume":volume,"state":"BACKEND_UNQUALIFIED",
+             "backend_membership_verified":False,"physical_backing_verified":False,"effective_attachment_verified":False,
+             "evidence_ids":["pve-storage-config"]}
+        rows.append(row)
+        store=inventory.get(store_id,{})
+        plugin=store.get("type")
+        if plugin not in ("lvm","lvmthin","zfspool"):
+            continue
+        if (store.get("shared",0) not in (0,"0",False) or store.get("disable",0) not in (0,"0",False) or
+                ("nodes" in store and node not in store["nodes"].split(","))):
+            row["state"]="NONLOCAL_OR_DISABLED_BACKEND"
+            continue
+        if not re.fullmatch(r"(?:vm|base|subvol)-[1-9][0-9]{2,8}-(?:disk-[0-9]{1,9}|cloudinit)",volume):
+            row["state"]="UNSUPPORTED_VOLUME_SELECTOR"
+            continue
+        if plugin=="zfspool":
+            pool=store.get("pool")
+            if type(pool) is not str:
+                continue
+            if any(other is not store and other.get("type")=="zfspool" and type(other.get("pool")) is str and
+                   (other["pool"]==pool or other["pool"].startswith(pool+"/") or pool.startswith(other["pool"]+"/")) for other in stores):
+                row["state"]="AMBIGUOUS_STORAGE_ALIAS"
+                continue
+            dataset=pool+"/"+volume
+            row["evidence_ids"].append("p2-zfs-properties")
+            matches=[r for r in zfs or () if r["name"]==dataset and r["type"]==("filesystem" if volume.startswith("subvol-") else "volume")]
+            if len(matches)==1:
+                row.update(state="BACKEND_METADATA_MATCH",backend_membership_verified=True)
+        else:
+            vg=store.get("vgname")
+            if type(vg) is not str or (plugin=="lvmthin" and type(store.get("thinpool")) is not str):
+                continue
+            if any(other is not store and other.get("type") in ("lvm","lvmthin") and other.get("vgname")==vg for other in stores):
+                row["state"]="AMBIGUOUS_STORAGE_ALIAS"
+                continue
+            row["evidence_ids"].append(ex.P2_LVM_OPERATION)
+            if lvm is None or lvm["state"]!="CAPTURED":
+                continue
+            data=lvm["report"]
+            group=next((r for r in data["vgs"] if r["name"]==vg and r["complete"]),None)
+            lv=next((r for r in data["lvs"] if r["vg"]==vg and r["name"]==volume and r["qualified"]),None)
+            if group is not None and lv is not None and (plugin=="lvmthin" and lv["kind"]=="thin-volume" and lv["pool"]==store["thinpool"] or
+                    plugin=="lvm" and lv["kind"]=="other" and lv["pool"] is None):
+                row.update(state="BACKEND_METADATA_MATCH",backend_membership_verified=True)
+    # Duplicate declared volume attachment is ambiguous, even if metadata
+    # matches. Never resolve aliases by picking the first row.
+    counts=Counter((r["storage"],r["volume"]) for r in rows)
+    for r in rows:
+        if counts[r["storage"],r["volume"]]>1:
+            r.update(state="AMBIGUOUS_VOLUME_REFERENCE",backend_membership_verified=False)
+    return rows
+
+
 def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
     """Canonical typed dispatch candidate; never accepts caller argv.
 
@@ -157,6 +262,10 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
         vector = None if target is None else ("/usr/bin/python3", "-I", "-B", "-c", ex.USB_HEALTH_PROGRAM,
             json.dumps(target["selector"], separators=(",", ":")))
         return Dispatch(operation, "host", vector)
+    if operation == ex.P2_LVM_OPERATION:
+        selected = _p2_lvm_inputs(fd,node)
+        vector = None if not selected else ("/usr/bin/python3","-I","-B","-c",ex.P2_LVM_PROGRAM,json.dumps(selected,separators=(",",":")))
+        return Dispatch(operation,"host",vector)
     if operation in ex.P2_MOUNT_IDS:
         target = next((r for r in _p2_mount_inputs(fd,node) or () if r.get("operation") == operation), None)
         vector = None if target is None else ("/usr/bin/python3", "-I", "-B", "-c", ex.P2_MOUNT_PROGRAM, target["payload"])
@@ -234,7 +343,7 @@ def projection_kind(dispatch):
                       **{op: "usb-instances" for op in ("device-instance-before", "device-instance-after")},
                       **{source: kind for kind, (source, _) in ex.P2_STORAGE.items()},
                       **{op: op for op in ex.P2_HOST_VECTORS},
-                      "personal-zpool-status": "p2-zpool-status",
+                      "personal-zpool-status": "p2-zpool-status", ex.P2_LVM_OPERATION: ex.P2_LVM_OPERATION,
                       "pve-storage-config": "backup-storage-config", "pve-backup-jobs": "backup-jobs",
                       **{op:"backup-artifact" for op in raw.PERSONAL_BACKUP_IDS},
                       **{op:"p2-mount-capacity" for op in ex.P2_MOUNT_IDS},
@@ -1128,6 +1237,17 @@ def _collect(ledger, manifest, deadline):
                                  "ACCESS_UNAVAILABLE" if why == "ACCESS_UNAVAILABLE" else "PARTIAL")
                     except (ValueError, TypeError, UnicodeError, RecursionError):
                         state, why = "PARTIAL", "USB_HEALTH_UNQUALIFIED"
+            if w.source == ex.P2_LVM_OPERATION and state != "UNCERTAIN_EXECUTION":
+                detail = _p2_lvm_observation(fd,node,projected=ledger.projected)
+                if state == "OBSERVED":
+                    if detail is None:
+                        state,why="PARTIAL","LVM_REPORT_UNQUALIFIED"
+                    elif detail["state"] != "CAPTURED":
+                        state,why=("UNSUPPORTED" if detail["state"]=="UNSUPPORTED" else "PARTIAL"),detail["state"]
+                    elif not detail["report"]["vgs"] or not all(r["complete"] for r in detail["report"]["vgs"]) or set(detail["devices"])!={r["device"] for r in detail["report"]["pvs"]}:
+                        state,why="PARTIAL","LVM_METADATA_PARTIAL"
+                elif not _p2_lvm_inputs(fd,node):
+                    state,why="PARTIAL","LVM_ELIGIBILITY_UNQUALIFIED"
             if w.source in ex.P2_MOUNT_IDS:
                 mount_candidates = _p2_mount_inputs(fd,node)
                 target = next((r for r in mount_candidates or () if r.get("operation") == w.source), None)
@@ -1359,6 +1479,19 @@ def _collect(ledger, manifest, deadline):
             except (ValueError, TypeError, UnicodeError, RecursionError):
                 row["observation"] = None
         mount_rows.append(row)
+    lvm = _p2_lvm_observation(fd,node,projected=ledger.projected)
+    p2["lvm_scope"] = {"state":lvm["state"] if lvm else "UNKNOWN","full_inventory_verified":False,
+                       "active_mapping_verified":False,"physical_backing_verified":False}
+    if lvm and lvm["report"] is not None:
+        for name, rows in lvm["report"].items():
+            p2["lvm_"+name]=rows
+    stores=raw._guest_json(fd,"pve-storage-config",ex.SEGMENT)
+    try:
+        if stores is not None and not ledger.projected:
+            _,sd=ex._project_stdout("backup-storage-config",json.dumps(stores).encode(),node=node)
+            stores=json.loads(sd)
+    except (ValueError,TypeError,UnicodeError,RecursionError):
+        stores=None
     p2["mount_capacity"] = mount_rows
     p2["mount_capacity_scope"] = {"inventory_qualified":mount_targets is not None,"target_limit":len(ex.P2_MOUNT_IDS),"full_inventory_verified":False}
     host["host_control_detail"]["observations"]["p2_passive"] = p2
@@ -1422,6 +1555,14 @@ def _collect(ledger, manifest, deadline):
             row.pop("runtime_service_label_observation", None)
             row.pop("systemd_coverage", None)
             row.pop("application_applicability", None)
+        config=row.get("pve_configuration",{})
+        ops=config.get("evidence_operations",[])
+        if key not in blocked and row.get("state") not in ("TARGET_CHANGED","UNKNOWN","ACCESS_UNAVAILABLE") and config.get("state") in ("OBSERVED","UNKNOWN") and len(ops)==2:
+            docs=[raw._guest_json(fd,op,ex.SEGMENT) for op in ops]
+            if docs[0] is not None and docs[0]==docs[1]:
+                row["p2_volume_membership"]=_p2_backend_membership(docs[0],stores,lvm,p2.get("p2_zfs_properties"),node=node)
+                for member in row["p2_volume_membership"]:
+                    member["evidence_ids"][:0]=ops
         for filename, doc in raw._guest_report_pages(row, i):
             ledger.put(filename, doc)
     report = {"profile": PROFILE, "fixture_only": True, "actual_pve": False, "private_only": True,

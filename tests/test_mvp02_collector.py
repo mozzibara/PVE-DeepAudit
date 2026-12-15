@@ -886,6 +886,53 @@ class CollectorTests(unittest.TestCase):
         self.assertFalse(relation["backend_membership_verified"])
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
 
+    def test_p2_lvm_membership_and_sealed_replay(self):
+        from copy import deepcopy
+        _,_,data=self.fixtures()
+        vectors=lambda name:raw._fixed_host_vectors(name,v2=False,window=self.window)[0]
+        boot=b"12345678-1234-1234-1234-123456789abc"
+        for op in ("device-boot-before","device-boot-after"):data[vectors(op)]=boot+b"\n"
+        snap={"blockdevices":[{"name":"nvme0n1","kname":"nvme0n1","type":"disk","tran":"nvme","maj:min":"259:0","disk-seq":4}]}
+        for op in ("device-instance-before","device-instance-after"):data[vectors(op)]=blob(snap)
+        block={"blockdevices":[{"name":"nvme0n1","type":"disk","tran":"nvme","rm":False,"children":[{"name":"nvme0n1p3","type":"part","fstype":"LVM2_member","children":[{"name":"pve-data_tdata","type":"lvm"}]}]}]}
+        data[vectors("host-block-transport")]=blob(block)
+        digest=ex.hashlib.sha256(boot).hexdigest()
+        selector=[["nvme0n1p3","nvme0n1","259:0",4,digest]]
+        self.assertEqual(ex._p2_lvm_selectors(block,snap,snap,digest,digest),selector)
+        inactive=deepcopy(block);inactive["blockdevices"][0]["children"][0].pop("children")
+        self.assertEqual(ex._p2_lvm_selectors(inactive,snap,snap,digest,digest),[])
+        ambiguous=deepcopy(block);ambiguous["blockdevices"].append(deepcopy(block["blockdevices"][0]))
+        self.assertEqual(ex._p2_lvm_selectors(ambiguous,snap,snap,digest,digest),[])
+        self.assertIsNone(ex._p2_lvm_selectors(block,snap,snap,digest,"b"*64))
+        uid=lambda n:(str(n)*6)+("-"+str(n)*4)*5+"-"+str(n)*6
+        payload={"report":[{"pv":[{"pv_name":"/dev/nvme0n1p3","pv_uuid":uid(1),"vg_name":"pve","vg_uuid":uid(2),"pv_size":"1000","pv_free":"100","pv_attr":"a--"}],
+                 "vg":[{"vg_name":"pve","vg_uuid":uid(2),"vg_attr":"wz--n-","vg_size":"1000","vg_free":"100","pv_count":"1","lv_count":"2"}],
+                 "lv":[{"vg_name":"pve","vg_uuid":uid(2),"lv_name":"data","lv_uuid":uid(3),"lv_attr":"twi---tz--","lv_size":"800","pool_lv":""},
+                       {"vg_name":"pve","vg_uuid":uid(2),"lv_name":"vm-100-disk-0","lv_uuid":uid(4),"lv_attr":"Vwi---tz--","lv_size":"500","pool_lv":"data"}],"pvseg":[],"seg":[]}]}
+        vector=("/usr/bin/python3","-I","-B","-c",ex.P2_LVM_PROGRAM,json.dumps(selector,separators=(",",":")))
+        data[vector]=blob({"state":"CAPTURED","devices":["nvme0n1p3"],"report":payload})
+        stores=[{"storage":"local-lvm","type":"lvmthin","vgname":"pve","thinpool":"data"},
+                {"storage":"local-zfs","type":"zfspool","pool":"tank/vmdata"}]
+        data[vectors("pve-storage-config")]=blob(stores)
+        data[ex.P2_HOST_VECTORS["p2-zfs-properties"]]=b"tank/vmdata/subvol-100-disk-1\tfilesystem\t100\t200\t50\t-\t0\t0\n"
+        t={"type":"lxc","vmid":"100"}
+        data[_target_path("fixture",t,"config")]=blob({"digest":"a"*40,"rootfs":"local-lvm:vm-100-disk-0,size=500,PRIVATE_SENTINEL=hidden","mp0":"local-zfs:subvol-100-disk-1,mp=/private","sshkeys":"PRIVATE_SENTINEL"})
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        rows=lambda field:json.loads((path/f"host-control-p2_passive-{field}-0000.json").read_text())["rows"]
+        self.assertTrue(rows("lvm_vgs")[0]["complete"])
+        report=json.loads((path/"guest-000.json").read_text())
+        members=report["p2_volume_membership"]
+        self.assertEqual(len(members),2)
+        self.assertTrue(all(r["backend_membership_verified"] and not r["physical_backing_verified"] and not r["effective_attachment_verified"] for r in members))
+        content=b"".join(p.read_bytes() for p in path.iterdir())
+        for secret in (b"PRIVATE_SENTINEL",boot,uid(2).encode()):self.assertNotIn(secret,content)
+        normalized=ex._p2_lvm_result(json.loads(data[vector]))
+        cfg={"rootfs":"local-lvm:vm-100-disk-0"}
+        self.assertFalse(c._p2_backend_membership(cfg,[{**stores[0],"shared":1}],normalized,None,node="fixture")[0]["backend_membership_verified"])
+        self.assertFalse(c._p2_backend_membership(cfg,[stores[0],{**stores[0],"storage":"alias"}],normalized,None,node="fixture")[0]["backend_membership_verified"])
+        self.assertFalse(c._p2_backend_membership(cfg,[{**stores[0],"thinpool":"wrong"}],normalized,None,node="fixture")[0]["backend_membership_verified"])
+
     def test_p2_freebsd_remaining_sources_and_linux_init(self):
         from pve_deepaudit.admin_readonly_runtime import fixed_qga_argv, ApplianceOperation, _APPLIANCE_FIXED
         _, _, data = self.fixtures(3, kind="qemu")

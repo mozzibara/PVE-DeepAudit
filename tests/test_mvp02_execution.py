@@ -444,6 +444,7 @@ class ExecutionTests(unittest.TestCase):
                           ("p2-sensors",b'{"chip":{"channel":{"temp1_input":NaN}}}'),
                           ("p2-zfs-snapshots",b"tank/data@s1\t10\t20\tbad\n"),
                           ("freebsd-route",b"default via 192.0.2.1 dev eth0\n"),
+                          ("freebsd-route",b"Routing tables\nInternet:\nInternet6:\nDestination Gateway Flags Netif Expire\ndefault fe80::1 UGS em0\n"),
                           ("freebsd-mountinfo",b"1 1 8:1 / / rw - ext4 /dev/sda rw\n"),
                           ("freebsd-df",b"Filesystem 1K-blocks Used Available Use% Mounted on\n")):
             with self.subTest(kind=kind),self.assertRaises((ValueError,TypeError)):
@@ -452,6 +453,71 @@ class ExecutionTests(unittest.TestCase):
             e._p2_mount_result({"state":"OBSERVED","counters":{"f_frsize":1,"f_blocks":1,"f_bfree":2,"f_bavail":1,"f_files":0,"f_ffree":0,"f_favail":0}})
         self.assertFalse(e._verify_projected_stdout("p2-pci",b"[]",node="fixture"))
         self.assertEqual(e._project_stdout("init-kind",b"PRIVATE_SENTINEL\n",node="fixture"),("SUCCESS",b"unknown\n"))
+
+    def test_p2_lvm_scoped_metadata_and_rejections(self):
+        from copy import deepcopy
+        uid=lambda n: (str(n)*6)+("-"+str(n)*4)*5+"-"+str(n)*6
+        pv={"pv_name":"/dev/nvme0n1p3","pv_uuid":uid(1),"vg_name":"pve","vg_uuid":uid(2),"pv_size":"1000","pv_free":"100","pv_attr":"a--"}
+        vg={"vg_name":"pve","vg_uuid":uid(2),"vg_attr":"wz--n-","vg_size":"1000","vg_free":"100","pv_count":"1","lv_count":"2"}
+        pool={"vg_name":"pve","vg_uuid":uid(2),"lv_name":"data","lv_uuid":uid(3),"lv_attr":"twi---tz--","lv_size":"800","pool_lv":""}
+        lv={"vg_name":"pve","vg_uuid":uid(2),"lv_name":"vm-100-disk-0","lv_uuid":uid(4),"lv_attr":"Vwi---tz--","lv_size":"500","pool_lv":"data"}
+        payload={"report":[{"pv":[pv],"vg":[vg],"lv":[pool,lv],"pvseg":[],"seg":[]}]}
+        selector=[["nvme0n1p3","nvme0n1","259:0",4,"a"*64]]
+        calls=[]
+        capture=e._p2_lvm_capture_candidate(selector,binding=lambda _: ("bound",),report=lambda argv:(calls.append(argv),json.dumps(payload).encode())[1])
+        self.assertEqual(capture["state"],"CAPTURED")
+        self.assertEqual(calls[0][:5],("/usr/sbin/lvm","fullreport","--readonly","--devices","/dev/nvme0n1p3"))
+        state,projected=e._project_stdout(e.P2_LVM_OPERATION,json.dumps(capture).encode(),node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertTrue(e._verify_projected_stdout(e.P2_LVM_OPERATION,projected,node="fixture"))
+        self.assertTrue(json.loads(projected)["report"]["vgs"][0]["complete"])
+        self.assertNotIn(uid(2).encode(),projected)
+        partial=deepcopy(capture); partial["report"]["report"][0]["vg"][0]["pv_count"]="2"
+        self.assertFalse(e._p2_lvm_result(partial)["report"]["vgs"][0]["complete"])
+        for field,value in (("pv_name","/dev/sda"),("vg_uuid",uid(9)),("pv_free","1001")):
+            bad=deepcopy(capture);bad["report"]["report"][0]["pv"][0][field]=value
+            with self.assertRaises(ValueError):e._p2_lvm_result(bad)
+        bad=deepcopy(capture);bad["report"]["report"][0]["pv"].append(pv)
+        with self.assertRaises(ValueError):e._p2_lvm_result(bad)
+        bad=deepcopy(capture);bad["devices"]=["nvme0n2p3"]
+        with self.assertRaises(ValueError):e._p2_lvm_result(bad)
+        bindings=iter([("before",),("after",)])
+        self.assertEqual(e._p2_lvm_capture_candidate(selector,binding=lambda _:next(bindings),report=lambda _:json.dumps(payload).encode())["state"],"TARGET_CHANGED")
+        with patch.object(e,"_p2_lvm_vector",side_effect=AssertionError("no scan")):
+            def deny(_):raise PermissionError("standby")
+            self.assertEqual(e._p2_lvm_capture_candidate(selector,binding=deny,report=lambda _:b"")["state"],"POWER_UNQUALIFIED")
+        with self.assertRaises(ValueError):e._p2_lvm_vector([["../../sda","nvme0n1","259:0",4,"a"*64]])
+
+    def test_p2_lvm_confined_transport_mock(self):
+        from contextlib import nullcontext
+        from unittest.mock import MagicMock
+        selected=[["nvme0n1p3","nvme0n1","259:0",4,"a"*64]]
+        binding=("00000000-0000-0000-0000-000000000001", (("nvme0n1p3",(259,3),4,(),"pv","pci"),))
+        argv=e._p2_lvm_vector(selected)
+        proc=MagicMock(); proc.__enter__.return_value=proc
+        proc.poll.return_value=0; proc.wait.return_value=0
+        proc.stdout.fileno.return_value=99
+        poll=MagicMock(); poll.__enter__.return_value=poll; poll.select.return_value=[1]
+        with patch.object(raw,"_trusted_vector",side_effect=lambda a:a), \
+                patch.object(e.os,"open",return_value=77) as op, \
+                patch.object(e.os,"close"), \
+                patch.object(raw,"_bound_health_handle",return_value=nullcontext(78)), \
+                patch.object(e,"_p2_lvm_live_binding",return_value=binding), \
+                patch.object(e.subprocess,"Popen",return_value=proc) as launch, \
+                patch.object(e.selectors,"DefaultSelector",return_value=poll), \
+                patch.object(e.os,"read",side_effect=[b"{}",b""]):
+            self.assertEqual(e._p2_lvm_confined_report(selected,binding,argv),b"{}")
+            command=launch.call_args.args[0]
+            self.assertEqual(command[command.index("--dev-bind")+1:command.index("--dev-bind")+3],
+                             ["/proc/self/fd/78","/dev/nvme0n1p3"])
+            self.assertIn("--unshare-all",command)
+            self.assertEqual(command[command.index("--")+1:],list(argv))
+            self.assertEqual(launch.call_args.kwargs["pass_fds"],(78,))
+            self.assertEqual(op.call_args.args[0],"/dev/nvme0n1p3")
+        with patch.object(raw,"_trusted_vector",side_effect=FileNotFoundError), \
+                patch.object(e.os,"open",side_effect=AssertionError("no device access")):
+            with self.assertRaises(FileNotFoundError):
+                e._p2_lvm_confined_report(selected,binding,argv)
 
     def test_p2_cached_usb_inventory_drift_and_path_guard(self):
         devices=self.base/"devices"; root=self.base/"usb"; devices.mkdir(); root.mkdir()

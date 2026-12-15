@@ -314,13 +314,381 @@ def _p2_storage_rows(kind, text):
     return rows
 
 
+# C09: only already-active, non-removable PCIe NVMe PV candidates. SATA/USB
+# standby, multipath, remote, inactive and ambiguous devices remain excluded.
+# This is a fixed C06 candidate, not a signed Native admission.
+P2_LVM_OPERATION = "p2-lvm-report"
+P2_LVM_PROGRAM = "from pve_deepaudit.mvp02_execution import _p2_lvm_worker; _p2_lvm_worker()"
+_LVM_NAME = re.compile(r"[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,126}\Z")
+_LVM_PV = re.compile(r"nvme[0-9]{1,5}n[0-9]{1,5}(?:p[0-9]{1,5})?\Z")
+_LVM_DISK = re.compile(r"nvme[0-9]{1,5}n[0-9]{1,5}\Z")
+
+
+def _p2_lvm_selectors(block, before, after, boot_before, boot_after):
+    from .mvp02_projection import block_inventory
+    left, right = raw._kernel_disk_snapshot(before), raw._kernel_disk_snapshot(after)
+    if (left is None or right is None or type(boot_before) is not str or
+            not re.fullmatch(r"[0-9a-f]{64}", boot_before) or boot_before != boot_after):
+        return None
+    try:
+        rows = block_inventory(block)["rows"]
+    except (ValueError, TypeError):
+        return None
+    selected = []
+    # Any omitted PV is not negative proof; a VG is later checked against its
+    # reported PV count and partial flags. Do not infer completeness here.
+    for row in rows:
+        if row["filesystem_type"] != "LVM2_member":
+            continue
+        parent = rows[row["parent_index"]] if row["parent_index"] is not None else row
+        name, disk = row["kname"] or row["name"], parent["kname"] or parent["name"]
+        pair = left.get(disk)
+        if (row["identity_ambiguous"] or parent["identity_ambiguous"] or row["name"] != name or
+                parent["name"] != disk or not _LVM_PV.fullmatch(name) or not _LVM_DISK.fullmatch(disk) or
+                parent["family"] != "PHYSICAL_CANDIDATE" or parent["parent_index"] is not None or
+                parent["transport"] != "nvme" or parent["removable"] is not False or
+                row["family"] not in ("PARTITION", "PHYSICAL_CANDIDATE") or
+                not (name == disk or re.fullmatch(re.escape(disk) + r"p[0-9]{1,5}", name)) or
+                pair is None or pair != right.get(disk) or pair[2] != "nvme" or
+                not any(r["parent_index"] == row["index"] and r["family"] == "DEVICE_MAPPER" and
+                        not r["identity_ambiguous"] for r in rows)):
+            continue
+        selected.append([name, disk, pair[0], pair[1], boot_before])
+    if len(selected) > 8:
+        return None  # never silently broaden or truncate a scan set
+    return sorted(selected)
+
+
+def _p2_lvm_selector_set(value):
+    if type(value) is not list or not 0 < len(value) <= 8:
+        raise ValueError("Unqualified LVM selector set")
+    seen = set()
+    for row in value:
+        if type(row) is not list or len(row) != 5:
+            raise ValueError("Unqualified LVM selector")
+        name, disk, dev, seq, boot = row
+        if (not all(type(x) is str for x in (name,disk,dev,boot)) or not _LVM_PV.fullmatch(name) or
+                not _LVM_DISK.fullmatch(disk) or not (name == disk or re.fullmatch(re.escape(disk)+r"p[0-9]{1,5}",name)) or
+                not re.fullmatch(r"[0-9a-f]{64}",boot) or name in seen or
+                raw._kernel_disk_snapshot({"blockdevices":[{"name":disk,"kname":disk,"type":"disk","tran":"nvme","maj:min":dev,"disk-seq":seq}]}) is None):
+            raise ValueError("Unqualified LVM selector")
+        seen.add(name)
+    # A device alias or mixed boot is never a valid set.
+    if (len({r[4] for r in value}) != 1 or any(a[1] == b[1] and a[2:] != b[2:] or a[1] != b[1] and (a[2] == b[2] or a[3] == b[3])
+            for a in value for b in value) or any(a[0] == b[1] and a[0] != b[0] for a in value for b in value)):
+        raise ValueError("Ambiguous LVM selector set")
+    return value
+
+
+def _p2_lvm_vector(selectors):
+    _p2_lvm_selector_set(selectors)
+    paths = ["/dev/" + r[0] for r in selectors]
+    filters = json.dumps(["a|^"+p+"$|" for p in paths]+["r|.*|"])
+    # Both device list and filter must be exact; no host profiles, hints,
+    # backup/archive, activation or metadata writes. Actual execution remains
+    # P4-gated: version-specific device reopen / cache effects need live proof.
+    config = ('devices { use_devicesfile=0 obtain_device_list_from_udev=0 scan_lvs=0 hints="none" filter='+filters+
+              ' global_filter='+filters+' } backup { backup=0 archive=0 }')
+    return ("/usr/sbin/lvm", "fullreport", "--readonly", "--devices", ",".join(paths),
+            "--config", config, "--reportformat", "json", "--units", "b", "--nosuffix",
+            "--configreport", "pv", "-o", "pv_name,pv_uuid,vg_name,vg_uuid,pv_size,pv_free,pv_attr",
+            "--configreport", "vg", "-o", "vg_name,vg_uuid,vg_attr,vg_size,vg_free,pv_count,lv_count",
+            "--configreport", "lv", "-o", "vg_name,vg_uuid,lv_name,lv_uuid,lv_attr,lv_size,pool_lv")
+
+
+def _p2_lvm_parse(value):
+    """LVM JSON -> typed PV/VG/LV metadata. UUIDs are transient join keys only."""
+    if type(value) is not dict or set(value) != {"report"} or type(value["report"]) is not list or not 0 < len(value["report"]) <= 64:
+        raise ValueError("LVM report shape")
+    groups = {"pv": [], "vg": [], "lv": []}
+    for report in value["report"]:
+        if type(report) is not dict or not set(report) <= {"pv","vg","lv","pvseg","seg"}:
+            raise ValueError("LVM report section")
+        for kind, rows in report.items():
+            if type(rows) is not list or len(rows) > 1024:
+                raise ValueError("LVM section bound")
+            if kind in groups:
+                groups[kind].extend(rows)
+                if len(groups[kind]) > 1024:
+                    raise ValueError("LVM total row bound")
+    def label(s, empty=False):
+        if type(s) is not str or not (empty and s == "" or _LVM_NAME.fullmatch(s)):
+            raise ValueError("LVM label")
+        return s
+    def ident(s):
+        if type(s) is not str or not re.fullmatch(r"[A-Za-z0-9]{6}(?:-[A-Za-z0-9]{4}){5}-[A-Za-z0-9]{6}",s):
+            raise ValueError("LVM identity")
+        return s
+    def fields(row, keys):
+        if type(row) is not dict or not set(keys) <= set(row):
+            raise ValueError("LVM row fields")
+    vgs, pvs, lvs, used_ids = {}, {}, {}, set()
+    for r in groups["vg"]:
+        fields(r, ("vg_name","vg_uuid","vg_attr","vg_size","vg_free","pv_count","lv_count"))
+        name, uid, attr = label(r["vg_name"]), ident(r["vg_uuid"]), r["vg_attr"]
+        if name in vgs or uid in used_ids or type(attr) is not str or not re.fullmatch(r"[A-Za-z-]{6}",attr):
+            raise ValueError("LVM duplicate VG or flags")
+        used_ids.add(uid)
+        size, free, pc, lc = (_p2_num(r[k]) for k in ("vg_size","vg_free","pv_count","lv_count"))
+        if free > size or pc == 0 or pc > 1024 or lc > 1024:
+            raise ValueError("LVM VG counters")
+        # vg_attr: third position exported, fourth partial, sixth shared.
+        vgs[name] = (uid, {"name":name,"size_bytes":size,"free_bytes":free,"pv_count":pc,"lv_count":lc,
+                          "complete":False,"local_metadata":attr[2:4]=="--" and attr[5]=="-"})
+    for r in groups["pv"]:
+        fields(r,("pv_name","pv_uuid","vg_name","vg_uuid","pv_size","pv_free","pv_attr"))
+        path, uid, vg, attr = r["pv_name"], ident(r["pv_uuid"]), label(r["vg_name"],True), r["pv_attr"]
+        if type(path) is not str or not path.startswith("/dev/") or not _LVM_PV.fullmatch(path[5:]) or path in pvs or uid in used_ids or type(attr) is not str or not re.fullmatch(r"[A-Za-z-]{3}",attr):
+            raise ValueError("LVM PV scope or duplicate")
+        if (vg and (vg not in vgs or ident(r["vg_uuid"]) != vgs[vg][0])) or (not vg and r["vg_uuid"] != ""):
+            raise ValueError("LVM PV/VG identity mismatch")
+        used_ids.add(uid)
+        size, free = _p2_num(r["pv_size"]), _p2_num(r["pv_free"])
+        if not size or free > size:
+            raise ValueError("LVM PV counters")
+        pvs[path] = {"device":path[5:],"vg":vg or None,"size_bytes":size,"free_bytes":free,"qualified":attr[1:]=="--"}
+    for r in groups["lv"]:
+        fields(r,("vg_name","vg_uuid","lv_name","lv_uuid","lv_attr","lv_size","pool_lv"))
+        vg, name, uid, attr, pool = label(r["vg_name"]), label(r["lv_name"]), ident(r["lv_uuid"]), r["lv_attr"], label(r["pool_lv"], True)
+        if (vg not in vgs or ident(r["vg_uuid"]) != vgs[vg][0] or (vg,name) in lvs or uid in used_ids or
+                type(attr) is not str or not re.fullmatch(r"[A-Za-z0-9-]{10}",attr)):
+            raise ValueError("LVM LV identity or flags")
+        used_ids.add(uid)
+        lvs[vg,name] = {"vg":vg,"name":name,"size_bytes":_p2_num(r["lv_size"]),"pool":pool or None,
+                       "kind":"thin-pool" if attr[0]=="t" else "thin-volume" if attr[0]=="V" else "other",
+                       "qualified":attr[8]=="-"}
+    for name, (_, vg) in vgs.items():
+        pvrows = [p for p in pvs.values() if p["vg"] == name]
+        lvrows = [l for l in lvs.values() if l["vg"] == name]
+        vg["complete"] = (vg["local_metadata"] and len(pvrows)==vg["pv_count"] and len(lvrows)==vg["lv_count"] and
+                          all(p["qualified"] for p in pvrows) and all(l["qualified"] and
+                          (l["kind"] != "thin-volume" or l["pool"] is not None and
+                           lvs.get((name,l["pool"]),{}).get("kind")=="thin-pool") for l in lvrows))
+    return {"pvs":[pvs[k] for k in sorted(pvs)], "vgs":[vgs[k][1] for k in sorted(vgs)], "lvs":[lvs[k] for k in sorted(lvs)]}
+
+
+def _p2_lvm_result(value, *, projected=False):
+    if type(value) is not dict or set(value) != {"state","devices","report"} or value["state"] not in ("CAPTURED","ACCESS_UNAVAILABLE","TARGET_CHANGED","POWER_UNQUALIFIED","UNSUPPORTED","TOOL_MISSING"):
+        raise ValueError("LVM receipt")
+    devices = value["devices"]
+    if type(devices) is not list or not 0 < len(devices) <= 8 or any(type(n) is not str or not _LVM_PV.fullmatch(n) for n in devices) or devices != sorted(set(devices)):
+        raise ValueError("LVM receipt device set")
+    report = value["report"]
+    if value["state"] != "CAPTURED":
+        if report is not None:
+            raise ValueError("Failed LVM receipt retained metadata")
+        return value
+    if not projected:
+        report = _p2_lvm_parse(report)
+    else:
+        # Strict projected schema; re-derive completeness and all cross-links.
+        if type(report) is not dict or set(report) != {"pvs","vgs","lvs"} or any(type(v) is not list or len(v)>1024 for v in report.values()):
+            raise ValueError("LVM projected report")
+        names, vgnames, lvnames = set(), set(), set()
+        def name(s): return type(s) is str and _LVM_NAME.fullmatch(s) is not None
+        for r in report["vgs"]:
+            if (type(r) is not dict or set(r)!={"name","size_bytes","free_bytes","pv_count","lv_count","complete","local_metadata"} or
+                    not name(r["name"]) or r["name"] in vgnames or not all(_p2_uint(r[k]) for k in ("size_bytes","free_bytes","pv_count","lv_count")) or
+                    not 0 < r["pv_count"] <= 1024 or r["lv_count"]>1024 or r["free_bytes"]>r["size_bytes"] or any(type(r[k]) is not bool for k in ("complete","local_metadata"))):
+                raise ValueError("LVM projected VG")
+            vgnames.add(r["name"])
+        for r in report["pvs"]:
+            if (type(r) is not dict or set(r)!={"device","vg","size_bytes","free_bytes","qualified"} or r["device"] not in devices or r["device"] in names or
+                    (r["vg"] is not None and (not name(r["vg"]) or r["vg"] not in vgnames)) or not _p2_uint(r["size_bytes"]) or not r["size_bytes"] or not _p2_uint(r["free_bytes"]) or r["free_bytes"]>r["size_bytes"] or type(r["qualified"]) is not bool):
+                raise ValueError("LVM projected PV")
+            names.add(r["device"])
+        for r in report["lvs"]:
+            if (type(r) is not dict or set(r)!={"vg","name","size_bytes","pool","kind","qualified"} or not name(r["vg"]) or r["vg"] not in vgnames or not name(r["name"]) or (r["vg"],r["name"]) in lvnames or
+                    (r["pool"] is not None and not name(r["pool"])) or r["kind"] not in ("thin-pool","thin-volume","other") or not _p2_uint(r["size_bytes"]) or type(r["qualified"]) is not bool):
+                raise ValueError("LVM projected LV")
+            lvnames.add((r["vg"],r["name"]))
+        for vg in report["vgs"]:
+            ps=[r for r in report["pvs"] if r["vg"]==vg["name"]]; ls=[r for r in report["lvs"] if r["vg"]==vg["name"]]
+            pools={r["name"] for r in ls if r["kind"]=="thin-pool"}
+            complete=(vg["local_metadata"] and len(ps)==vg["pv_count"] and len(ls)==vg["lv_count"] and all(r["qualified"] for r in ps) and
+                      all(r["qualified"] and (r["kind"]!="thin-volume" or r["pool"] in pools) for r in ls))
+            if vg["complete"] != complete:
+                raise ValueError("LVM projected completeness")
+    if any(p["device"] not in devices for p in report["pvs"]):
+        raise ValueError("LVM report outside sealed devices")
+    return {**value,"report":report}
+
+
+def _p2_lvm_live_binding(selectors):
+    """Passive endpoint checks, never an assertion of no-wake or same-FD scan."""
+    _p2_lvm_selector_set(selectors)
+    boot = _boot_id()
+    if hashlib.sha256(boot.encode("ascii")).hexdigest() != selectors[0][4]:
+        raise PermissionError("LVM boot drift")
+    bindings = []
+    for name, disk, dev, seq, _ in selectors:
+        root = Path("/sys/class/block")
+        parent = (root / disk).resolve(strict=True)
+        pv = (root / name).resolve(strict=True)
+        controller = (parent / "device").resolve(strict=True)
+        if (not parent.is_relative_to("/sys/devices") or parent.name != disk or pv.name != name or
+                controller != parent.parent or
+                _p2_usb_field(controller / "transport") != "pcie" or _p2_usb_field(controller / "state") != "live" or
+                _p2_usb_field(parent / "removable") != "0" or _p2_usb_field(parent / "dev") != dev or
+                _p2_usb_field(parent / "diskseq") != str(seq) or
+                (name != disk and (pv.parent != parent or not (pv / "partition").is_file())) or
+                (name == disk and pv != parent)):
+            raise PermissionError("LVM device identity unqualified")
+        # A direct PCI controller only: no fabrics, virtual or subsystem
+        # multipath namespace. No read of media until power is qualified.
+        pci = (controller / "device").resolve(strict=True)
+        if (not pci.is_relative_to("/sys/devices") or not re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]",pci.name) or
+                _p2_usb_field(pci / "power/runtime_status") != "active"):
+            raise PermissionError("LVM power or transport unqualified")
+        holders = sorted(p.name for p in (pv / "holders").iterdir())
+        if not holders or len(holders)>64 or any(not re.fullmatch(r"dm-[0-9]{1,7}",h) for h in holders):
+            raise PermissionError("Inactive or non-LVM PV")
+        for holder in holders:
+            dm = (root / holder).resolve(strict=True)
+            if (not dm.is_relative_to("/sys/devices/virtual/block") or
+                    not _p2_usb_field(dm / "dm/uuid").startswith("LVM-") or
+                    _p2_usb_field(dm / "dm/suspended") != "0"):
+                raise PermissionError("PV holder not an active LVM mapping")
+        devname = _p2_usb_field(pv / "dev")
+        if not re.fullmatch(r"[0-9]{1,4}:[0-9]{1,7}",devname):
+            raise PermissionError("LVM PV number")
+        number=tuple(map(int,devname.split(":")))
+        for label, expected in ((disk,tuple(map(int,dev.split(":")))),(name,number)):
+            st=os.stat("/dev/"+label,follow_symlinks=False)
+            if not stat.S_ISBLK(st.st_mode) or (os.major(st.st_rdev),os.minor(st.st_rdev))!=expected:
+                raise PermissionError("LVM device alias or drift")
+        bindings.append((name,number,seq,tuple(holders),str(pv),str(pci)))
+    if len({b[1] for b in bindings}) != len(bindings):
+        raise PermissionError("LVM PV aliases")
+    return boot, tuple(bindings)
+
+
+def _p2_lvm_capture_candidate(selectors, *, binding, report):
+    """Bounded, injected transport for offline rehearsal; no default launch.
+
+    Endpoint matching is necessary, not a same-open-file-description proof.
+    The actual installed LVM transport must be reviewed/admitted at P4.
+    """
+    selectors = _p2_lvm_selector_set(selectors)
+    devices = sorted(r[0] for r in selectors)
+    result={"state":"ACCESS_UNAVAILABLE","devices":devices,"report":None}
+    try:
+        before=binding(selectors)
+        payload=report(_p2_lvm_vector(selectors))
+        if type(payload) is not bytes or len(payload)>PROJECTION_CAP:
+            return result
+        try:
+            after=binding(selectors)
+        except (OSError,ValueError):
+            return {**result,"state":"TARGET_CHANGED"}
+        if after!=before:
+            return {**result,"state":"TARGET_CHANGED"}
+        value=json.loads(payload.decode("ascii"),object_pairs_hook=raw._unique_pairs,parse_constant=raw._invalid_constant)
+        # Validate before returning any raw metadata to the caller.
+        _p2_lvm_result({**result,"state":"CAPTURED","report":value})
+        return {**result,"state":"CAPTURED","report":value}
+    except FileNotFoundError:
+        return {**result,"state":"TOOL_MISSING"}
+    except PermissionError:
+        return {**result,"state":"POWER_UNQUALIFIED"}
+    except (OSError,ValueError,TypeError,UnicodeError,RecursionError,subprocess.TimeoutExpired):
+        return result
+
+
+def _p2_lvm_confined_report(selected, binding, argv):
+    """Concrete candidate transport; caller must own the admitted C06 leaf.
+
+    No fallback to the host LVM configuration or global device view. The
+    optional existing Bubblewrap tool must isolate /dev, /etc and /run.
+    Kernel/installed-LVM compatibility and actual admission remain P4 gates.
+    """
+    from contextlib import ExitStack
+    _p2_lvm_selector_set(selected)
+    if argv != _p2_lvm_vector(selected):
+        raise PermissionError("Unqualified LVM argv")
+    bwrap = raw._trusted_vector(("/usr/bin/bwrap",))[0]
+    executable = raw._trusted_vector(argv)[0]
+    if not Path(executable).is_relative_to("/usr"):
+        raise PermissionError("Unsupported LVM executable layout")
+    boot, endpoints = binding
+    if [x[0] for x in endpoints] != [x[0] for x in selected]:
+        raise PermissionError("LVM endpoint set changed")
+    command = [bwrap, "--unshare-all", "--die-with-parent", "--cap-drop", "ALL",
+               "--clearenv", "--setenv", "PATH", "/usr/sbin:/usr/bin",
+               "--setenv", "LC_ALL", "C", "--setenv", "LVM_SYSTEM_DIR", "/etc/lvm",
+               "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+               "--symlink", "usr/sbin", "/sbin", "--symlink", "usr/lib", "/lib",
+               "--symlink", "usr/lib64", "/lib64", "--tmpfs", "/etc", "--dir", "/etc/lvm",
+               "--tmpfs", "/run", "--dir", "/run/lvm", "--tmpfs", "/tmp",
+               "--tmpfs", "/var", "--dev", "/dev", "--proc", "/proc",
+               "--ro-bind", "/sys", "/sys", "--chdir", "/"]
+    # Hold qualified read-only handles through the command. The bind source
+    # uses the opened device node, not a second caller-provided alias. LVM
+    # still reopens the node: never claim the same open file description.
+    with ExitStack() as stack:
+        handles = []
+        for name, number, seq, *_ in endpoints:
+            fd = os.open("/dev/"+name, os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW|os.O_CLOEXEC)
+            stack.callback(os.close,fd)
+            held = stack.enter_context(raw._bound_health_handle(fd,number,seq,boot))
+            handles.append(held)
+            command.extend(("--dev-bind", "/proc/self/fd/"+str(held), "/dev/"+name))
+        if _p2_lvm_live_binding(selected) != binding:
+            raise PermissionError("LVM endpoint drift before launch")
+        command.extend(("--", executable, *argv[1:]))
+        # Bounded stream and timeout in the same existing cgroup leaf. Any
+        # wrapper/command failure is unavailable; never retry or scan broadly.
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, pass_fds=tuple(handles),
+                              env={"PATH":"/usr/bin:/usr/sbin","LC_ALL":"C"},cwd="/") as proc:
+            payload=bytearray()
+            end=time.monotonic()+15
+            try:
+                with selectors.DefaultSelector() as poll:
+                    poll.register(proc.stdout, selectors.EVENT_READ)
+                    while True:
+                        remaining=end-time.monotonic()
+                        if remaining<=0 or not poll.select(remaining):
+                            raise TimeoutError("LVM report deadline")
+                        data=os.read(proc.stdout.fileno(),min(65536,PROJECTION_CAP+1-len(payload)))
+                        if not data:
+                            break
+                        payload.extend(data)
+                        if len(payload)>PROJECTION_CAP:
+                            raise ValueError("LVM report output cap")
+                if proc.wait(timeout=max(.01,end-time.monotonic()))!=0:
+                    raise OSError("LVM confined report failed")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=2)
+        return bytes(payload)
+
+
+def _p2_lvm_worker():
+    if len(sys.argv) != 2:
+        raise ValueError("Fixed LVM selector required")
+    selected = _p2_lvm_selector_set(json.loads(sys.argv[1]))
+    # The production C06 dispatcher still refuses this operation until P4.
+    # This private worker has no public CLI or Native entry point.
+    observed = []
+    def binding(value):
+        result = _p2_lvm_live_binding(value)
+        if not observed:
+            observed.append(result)
+        return result
+    result = _p2_lvm_capture_candidate(selected,binding=binding,
+        report=lambda argv:_p2_lvm_confined_report(selected,observed[0],argv))
+    print(json.dumps(result,sort_keys=True,separators=(",",":")))
+
+
 def _p2_usb_instances(value):
     disks = raw._kernel_disk_snapshot(value)
     if disks is None:
         raise ValueError("Unqualified disk instance snapshot")
     return {"blockdevices": [{"name": n, "kname": n, "type": "disk", "maj:min": dev,
             "disk-seq": seq, "tran": tran} for n, (dev, seq, tran) in sorted(disks.items())
-            if tran == "usb" and re.fullmatch(r"sd[a-z]+", n)]}
+            if (tran == "usb" and re.fullmatch(r"sd[a-z]+", n)) or (tran == "nvme" and _LVM_DISK.fullmatch(n))]}
 
 
 def _p2_usb_binding(block, before, after, boot_before, boot_after):
@@ -1026,6 +1394,8 @@ def _p2_freebsd_extra(kind, text, projected):
         seen = set()
         for line in lines:
             if line in counts and line not in seen:
+                if family is not None and not header:
+                    raise ValueError("Incomplete route table")
                 family, header = line, False; seen.add(line)
             elif family is not None and not header and line.split()[:3] == ["Destination","Gateway","Flags"] and "Netif" in line.split():
                 header = True
@@ -1137,6 +1507,9 @@ def _verify_projected_stdout(kind, data, *, node):
         base = kind[4:] if kind.startswith("qga-") and kind != "qga-capabilities" else kind
         if kind == "usb-boot-digest":
             return re.fullmatch(rb"[0-9a-f]{64}", data) is not None
+        if kind == P2_LVM_OPERATION:
+            value = _p2_lvm_result(json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs), projected=True)
+            return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data
         if kind == "usb-health":
             value = _p2_usb_health_result(json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs), projected=True)
             return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data
@@ -1361,6 +1734,8 @@ def _project_stdout(kind, data, *, node):
         if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot) or boot == "00000000-0000-0000-0000-000000000000":
             raise ValueError("Unqualified boot identity")
         return "SUCCESS", hashlib.sha256(boot.encode("ascii")).hexdigest().encode("ascii")
+    if kind == P2_LVM_OPERATION:
+        return "SUCCESS", encoded(_p2_lvm_result(parsed()))
     if kind == "usb-instances":
         return "SUCCESS", encoded(_p2_usb_instances(parsed()))
     if kind in P2_STORAGE:
@@ -1454,6 +1829,14 @@ def _project_stdout(kind, data, *, node):
                     if (type(label) is str and len(label) <= 240 and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,126}", part) for part in label.split("/")) and
                             (field == "pool" or "/" not in label)):
                         item[field] = label
+            if item.get("type") in ("lvm","lvmthin","zfspool"):
+                for field in ("disable","shared"):
+                    if field in original:
+                        v=original[field]
+                        item[field]=v if type(v) in (bool,int,str) and v in (0,1,"0","1",False,True) else "unqualified"
+                if "nodes" in original:
+                    v=original["nodes"]
+                    item["nodes"]=v if type(v) is str and len(v)<=4096 and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}",n) for n in v.split(",")) else ""
             if item.get("type") != "dir":
                 continue
             path = original.get("path")
@@ -1631,6 +2014,17 @@ def _project_stdout(kind, data, *, node):
             if type(value["vmid"]) is not int or value["vmid"] <= 0:
                 raise ValueError("Unqualified guard VMID")
             result["vmid"] = value["vmid"]
+        # Retain only canonical volume selectors; never disk options, paths,
+        # credentials, passthrough arguments or arbitrary guest config text.
+        from .storage_detail_preview import volume_target
+        for key, v in value.items():
+            if not re.fullmatch(r"(?:ide|sata|scsi|virtio|unused|mp)[0-9]{1,3}|rootfs|efidisk0|tpmstate0",key) or type(v) is not str or len(v)>4096:
+                continue
+            cells=v.split(",")
+            selector=cells[0].removeprefix("file=").removeprefix("volume=")
+            parsed=volume_target(selector)
+            if parsed is not None and re.fullmatch(r"(?:vm|base|subvol)-[1-9][0-9]{2,8}-(?:disk-[0-9]{1,9}|cloudinit)",parsed[1]) and not any(c.startswith(("file=","volume=")) for c in cells[1:]):
+                result[key]=selector
         return "SUCCESS", encoded(result)
     if kind == "guard-status":
         fields = {}
@@ -1734,6 +2128,8 @@ def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary
                    "released": False, "host_containment_verified": False, "streams": {}}
         return {"dispatch": dispatch, "projection_kind": projection, "capture": capture,
                 "outcome": production_failure(capture, family=dispatch.family, remote=remote)}
+    if operation == P2_LVM_OPERATION:
+        return unavailable("ACCESS_UNAVAILABLE")  # actual LVM scan requires P4 signed admission and installed-version proof
     if operation in raw.PERSONAL_USB_IDS:
         return unavailable("ACCESS_UNAVAILABLE")  # actual USB execution requires P4 signed Native admission
     if dispatch.argv is None or projection is None:
