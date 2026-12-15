@@ -84,6 +84,19 @@ def _tool(path: Path) -> None:
         raise gate.DeploymentDenied("Setuid or non-executable sandbox tool")
 
 
+def _fixed_failure(interpreter, action, reason, status=None):
+    # Emit only trusted, bounded classifications on hosted CI. Never export
+    # candidate stdout/stderr or change the boolean admission contract.
+    if (os.environ.get("GITHUB_ACTIONS") == "true" and
+            os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"):
+        try:
+            print("FIXED_SUITE_FAILURE", interpreter, action, reason,
+                  status if status is not None else "-", flush=True)
+        except OSError:
+            pass
+    return False
+
+
 def run_fixed(candidate: Path, interpreter: str, action: str, *,
               uid: int, gid: int, fixed: Path = FIXED,
               rootfs: Path = ROOTFS) -> bool:
@@ -112,7 +125,9 @@ def run_fixed(candidate: Path, interpreter: str, action: str, *,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, close_fds=True) as proc:
             try:
-                return proc.wait(timeout=TIMEOUT[action]) == 0
+                rc = proc.wait(timeout=TIMEOUT[action])
+                return True if rc == 0 else _fixed_failure(
+                    interpreter, action, "SIGNAL" if rc < 0 else "NONZERO_EXIT", rc)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
@@ -120,9 +135,9 @@ def run_fixed(candidate: Path, interpreter: str, action: str, *,
                     pass
                 proc.kill()
                 proc.wait()
-                return False
+                return _fixed_failure(interpreter, action, "WALL_TIMEOUT")
     except OSError:
-        return False
+        return _fixed_failure(interpreter, action, "OS_ERROR")
 
 
 def run_projected(candidate: Path, input_dir: Path, *, uid: int, gid: int) -> bytes:

@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 195
+EXPECTED_CALLSITES = 197
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -27,6 +27,10 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
     ("mvp02_collector", "run_fixture", "fcntl.flock"):
         ("fixture-session-lock", "private directory lock for new C06 fixture ledger", "0700/0600-private-local", "offline-fixture"),
     # MVP02 I04: disposable-only C06 supervisor. No PVE dispatch or arbitrary argv.
+    ("mvp02_execution", "_p2_usb_field", "path.open"):
+        ("fixed-usb-sysfs-read", "fixed sysfs disk and USB ancestor attributes, 128-byte ASCII limit, no identifiers persisted", "offline-host-read", "review-candidate"),
+    ("mvp02_execution", "_p2_usb_capture", "os.open"):
+        ("fixed-usb-device-read", "exact sealed sd disk, O_RDONLY/O_NONBLOCK/O_NOFOLLOW/CLOEXEC; same open description, explicit SAT power guard", "offline-host-read", "review-candidate"),
     ("mvp02_execution", "read_pressure_summary", "open"):
         ("kernel-pressure-read", "six fixed procfs summaries, read-only ASCII, 64KiB cap; normalized counters only", "offline-host-read", "offline-fixture"),
     ("mvp02_execution", "_write_control", "os.open"):

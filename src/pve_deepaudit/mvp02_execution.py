@@ -95,6 +95,303 @@ def _p2_usb_binding(block, before, after, boot_before, boot_after):
             for row in candidates if row["candidate_family"] == "USB_BRIDGE"]
 
 
+# Narrow SAT candidate from smartmontools drivedb.h (152d:0578, 0204).
+# The database describes a transport, not a wake guarantee. Other revisions,
+# drivers and malformed ATA power responses are deliberately not probed.
+USB_SAT_REVIEWED = frozenset({("152d", "0578", "0204")})
+USB_HEALTH_PROGRAM = "from pve_deepaudit.mvp02_execution import _p2_usb_worker; _p2_usb_worker()"
+
+
+def _p2_usb_reported_identity(block):
+    candidates = raw._device_probe_candidates(block)
+    if candidates is None:
+        raise ValueError("Unqualified block inventory")
+    return [{"name": r["reported_name"], "state": r["state"]} for r in candidates
+            if r["candidate_family"] == "USB_BRIDGE"]
+
+
+def _p2_usb_selector(value):
+    if type(value) is not list or len(value) != 4:
+        raise ValueError("Unqualified USB selector")
+    name, dev, seq, boot = value
+    if (type(name) is not str or not re.fullmatch(r"sd[a-z]+", name) or
+            type(boot) is not str or not re.fullmatch(r"[0-9a-f]{64}", boot) or
+            raw._kernel_disk_snapshot({"blockdevices": [{"name": name, "kname": name, "type": "disk",
+                "maj:min": dev, "disk-seq": seq, "tran": "usb"}]}) is None):
+        raise ValueError("Unqualified USB selector")
+    return name, tuple(map(int, dev.split(":"))), seq, boot
+
+
+def _p2_usb_targets(block, before, after, boot_before, boot_after):
+    rows = _p2_usb_binding(block, before, after, boot_before, boot_after)
+    if not rows:
+        return []
+    identity = block.get("usb_reported_identity")
+    if identity is None:
+        identity = _p2_usb_reported_identity(block)
+    if type(identity) is not list or len(identity) != len(rows):
+        identity = [None] * len(rows)
+    left = raw._kernel_disk_snapshot(before) or {}
+    count = 0
+    result = []
+    for row, reported in zip(rows, identity):
+        name = row["reported_name"]
+        state = "IDENTITY_UNQUALIFIED"
+        entry = {"reported_name": name, "selection_state": state}
+        if (row["instance_state"] == "ENDPOINTS_MATCH" and reported ==
+                {"name": name, "state": "IDENTITY_GUARD_REQUIRED"}):
+            if count == len(raw.PERSONAL_USB_IDS):
+                entry["selection_state"] = "TARGET_LIMIT"
+            else:
+                selector = [name, left[name][0], left[name][1], boot_before]
+                _p2_usb_selector(selector)
+                entry.update(selection_state="SELECTED", operation=raw.PERSONAL_USB_IDS[count], selector=selector)
+                count += 1
+        result.append(entry)
+    return result
+
+
+def _p2_usb_field(path):
+    with path.open("rb") as stream:
+        data = stream.read(129)
+    if len(data) > 128:
+        raise ValueError("USB sysfs field bound")
+    return data.decode("ascii", "strict").strip()
+
+
+def _p2_usb_sysfs(name, dev, seq):
+    # Join through the actual SCSI disk ancestor and its nearest USB interface,
+    # not a bus count, model string or an arbitrary caller path.
+    path = Path("/sys/class/block") / name
+    real = path.resolve(strict=True)
+    scsi = (real / "device").resolve(strict=True)
+    if (not real.is_relative_to("/sys/devices") or real.name != name or
+            (real / "partition").exists() or real.parent.parent != scsi or
+            not re.fullmatch(r"[0-9]+:[0-9]+:[0-9]+:0", scsi.name) or
+            _p2_usb_field(real / "dev") != f"{dev[0]}:{dev[1]}" or
+            _p2_usb_field(real / "diskseq") != str(seq) or _p2_usb_field(scsi / "type") != "0"):
+        raise PermissionError("USB disk instance unqualified")
+    interface = next((p for p in scsi.parents if re.fullmatch(r"[0-9]+-[0-9]+(?:\.[0-9]+)*:[0-9]+\.[0-9]+", p.name)), None)
+    if interface is None:
+        raise PermissionError("USB interface missing")
+    bridge = interface.parent
+    driver = (interface / "driver").resolve(strict=True)
+    if (driver.parent != Path("/sys/bus/usb/drivers") or driver.name not in ("uas", "usb-storage") or
+            _p2_usb_field(interface / "bInterfaceClass") != "08" or
+            _p2_usb_field(interface / "bInterfaceSubClass") != "06" or
+            _p2_usb_field(interface / "bInterfaceProtocol") != ("62" if driver.name == "uas" else "50")):
+        raise PermissionError("USB storage transport unqualified")
+    ids = tuple(_p2_usb_field(bridge / field) for field in ("idVendor", "idProduct", "bcdDevice"))
+    if any(not re.fullmatch(r"[0-9a-f]{4}", v) for v in ids):
+        raise ValueError("USB bridge identifiers unqualified")
+    # Require a cached SCSI NAA identity; an enclosure serial alone is not
+    # a media WWN. Keep this and the sysfs paths transient.
+    try:
+        wwid = _p2_usb_field(scsi / "wwid")
+    except (OSError, ValueError, UnicodeError):
+        wwid = None
+    try:
+        active = (_p2_usb_field(scsi / "state") == "running" and all(
+            _p2_usb_field(p / "power/runtime_status") == "active" for p in (bridge, interface, scsi)))
+    except (OSError, ValueError, UnicodeError):
+        active = False
+    return (real, interface, ids, driver.name, wwid), active
+
+
+def _p2_sat_exchange(fd, *, identify=False):
+    """Two fixed read-only SAT-16 commands; no caller-supplied CDB."""
+    import ctypes
+    import struct
+    cdb = ctypes.create_string_buffer(bytes.fromhex("85 08 0e 00 00 00 01 00 00 00 00 00 00 00 ec 00" if identify else
+                                                    "85 06 20 00 00 00 00 00 00 00 00 00 00 00 e5 00"), 16)
+    sense = ctypes.create_string_buffer(64)
+    data = ctypes.create_string_buffer(512)
+    hdr = bytearray(88)
+    struct.pack_into("=iiBBHI", hdr, 0, ord("S"), -3 if identify else -1, 16, 64, 0, 512 if identify else 0)
+    struct.pack_into("=QQQI", hdr, 16, ctypes.addressof(data) if identify else 0,
+                     ctypes.addressof(cdb), ctypes.addressof(sense), 5000)
+    if fcntl.ioctl(fd, 0x2285, hdr, True) != 0:
+        raise OSError("SAT transport failed")
+    if identify:
+        if any(hdr[64:76]) or struct.unpack_from("=I", hdr, 80)[0] != 0:
+            raise OSError("ATA IDENTIFY response unqualified")
+        return data.raw
+    # Require current descriptor sense and exactly one ATA Return Descriptor.
+    if (hdr[64:67] != b"\x02\x01\x00" or hdr[67] != 22 or struct.unpack_from("=HHi", hdr, 68) not in ((0, 0, 0), (0, 8, 0)) or
+            struct.unpack_from("=I", hdr, 80)[0] != 1):
+        raise OSError("ATA power response unqualified")
+    response = sense.raw[:22]
+    if (response[:4] != b"\x72\x01\x00\x1d" or response[7:10] != b"\x0e\x09\x0c" or
+            response[10] != 0 or response[11] != 0 or response[12] != 0 or response[21] & 0xe9 != 0x40):
+        raise OSError("ATA power descriptor unqualified")
+    return {0: "STANDBY", 0x80: "ACTIVE_OR_IDLE", 0xff: "ACTIVE_OR_IDLE"}.get(response[13], "UNKNOWN")
+
+
+def _p2_ata_identity(data):
+    import struct
+    if type(data) is not bytes or len(data) != 512 or data[510] != 0xa5 or sum(data) % 256:
+        raise ValueError("ATA IDENTIFY checksum unqualified")
+    words = struct.unpack("<256H", data)
+    if words[0] & 0x8000 or words[84] & 0xc100 != 0x4100:
+        raise ValueError("ATA media identity unqualified")
+    serial = b"".join(w.to_bytes(2, "big") for w in words[10:20]).decode("ascii", "strict").strip()
+    wwn = "".join(f"{w:04x}" for w in words[108:112])
+    if not re.fullmatch(r"[!-~][ -~]{0,19}", serial) or serial.casefold() in ("unknown", "none", "0") or not re.fullmatch(r"[256][0-9a-f]{15}", wwn):
+        raise ValueError("ATA media identity unavailable")
+    return serial, wwn
+
+
+def _p2_usb_capture(selector):
+    name, dev, seq, digest = _p2_usb_selector(selector)
+    result = {"state": "IDENTITY_UNQUALIFIED", "bridge": None, "power": "UNKNOWN", "same_fd_verified": False, "payload_b64": ""}
+    try:
+        boot = _boot_id()
+        if hashlib.sha256(boot.encode("ascii")).hexdigest() != digest:
+            return result
+        binding, active = _p2_usb_sysfs(name, dev, seq)
+        _, _, ids, driver, wwid = binding
+        result["bridge"] = dict(zip(("vid", "pid", "revision", "driver"), (*ids, driver)))
+        result["state"] = "UNSUPPORTED_BRIDGE"
+        if ids not in USB_SAT_REVIEWED:
+            return result
+        result["state"] = "RUNTIME_POWER_UNQUALIFIED"
+        if not active:
+            return result
+        result["state"] = "IDENTITY_UNQUALIFIED"
+        if type(wwid) is not str or not re.fullmatch(r"naa\.[256][0-9a-f]{15}", wwid):
+            return result
+        # No write, exclusive claim, activation, retry or alternate route.
+        # Even a read-only open or CHECK POWER MODE may wake a faulty bridge.
+        import platform
+        if sys.platform != "linux" or platform.machine() != "x86_64" or sys.byteorder != "little":
+            result["state"] = "UNSUPPORTED_ABI"
+            return result
+        result["state"] = "ACCESS_UNAVAILABLE"
+        fd = os.open("/dev/" + name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            result["state"] = "TARGET_CHANGED"
+            with raw._bound_health_handle(fd, dev, seq, boot) as owned:
+                if _p2_usb_sysfs(name, dev, seq) != (binding, True):
+                    return result
+                result["state"] = "POWER_UNQUALIFIED"
+                power = _p2_sat_exchange(owned)
+                result["power"] = power
+                if power == "ACTIVE_OR_IDLE":
+                    result["state"] = "MEDIA_IDENTITY_UNQUALIFIED"
+                    identity = _p2_ata_identity(_p2_sat_exchange(owned, identify=True))
+                    if wwid != "naa." + identity[1]:
+                        return result
+                    if _p2_usb_sysfs(name, dev, seq) != (binding, True):
+                        result["state"] = "TARGET_CHANGED"
+                        return result
+                    result["state"] = "POWER_UNQUALIFIED"
+                    power = _p2_sat_exchange(owned)
+                    result["power"] = power
+                    if power == "STANDBY":
+                        payload = None
+                    elif power == "ACTIVE_OR_IDLE":
+                        if _p2_usb_sysfs(name, dev, seq) != (binding, True):
+                            result["state"] = "TARGET_CHANGED"
+                            return result
+                        result["state"] = "SMART_READ_UNAVAILABLE"
+                        payload = raw._read_bound_sat_smart(owned, dev, seq, boot)
+                    else:
+                        return result
+                    if _p2_usb_sysfs(name, dev, seq) != (binding, True):
+                        result["state"] = "TARGET_CHANGED"
+                        return result
+                elif power == "STANDBY":
+                    payload = None
+                    if _p2_usb_sysfs(name, dev, seq) != (binding, True):
+                        result["state"] = "TARGET_CHANGED"
+                        return result
+                else:
+                    return result
+            result["same_fd_verified"] = True
+            result["state"] = "STANDBY_REPORTED" if payload is None else "CAPTURED"
+            if payload is not None:
+                result["payload_b64"] = base64.b64encode(payload).decode("ascii")
+        finally:
+            os.close(fd)
+    except PermissionError:
+        result.update(state="TARGET_CHANGED" if result["state"] not in ("IDENTITY_UNQUALIFIED", "ACCESS_UNAVAILABLE") else result["state"],
+                      same_fd_verified=False, payload_b64="")
+    except (OSError, ValueError, UnicodeError):
+        result.update(same_fd_verified=False, payload_b64="")
+    return result
+
+
+def _p2_usb_worker():
+    if len(sys.argv) != 2:
+        raise ValueError("Fixed USB selector required")
+    print(json.dumps(_p2_usb_capture(json.loads(sys.argv[1])), sort_keys=True, separators=(",", ":")))
+
+
+def _p2_usb_health_result(value, *, projected=False):
+    fields = {"state", "bridge", "power", "same_fd_verified"}
+    extra = {"health", "physical_identity_verified", "no_wake_verified", "smartctl_exit_bits"}
+    if (type(value) is not dict or set(value) != fields | (extra if projected else {"payload_b64"}) or
+            type(value["same_fd_verified"]) is not bool or value["power"] not in ("UNKNOWN", "STANDBY", "ACTIVE_OR_IDLE")):
+        raise ValueError("Unqualified USB health response")
+    bridge = value["bridge"]
+    ids = None
+    if bridge is not None:
+        if (type(bridge) is not dict or set(bridge) != {"vid", "pid", "revision", "driver"} or
+                bridge["driver"] not in ("uas", "usb-storage") or any(type(bridge[k]) is not str or
+                not re.fullmatch(r"[0-9a-f]{4}", bridge[k]) for k in ("vid", "pid", "revision"))):
+            raise ValueError("Unqualified USB bridge response")
+        ids = tuple(bridge[k] for k in ("vid", "pid", "revision"))
+    state = value["state"]
+    failures = ("IDENTITY_UNQUALIFIED", "TARGET_CHANGED", "UNSUPPORTED_BRIDGE", "UNSUPPORTED_ABI", "RUNTIME_POWER_UNQUALIFIED",
+                "POWER_UNQUALIFIED", "MEDIA_IDENTITY_UNQUALIFIED", "SMART_READ_UNAVAILABLE", "ACCESS_UNAVAILABLE")
+    good = ("OBSERVED", "PARTIAL") if projected else ("CAPTURED",)
+    if state not in failures + good + ("STANDBY_REPORTED",):
+        raise ValueError("Unknown USB health state")
+    if state == "UNSUPPORTED_BRIDGE" and (ids is None or ids in USB_SAT_REVIEWED):
+        raise ValueError("Contradictory USB bridge response")
+    if state in good + ("STANDBY_REPORTED",):
+        if (ids not in USB_SAT_REVIEWED or value["same_fd_verified"] is not True or
+                value["power"] != ("STANDBY" if state == "STANDBY_REPORTED" else "ACTIVE_OR_IDLE")):
+            raise ValueError("Unqualified USB successful result")
+    elif value["same_fd_verified"]:
+        raise ValueError("Failure cannot claim verified FD")
+    if projected:
+        if any(value[k] is not False for k in ("physical_identity_verified", "no_wake_verified")) or value["smartctl_exit_bits"] is not None:
+            raise ValueError("Unsupported USB health claim")
+        health = value["health"]
+        if state in good:
+            keys = {"scope", "state", "reported_revision", "attributes", "vendor_raw_values_interpreted",
+                    "threshold_status_verified", "physical_identity_verified", "overall_health_verified"}
+            if (type(health) is not dict or set(health) != keys or health["scope"] != "reported-ata-smart-attribute-table" or
+                    health["state"] != state or type(health["reported_revision"]) is not int or not 0 < health["reported_revision"] < 65535 or
+                    any(health[k] is not False for k in keys - {"scope", "state", "reported_revision", "attributes"}) or
+                    type(health["attributes"]) is not list or len(health["attributes"]) > 30 or
+                    bool(health["attributes"]) != (state == "OBSERVED")):
+                raise ValueError("Unqualified SMART table")
+            seen = set()
+            for attr in health["attributes"]:
+                bounds = {"id": (1, 254), "reported_flags": (0, 65535), "reported_current": (0, 255), "reported_worst": (0, 255)}
+                if (type(attr) is not dict or set(attr) != set(bounds) or any(type(attr[k]) is not int or not lo <= attr[k] <= hi
+                        for k, (lo, hi) in bounds.items()) or attr["id"] in seen):
+                    raise ValueError("Unqualified SMART attribute")
+                seen.add(attr["id"])
+        elif health is not None:
+            raise ValueError("Unqualified SMART payload on failure")
+        return value
+    if type(value["payload_b64"]) is not str or len(value["payload_b64"]) > 684:
+        raise ValueError("Unqualified SMART payload size")
+    health = None
+    if state == "CAPTURED":
+        health = raw._normalize_bound_health_payload("ATA_SAT_SMART", base64.b64decode(value["payload_b64"], validate=True))
+        if health is None:
+            raise ValueError("Unqualified SMART payload")
+        state = health["state"]
+    elif value["payload_b64"]:
+        raise ValueError("Unexpected SMART payload")
+    return _p2_usb_health_result({**{k: value[k] for k in fields}, "state": state, "health": health,
+            "physical_identity_verified": False, "no_wake_verified": False, "smartctl_exit_bits": None}, projected=True)
+
+
 def _p2_thin_rows(rows):
     # Preserve typed kernel counters, not target-specific free-form status.
     if type(rows) is not list or len(rows) > 2048:
@@ -486,6 +783,24 @@ def _verify_projected_stdout(kind, data, *, node):
         base = kind[4:] if kind.startswith("qga-") and kind != "qga-capabilities" else kind
         if kind == "usb-boot-digest":
             return re.fullmatch(rb"[0-9a-f]{64}", data) is not None
+        if kind == "usb-health":
+            value = _p2_usb_health_result(json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs), projected=True)
+            return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data
+        if kind == "usb-block-topology":
+            value = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs)
+            if type(value) is not dict or set(value) != {"blockdevices", "usb_reported_identity"}:
+                return False
+            block = {"blockdevices": value["blockdevices"]}
+            identities = _p2_usb_reported_identity(block)
+            if (type(value["usb_reported_identity"]) is not list or len(identities) != len(value["usb_reported_identity"]) or
+                    any(type(a) is not dict or set(a) != {"name", "state"} or a["name"] != b["name"] or
+                        a["state"] not in ("IDENTITY_GUARD_REQUIRED", "AMBIGUOUS_REPORTED_IDENTITY", "REPORTED_IDENTITY_UNAVAILABLE") or
+                        (b["state"] == "AMBIGUOUS_REPORTED_IDENTITY" and a["state"] != b["state"])
+                        for a, b in zip(value["usb_reported_identity"], identities))):
+                return False
+            canonical = json.dumps(block, sort_keys=True, separators=(",", ":")).encode("ascii")
+            return (_verify_projected_stdout("block-topology", canonical, node=node) and
+                    json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data)
         if kind == "dm-status":
             rows = _p2_thin_rows(json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs))
             return json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("ascii") == data
@@ -830,6 +1145,11 @@ def _project_stdout(kind, data, *, node):
         if project_admin_linux_metadata("linux-interfaces", data.decode("utf-8","strict"))["status"] != "observed":
             raise ValueError("Unqualified interface metadata")
         return "SUCCESS", encoded([{"ifindex":row["ifindex"]} for row in value])
+    if kind == "usb-health":
+        return "SUCCESS", encoded(_p2_usb_health_result(value))
+    if kind == "usb-block-topology":
+        state, topology = _project_stdout("block-topology", data, node=node)
+        return state, encoded({**json.loads(topology), "usb_reported_identity": _p2_usb_reported_identity(value)})
     if kind == "block-topology":
         if not raw._validated_block_tree(value):
             raise ValueError("Unqualified block topology")
@@ -1046,6 +1366,8 @@ def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary
                    "released": False, "host_containment_verified": False, "streams": {}}
         return {"dispatch": dispatch, "projection_kind": projection, "capture": capture,
                 "outcome": production_failure(capture, family=dispatch.family, remote=remote)}
+    if operation in raw.PERSONAL_USB_IDS:
+        return unavailable("ACCESS_UNAVAILABLE")  # actual USB execution requires P4 signed Native admission
     if dispatch.argv is None or projection is None:
         return unavailable(dispatch.unavailable_reason or "ACCESS_UNAVAILABLE")
     try:

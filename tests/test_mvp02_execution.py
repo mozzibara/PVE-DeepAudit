@@ -410,6 +410,144 @@ class ExecutionTests(unittest.TestCase):
         self.assertTrue(e._verify_projected_stdout("dm-info", data, node="fixture"))
         self.assertFalse(e._verify_projected_stdout("dm-info", b"vg-lv|253|0|LVM-PRIVATE_SENTINEL|L--w\n", node="fixture"))
 
+    def test_p2_usb_sysfs_attachment_and_power(self):
+        bridge = Path("/sys/devices/pci0000:00/usb1/1-2")
+        interface = bridge / "1-2:1.0"
+        scsi = interface / "host6/target6:0:0/6:0:0:0"
+        real = scsi / "block/sdb"
+        links = {Path("/sys/class/block/sdb"): real, real / "device": scsi,
+                 interface / "driver": Path("/sys/bus/usb/drivers/uas")}
+        fields = {real / "dev": "8:16", real / "diskseq": "7", scsi / "type": "0",
+                  interface / "bInterfaceClass": "08", interface / "bInterfaceSubClass": "06",
+                  interface / "bInterfaceProtocol": "62", bridge / "idVendor": "152d",
+                  bridge / "idProduct": "0578", bridge / "bcdDevice": "0204",
+                  scsi / "wwid": "naa.5000123456789abc", scsi / "state": "running"}
+        fields.update({p / "power/runtime_status": "active" for p in (bridge, interface, scsi)})
+        with patch.object(Path, "resolve", lambda p, strict: links[p]), \
+                patch.object(Path, "exists", return_value=False), \
+                patch.object(e, "_p2_usb_field", side_effect=lambda p: fields[p]):
+            self.assertEqual(e._p2_usb_sysfs("sdb", (8, 16), 7),
+                             ((real, interface, ("152d", "0578", "0204"), "uas", fields[scsi / "wwid"]), True))
+            fields[bridge / "power/runtime_status"] = "suspended"
+            self.assertFalse(e._p2_usb_sysfs("sdb", (8, 16), 7)[1])
+            with self.assertRaises(PermissionError):
+                e._p2_usb_sysfs("sdb", (8, 16), 8)
+            fields[interface / "bInterfaceProtocol"] = "50"
+            with self.assertRaises(PermissionError):
+                e._p2_usb_sysfs("sdb", (8, 16), 7)
+
+    def test_p2_usb_same_fd_power_and_identity_guard(self):
+        import base64
+        import ctypes
+        import stat
+        import struct
+        from pve_deepaudit.smart_state import smart_exit_bits
+        boot = e._boot_id()
+        selector = ["sdb", "8:16", 7, hashlib.sha256(boot.encode()).hexdigest()]
+        file = self.base / "ordinary-fixture"
+        file.write_bytes(b"fixture")
+        fd = os.open(file, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        block = SimpleNamespace(st_mode=stat.S_IFBLK | 0o400, st_rdev=os.makedev(8,16))
+        wwn = "5000123456789abc"
+        binding = (Path("/sys/devices/fixture/block/sdb"), Path("/sys/devices/fixture/1-1:1.0"),
+                   ("152d", "0578", "0204"), "uas", "naa."+wwn)
+        ata = bytearray(512)
+        struct.pack_into("<H", ata, 168, 0x4100)
+        for i, chunk in enumerate([b"PR", b"IV", b"AT", b"E_", b"SE", b"NT", b"IN", b"EL", b"  ", b"  "]):
+            struct.pack_into("<H", ata, 20+i*2, int.from_bytes(chunk, "big"))
+        for i in range(4):
+            struct.pack_into("<H", ata, 216+i*2, int(wwn[i*4:i*4+4],16))
+        ata[510] = 0xa5
+        ata[511] = -sum(ata) % 256
+        smart = bytearray(512)
+        smart[0] = 1
+        smart[2:7] = bytes([5, 1, 0, 99, 90])
+        smart[7:13] = b"SECRET"
+        smart[511] = -sum(smart) % 256
+        calls = []
+        real_fstat = os.fstat
+        inode = real_fstat(fd).st_ino
+        for scenario in ("active", "standby", "late-standby", "bad-power", "unknown-bridge", "runtime-inactive", "wwn-mismatch", "drift"):
+            calls.clear()
+            power_calls = 0
+            seq_calls = 0
+            def ioctl(handle, request, buf, mutate):
+                nonlocal power_calls, seq_calls
+                self.assertEqual(real_fstat(handle).st_ino, inode)
+                self.assertEqual(os.lseek(handle, 0, os.SEEK_CUR), 1) # dup shares one open file description
+                if request == 0x80081280:
+                    seq_calls += 1
+                    struct.pack_into("=Q", buf, 0, 8 if scenario == "drift" and seq_calls > 2 else 7)
+                    return 0
+                self.assertEqual(request, 0x2285)
+                addr, cdb, sense, timeout = struct.unpack_from("=QQQI", buf, 16)
+                vector = ctypes.string_at(cdb,16)
+                command = vector[14]
+                calls.append(command)
+                self.assertEqual(timeout,5000)
+                if command == 0xe5:
+                    self.assertEqual(vector, bytes.fromhex("8506200000000000000000000000e500"))
+                    power_calls += 1
+                    if scenario == "bad-power":
+                        return 0
+                    payload = bytearray(22)
+                    payload[:4] = b"\x72\x01\x00\x1d"
+                    payload[7:10] = b"\x0e\x09\x0c"
+                    payload[13] = 0 if scenario == "standby" or (scenario == "late-standby" and power_calls == 2) else 0xff
+                    payload[21] = 0x50
+                    ctypes.memmove(sense,bytes(payload),22)
+                    buf[64:68] = bytes([2,1,0,22])
+                    struct.pack_into("=I",buf,80,1)
+                elif command == 0xec:
+                    self.assertEqual(vector, bytes.fromhex("85080e0000000100000000000000ec00"))
+                    ctypes.memmove(addr,bytes(ata),512)
+                elif command == 0xb0:
+                    self.assertEqual(vector, bytes.fromhex("85080e00d000010000004f00c200b000"))
+                    ctypes.memmove(addr,bytes(smart),512)
+                else:
+                    self.fail("unexpected command")
+                return 0
+            actual = (binding if scenario not in ("unknown-bridge","wwn-mismatch") else
+                (*binding[:2], ("ffff","ffff","0000"), *binding[3:]) if scenario == "unknown-bridge" else
+                (*binding[:4], "naa.5000000000000001"))
+            # No real device access: use a pre-opened ordinary file.
+            os.lseek(fd,1,os.SEEK_SET)
+            duplicate = os.dup(fd)
+            with patch.object(e, "_p2_usb_sysfs", return_value=(actual,scenario!="runtime-inactive")), \
+                 patch.object(e.os,"open",return_value=duplicate) as opened, \
+                 patch.object(e.os,"fstat",return_value=block), patch.object(fcntl,"ioctl",side_effect=ioctl):
+                result = e._p2_usb_capture(selector)
+            if not opened.called:
+                os.close(duplicate)
+            expected = {"active":"CAPTURED", "standby":"STANDBY_REPORTED", "late-standby":"STANDBY_REPORTED",
+                        "bad-power":"POWER_UNQUALIFIED", "unknown-bridge":"UNSUPPORTED_BRIDGE",
+                        "runtime-inactive":"RUNTIME_POWER_UNQUALIFIED", "wwn-mismatch":"MEDIA_IDENTITY_UNQUALIFIED", "drift":"TARGET_CHANGED"}[scenario]
+            self.assertEqual(result["state"],expected,scenario)
+            if scenario == "active":
+                self.assertEqual(calls,[0xe5,0xec,0xe5,0xb0])
+                self.assertEqual(base64.b64decode(result["payload_b64"]),smart)
+            elif scenario in ("standby","late-standby"):
+                self.assertEqual(calls,[0xe5] if scenario=="standby" else [0xe5,0xec,0xe5])
+            elif scenario in ("unknown-bridge","runtime-inactive"):
+                self.assertFalse(opened.called)
+                self.assertEqual(calls,[])
+            elif scenario != "drift":
+                self.assertNotIn(0xb0,calls)
+            state, projected = e._project_stdout("usb-health",json.dumps(result).encode(),node="fixture")
+            self.assertEqual(state,"SUCCESS")
+            self.assertTrue(e._verify_projected_stdout("usb-health",projected,node="fixture"))
+            self.assertNotIn(b"PRIVATE_SENTINEL",projected)
+            self.assertNotIn(wwn.encode(),projected)
+            self.assertIsNone(json.loads(projected)["smartctl_exit_bits"])
+            self.assertFalse(json.loads(projected)["no_wake_verified"])
+            if scenario != "active":
+                self.assertIsNone(json.loads(projected)["health"])
+        for name in ("sdb1","dm-0","zd0","loop0","md0"):
+            with self.assertRaises(ValueError):
+                e._p2_usb_selector([name,*selector[1:]])
+        self.assertEqual(smart_exit_bits({"smartctl":{"exit_status":8}},4),12)
+
     def test_p2_usb_binding_drift_and_thin_negative(self):
         block = {"blockdevices":[{"name":"sdb","type":"disk","tran":"usb"},{"name":"sdb1","type":"part","tran":"usb"}]}
         snap = {"blockdevices":[{"name":"sdb","kname":"sdb","type":"disk","tran":"usb","maj:min":"8:16","disk-seq":3}]}

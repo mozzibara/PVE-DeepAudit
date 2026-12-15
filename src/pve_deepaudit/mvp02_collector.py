@@ -28,7 +28,7 @@ CORE = ("kernel", "cpu", "block-devices", "interfaces", "systemd-units", "pve-ve
 DETAIL = tuple(dict.fromkeys((*raw.HOST_DOMAIN_REGISTRY, *raw.HOST_EXTRA_REGISTRY,
                              *raw.HOST_INVENTORY_REGISTRY, *raw.HOST_RUNTIME_REGISTRY, "usb-tree")))
 DEEP = ("pve-storage-config", "pve-backup-jobs", *raw.HOST_PERSONAL_REGISTRY, *raw.HOST_PERSONAL_EXTENDED_REGISTRY,
-        *raw.PERSONAL_BACKUP_IDS)
+        *raw.PERSONAL_USB_IDS, *raw.PERSONAL_BACKUP_IDS)
 PAGES = raw.ADAPTIVE_PAGE_IDS
 # 512 is now a document-layout threshold, never a target admission limit.
 PAGED_INVENTORY_THRESHOLD = 512
@@ -107,6 +107,27 @@ class Dispatch:
         return replace(self, argv=None)
 
 
+def _p2_usb_inputs(fd, node):
+    def qualified(source, kind):
+        state, data = raw._guest_saved(fd, source, ex.SEGMENT)
+        if state != "SUCCESS":
+            return None
+        try:
+            if not ex._verify_projected_stdout(kind, data, node=node):
+                state, data = ex._project_stdout(kind, data, node=node)
+            if state == "SUCCESS" and ex._verify_projected_stdout(kind, data, node=node):
+                return data.decode("ascii") if kind == "usb-boot-digest" else json.loads(data)
+        except (ValueError, TypeError, UnicodeError, RecursionError):
+            pass
+        return None
+    block = qualified("host-block-transport", "usb-block-topology")
+    if block is None:
+        return None
+    return ex._p2_usb_targets(block, qualified("device-instance-before", "usb-instances"),
+        qualified("device-instance-after", "usb-instances"), qualified("device-boot-before", "usb-boot-digest"),
+        qualified("device-boot-after", "usb-boot-digest"))
+
+
 def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
     """Canonical typed dispatch candidate; never accepts caller argv.
 
@@ -120,6 +141,11 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
     if operation in (*raw.GUEST_DISCOVERY, "guest-nodes-final", "guest-resources-final"):
         original = operation.removesuffix("-final")
         return Dispatch(operation, "discovery", (_NODES, _RESOURCES)[raw.GUEST_DISCOVERY.index(original)])
+    if operation in raw.PERSONAL_USB_IDS:
+        target = next((row for row in _p2_usb_inputs(fd, node) or () if row.get("operation") == operation), None)
+        vector = None if target is None else ("/usr/bin/python3", "-I", "-B", "-c", ex.USB_HEALTH_PROGRAM,
+            json.dumps(target["selector"], separators=(",", ":")))
+        return Dispatch(operation, "host", vector)
     if operation in raw.PERSONAL_BACKUP_IDS:
         # Exact existing guarded helper; selectors come only from sealed
         # source evidence and never from the caller or an arbitrary path.
@@ -193,7 +219,8 @@ def projection_kind(dispatch):
                       "pve-storage-config": "backup-storage-config", "pve-backup-jobs": "backup-jobs",
                       **{op:"backup-artifact" for op in raw.PERSONAL_BACKUP_IDS},
                       "cluster-status": "cluster-status", "host-packages": "packages-deb",
-                      "host-block-transport": "block-topology", "block-devices": "block-topology",
+                      **{op: "usb-health" for op in raw.PERSONAL_USB_IDS},
+                      "host-block-transport": "usb-block-topology", "block-devices": "block-topology",
                       "interfaces": "linux-interfaces", "ip-route": "network-ip-route", "ip-links": "network-ip-links",
                       "host-mountinfo":"mountinfo-guard",
                       **{"host-"+p: "count-linux-"+p for p in ("process-names", "listeners")},
@@ -1052,6 +1079,20 @@ def _collect(ledger, manifest, deadline):
                     state, why = _systemd_disposition(w.source, data.decode("utf-8", "strict"))
                 except (AttributeError, UnicodeError, ValueError):
                     state, why = "PARTIAL", "SYSTEMD_SOURCE_PARTIAL"
+            if w.source in raw.PERSONAL_USB_IDS:
+                candidates = _p2_usb_inputs(fd, node)
+                target = next((r for r in candidates or () if r.get("operation") == w.source), None)
+                if target is None and candidates is not None and state != "UNCERTAIN_EXECUTION":
+                    state, why = "NOT_APPLICABLE", "NO_QUALIFIED_USB_TARGET_FOR_SLOT"
+                elif state == "OBSERVED":
+                    try:
+                        detail = raw._guest_json(fd, w.slot, ex.SEGMENT)
+                        detail = ex._p2_usb_health_result(detail, projected=ledger.projected)
+                        why = detail["state"]
+                        state = ("OBSERVED" if why == "OBSERVED" else "UNSUPPORTED" if why in ("UNSUPPORTED_BRIDGE", "UNSUPPORTED_ABI") else
+                                 "ACCESS_UNAVAILABLE" if why == "ACCESS_UNAVAILABLE" else "PARTIAL")
+                    except (ValueError, TypeError, UnicodeError, RecursionError):
+                        state, why = "PARTIAL", "USB_HEALTH_UNQUALIFIED"
             if w.source in raw.PERSONAL_BACKUP_IDS:
                 backup_candidates = raw._storage_artifact_inputs(fd, window, ex.SEGMENT, mounted_local=True)
                 backup_target = next((r for r in backup_candidates or () if r.get("operation") == w.source), None)
@@ -1219,6 +1260,22 @@ def _collect(ledger, manifest, deadline):
     p2["usb_instance_binding"] = ex._p2_usb_binding(raw._guest_json(fd, "host-block-transport", ex.SEGMENT),
         identity("device-instance-before", "usb-instances"), identity("device-instance-after", "usb-instances"),
         identity("device-boot-before", "usb-boot-digest"), identity("device-boot-after", "usb-boot-digest"))
+    usb_rows = []
+    for target in _p2_usb_inputs(fd, node) or ():
+        row = {k: target[k] for k in ("reported_name", "selection_state")}
+        op = target.get("operation")
+        if op is not None:
+            detail = None
+            try:
+                value = raw._guest_json(fd, op, ex.SEGMENT)
+                if value is not None:
+                    detail = ex._p2_usb_health_result(value, projected=ledger.projected)
+            except (ValueError, TypeError, UnicodeError, RecursionError):
+                pass
+            row.update(evidence_id=op, observation=detail,
+                       capture_state=ledger.results.get(op, {}).get("state", "NOT_ATTEMPTED"))
+        usb_rows.append(row)
+    p2["usb_health"] = usb_rows
     host["host_control_detail"]["observations"]["p2_passive"] = p2
     # Every candidate storage is represented, including unmounted/shared,
     # unsupported and the existing finite eight-slot limit. No content read.

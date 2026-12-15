@@ -759,6 +759,40 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(dispositions[source]["state"], "OBSERVED")
         self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(f.read_bytes() for f in path.iterdir()))
 
+    def test_p2_usb_health_fixed_route_and_replay(self):
+        import base64
+        _, _, data = self.fixtures(0)
+        vectors = lambda name: raw._fixed_host_vectors(name, v2=False, window=self.window)[0]
+        data[vectors("host-block-transport")] = blob({"blockdevices":[{"name":"sdb","kname":"sdb","type":"disk","tran":"usb","serial":"PRIVATE_SENTINEL"},
+            {"name":"sdc","kname":"sdc","type":"disk","tran":"usb","serial":"DUPLICATE"},
+            {"name":"sdd","kname":"sdd","type":"disk","tran":"usb","serial":"DUPLICATE"},
+            {"name":"sdb1","type":"part","tran":"usb"}, {"name":"zd0","type":"disk","tran":"usb"}]})
+        data[vectors("device-instance-before")] = blob({"blockdevices":[{"name":n,"kname":n,"type":"disk","tran":"usb","maj:min":f"8:{i*16}","disk-seq":i}
+            for i,n in enumerate(("sdb","sdc","sdd"),1)]})
+        boot = b"12345678-1234-1234-1234-123456789abc"
+        data[vectors("device-boot-before")] = boot+b"\n"
+        selector = ["sdb","8:16",1,ex.hashlib.sha256(boot).hexdigest()]
+        vector = ("/usr/bin/python3","-I","-B","-c",ex.USB_HEALTH_PROGRAM,json.dumps(selector,separators=(",",":")))
+        payload = bytearray(512)
+        payload[0] = 1
+        payload[2:7] = bytes([5,1,0,99,90])
+        payload[511] = -sum(payload)%256
+        data[vector] = blob({"state":"CAPTURED","bridge":{"vid":"152d","pid":"0578","revision":"0204","driver":"uas"},
+            "power":"ACTIVE_OR_IDLE","same_fd_verified":True,"payload_b64":base64.b64encode(payload).decode()})
+        path = self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        rows=json.loads((path/"host-control-p2_passive-usb_health-0000.json").read_text())["rows"]
+        self.assertEqual([r["selection_state"] for r in rows],["SELECTED","IDENTITY_UNQUALIFIED","IDENTITY_UNQUALIFIED"])
+        self.assertEqual(rows[0]["observation"]["state"],"OBSERVED")
+        self.assertTrue(rows[0]["observation"]["same_fd_verified"])
+        self.assertFalse(rows[0]["observation"]["health"]["overall_health_verified"])
+        dispositions={r["source"]:r for r in (json.loads(f.read_text()) for f in path.glob("disposition-*.json"))}
+        self.assertEqual(dispositions[raw.PERSONAL_USB_IDS[0]]["state"],"OBSERVED")
+        self.assertEqual(dispositions[raw.PERSONAL_USB_IDS[1]]["state"],"NOT_APPLICABLE")
+        contents=b"".join(f.read_bytes() for f in path.iterdir())
+        for private in (b"PRIVATE_SENTINEL",b"DUPLICATE",boot,base64.b64encode(payload)):
+            self.assertNotIn(private,contents)
+
     def test_p2_usb_identity_and_dm_status_replay(self):
         _, _, data = self.fixtures(0)
         vectors = lambda name: raw._fixed_host_vectors(name, v2=False, window=self.window)[0]
