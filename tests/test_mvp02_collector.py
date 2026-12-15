@@ -838,6 +838,8 @@ class CollectorTests(unittest.TestCase):
         b = json.loads((path/"guest-000.json").read_text())
         self.assertEqual(b["observations"]["freebsd_metadata"]["process-names"]["items_observed"], 2)
         self.assertEqual(b["observations"]["freebsd_metadata"]["listeners"]["tcp_rows"], 1)
+        self.assertEqual(b["observations"]["freebsd_metadata"]["process-names"]["process_types"], {"other":1,"sshd":1})
+        self.assertEqual(b["observations"]["freebsd_metadata"]["listeners"]["protocol_families"], {"tcp4":1})
         self.assertEqual(b["operations"]["listeners"], "OBSERVED")
         self.assertEqual(b["source_states"]["listeners"], "OBSERVED")
         h = json.loads((path/"guest-001.json").read_text())
@@ -886,9 +888,38 @@ class CollectorTests(unittest.TestCase):
         self.assertFalse(relation["backend_membership_verified"])
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
 
+    def test_p2_stopped_guest_volume_declaration(self):
+        _, _, data = self.fixtures(0, 4, "qemu")
+        vectors=lambda op:raw._fixed_host_vectors(op,v2=False,window=self.window)[0]
+        data[vectors("pve-storage-config")]=blob([{"storage":"local-zfs","type":"zfspool","pool":"tank/vmdata"}])
+        data[ex.P2_HOST_VECTORS["p2-zfs-properties"]]=b"tank/vmdata/vm-100-disk-0\tvolume\t100\t200\t50\t500\t0\t0\n"
+        def config(vmid):return _target_path("fixture",{"type":"qemu","vmid":str(vmid)},"config")
+        data[config(100)]=blob({"digest":"a"*40,"vmid":100,"scsi0":"local-zfs:vm-100-disk-0,PRIVATE_SENTINEL=1","sshkeys":"PRIVATE_SENTINEL"})
+        data[config(101)]=blob({"digest":"a"*40,"vmid":101,"lock":"backup","scsi0":"local-zfs:vm-100-disk-0"})
+        data[config(102)]=blob({"digest":"a"*40,"vmid":999,"scsi0":"local-zfs:vm-100-disk-0"})
+        del data[config(103)]
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        for i in range(4):
+            row=json.loads((path/f"guest-{i:03d}.json").read_text())
+            self.assertEqual(row["state"],"GUEST_STOPPED")
+            self.assertFalse(row["p2_volume_membership_scope"]["effective_attachment_verified"])
+            self.assertFalse(row["p2_volume_membership_scope"]["snapshot_consistency_verified"])
+            if i==0:
+                self.assertEqual(row["p2_volume_membership_scope"]["state"],"DECLARATION_ONLY")
+                self.assertEqual(row["pve_configuration"]["state"],"UNKNOWN")
+                self.assertIsNone(row["pve_configuration"]["detail"])
+                self.assertTrue(row["p2_volume_membership"][0]["backend_membership_verified"])
+                self.assertEqual(row["p2_volume_membership"][0]["evidence_ids"][0],"e000-config")
+            else:
+                self.assertEqual(row["p2_volume_membership_scope"]["state"],"CONFIG_UNQUALIFIED")
+                self.assertNotIn("p2_volume_membership",row)
+        self.assertFalse(list(path.glob("g[0-9]*.start.json")))
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+
     def test_p2_lvm_membership_and_sealed_replay(self):
         from copy import deepcopy
-        _,_,data=self.fixtures()
+        _,_,data=self.fixtures(1,1)
         vectors=lambda name:raw._fixed_host_vectors(name,v2=False,window=self.window)[0]
         boot=b"12345678-1234-1234-1234-123456789abc"
         for op in ("device-boot-before","device-boot-after"):data[vectors(op)]=boot+b"\n"
@@ -906,9 +937,10 @@ class CollectorTests(unittest.TestCase):
         self.assertIsNone(ex._p2_lvm_selectors(block,snap,snap,digest,"b"*64))
         uid=lambda n:(str(n)*6)+("-"+str(n)*4)*5+"-"+str(n)*6
         payload={"report":[{"pv":[{"pv_name":"/dev/nvme0n1p3","pv_uuid":uid(1),"vg_name":"pve","vg_uuid":uid(2),"pv_size":"1000","pv_free":"100","pv_attr":"a--"}],
-                 "vg":[{"vg_name":"pve","vg_uuid":uid(2),"vg_attr":"wz--n-","vg_size":"1000","vg_free":"100","pv_count":"1","lv_count":"2"}],
+                 "vg":[{"vg_name":"pve","vg_uuid":uid(2),"vg_attr":"wz--n-","vg_size":"1000","vg_free":"100","pv_count":"1","lv_count":"3"}],
                  "lv":[{"vg_name":"pve","vg_uuid":uid(2),"lv_name":"data","lv_uuid":uid(3),"lv_attr":"twi---tz--","lv_size":"800","pool_lv":""},
-                       {"vg_name":"pve","vg_uuid":uid(2),"lv_name":"vm-100-disk-0","lv_uuid":uid(4),"lv_attr":"Vwi---tz--","lv_size":"500","pool_lv":"data"}],"pvseg":[],"seg":[]}]}
+                       {"vg_name":"pve","vg_uuid":uid(2),"lv_name":"vm-100-disk-0","lv_uuid":uid(4),"lv_attr":"Vwi---tz--","lv_size":"500","pool_lv":"data"},
+                       {"vg_name":"pve","vg_uuid":uid(2),"lv_name":"vm-101-disk-0","lv_uuid":uid(5),"lv_attr":"Vwi---tz--","lv_size":"300","pool_lv":"data"}],"pvseg":[],"seg":[]}]}
         vector=("/usr/bin/python3","-I","-B","-c",ex.P2_LVM_PROGRAM,json.dumps(selector,separators=(",",":")))
         data[vector]=blob({"state":"CAPTURED","devices":["nvme0n1p3"],"report":payload})
         stores=[{"storage":"local-lvm","type":"lvmthin","vgname":"pve","thinpool":"data"},
@@ -917,8 +949,13 @@ class CollectorTests(unittest.TestCase):
         data[ex.P2_HOST_VECTORS["p2-zfs-properties"]]=b"tank/vmdata/subvol-100-disk-1\tfilesystem\t100\t200\t50\t-\t0\t0\n"
         t={"type":"lxc","vmid":"100"}
         data[_target_path("fixture",t,"config")]=blob({"digest":"a"*40,"rootfs":"local-lvm:vm-100-disk-0,size=500,PRIVATE_SENTINEL=hidden","mp0":"local-zfs:subvol-100-disk-1,mp=/private","sshkeys":"PRIVATE_SENTINEL"})
+        data[_target_path("fixture",{"type":"lxc","vmid":"101"},"config")]=blob({"digest":"b"*40,"vmid":101,"rootfs":"local-lvm:vm-101-disk-0"})
         path=self.run_case(data,projected=True)
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        stopped=json.loads((path/"guest-001.json").read_text())
+        self.assertEqual(stopped["state"],"GUEST_STOPPED")
+        self.assertTrue(stopped["p2_volume_membership"][0]["backend_membership_verified"])
+        self.assertFalse(stopped["p2_volume_membership"][0]["effective_attachment_verified"])
         rows=lambda field:json.loads((path/f"host-control-p2_passive-{field}-0000.json").read_text())["rows"]
         self.assertTrue(rows("lvm_vgs")[0]["complete"])
         report=json.loads((path/"guest-000.json").read_text())
@@ -963,6 +1000,13 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(obs["interfaces"]["items_observed"],2)
         self.assertEqual(obs["mountinfo"]["items_observed"],2)
         self.assertEqual(obs["freebsd-route"]["default_rows"],1)
+        self.assertEqual(obs["interfaces"]["interface_types"],{"em":1,"lo":1})
+        self.assertEqual(obs["mountinfo"]["filesystem_types"],{"ufs":1,"tmpfs":1})
+        self.assertEqual(obs["mountinfo"]["root_access_mode"],"rw")
+        self.assertEqual(obs["freebsd-route"]["families_observed"],["ipv4"])
+        self.assertEqual(obs["freebsd-route"]["route_types"],{"gateway":1})
+        self.assertEqual(obs["freebsd-route"]["interface_types"],{"em":1})
+        self.assertEqual(obs["freebsd-df"]["rows"][0]["mount_scope"],"root")
         self.assertEqual(obs["freebsd-df"]["rows"][0]["inodes_free"],90)
         self.assertEqual(obs["freebsd-pf"]["state_entries"],2)
         self.assertEqual(obs["freebsd-userland"]["version"],"14.2-RELEASE-p1")

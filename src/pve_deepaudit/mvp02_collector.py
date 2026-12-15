@@ -356,7 +356,8 @@ def projection_kind(dispatch):
                       **{p: p for p in ("pressure-cpu", "pressure-memory", "pressure-io")},
                       **{"host-"+p: p for p in ("service-files", "service-units", "timer-files", "timer-units")}}.get(operation)
     elif dispatch.family == "guest" and dispatch.argv is not None:
-        if re.fullmatch(r"g" + deep.C06_SLOT_PATTERN + r"-.+-(?:pre|post)-config", operation):
+        if (re.fullmatch(r"e" + deep.C06_SLOT_PATTERN + r"-config", operation) or
+                re.fullmatch(r"g" + deep.C06_SLOT_PATTERN + r"-.+-(?:pre|post)-config", operation)):
             projection = "guard-config"
         elif re.fullmatch(r"g" + deep.C06_SLOT_PATTERN + r"-.+-(?:pre|post)-status", operation):
             projection = "guard-status"
@@ -1557,6 +1558,24 @@ def _collect(ledger, manifest, deadline):
             row.pop("application_applicability", None)
         config=row.get("pve_configuration",{})
         ops=config.get("evidence_operations",[])
+        external_config = len(ops) == 1 and re.fullmatch(r"e" + deep.C06_SLOT_PATTERN + r"-config", ops[0])
+        if row.get("state") == "GUEST_STOPPED" and key not in blocked:
+            # One observed PVE declaration, not a running guest or a stable
+            # snapshot. No new status/config/guest operation is scheduled.
+            doc = raw._guest_json(fd, ops[0], ex.SEGMENT) if external_config and config.get("state") == "OBSERVED" else None
+            qualified = type(doc) is dict and doc.get("lock") in (None, "")
+            row["p2_volume_membership_scope"] = {
+                "state": "DECLARATION_ONLY" if qualified else "CONFIG_UNQUALIFIED",
+                "evidence_operations": ops, "snapshot_consistency_verified": False,
+                "effective_attachment_verified": False, "full_inventory_verified": False}
+            if qualified:
+                row["p2_volume_membership"] = _p2_backend_membership(doc, stores, lvm, p2.get("p2_zfs_properties"), node=node)
+                for member in row["p2_volume_membership"]:
+                    member["evidence_ids"][:0] = ops
+        if external_config and ledger.projected and config.get("state") == "OBSERVED":
+            # The guard projection drops arbitrary config details; omitted
+            # passthrough, options and mounts cannot be reported as absent.
+            config.update(state="UNKNOWN", detail=None, declared_references=None)
         if key not in blocked and row.get("state") not in ("TARGET_CHANGED","UNKNOWN","ACCESS_UNAVAILABLE") and config.get("state") in ("OBSERVED","UNKNOWN") and len(ops)==2:
             docs=[raw._guest_json(fd,op,ex.SEGMENT) for op in ops]
             if docs[0] is not None and docs[0]==docs[1]:

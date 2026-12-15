@@ -437,6 +437,41 @@ class ExecutionTests(unittest.TestCase):
             link = Path(fixture)/"link"; link.symlink_to(path)
             self.assertEqual(run(str(link),chain)["state"],"ACCESS_UNAVAILABLE")
 
+    def test_p2_freebsd_detail_projection_replay_and_privacy(self):
+        samples = {
+            "freebsd-interfaces": b"em0 lo0 PRIVATE_SENTINEL\n",
+            "freebsd-process-names": b"sshd\n[thread]\nPRIVATE_SENTINEL\n",
+            "freebsd-listeners": b"USER COMMAND PID FD PROTO LOCAL ADDRESS FOREIGN ADDRESS\nroot sshd 12 3 tcp4 *:22 *:*\nroot PRIVATE_SENTINEL 13 4 udp6 *:53 *:*\n",
+            "freebsd-route": b"Routing tables\nInternet:\nDestination Gateway Flags Netif Expire\ndefault 192.0.2.1 UGS em0\n192.0.2.0/24 link#1 U em0\nInternet6:\nDestination Gateway Flags Netif Expire\n::1 link#2 UH lo0\n",
+            "freebsd-mountinfo": b"/dev/ada0p2 / ufs rw 1 1\nPRIVATE_SENTINEL /private tmpfs ro 0 0\n",
+            "freebsd-df": b"Filesystem 1024-blocks Used Avail Capacity iused ifree %iused Mounted on\n/dev/ada0p2 100 20 80 20% 10 90 10% /\nPRIVATE_SENTINEL 100 20 80 20% 10 90 10% /private\n",
+        }
+        docs={}
+        for kind,data in samples.items():
+            state, normalized=e._project_stdout(kind,data,node="fixture")
+            self.assertEqual(state,"SUCCESS")
+            self.assertTrue(e._verify_projected_stdout(kind,normalized,node="fixture"))
+            self.assertNotIn(b"PRIVATE_SENTINEL",normalized)
+            self.assertNotIn(b"192.0.2.",normalized)
+            self.assertNotIn(b"/private",normalized)
+            docs[kind]=json.loads(normalized)
+        self.assertEqual(docs["freebsd-interfaces"]["interface_types"],{"em":1,"lo":1,"other":1})
+        self.assertEqual(docs["freebsd-process-names"]["process_types"],{"sshd":1,"bracketed":1,"other":1})
+        self.assertEqual(docs["freebsd-listeners"]["protocol_families"],{"tcp4":1,"udp6":1})
+        self.assertEqual(docs["freebsd-route"]["families_observed"],["ipv4","ipv6"])
+        self.assertEqual(docs["freebsd-route"]["route_types"],{"gateway":1,"non_gateway":2})
+        self.assertEqual(docs["freebsd-mountinfo"]["access_modes"],{"ro":1,"rw":1})
+        self.assertEqual([r["mount_scope"] for r in docs["freebsd-df"]["rows"]],["root","other"])
+        for kind,key,value in (("freebsd-interfaces","interface_types",{"em":3,"PRIVATE_SENTINEL":1}),
+                ("freebsd-listeners","protocol_families",{"tcp4":2}),
+                ("freebsd-route","families_observed",["ipv4"]),
+                ("freebsd-mountinfo","root_access_mode","invalid"),
+                ("freebsd-process-names","process_types",{"other":1})):
+            candidate={**docs[kind],key:value}
+            self.assertFalse(e._verify_projected_stdout(kind,json.dumps(candidate,sort_keys=True,separators=(",",":")).encode(),node="fixture"))
+        with self.assertRaises(ValueError):
+            e._project_stdout("freebsd-route",b"Routing tables\nInternet:\nDestination Gateway Flags Netif Expire\nDestination Gateway Flags Netif Expire\n",node="fixture")
+
     def test_p2_hardware_storage_and_freebsd_negative_projections(self):
         for kind,data in (("p2-dmi",b"No SMBIOS available\n"),
                           ("p2-pci",b"0000:00:01.0 0106: 8086:1234\n0000:00:01.0 0106: 8086:1234\n"),

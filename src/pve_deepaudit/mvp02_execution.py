@@ -1373,6 +1373,23 @@ def _normalized_count(kind, data):
     return value
 
 
+# Fixed categories retain useful topology without private interface aliases,
+# executable labels, addresses, mount paths, sources or arbitrary options.
+_FREEBSD_IF_TYPES = frozenset(("lo", "em", "igb", "igc", "ix", "ixl", "re", "vtnet", "vmx", "ue", "wlan", "bridge", "lagg", "vlan", "tun", "tap", "wg", "epair", "other"))
+_FREEBSD_FS_TYPES = frozenset(("ufs", "zfs", "tmpfs", "devfs", "fdescfs", "procfs", "linprocfs", "nullfs", "nfs", "msdosfs", "cd9660", "other"))
+_FREEBSD_PROCESS_TYPES = frozenset(("init", "sshd", "cron", "syslogd", "devd", "ntpd", "dhclient", "unbound", "bracketed", "other"))
+
+
+def _p2_freebsd_if_type(name):
+    match = re.fullmatch(r"([a-z]+)[0-9]+(?:[ab])?", name)
+    return match[1] if match and match[1] in _FREEBSD_IF_TYPES else "other"
+
+
+def _p2_freebsd_counts(value, allowed, total):
+    return (type(value) is dict and set(value) <= allowed and _p2_uint(total, 1024) and
+            all(_p2_uint(n, 1024) and n > 0 for n in value.values()) and sum(value.values()) == total)
+
+
 def _p2_freebsd_extra(kind, text, projected):
     from .admin_readonly_projection import project_pf_info
     if projected:
@@ -1385,41 +1402,64 @@ def _p2_freebsd_extra(kind, text, projected):
         names = text.split()
         if not names or len(names) != len(set(names)) or not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,31}", n) for n in names):
             raise ValueError("FreeBSD interface list")
-        value = {"status":"observed","items_observed":len(names)}
+        from collections import Counter
+        value = {"status":"observed","items_observed":len(names),
+                 "interface_types":dict(Counter(_p2_freebsd_if_type(n) for n in names))}
     elif kind == "freebsd-route":
         lines = [l.strip() for l in text.splitlines() if l.strip()]
         if not lines or lines.pop(0) != "Routing tables":
             raise ValueError("FreeBSD route header")
         counts, defaults, family, header = {"Internet:":0,"Internet6:":0}, 0, None, False
-        seen = set()
+        from collections import Counter
+        seen, gateway, interfaces = set(), Counter(), Counter()
+        netif_index = None
         for line in lines:
             if line in counts and line not in seen:
                 if family is not None and not header:
                     raise ValueError("Incomplete route table")
                 family, header = line, False; seen.add(line)
             elif family is not None and not header and line.split()[:3] == ["Destination","Gateway","Flags"] and "Netif" in line.split():
+                columns = line.split()
+                if len(columns) != len(set(columns)) or not 4 <= len(columns) <= 9:
+                    raise ValueError("FreeBSD route columns")
+                netif_index = columns.index("Netif")
                 header = True
             elif family is not None and header:
                 cols = line.split()
-                if not 4 <= len(cols) <= 9 or not re.fullmatch(r"[A-Za-z]+", cols[2]):
+                if (not 4 <= len(cols) <= 9 or cols[:3] == ["Destination","Gateway","Flags"] or
+                        not re.fullmatch(r"[A-Za-z]+", cols[2]) or len(cols) <= netif_index or
+                        not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,31}", cols[netif_index])):
                     raise ValueError("FreeBSD route row")
                 counts[family] += 1; defaults += cols[0] == "default"
+                gateway["gateway" if "G" in cols[2] else "non_gateway"] += 1
+                interfaces[_p2_freebsd_if_type(cols[netif_index])] += 1
             else:
                 raise ValueError("FreeBSD route section")
         if not seen or not header:
             raise ValueError("Incomplete route table")
-        value = {"status":"observed","ipv4_rows":counts["Internet:"],"ipv6_rows":counts["Internet6:"],"default_rows":defaults}
+        value = {"status":"observed","ipv4_rows":counts["Internet:"],"ipv6_rows":counts["Internet6:"],"default_rows":defaults,
+                 "families_observed":sorted("ipv4" if f=="Internet:" else "ipv6" for f in seen),
+                 "route_types":dict(gateway),"interface_types":dict(interfaces)}
     elif kind == "freebsd-mountinfo":
-        seen, rows = set(), 0
+        from collections import Counter
+        seen, rows, types, modes = set(), 0, Counter(), Counter()
+        root_type = root_mode = None
         for line in text.splitlines():
             cols = line.split()
             if (len(cols)!=6 or not cols[1].startswith("/") or cols[1] in seen or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",cols[2]) or
                     not all(re.fullmatch(r"[0-9]{1,10}", x) for x in cols[4:])):
                 raise ValueError("FreeBSD mount row")
             seen.add(cols[1]); rows += 1
+            fs = cols[2] if cols[2] in _FREEBSD_FS_TYPES else "other"
+            options = cols[3].split(",")
+            mode = "ro" if "ro" in options and "rw" not in options else "rw" if "rw" in options and "ro" not in options else "unknown"
+            types[fs] += 1; modes[mode] += 1
+            if cols[1] == "/":
+                root_type, root_mode = fs, mode
         if "/" not in seen:
             raise ValueError("FreeBSD root mount missing")
-        value = {"status":"observed","items_observed":rows}
+        value = {"status":"observed","items_observed":rows,"filesystem_types":dict(types),
+                 "access_modes":dict(modes),"root_filesystem_type":root_type,"root_access_mode":root_mode}
     elif kind == "freebsd-df":
         lines = text.splitlines()
         if not lines or lines[0].split() != ["Filesystem","1024-blocks","Used","Avail","Capacity","iused","ifree","%iused","Mounted","on"]:
@@ -1432,7 +1472,8 @@ def _p2_freebsd_extra(kind, text, projected):
             seen.add(cells[8])
             available = int(cells[3]) if re.fullmatch(r"-?[0-9]{1,20}",cells[3]) else None
             rows.append({"blocks_kib":_p2_num(cells[1]),"used_kib":_p2_num(cells[2]),"available_kib":available,
-                         "inodes_used":_p2_num(cells[5]),"inodes_free":_p2_num(cells[6])})
+                         "inodes_used":_p2_num(cells[5]),"inodes_free":_p2_num(cells[6]),
+                         "mount_scope":"root" if cells[8]=="/" else "other"})
         value = {"status":"observed","cached_only":True,"rows":rows}
     else:
         raise ValueError("Unregistered FreeBSD projection")
@@ -1443,13 +1484,27 @@ def _p2_freebsd_extra(kind, text, projected):
     elif kind == "freebsd-pf":
         ok = set(value)=={"status","enabled","state_entries"} and type(value["enabled"]) is bool and _p2_uint(value["state_entries"],10**12-1)
     elif kind == "freebsd-route":
-        ok = set(value)=={"status","ipv4_rows","ipv6_rows","default_rows"} and all(_p2_uint(value[k],1024) for k in ("ipv4_rows","ipv6_rows","default_rows")) and value["default_rows"] <= value["ipv4_rows"]+value["ipv6_rows"] <= 1024
+        ok = (set(value)=={"status","ipv4_rows","ipv6_rows","default_rows","families_observed","route_types","interface_types"} and
+              all(_p2_uint(value[k],1024) for k in ("ipv4_rows","ipv6_rows","default_rows")) and value["default_rows"] <= value["ipv4_rows"]+value["ipv6_rows"] <= 1024 and
+              value["families_observed"] in (["ipv4"], ["ipv6"], ["ipv4","ipv6"]) and
+              all(not value[f+"_rows"] or f in value["families_observed"] for f in ("ipv4","ipv6")) and
+              _p2_freebsd_counts(value["route_types"], {"gateway","non_gateway"}, value["ipv4_rows"]+value["ipv6_rows"]) and
+              _p2_freebsd_counts(value["interface_types"], _FREEBSD_IF_TYPES, value["ipv4_rows"]+value["ipv6_rows"]))
     elif kind == "freebsd-df":
         ok = (set(value)=={"status","cached_only","rows"} and value["cached_only"] is True and type(value["rows"]) is list and 0 < len(value["rows"]) <= 128 and
-              all(type(r) is dict and set(r)=={"blocks_kib","used_kib","available_kib","inodes_used","inodes_free"} and
-                  all(_p2_uint(r[k]) for k in ("blocks_kib","used_kib","inodes_used","inodes_free")) and type(r["available_kib"]) is int and abs(r["available_kib"])<2**64 for r in value["rows"]))
+              all(type(r) is dict and set(r)=={"blocks_kib","used_kib","available_kib","inodes_used","inodes_free","mount_scope"} and
+                  all(_p2_uint(r[k]) for k in ("blocks_kib","used_kib","inodes_used","inodes_free")) and type(r["available_kib"]) is int and abs(r["available_kib"])<2**64 and r["mount_scope"] in ("root","other") for r in value["rows"]) and
+              sum(r["mount_scope"]=="root" for r in value["rows"]) <= 1)
+    elif kind == "freebsd-interfaces":
+        ok = (set(value)=={"status","items_observed","interface_types"} and
+              _p2_freebsd_counts(value["interface_types"], _FREEBSD_IF_TYPES, value["items_observed"]) and value["items_observed"]>0)
     else:
-        ok = set(value)=={"status","items_observed"} and _p2_uint(value["items_observed"],1024) and value["items_observed"] > 0
+        modes = {"ro","rw","unknown"}
+        ok = (set(value)=={"status","items_observed","filesystem_types","access_modes","root_filesystem_type","root_access_mode"} and
+              _p2_freebsd_counts(value["filesystem_types"], _FREEBSD_FS_TYPES, value["items_observed"]) and
+              _p2_freebsd_counts(value["access_modes"], modes, value["items_observed"]) and
+              type(value["root_filesystem_type"]) is str and value["root_filesystem_type"] in value["filesystem_types"] and
+              type(value["root_access_mode"]) is str and value["root_access_mode"] in value["access_modes"])
     if not ok:
         raise ValueError("FreeBSD metadata shape")
     return value
@@ -1463,15 +1518,24 @@ def _p2_freebsd_metadata(kind, data, *, projected=False):
     if projected:
         value = json.loads(text, object_pairs_hook=raw._unique_pairs)
         if kind == "freebsd-listeners":
-            validate_freebsd_listeners(value)
-        elif (type(value) is not dict or set(value) != {"status", "items_observed"} or
-                type(value["items_observed"]) is not int or not 1 <= value["items_observed"] <= 1024):
+            if type(value) is not dict or set(value) != {"status","items_observed","tcp_rows","udp_rows","protocol_families"}:
+                raise ValueError("Unqualified FreeBSD listener detail")
+            validate_freebsd_listeners({k:v for k,v in value.items() if k != "protocol_families"})
+            families = value["protocol_families"]
+            if (not _p2_freebsd_counts(families, {p+f for p in ("tcp","udp") for f in ("4","6","46")}, value["items_observed"]) or
+                    any(sum(n for k,n in families.items() if k.startswith(p)) != value[p+"_rows"] for p in ("tcp","udp"))):
+                raise ValueError("Unqualified FreeBSD listener families")
+        elif (type(value) is not dict or set(value) != {"status", "items_observed", "process_types"} or
+                not _p2_freebsd_counts(value["process_types"], _FREEBSD_PROCESS_TYPES, value["items_observed"]) or value["items_observed"] == 0):
             raise ValueError("Unqualified FreeBSD process count")
     elif kind == "freebsd-process-names":
         rows = text.splitlines()
         if not 1 <= len(rows) <= 1024 or not all(_PROCESS.fullmatch(row.strip()) for row in rows):
             raise ValueError("Unqualified FreeBSD process list")
-        value = {"status": "observed", "items_observed": len(rows)}
+        from collections import Counter
+        names = [r.strip() for r in rows]
+        value = {"status": "observed", "items_observed": len(rows),
+                 "process_types":dict(Counter("bracketed" if n.startswith("[") else n if n in _FREEBSD_PROCESS_TYPES - {"bracketed"} else "other" for n in names))}
     else:
         # sockstat may report an account name rather than a numeric UID.
         # Validate the name's grammar, then remove it before reusing the parser.
@@ -1485,6 +1549,8 @@ def _p2_freebsd_metadata(kind, data, *, projected=False):
                 raise ValueError("Unqualified FreeBSD socket row")
             normalized.append(" ".join(["0", *fields[1:]]))
         value = project_freebsd_listeners("\n".join(normalized))
+        from collections import Counter
+        value["protocol_families"] = dict(Counter(line.split()[4] for line in normalized[1:]))
     if value["status"] != "observed":
         raise ValueError("Unqualified FreeBSD metadata")
     return value
