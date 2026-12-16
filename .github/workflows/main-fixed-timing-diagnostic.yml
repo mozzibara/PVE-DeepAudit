@@ -1,0 +1,45 @@
+name: Main fixed timing diagnostic (not acceptance)
+on:
+  push:
+    branches: ["diagnostic/main-fixed-timing-20261216"]
+permissions:
+  contents: read
+jobs:
+  timing-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: acf0b694de82d68d06edbe6bb1edfe87df322424
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        id: py311
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        id: py313
+        with:
+          python-version: "3.13"
+      - name: Prepare exact Main fixed kit
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C baseline rev-parse HEAD)" = acf0b694de82d68d06edbe6bb1edfe87df322424
+          test "$(git -C baseline rev-parse HEAD^{tree})" = c875b4840e0d8babe9a6fe48b665666213140cbc
+          test -z "$(git -C baseline status --porcelain)"
+          python -I -B baseline/ops/worker/prepare_kit.py --repo "$GITHUB_WORKSPACE/baseline" --commit acf0b694de82d68d06edbe6bb1edfe87df322424 --output "$RUNNER_TEMP/kit"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap openssh-client apparmor-profiles
+          sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+      - name: Profile exact Main Python 3.11 in equivalent protected sandbox (diagnostic only)
+        env:
+          PY311: ${{ steps.py311.outputs.python-path }}
+          PY313: ${{ steps.py313.outputs.python-path }}
+        run: |
+          sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            "$PY311" -I -B tmp/bak15/fixed-timing/profile.py "$GITHUB_WORKSPACE/baseline" "$PY311" "$PY313" "$RUNNER_TEMP/kit"
