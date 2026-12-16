@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
 import uuid
 
@@ -27,8 +28,8 @@ CORE = ("kernel", "cpu", "block-devices", "interfaces", "systemd-units", "pve-ve
         "host-block-transport", "device-instance-after", "device-boot-after", "host-memory", "pve-node-status")
 DETAIL = tuple(dict.fromkeys((*raw.HOST_DOMAIN_REGISTRY, *raw.HOST_EXTRA_REGISTRY,
                              *raw.HOST_INVENTORY_REGISTRY, *raw.HOST_RUNTIME_REGISTRY, "usb-tree", *ex.P2_HOST_VECTORS)))
-DEEP = ("pve-storage-config", "pve-backup-jobs", *raw.HOST_PERSONAL_REGISTRY, *raw.HOST_PERSONAL_EXTENDED_REGISTRY,
-        *raw.PERSONAL_USB_IDS, ex.P2_LVM_OPERATION, *ex.P2_MOUNT_IDS, *raw.PERSONAL_BACKUP_IDS, *ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS, ex.P3_NATIVE_PBS, *ex.P3_NIC_IDS)
+DEEP = ("pve-storage-config", "pve-backup-jobs", *ex.P3_FIREWALL_UNITS, *raw.HOST_PERSONAL_REGISTRY, *raw.HOST_PERSONAL_EXTENDED_REGISTRY,
+        *raw.PERSONAL_USB_IDS, ex.P2_LVM_OPERATION, *ex.P2_MOUNT_IDS, *raw.PERSONAL_BACKUP_IDS, *ex.P3_PVE_PATHS, *(op for op in ex.P3_HOST_VECTORS if op not in ex.P3_FIREWALL_UNITS), ex.P3_NATIVE_PBS, *ex.P3_NIC_IDS)
 PAGES = raw.ADAPTIVE_PAGE_IDS
 # 512 is now a document-layout threshold, never a target admission limit.
 PAGED_INVENTORY_THRESHOLD = 512
@@ -391,6 +392,18 @@ def production_dispatch(fd, *, node, window, operation, plan=None, route_index=N
     Unreviewed routes retain an explicit unavailable disposition.
     """
     dispatch = fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=route_index)
+    # Native-shaped routes use equivalent existing bounded vectors rather
+    # than collecting legacy hostname/free-form log data. No change to v2.
+    if operation in ("kernel","kernel-warnings","systemd-units"):
+        argv = {"kernel":raw.HOST_CONTROL_REGISTRY["host-platform"],
+                "kernel-warnings":ex.P3_HOST_VECTORS["p3-kernel-log"],
+                "systemd-units":("/usr/bin/systemctl","list-units","--type=service,timer","--all","--no-legend","--no-pager","--plain")}[operation]
+        dispatch = replace(dispatch,argv=argv)
+    if operation in ex.HOST_FIREWALL_ALIASES:
+        # Require the same sealed backend eligibility as the guarded P3 route.
+        guard = None if fd is None else fixed_dispatch(fd,node=node,window=window,operation="p3-nft-rules",plan=plan,route_index=route_index)
+        if guard is None or guard.argv is None:
+            dispatch=dispatch.denied()
     projection = projection_kind(dispatch)
     return (dispatch if projection is not None or dispatch.argv is None else
             replace(dispatch.denied(), unavailable_reason="PROJECTION_UNREVIEWED"), projection)
@@ -409,7 +422,11 @@ def projection_kind(dispatch):
             return ex.BACKUP_TASK_PROJECTION
         if operation in ex.P3_NIC_IDS:
             return "p3-nic-driver" if "-driver-" in operation else "p3-nic-link"
-        projection = {"host-platform": "kernel", "host-os-release": "os-release", "pve-version": "pve-manager-version",
+        projection = {"kernel":"kernel", "systemd-units":"host-unit-runtime", "mdstat":"mdstat-summary",
+                      "host-netdev":"netdev-counters", "kernel-warnings":"p3-kernel-log",
+                      "host-process-executables":"process-executable-summary",
+                      **{op:op for op in ex.HOST_UNIT_KINDS}, **{op:"p3-nft-rules" for op in ex.HOST_FIREWALL_ALIASES},
+                      "host-platform": "kernel", "host-os-release": "os-release", "pve-version": "pve-manager-version",
                       "host-memory": "memory", "pve-node-status": "node-status",
                       "cpu": "cpu-topology", "usb-tree": "usb-tree-summary", "personal-zpool-list": "zpool-capacity",
                       **{op: "usb-boot-digest" for op in ("device-boot-before", "device-boot-after")},
@@ -1283,6 +1300,67 @@ def _inventory_drift(ledger, route, inventory, node):
     return state
 
 
+def _p3_disposition(kind, detail):
+    """Grade the exact bounded observation, not system health or full access."""
+    if detail is None:
+        return "PARTIAL", "P3_METADATA_UNQUALIFIED"
+    if kind in ("p3-nic-driver","p3-nic-link"):
+        complete = (detail["firmware_version"] is not None and detail["bus_kind"]!="unknown" if kind=="p3-nic-driver" else
+                    detail["link_detected"] is False or (detail["link_detected"] is True and detail["speed_mbps"] is not None and detail["duplex"] is not None))
+    elif kind in ("p3-uptime","p3-time-sync",*ex.P3_FIREWALL_UNITS,"p3-kernel-log","p3-ipv6-runtime","p3-bridge-vlan"):
+        complete = True
+    elif kind in ex.P3_RULE_UNITS:
+        # Structural counts only; effective policy is deliberately not proven.
+        complete = True
+    elif kind == "p3-time":
+        complete = "time" in detail
+    elif kind == "p3-subscription":
+        complete = detail.get("status") not in (None,"unknown")
+    elif kind == "p3-repositories":
+        complete = detail["unknown"]==0 and detail["errors"]==0
+    elif kind == "p3-dns":
+        complete = bool(detail)
+    elif kind == "p3-firewall-options":
+        complete = "enable" in detail
+    elif kind == "p3-network-config":
+        complete = all(r["type"]!="unknown" for r in detail)
+    elif kind == "p3-sdn-vnets":
+        complete = all("zone" in r for r in detail)
+    elif kind == "p3-sdn-zones":
+        complete = all("type" in r for r in detail)
+    elif kind == "p3-links":
+        complete = all(r.get("linkinfo",{}).get("info_kind") in ex.P3_LINK_KINDS for r in detail)
+    elif kind == "p3-users":
+        complete = all(set(r)=={"enable","expire"} for r in detail)
+    elif kind == "p3-roles":
+        complete = all(set(r)=={"privilege_count"} for r in detail)
+    elif kind == "p3-acl":
+        complete = all(set(r)=={"type","propagate","path_scope"} for r in detail)
+    elif kind == "p3-ha":
+        complete = all("state" in r for r in detail)
+    elif kind == "p3-replication":
+        complete = all(r.get("type")=="local" and "disable" in r for r in detail)
+    elif kind == "p3-snapshot":
+        complete = all(r["current"] or "snaptime" in r for r in detail)
+    elif kind == "p3-pending":
+        complete = all(r["category"]!="other" for r in detail)
+    elif kind == ex.P3_NATIVE_PBS:
+        rows={(r["kind"],r["slot"]):r for r in detail["results"]}
+        stores=rows.get(("datastores","server"),{}).get("metadata") or {}
+        n=stores.get("visible_count")
+        complete = (detail["extended_api_qualified"] and detail["omitted_datastores"]==0 and type(n) is int and 0<=n<=4
+                    and all(r["state"]=="PARTIAL" for r in rows.values())
+                    and all((kind,f"store-{i}") in rows for i in range(n) for kind in ("status","namespace"))
+                    and all((kind,f"target-{i}") in rows for i in range(detail["configured_scope_count"]) for kind in ("groups","snapshots"))
+                    and all(r["metadata"].get("snapshot_count_complete") is True for r in rows.values() if r["kind"]=="groups")
+                    and all(x["protected"] is not None and x["verification"]!="unknown" for r in rows.values() if r["kind"]=="snapshots" for x in r["metadata"]["rows"]))
+    else:
+        # Identity/ACL-limited or intentionally incomplete observations must
+        # remain partial until the source-specific applicability is proved.
+        complete = False
+    return ("OBSERVED","P3_BOUNDED_METADATA_OBSERVED") if complete else ("PARTIAL","P3_CALLER_VISIBLE_METADATA")
+
+
 def _systemd_disposition(source, text):
     """Qualify the same independent source used by the private report."""
     name = source.removeprefix("host-")
@@ -1432,6 +1510,15 @@ def _collect(ledger, manifest, deadline):
                         state, why = "PARTIAL", "BACKUP_TASK_OUTCOME_UNQUALIFIED"
                 except (ValueError, TypeError, UnicodeError, RecursionError):
                     state, why = "PARTIAL", "BACKUP_TASK_WINDOW_UNQUALIFIED"
+            if ledger.native is not None and state == "PARTIAL" and w.source in (*ex.P3_RULE_UNITS,*ex.HOST_FIREWALL_ALIASES):
+                selected_backend=ex.P3_RULE_UNITS.get(w.source,"p3-firewall-nft")
+                units={op:_p3_saved(fd,op,op,node=node,projected=True) for op in ex.P3_FIREWALL_UNITS}
+                other=next(op for op in units if op!=selected_backend)
+                if (all(units.values()) and units[selected_backend]["ActiveState"]=="inactive"
+                        and units[selected_backend]["LoadState"] in ("loaded","not-found","masked")
+                        and units[other]["LoadState"]=="loaded" and units[other]["ActiveState"]=="active"
+                        and capture=="ACCESS_UNAVAILABLE" and raw._meta(fd,w.slot+".start.json")["argv"] is None):
+                    state,why="NOT_APPLICABLE","INACTIVE_ALTERNATE_FIREWALL_BACKEND"
             if w.source in ex.P3_NIC_IDS and state != "UNCERTAIN_EXECUTION":
                 candidates = _p3_nic_targets(fd, node)
                 if candidates is not None and int(w.source[-2:]) >= len(candidates):
@@ -1439,11 +1526,16 @@ def _collect(ledger, manifest, deadline):
                 elif state == "OBSERVED":
                     kind = "p3-nic-driver" if "-driver-" in w.source else "p3-nic-link"
                     detail = _p3_saved(fd, w.slot, kind, node=node, projected=ledger.projected)
-                    state, why = "PARTIAL", "P3_NIC_METADATA" if detail is not None else "P3_NIC_UNQUALIFIED"
+                    state, why = _p3_disposition(kind, detail) if ledger.native is not None else ("PARTIAL", "P3_NIC_METADATA" if detail is not None else "P3_NIC_UNQUALIFIED")
             if state == "OBSERVED" and w.source in (*ex.P3_PVE_PATHS, *ex.P3_HOST_VECTORS, ex.P3_NATIVE_PBS, "ip-links", "bridge-vlan-runtime"):
                 kind = {"ip-links":"p3-links", "bridge-vlan-runtime":"p3-bridge-vlan"}.get(w.source,w.source)
                 detail = _p3_saved(fd, w.slot, kind, node=node, projected=ledger.projected)
-                state, why = "PARTIAL", "P3_CALLER_VISIBLE_METADATA" if detail is not None else "P3_METADATA_UNQUALIFIED"
+                state, why = _p3_disposition(kind, detail) if ledger.native is not None else ("PARTIAL", "P3_CALLER_VISIBLE_METADATA" if detail is not None else "P3_METADATA_UNQUALIFIED")
+            if ledger.projected and state == "OBSERVED" and w.source in ("systemd-units","mdstat","host-netdev","host-process-executables",*ex.HOST_UNIT_KINDS):
+                kind = {"systemd-units":"host-unit-runtime","mdstat":"mdstat-summary","host-netdev":"netdev-counters","host-process-executables":"process-executable-summary"}.get(w.source,w.source)
+                detail = _p3_saved(fd,w.slot,kind,node=node,projected=True)
+                if detail is None or not ex._host_slot_complete(kind,detail):
+                    state,why="PARTIAL","HOST_METADATA_UNQUALIFIED"
             if state == "OBSERVED" and w.source in ("p2-dmi","p2-pci"):
                 try:
                     _, data = raw._guest_saved(fd,w.slot,ex.SEGMENT)
@@ -1511,8 +1603,9 @@ def _collect(ledger, manifest, deadline):
             capture = ledger.call(route(w.slot, plan))
             if ledger.last_outcome and ledger.last_outcome["execution_uncertain"]:
                 state, why = "UNCERTAIN_EXECUTION", ledger.last_outcome["reason"]
-            elif capture == "SUCCESS" and _p3_saved(fd, w.slot, w.source, node=node, projected=ledger.projected) is not None:
-                state, why = "PARTIAL", "PVE_DECLARATION_METADATA_ONLY"
+            elif capture == "SUCCESS":
+                detail=_p3_saved(fd,w.slot,w.source,node=node,projected=ledger.projected)
+                state,why=_p3_disposition(w.source,detail) if ledger.native is not None else ("PARTIAL","PVE_DECLARATION_METADATA_ONLY")
             else:
                 state, why = "ACCESS_UNAVAILABLE", ledger.last_outcome["reason"] if ledger.last_outcome else capture
         elif w.source == "external-config":
@@ -1649,6 +1742,25 @@ def _collect(ledger, manifest, deadline):
         if not ex._verify_projected_stdout("pve-manager-version", version, node=node):
             raise raw.LocalAuditError("Native PVE version projection mismatch")
         host["pve_version"] = dict(line.split(": ", 1) for line in version.decode("ascii").splitlines())
+    if ledger.projected:
+        kinds={"systemd-units":"host-unit-runtime","mdstat":"mdstat-summary","host-netdev":"netdev-counters",
+               "host-process-executables":"process-executable-summary","kernel-warnings":"p3-kernel-log",
+               **{op:op for op in ex.HOST_UNIT_KINDS}, **{op:"p3-nft-rules" for op in ex.HOST_FIREWALL_ALIASES}}
+        metadata = {op:_p3_saved(fd,op,kind,node=node,projected=True) for op,kind in kinds.items()}
+        # Keep potentially large rows in the original sealed evidence. A
+        # small index points at the exact replay-validated projections.
+        host["bounded_host_metadata"]={op:{"evidence_id":op,"projection":kinds[op],
+                 "qualified":value is not None,"rows":len(value) if type(value) is list else None}
+                 for op,value in metadata.items()}
+        domain=host["host_domain_detail"]
+        if metadata["mdstat"] is not None:
+            domain["mdraid"]={**metadata["mdstat"],"evidence_id":"mdstat","source":"kernel:/proc/mdstat","full_inventory_verified":False}
+            domain["source_states"]["mdstat"]="VALIDATED_INPUT" if metadata["mdstat"]["status"]=="observed" else "PARTIAL"
+        if metadata["host-netdev"] is not None:
+            domain["extended_observations"]["network_counters"]=metadata["host-netdev"]
+            domain["source_states"]["host-netdev"]="VALIDATED_INPUT"
+        if metadata["kernel-warnings"] is not None:
+            domain["source_states"]["kernel-warnings"]="BOUNDED_METADATA_OBSERVED"
     # Keep newly qualified passive hardware/storage evidence independently
     # sourced; USB tree counts do not establish disk-to-bridge identity.
     p2 = {}
@@ -2370,3 +2482,127 @@ def _run_native_session(base, admission, deadline, *, node, window):
         if fd is not None:
             os.close(fd)
         os.close(parent)
+
+
+# R07 is a separate private retrieval contract. It cannot launch collection.
+NATIVE_EXPORT_SCHEMA = "pve-deepaudit-native-deep-archive-v1"
+NATIVE_EXPORT_CAP = ex.DISK_CAP + 64*1024**2
+NATIVE_EXPORT_FILES = 100_000
+NATIVE_EXPORT_MANIFEST_CAP = 32*1024**2
+
+
+def _export_name(value):
+    return (type(value) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}",value) is not None
+            and not value.endswith((".",".pending")))
+
+
+def export_native_session(base, *, session, commit, admission_sha256, receipt_sha256):
+    """One exact sealed private audit -> stored ZIP, without collection or retry.
+
+    Caller has verified installed Control and explicitly authorized retrieval.
+    Bound the archive separately from the 24h collection. Preserve source
+    bytes and incomplete publication on error; never select latest or overwrite.
+    """
+    import time
+    import zipfile
+    from .mvp02_admission import _hex
+    if (type(session) is not str or not re.fullmatch(r"run-[0-9a-f]{32}",session)
+            or not _hex(commit,40) or not _hex(admission_sha256,64) or not _hex(receipt_sha256,64)):
+        raise raw.LocalAuditError("Exact export pins required")
+    started = ex._boottime_ns()
+    token = raw._DERIVED_DEADLINE.set(min(raw._DERIVED_DEADLINE.get(),time.monotonic()+3600))
+    def check():
+        raw._check_derived_deadline()
+        if ex._boottime_ns()-started >= 3600*ex.NS:
+            raise raw.LocalAuditError("Native export deadline exhausted")
+    parent, fd = None, None
+    name = session+"-native-audit.zip"
+    pending = name+".pending"
+    descriptor_name = session+"-native-archive.json"
+    try:
+        parent=raw._private_dir(base)
+        fcntl.flock(parent,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        path=Path(base)/session
+        fd=raw._private_dir(path)
+        snapshot=raw._file_snapshot(fd)
+        receipt=raw._meta(parent,session+"-native-verification.json")
+        if (type(receipt) is not dict or receipt.get("schema")!="pve-deepaudit-native-deep-receipt-v1"
+                or receipt.get("session")!=session or receipt.get("commit")!=commit or receipt.get("admission_sha256")!=admission_sha256
+                or receipt.get("integrity_verified") is not True or receipt.get("exit_code") not in (0,1,3)
+                or ex._digest(receipt)!=receipt_sha256):
+            raise raw.LocalAuditError("Native export receipt mismatch")
+        expected={k:v for k,v in receipt.items() if k!="replay"}
+        if (receipt.get("replay")!={"state":"REPLAY_VERIFIED","integrity_verified":True,"result_sha256":ex._digest(expected)}
+                or verify_native_session(path,expected_admission_sha256=admission_sha256)!=expected):
+            raise raw.LocalAuditError("Native export replay mismatch")
+        raw._finish_snapshot(path,fd,snapshot)
+        check()
+        if (not 0<len(snapshot)<=NATIVE_EXPORT_FILES or not all(_export_name(n) for n in snapshot)
+                or len({n.casefold() for n in snapshot})!=len(snapshot)):
+            raise raw.LocalAuditError("Unsafe archive inventory")
+        total=sum(st[6] for st in snapshot.values())
+        fs=os.fstatvfs(parent)
+        reserve=max(2*1024**3,fs.f_blocks*fs.f_frsize//10)
+        if total>ex.DISK_CAP or fs.f_bavail*fs.f_frsize-reserve<total+64*1024**2:
+            raise raw.LocalAuditError("Archive storage unavailable")
+        # Fail closed on all remnants; never replace an earlier receipt or ZIP.
+        for filename in (name,pending,descriptor_name,descriptor_name+".pending",descriptor_name+".checkpoint.pending"):
+            try: os.stat(filename,dir_fd=parent,follow_symlinks=False)
+            except FileNotFoundError: continue
+            raise raw.LocalAuditError("Archive already exists or publication interrupted")
+        rows=[]
+        with os.fdopen(raw._new_file(parent,pending),"wb") as output:
+            with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_STORED,allowZip64=True) as archive:
+                for filename, stamp in sorted(snapshot.items()):
+                    check()
+                    source=os.open(filename,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
+                    try:
+                        before=os.fstat(source)
+                        if (raw._file_stamp(before)!=stamp or not stat.S_ISREG(before.st_mode) or before.st_nlink!=1
+                                or before.st_uid!=os.geteuid() or stat.S_IMODE(before.st_mode)!=0o600):
+                            raise raw.LocalAuditError("Archive source identity changed")
+                        h,size=hashlib.sha256(),0
+                        with archive.open("session/"+filename,"w",force_zip64=True) as out:
+                            while True:
+                                check()
+                                block=os.read(source,65536)
+                                if not block: break
+                                size+=len(block)
+                                if size>before.st_size:
+                                    raise raw.LocalAuditError("Archive source grew")
+                                h.update(block)
+                                out.write(block)
+                        if (size!=before.st_size or raw._file_stamp(os.fstat(source))!=stamp
+                                or raw._file_stamp(os.stat(filename,dir_fd=fd,follow_symlinks=False))!=stamp):
+                            raise raw.LocalAuditError("Archive source changed")
+                        rows.append({"path":"session/"+filename,"bytes":size,"sha256":h.hexdigest()})
+                    finally:
+                        os.close(source)
+                manifest={"schema":NATIVE_EXPORT_SCHEMA,"session":session,"commit":commit,
+                          "admission_sha256":admission_sha256,"receipt_sha256":receipt_sha256,"files":rows}
+                manifest_bytes=raw._metadata_bytes(manifest)
+                if len(manifest_bytes)>NATIVE_EXPORT_MANIFEST_CAP:
+                    raise raw.LocalAuditError("Archive manifest cap")
+                archive.writestr("manifest.json",manifest_bytes)
+                archive.writestr("receipt.json",raw._metadata_bytes(receipt))
+            output.flush()
+            os.fsync(output.fileno())
+        raw._finish_snapshot(path,fd,snapshot)
+        check()
+        if raw._meta(parent,session+"-native-verification.json")!=receipt:
+            raise raw.LocalAuditError("Archive receipt drift")
+        info=raw._read_blob(parent,pending,NATIVE_EXPORT_CAP)
+        descriptor={"schema":NATIVE_EXPORT_SCHEMA,"session":session,"commit":commit,"admission_sha256":admission_sha256,
+                    "receipt_sha256":receipt_sha256,"manifest_sha256":hashlib.sha256(manifest_bytes).hexdigest(),
+                    "archive_sha256":info["sha256"],"archive_bytes":info["bytes"],"archive_name":name,
+                    "audit_exit_code":receipt["exit_code"],"private_only":True,"audit_reexecuted":False}
+        raw._check_path_binding(base,parent)
+        check()
+        raw._rename_noreplace(parent,pending,name)
+        os.fsync(parent)
+        raw._publish(parent,descriptor_name,descriptor)
+        return descriptor
+    finally:
+        if fd is not None: os.close(fd)
+        if parent is not None: os.close(parent)
+        raw._DERIVED_DEADLINE.reset(token)

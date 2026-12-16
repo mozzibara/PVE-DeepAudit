@@ -670,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
     local_invocation = False
 
     def is_local_command(command: str) -> bool:
-        return command in ("personal-audit", "native-personal-exec", "native-deep-review", "native-deep-plan", "native-deep-exec") or command.startswith("local-")
+        return command in ("personal-audit", "native-personal-exec", "native-deep-review", "native-deep-plan", "native-deep-exec", "native-deep-export") or command.startswith("local-")
 
     class AuditArgumentParser(argparse.ArgumentParser):
         def error(self, message):
@@ -1298,6 +1298,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, sort_keys=True))
         return result["exit_code"]
     p_deep_exec.set_defaults(func=do_deep_exec)
+    p_export = commands.add_parser("native-deep-export", help="Export one exact verified private v3 session, no audit")
+    for field in ("expected-commit","session","admission-sha256","receipt-sha256","confirm"):
+        p_export.add_argument("--"+field,required=True)
+    def do_deep_export(a):
+        from .mvp02_admission import native_deep_export
+        result=native_deep_export(a.expected_commit,a.session,a.admission_sha256,a.receipt_sha256,a.confirm)
+        print(json.dumps(result,sort_keys=True))
+        return 0
+    p_export.set_defaults(func=do_deep_export)
     p_session = commands.add_parser("native-session-stdio", help="Trusted local control, one inherited approved Unix connection")
     def do_native_session(a):
         from .release_management import native_session_stdio

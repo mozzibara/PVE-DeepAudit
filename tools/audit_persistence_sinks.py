@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 202
+EXPECTED_CALLSITES = 209
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -28,6 +28,18 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("fixture-session-lock", "private directory lock for new C06 fixture ledger", "0700/0600-private-local", "offline-fixture"),
     ("mvp02_collector", "_run_native_session", "fcntl.flock"):
         ("native-c06-session-lock", "exclusive nonblocking existing private audit root; exact consumed admission and unique run", "0700/0600-private-local", "native-v3-candidate"),
+    ("mvp02_collector", "export_native_session", "fcntl.flock"):
+        ("native-export-lock", "exclusive private audit parent lock", "0700/0600-private-local", "native-v3-retrieval"),
+    ("mvp02_collector", "export_native_session", "os.fdopen"):
+        ("native-archive-stage", "new private pending ZIP only", "0700/0600-private-local", "native-v3-retrieval"),
+    ("mvp02_collector", "export_native_session", "os.open"):
+        ("native-sealed-evidence-read", "fixed snapshot member read-only nofollow and identity checked", "0700/0600-private-local", "native-v3-retrieval"),
+    ("mvp02_collector", "export_native_session", "archive.open"):
+        ("native-archive-member", "stored ZIP member from sealed private evidence", "0700/0600-private-local", "native-v3-retrieval"),
+    ("mvp02_collector", "export_native_session", "out.write"):
+        ("native-archive-member", "bounded streaming bytes of verified source", "0700/0600-private-local", "native-v3-retrieval"),
+    ("mvp02_collector", "export_native_session", "os.fsync"):
+        ("native-archive-publication", "durable private ZIP and directory publication", "0700/0600-private-local", "native-v3-retrieval"),
     # MVP02 I04/I46: bounded C06 supervisor; actual candidate requires consumed Native Context.
     ("mvp02_execution", "_p2_usb_field", "path.open"):
         ("fixed-usb-sysfs-read", "fixed sysfs disk and USB ancestor attributes, 128-byte ASCII limit, no identifiers persisted", "offline-host-read", "review-candidate"),

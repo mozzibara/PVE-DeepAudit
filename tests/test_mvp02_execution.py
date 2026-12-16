@@ -1045,8 +1045,13 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(kind, "nodes")
             self.assertEqual(command[5:], dispatch.argv)
             self.assertEqual(command[1:4], ("-I", "-B", "-c"))
-            denied, kind, command = e._prepare_registered_worker(None, node="fixture",
+            warning, kind, command = e._prepare_registered_worker(None, node="fixture",
                                                     window=window, operation="kernel-warnings")
+            self.assertEqual(warning.argv,e.P3_HOST_VECTORS["p3-kernel-log"])
+            self.assertEqual(kind,"p3-kernel-log")
+            self.assertEqual(command[5:],warning.argv)
+            denied, kind, command = e._prepare_registered_worker(None, node="fixture",
+                                                    window=window, operation="personal-nft-ruleset")
             self.assertIsNone(denied.argv)
             self.assertIsNone(command)
             self.assertIsNone(kind)

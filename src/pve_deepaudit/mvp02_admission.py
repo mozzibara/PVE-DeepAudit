@@ -381,3 +381,16 @@ def native_deep_plan(expected_commit, approval_id, issued_at, expires_at):
         return make_plan(review, control_commit=control_commit, control_manifest_sha256=control["manifest_sha256"],
                          target_sha256=target, approval_id=approval_id, issued_at=issued_at, expires_at=expires_at,
                          update=_reserved_update(expected_commit))
+
+
+def native_deep_export(expected_commit,session,admission_sha256,receipt_sha256,confirmation):
+    """Separate explicit retrieval; no approval consumption or new audit."""
+    from . import mvp02_collector as collector
+    _require(_hex(expected_commit,40) and _hex(admission_sha256,64) and _hex(receipt_sha256,64)
+             and type(session) is str and re.fullmatch(r"run-[0-9a-f]{32}",session) is not None
+             and confirmation=="EXPORT:"+expected_commit+":"+session+":"+receipt_sha256)
+    rm._require_root()
+    rm._verify_control_origin()
+    with rm.native_release_session(expected_commit):
+        return collector.export_native_session(rm.native_audit_root(),session=session,commit=expected_commit,
+                    admission_sha256=admission_sha256,receipt_sha256=receipt_sha256)

@@ -412,7 +412,13 @@ class DeepAdmissionTests(unittest.TestCase):
             with self.assertRaises(rm.ReleaseDenied):
                 a._operator_deadline(invalid,identity)
 
+    def test_native_full_bounded_success_real_ledger(self):
+        self._native_roundtrip(full=True)
+
     def test_native_partial_real_ledger_and_replay_with_original_operator_start(self):
+        self._native_roundtrip(full=False)
+
+    def _native_roundtrip(self, *, full):
         # Disposable fixed transport outputs only; no PVE or real cgroup.
         import hashlib
         from types import SimpleNamespace
@@ -449,6 +455,45 @@ class DeepAdmissionTests(unittest.TestCase):
         data[c.PAGES[0]] = blob([{"node":node,"type":"vzdump","starttime":window["since"],
             "upid":f"UPID:{node}:00000001:00000002:{window['since']:08X}:vzdump:100:PRIVATE_SENTINEL@pam:",
             "endtime":window["since"]+1,"status":"ERROR PRIVATE_SENTINEL"}])
+        if full:
+            boot=b"12345678-1234-1234-1234-123456789abc\n"
+            snap=blob({"blockdevices":[{"name":"nvme0n1","kname":"nvme0n1","type":"disk","tran":"nvme","maj:min":"259:0","disk-seq":4}]})
+            block=blob({"blockdevices":[{"name":"nvme0n1","type":"disk","tran":"nvme","rm":False,"children":[{"name":"nvme0n1p3","type":"part","fstype":"LVM2_member","children":[{"name":"pve-data_tdata","type":"lvm"}]}]}]})
+            uid=lambda n:str(n)*6+("-"+str(n)*4)*5+"-"+str(n)*6
+            lvm={"report":[{"pv":[{"pv_name":"/dev/nvme0n1p3","pv_uuid":uid(1),"vg_name":"pve","vg_uuid":uid(2),"pv_size":"1000","pv_free":"100","pv_attr":"a--"}],"vg":[{"vg_name":"pve","vg_uuid":uid(2),"vg_attr":"wz--n-","vg_size":"1000","vg_free":"100","pv_count":"1","lv_count":"1"}],"lv":[{"vg_name":"pve","vg_uuid":uid(2),"lv_name":"data","lv_uuid":uid(3),"lv_attr":"twi---tz--","lv_size":"800","pool_lv":""}],"pvseg":[],"seg":[]}]}
+            service=b"pveproxy.service loaded active running PRIVATE_SENTINEL\n"
+            netdev=b"Inter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n lo: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n"
+            nft=blob({"nftables":[{"metainfo":{}},{"table":{"family":"inet","name":"filter"}}]})
+            data.update({"kernel":data["host-platform"],"host-os-release":b"ID=debian\nVERSION_ID=12\n",
+                         "device-boot-before":boot,"device-boot-after":boot,"device-instance-before":snap,"device-instance-after":snap,
+                         "host-block-transport":block,"block-devices":block,"systemd-units":service,
+                         "host-memory":b"total used free shared buff/cache available\nMem: 1000 200 500 0 300 800\nSwap: 0 0 0\n",
+                         "pve-node-status":blob({"uptime":123,"cpuinfo":{"cpus":4}}),"mdstat":b"Personalities : \nunused devices: <none>\n",
+                         "cluster-status":blob([{"type":"cluster","quorate":1,"nodes":1}]),"ip-route":b"[]","ip-links":blob([{"ifname":"lo","ifindex":1}]),
+                         "host-netdev":netdev,"bridge-vlan-runtime":b"[]","kernel-warnings":b"", "host-packages":b"bash\t5.2\tamd64\tii \t\n",
+                         "host-service-files":b"pveproxy.service enabled\n","host-service-units":service,"host-timer-files":b"example.timer enabled\n","host-timer-units":b"example.timer loaded active waiting\n",
+                         "host-process-names":b"systemd\n","host-listeners":b"tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n",
+                         "host-mountinfo":b"1 1 0:1 / / rw - overlay overlay rw\n","host-process-executables":b"1 /usr/lib/systemd/systemd\n",
+                         "usb-tree":b"/:  Bus 01.Port 1: Dev 1, Class=root_hub, Driver=xhci_hcd/2p, 480M\n",
+                         "p2-dmi":b"Handle 0x0000, DMI type 0, 24 bytes\nBIOS Information\n\tVersion: 1.2\n\tRelease Date: 01/02/2024\nHandle 0x0001, DMI type 17, 40 bytes\nMemory Device\n\tSize: 16 GB\n\tSpeed: 3200 MT/s\n",
+                         "p2-pci":b"0000:00:01.0 0106: 8086:1234 (rev 02)\n\tKernel driver in use: ahci\n","p2-usb-ids":b"[]","p2-sensors":blob({"chip":{"temp":{"temp1_input":42.5}}}),
+                         "p2-zfs-properties":b"tank/data\tfilesystem\t100\t200\t50\t-\t0\t0\n","p2-zfs-snapshots":b"tank/data@s1\t10\t40\t1700000000\n",
+                         "personal-zpool-list":b"tank\t100G\t20G\t80G\tONLINE\n","personal-zpool-status":b"  pool: tank\n state: ONLINE\n  scan: scrub repaired 0B in 00:01:00 with 0 errors\nconfig:\n        tank ONLINE 0 0 0\n          /dev/disk/by-id/PRIVATE_SENTINEL ONLINE 0 0 0\n",
+                         "personal-zfs-list":b"tank/data\t10G\t80G\t/tank/data\n","personal-dm-info":b"vg-lv|253|0|LVM-PRIVATE_SENTINEL|L--w\n","personal-dm-deps":b"vg-lv: 1 dependencies : (8, 1)\n","personal-dm-status":b"vg-thin: 0 1024 thin-pool 1 9/10 20/100 - rw PRIVATE_SENTINEL\n",
+                         ex.P2_LVM_OPERATION:blob({"state":"CAPTURED","devices":["nvme0n1p3"],"report":lvm}),"pve-backup-jobs":b"[]",
+                         "p3-network-config":b'[{"iface":"lo","type":"eth"}]',"p3-dns":b'{"dns1":"192.0.2.53"}',"p3-firewall-options":b'{"enable":1}',
+                         "p3-time":b'{"time":1700000000}',"p3-subscription":b'{"status":"notfound"}',"p3-repositories":b'{"files":[],"errors":[]}',
+                         "p3-ipv6-runtime":b"[]","p3-uptime":b"86400.25 100.0\n","p3-time-sync":b"NTP=yes\nNTPSynchronized=yes\n","p3-kernel-log":b"",
+                         "p3-nft-rules":nft,"personal-nft-tables":nft,"personal-nft-ruleset":nft,
+                         ex.P3_NATIVE_PBS:blob(ex._p3_pbs_native_detail(lambda path:{"version":{"version":"4.2.0"},"admin/datastore":[]}[path],[],namespace_children=False,check=lambda:None))})
+            for op in ("p3-sdn-vnets","p3-sdn-zones","p3-users","p3-roles","p3-acl","p3-ha","p3-replication"):
+                data[op]=b"[]"
+            for op in ("pressure-cpu","pressure-memory","pressure-io"):
+                data[op]=b"some avg10=0.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+            for op,unit in ex.P3_FIREWALL_UNITS.items():
+                data[op]=f"Id={unit}\nLoadState=loaded\nActiveState={'active' if op.endswith('nft') else 'inactive'}\nSubState={'running' if op.endswith('nft') else 'dead'}\n".encode()
+            for i,unit in enumerate(raw.PERSONAL_UNITS):
+                data[f"personal-unit-{i}"]=f"Id={unit}\nLoadState=loaded\nActiveState=active\nSubState=running\nMainPID=1\nFragmentPath=/etc/systemd/system/PRIVATE_SENTINEL.service\n".encode()
         @contextmanager
         def leaf(**kwargs):
             self.assertIs(kwargs["deadline"],deadline)
@@ -460,7 +505,10 @@ class DeepAdmissionTests(unittest.TestCase):
             receipt = {"state":"PARTIAL","reason":"ACCESS_UNAVAILABLE","returncode":None,
                        "released":False,"host_containment_verified":False,"streams":{}}
             if value is not None:
-                state, projected = ex._project_stdout(kind,value,node=node)
+                try:
+                    state, projected = ex._project_stdout(kind,value,node=node)
+                except Exception as error:
+                    raise AssertionError((dispatch.operation,kind,str(error))) from error
                 self.assertEqual(state,"SUCCESS")
                 receipt.update(state="OBSERVED",reason="COMMAND_COMPLETE",returncode=0,
                                released=True,host_containment_verified=True)
@@ -491,10 +539,19 @@ class DeepAdmissionTests(unittest.TestCase):
         finally:
             a._ACTIVE.reset(token)
         path = base/manifest["session"]
-        self.assertEqual(receipt["exit_code"],1)
+        if full and receipt["exit_code"]!=0:
+            debug=[]
+            for f in sorted(path.glob("unit-*.json")):
+                row=json.loads(f.read_text())
+                if row["state"] not in ("OBSERVED","NOT_APPLICABLE"):
+                    for p in path.glob("plan-*.json"):
+                        plan=json.loads(p.read_text())
+                        if plan["unit"]["key"]==row["key"]:debug.append((plan["source"],row["reason"]))
+            self.fail(repr(debug))
+        self.assertEqual(receipt["exit_code"],0 if full else 1)
         self.assertTrue(receipt["integrity_verified"])
         self.assertFalse(receipt["full_inventory_verified"])
-        self.assertEqual(receipt["audit_status"],"PARTIAL")
+        self.assertEqual(receipt["audit_status"],"BOUNDED_SUCCESS" if full else "PARTIAL")
         self.assertGreaterEqual(json.loads((path/"manifest.json").read_text())["collection_started_elapsed_ns"],900*a.NS)
         self.assertEqual(json.loads((path/"host-report.json").read_text())["pve_version"]["pve-manager"],"8.4.1")
         pages = json.loads((path/"page-coverage.json").read_text())
@@ -507,6 +564,24 @@ class DeepAdmissionTests(unittest.TestCase):
         self.assertEqual(c.verify_native_session(path,expected_admission_sha256=receipt["admission_sha256"]),
                          {k:v for k,v in receipt.items() if k!="replay"})
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
+        # R07: export the real independently replayed session, not a mock ZIP.
+        import zipfile
+        snapshot = {f.name: f.read_bytes() for f in path.iterdir()}
+        pins = dict(session=receipt["session"],commit=receipt["commit"],
+                    admission_sha256=receipt["admission_sha256"],receipt_sha256=ex._digest(receipt))
+        with patch.object(ex.os,"fstatvfs",return_value=SimpleNamespace(f_blocks=5242880,f_bavail=2621440,f_frsize=4096)):
+            descriptor = c.export_native_session(base,**pins)
+            with self.assertRaises(raw.LocalAuditError):
+                c.export_native_session(base,**pins)
+        archive = base/descriptor["archive_name"]
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),descriptor["archive_sha256"])
+        self.assertEqual(archive.stat().st_mode & 0o777,0o600)
+        with zipfile.ZipFile(archive) as z:
+            self.assertIsNone(z.testzip())
+            self.assertEqual(json.loads(z.read("receipt.json")),receipt)
+            self.assertEqual({f.removeprefix("session/"):z.read(f) for f in z.namelist() if f.startswith("session/")},snapshot)
+        self.assertEqual({f.name:f.read_bytes() for f in path.iterdir()},snapshot)
+
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH signing tool required")
     def test_real_disposable_signature_and_namespace(self):

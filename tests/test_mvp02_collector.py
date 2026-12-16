@@ -1331,9 +1331,15 @@ class CollectorTests(unittest.TestCase):
             dispatch, projection = c.production_dispatch(None, node="fixture", window=self.window, operation=op)
             self.assertEqual(projection, kind)
             self.assertEqual(dispatch, c.fixed_dispatch(None, node="fixture", window=self.window, operation=op))
-        for op in ("kernel-warnings", "host-process-executables", "personal-nft-ruleset"):
-            dispatch, projection = c.production_dispatch(None, node="fixture", window=self.window, operation=op)
-            self.assertIsNone(dispatch.argv)
+        for op, kind in (("kernel-warnings","p3-kernel-log"),("host-process-executables","process-executable-summary"),
+                         ("systemd-units","host-unit-runtime"),("mdstat","mdstat-summary"),("host-netdev","netdev-counters"),
+                         *((op,op) for op in ex.HOST_UNIT_KINDS)):
+            dispatch, projection = c.production_dispatch(None,node="fixture",window=self.window,operation=op)
+            self.assertIsNotNone(dispatch.argv)
+            self.assertEqual(projection,kind)
+        for op in ex.HOST_FIREWALL_ALIASES:
+            dispatch, projection = c.production_dispatch(None,node="fixture",window=self.window,operation=op)
+            self.assertIsNone(dispatch.argv)  # no sealed backend, no query
             self.assertIsNone(projection)
         with self.assertRaises(raw.LocalAuditError):
             c.production_dispatch(None, node="fixture", window=self.window, operation="g000-kernel-read")

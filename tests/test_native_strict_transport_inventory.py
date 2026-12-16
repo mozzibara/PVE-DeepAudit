@@ -26,6 +26,68 @@ class StrictTransportInventoryTests(unittest.TestCase):
         for bad in ("-x","/incoming/../native.zip","/a/*","/a/x\nput key","/a/x;id","/a/ space.zip","/a//b"):
             with self.assertRaises(ValueError):t.remote_path(bad)
 
+    def test_deep_fetch_exact_archive_and_no_remote_execution(self):
+        import native_remote_transfer as t
+        import tempfile, zipfile, shutil
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            session="run-"+"1"*32
+            receipt={"schema":"pve-deepaudit-native-deep-receipt-v1","profile":"personal-local-v3","session":session,
+                "commit":"a"*40,"admission_sha256":"b"*64,"plan_sha256":"c"*64,"manifest_sha256":"d"*64,"registry_sha256":"e"*64,
+                "report_sha256":"f"*64,"actual_options":{"usb_smart":True,"mounted_backup_metadata":True,"safe_export":False},
+                "actual_options_verified":True,"actual_pve":True,"observation_scope":"recorded-native-discovery-not-live-replay",
+                "full_inventory_verified":False,"audit_status":"PARTIAL","exit_code":1,"integrity_verified":True}
+            receipt["replay"]={"state":"REPLAY_VERIFIED","integrity_verified":True,"result_sha256":t.kit.sha(t.kit.canonical(receipt))}
+            payload=b"disposable report"
+            manifest={"schema":t.DEEP_SCHEMA,"session":session,"commit":receipt["commit"],"admission_sha256":receipt["admission_sha256"],
+                      "receipt_sha256":t.kit.sha(t.kit.canonical(receipt)),"files":[{"path":"session/report.json","bytes":len(payload),"sha256":t.kit.sha(payload)}]}
+            source=base/"source.zip"
+            with zipfile.ZipFile(source,"w",compression=zipfile.ZIP_STORED) as z:
+                z.writestr("manifest.json",t.kit.canonical(manifest));z.writestr("receipt.json",t.kit.canonical(receipt));z.writestr("session/report.json",payload)
+            source.chmod(0o600)
+            descriptor={k:manifest[k] for k in ("schema","session","commit","admission_sha256","receipt_sha256")}
+            descriptor.update(manifest_sha256=t.kit.sha(t.kit.canonical(manifest)),archive_sha256=t.kit.sha(source.read_bytes()),archive_bytes=source.stat().st_size,
+                              archive_name=session+"-native-audit.zip",audit_exit_code=1,private_only=True,audit_reexecuted=False)
+            for name,value in (("receipt.json",receipt),("descriptor.json",descriptor)):
+                (base/name).write_bytes(t.kit.canonical(value));(base/name).chmod(0o600)
+            # Only the local ancestor/root policy is mocked for the temp directory.
+            with patch.object(t,"private_path"),patch.object(t,"_deep_ssh") as ssh:
+                self.assertTrue(t.verify_deep_archive(source,descriptor,receipt,t._deep_clock()+10))
+                wrong={**descriptor,"archive_sha256":"0"*64}
+                with self.assertRaises(ValueError):t.verify_deep_archive(source,wrong,receipt,t._deep_clock()+10)
+                for failed in (False,True):
+                    stage=base/("failed" if failed else "success");stage.mkdir(mode=0o700)
+                    def receive(doc,folder,desc,end):
+                        if failed:raise ValueError("simulated transfer failure")
+                        path=folder/"received.zip";shutil.copyfile(source,path);path.chmod(0o600);return path
+                    args=SimpleNamespace(command="deep-fetch",receipt=str(base/"receipt.json"),descriptor=str(base/"descriptor.json"))
+                    with patch.object(t,"_deep_stage",return_value=({},stage)),patch.object(t,"deep_download",side_effect=receive):
+                        result,code=t.deep_run(args)
+                    self.assertEqual(code,5 if failed else 1)
+                    self.assertFalse(result["automatic_audit_retry"])
+                    self.assertTrue((stage/"receipt.json").exists())
+                    self.assertTrue((stage/"descriptor.json").exists())
+                    self.assertEqual((stage/descriptor["archive_name"]).exists(),not failed)
+                stage=base/"lost-reply";stage.mkdir(mode=0o700)
+                args=SimpleNamespace(command="fetch-only",receipt=str(base/"receipt.json"),descriptor=None)
+                def get_descriptor(doc,folder,name,local_name,cap,end):
+                    self.assertEqual((name,local_name,cap),(session+"-native-archive.json","received-descriptor.json",8192))
+                    path=folder/local_name;shutil.copyfile(base/"descriptor.json",path);path.chmod(0o600);return path
+                failed=False
+                with patch.object(t,"_deep_stage",return_value=({},stage)),patch.object(t,"deep_download",side_effect=receive),patch.object(t,"_deep_sftp",side_effect=get_descriptor) as fetch:
+                    result,code=t.deep_run(args)
+                self.assertEqual(code,1);fetch.assert_called_once()
+                self.assertTrue((stage/descriptor["archive_name"]).exists())
+                # Even a matching outer hash does not bless changed payloads.
+                forged=base/"forged.zip"
+                with zipfile.ZipFile(forged,"w",compression=zipfile.ZIP_STORED) as z:
+                    z.writestr("manifest.json",t.kit.canonical(manifest));z.writestr("receipt.json",t.kit.canonical(receipt));z.writestr("session/report.json",b"x"*len(payload))
+                forged.chmod(0o600)
+                bad={**descriptor,"archive_bytes":forged.stat().st_size,"archive_sha256":t.kit.sha(forged.read_bytes())}
+                with self.assertRaises(ValueError):t.verify_deep_archive(forged,bad,receipt,t._deep_clock()+10)
+                ssh.assert_not_called()
+
     def test_inventory_rejects_ambiguous_list(self):
         import native_preflight as p
         good=b'[{"type":"qemu","vmid":101,"node":"fixture","status":"running","id":"qemu/101"}]'

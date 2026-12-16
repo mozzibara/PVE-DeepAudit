@@ -2801,10 +2801,137 @@ def _backup_task_page_rows(data, *, window=None):
     return value["rows"]
 
 
+# Legacy fixed Host slots retained by C06, with explicit narrower privacy
+# projections. Native admission remains required for all firewall queries.
+HOST_FIREWALL_ALIASES = ("personal-nft-tables", "personal-nft-ruleset")
+HOST_UNIT_KINDS = tuple("personal-unit-" + str(i) for i in range(len(raw.PERSONAL_UNITS)))
+HOST_TYPED = ("host-unit-runtime", "mdstat-summary", "netdev-counters", "process-executable-summary", *HOST_UNIT_KINDS)
+
+
+def _host_slot_metadata(kind, data, *, projected=False):
+    """Bounded typed metadata only. No free-form descriptions or executable paths."""
+    value = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs) if projected else None
+    if kind == "host-unit-runtime":
+        from .mvp02_projection import unit_name
+        states = (frozenset(("loaded","not-found","masked","error","bad-setting","stub","merged")),
+                  frozenset(("active","inactive","failed","activating","deactivating","reloading","maintenance","refreshing")),
+                  frozenset(("running","dead","exited","failed","waiting","elapsed","start","stop","auto-restart","reload","start-pre","start-post","stop-sigterm","stop-sigkill","final-sigterm","final-sigkill")))
+        if not projected:
+            rows = []
+            # Native vector explicitly asks for service/timer types, no legend.
+            for line in data.decode("utf-8", "strict").splitlines():
+                parts = line.lstrip("● ").split(maxsplit=4)
+                try:
+                    if len(parts) < 4 or not all(x in allowed for x,allowed in zip(parts[1:4],states)):
+                        raise ValueError("Unqualified systemd fields")
+                    unit_name(parts[0], kind=parts[0].rsplit(".", 1)[-1])
+                    rows.append(dict(zip(("unit", "load", "active", "sub"), parts[:4])))
+                except ValueError:
+                    rows.append(None)
+            value = rows
+        if type(value) is not list or len(value)>5000:
+            raise ValueError("Unit runtime row bound")
+        for row in value:
+            if row is None:
+                continue
+            if type(row) is not dict or set(row)!={"unit","load","active","sub"} or type(row["unit"]) is not str or not all(row[k] in allowed for k,allowed in zip(("load","active","sub"),states)):
+                raise ValueError("Unit runtime receipt")
+            unit_name(row["unit"], kind=row["unit"].rsplit(".",1)[-1])
+        return value
+    if kind == "netdev-counters":
+        if not projected:
+            value = raw._local_network_counters({"host-netdev":{"status":"ok","truncated":False,"_stdout":data.decode("ascii")}})
+        keys = {"interfaces_observed","rx_bytes_sum","rx_errors_sum","tx_bytes_sum","tx_errors_sum"}
+        if (type(value) is not dict or set(value)!=keys|{"evidence_id","rate_verified","scope"}
+                or not _p2_uint(value["interfaces_observed"],512) or not value["interfaces_observed"]
+                or any(not _p2_uint(value[k],512*(2**64-1)) for k in keys-{"interfaces_observed"})
+                or value["evidence_id"]!="host-netdev" or value["rate_verified"] is not False
+                or value["scope"]!="sum-of-observed-interface-counters-may-double-count-traffic"):
+            raise ValueError("Unqualified network counters")
+        return value
+    if kind == "process-executable-summary":
+        if not projected:
+            seen, known = set(), 0
+            for line in data.decode("utf-8", "strict").splitlines():
+                match = re.fullmatch(r" *([1-9][0-9]{0,9})(?: +(.+))?",line.rstrip())
+                if not match or int(match[1]) >= 2**31 or match[1] in seen:
+                    raise ValueError("Unqualified process identity")
+                seen.add(match[1])
+                path = match[2] or ""
+                if path.startswith("/") and len(path)<=4096 and "\x00" not in path:
+                    known += 1
+            value = {"processes":len(seen),"path_observed_count":known,"process_binding_verified":False}
+        if (type(value) is not dict or set(value)!={"processes","path_observed_count","process_binding_verified"}
+                or not _p2_uint(value["processes"],65536) or not value["processes"]
+                or not _p2_uint(value["path_observed_count"],value["processes"]) or value["process_binding_verified"] is not False):
+            raise ValueError("Unqualified executable summary")
+        return value
+    if kind in HOST_UNIT_KINDS:
+        unit = raw.PERSONAL_UNITS[HOST_UNIT_KINDS.index(kind)]
+        if not projected:
+            result = raw._personal_unit_observation(data.decode("ascii"),unit,None)
+            if result["state"]!="OBSERVED":
+                raise ValueError("Unqualified unit manager response")
+            value = {k:result[k] for k in ("unit","state","main_pid","active_state","load_state","process_binding_verified")}
+        if (type(value) is not dict or set(value)!={"unit","state","main_pid","active_state","load_state","process_binding_verified"}
+                or value["unit"]!=unit or value["state"]!="OBSERVED" or value["process_binding_verified"] is not False
+                or value["main_pid"] is not None and (not _p2_uint(value["main_pid"],2**31-1) or not value["main_pid"])
+                or value["active_state"] not in ("active","inactive","failed","activating","deactivating","reloading","maintenance","refreshing")
+                or value["load_state"] not in ("loaded","not-found","masked","error","bad-setting","merged","stub")):
+            raise ValueError("Unqualified unit receipt")
+        return value
+    if kind == "mdstat-summary":
+        if not projected:
+            from .mdraid_state import mdraid_metrics
+            text = data.decode("ascii","strict")
+            if len(text.splitlines())>4096:
+                raise ValueError("RAID row bound")
+            metric = raw._local_mdraid_qualify(mdraid_metrics({"mdstat":{"id":"mdstat","status":"ok","truncated":False,"_stdout":text}}),text)
+            if metric["status"] not in ("observed","partial"):
+                raise ValueError("Unqualified RAID status")
+            # Retain count/state and qualified member counters, no member paths.
+            value={"status":metric["status"],"arrays":[{k:r[k] for k in ("device","state","level","members_seen","members_failed","members_spare","required","in_sync","degraded")} for r in metric["arrays"]]}
+            if (len({r["device"] for r in value["arrays"]})!=len(value["arrays"]) or
+                    not value["arrays"] and not any(re.fullmatch(r"unused devices:\s*<none>\s*",line) for line in text.splitlines())):
+                raise ValueError("Ambiguous RAID inventory")
+        if type(value) is not dict or set(value)!={"status","arrays"} or value["status"] not in ("observed","partial") or type(value["arrays"]) is not list or len(value["arrays"])>32:
+            raise ValueError("Unqualified RAID receipt")
+        seen=set()
+        for row in value["arrays"]:
+            if (type(row) is not dict or set(row)!={"device","state","level","members_seen","members_failed","members_spare","required","in_sync","degraded"}
+                    or type(row["device"]) is not str or not re.fullmatch(r"/dev/md[0-9]{1,10}",row["device"]) or row["device"] in seen
+                    or row["state"] not in ("active","inactive") or row["level"] not in (None,"raid0","raid1","raid4","raid5","raid6","raid10","linear","multipath")
+                    or any(not _p2_uint(row[k],128) for k in ("members_seen","members_failed","members_spare"))
+                    or row["members_failed"]>row["members_seen"] or row["members_spare"]>row["members_seen"]):
+                raise ValueError("Unqualified RAID row")
+            seen.add(row["device"])
+            n,active,degraded=(row[k] for k in ("required","in_sync","degraded"))
+            if n is None:
+                if active is not None or degraded is not None or (row["state"]=="active" and row["level"] in ("raid1","raid4","raid5","raid6","raid10") and value["status"]!="partial"):
+                    raise ValueError("Missing RAID membership")
+            elif not _p2_uint(n,128) or not n or not _p2_uint(active,n) or type(degraded) is not int or degraded!=n-active:
+                raise ValueError("Inconsistent RAID membership")
+        return value
+    raise ValueError("Unregistered host slot projection")
+
+
+def _host_slot_complete(kind, value):
+    if kind == "host-unit-runtime":
+        return all(row is not None for row in value) and len({r["unit"] for r in value})==len(value)
+    if kind == "mdstat-summary":
+        return value["status"]=="observed"
+    if kind == "process-executable-summary":
+        return value["path_observed_count"]==value["processes"]
+    return True
+
+
 def _verify_projected_stdout(kind, data, *, node):
     """Revalidate normalized evidence without treating it as raw source bytes."""
     try:
         base = kind[4:] if kind.startswith("qga-") and kind != "qga-capabilities" else kind
+        if kind in HOST_TYPED:
+            value = _host_slot_metadata(kind,data,projected=True)
+            return json.dumps(value,sort_keys=True,separators=(",",":"),allow_nan=False).encode("ascii")==data
         if kind == BACKUP_TASK_PROJECTION:
             _backup_task_page_rows(data)
             return True
@@ -2922,6 +3049,8 @@ def _project_stdout(kind, data, *, node):
     def parsed():
         return json.loads(data.decode("utf-8", "strict"), object_pairs_hook=raw._unique_pairs,
                           parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
+    if kind in HOST_TYPED:
+        return "SUCCESS", encoded(_host_slot_metadata(kind,data))
     if kind == BACKUP_TASK_PROJECTION:
         return "SUCCESS", encoded(_project_backup_task_page(data, node))
     if kind in ("p3-nic-driver", "p3-nic-link"):
@@ -3520,9 +3649,9 @@ def _native_guarded_network_worker():
         _, name, index = selector
         binding = lambda: _native_nic_binding(name, index)
         argv = ("/usr/sbin/ethtool", "-i", name) if "-driver-" in operation else ("/usr/sbin/ethtool", name)
-    elif type(operation) is str and operation in P3_RULE_UNITS and len(selector) == 1:
-        binding = lambda: _native_firewall_binding(operation, end=end)
-        argv = P3_HOST_VECTORS[operation]
+    elif type(operation) is str and operation in (*P3_RULE_UNITS,*HOST_FIREWALL_ALIASES) and len(selector) == 1:
+        binding = lambda: _native_firewall_binding("p3-nft-rules" if operation in HOST_FIREWALL_ALIASES else operation, end=end)
+        argv = raw.HOST_PERSONAL_REGISTRY[operation] if operation == "personal-nft-tables" else P3_HOST_VECTORS["p3-nft-rules" if operation == "personal-nft-ruleset" else operation]
     else:
         raise ValueError("Guarded network selector denied")
     before = binding()
@@ -3532,7 +3661,7 @@ def _native_guarded_network_worker():
     # An nft alternative or an unexpected backend is not interchangeable.
     names = {"p3-nft-rules": {"nft"}, "p3-iptables-rules": {"iptables-legacy-save", "xtables-legacy-multi"},
              "p3-ip6tables-rules": {"ip6tables-legacy-save", "xtables-legacy-multi"}}
-    if Path(stamp[0]).name not in names.get(operation, {"ethtool"}):
+    if Path(stamp[0]).name not in names.get("p3-nft-rules" if operation in HOST_FIREWALL_ALIASES else operation, {"ethtool"}):
         raise PermissionError("Unexpected installed network executable")
     data = _guarded_stdout(argv, end=end, executable=stamp[0])
     if binding() != before or _executable_stamp(argv[0]) != stamp:
@@ -3556,7 +3685,7 @@ def _prepare_registered_worker(fd, *, node, window, operation, plan=None, route_
     # every fixed argument and must not add a shell or another command.
     if type(vector) is not tuple or not vector or vector[1:] != dispatch.argv[1:]:
         raise raw.LocalAuditError("Fixed worker arguments changed")
-    if native and operation in (*P3_NIC_IDS, *P3_RULE_UNITS):
+    if native and operation in (*P3_NIC_IDS, *P3_RULE_UNITS, *HOST_FIREWALL_ALIASES):
         selector = [operation]
         if operation in P3_NIC_IDS:
             from .mvp02_collector import _p3_nic_targets
@@ -3571,7 +3700,8 @@ def _prepare_registered_worker(fd, *, node, window, operation, plan=None, route_
                   json.dumps(selector,separators=(",",":")))
     elif operation == P3_NATIVE_PBS and dispatch.argv == P3_PBS_VECTOR:
         vector = (*vector, str(Path(__file__).resolve().parents[1]))
-    elif (operation == P2_LVM_OPERATION and dispatch.argv[4] == P2_LVM_PROGRAM
+    elif (operation == "p2-usb-ids" and dispatch.argv == P2_HOST_VECTORS[operation]
+          or operation == P2_LVM_OPERATION and dispatch.argv[4] == P2_LVM_PROGRAM
           or operation in raw.PERSONAL_USB_IDS and dispatch.argv[4] == USB_HEALTH_PROGRAM):
         # Isolated Python does not import the package via PYTHONPATH. Bind
         # the worker to the exact independently verified Control source tree.
@@ -3614,7 +3744,7 @@ def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary
                 "outcome": production_failure(capture, family=dispatch.family, remote=remote)}
     if admission is None and projection in (P3_DOCKER, P3_NATIVE_PBS):
         return unavailable("ACCESS_UNAVAILABLE")  # real service transport requires signed Native admission
-    if admission is None and (operation in P3_RULE_UNITS or operation == P2_LVM_OPERATION):
+    if admission is None and (operation in (*P3_RULE_UNITS,*HOST_FIREWALL_ALIASES) or operation == P2_LVM_OPERATION):
         return unavailable("ACCESS_UNAVAILABLE")  # installed guard runs only under Native admission
     if admission is None and operation in raw.PERSONAL_USB_IDS:
         return unavailable("ACCESS_UNAVAILABLE")  # actual USB execution requires P4 signed Native admission
