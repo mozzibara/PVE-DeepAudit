@@ -46,6 +46,43 @@ class CollectorTests(unittest.TestCase):
         with patch.object(ex, "_memory_ready", return_value=True):
             return c.run_fixture(self.base, node="fixture", window=self.window, fixtures=data, **kwargs)
 
+    def test_projected_backup_task_page_privacy_and_coverage(self):
+        kind = ex.BACKUP_TASK_PROJECTION
+        start = self.window["since"]+10
+        row = {"node":"fixture","type":"vzdump","starttime":start,"endtime":start+1,
+               "upid":f"UPID:fixture:00000001:00000002:{start:08X}:vzdump:100:PRIVATE_PRINCIPAL@pam:",
+               "status":"ERROR PRIVATE_MESSAGE","extra":"PRIVATE_FIELD"}
+        state, page = ex._project_stdout(kind,blob([row]),node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertTrue(ex._verify_projected_stdout(kind,page,node="fixture"))
+        self.assertNotIn(b"PRIVATE_",page)
+        self.assertNotIn(b"UPID",page)
+        empty = ex._project_stdout(kind,b"[]",node="fixture")[1]
+        pages = dict.fromkeys(c.PAGES,empty)
+        pages[c.PAGES[0]] = page
+        summary, rows, pagination = c._projected_backup_observations(pages,self.window)
+        self.assertEqual(summary["coverage"],"WINDOW_END_OBSERVED_NOT_SNAPSHOT")
+        self.assertEqual(summary["outcomes"]["FAILED"],1)
+        self.assertFalse(summary["snapshot_complete"])
+        self.assertEqual(pagination["page_counts_observed"],[1]+[0]*19)
+        self.assertEqual(rows[0]["state"],"FAILED")
+        for op in c.PAGES:
+            dispatch, projected = c.production_dispatch(None,node="fixture",window=self.window,operation=op)
+            self.assertIsNotNone(dispatch.argv)
+            self.assertEqual(projected,kind)
+        pages[c.PAGES[1]] = page
+        summary, _, _ = c._projected_backup_observations(pages,self.window)
+        self.assertEqual(summary["duplicate_keys"],1)
+        self.assertEqual(summary["coverage"],"PARTIAL")
+        changed = json.loads(page)
+        changed["rows"][0]["starttime"] = self.window["since"]-1
+        self.assertRaises(ValueError,ex._backup_task_page_rows, json.dumps(changed,sort_keys=True,separators=(",",":")).encode(),window=self.window)
+        with self.assertRaises(ValueError):
+            ex._project_stdout(kind,blob([{**row,"node":"other"}]),node="fixture")
+        changed = json.loads(page)
+        changed["rows"][0]["extra"] = "private"
+        self.assertFalse(ex._verify_projected_stdout(kind,json.dumps(changed,sort_keys=True,separators=(",",":")).encode(),node="fixture"))
+
     def test_canonical_ledger_chain_reuses_exact_normalized_bytes(self):
         fd = raw._private_dir(self.base)
         try:

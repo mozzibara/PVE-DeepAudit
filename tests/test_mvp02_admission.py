@@ -319,9 +319,16 @@ class DeepAdmissionTests(unittest.TestCase):
         ledger = SimpleNamespace(fd=None, discovered=0, results={op:{"state":"SUCCESS"} for op in required})
         report = {"stop_reason":"PLAN_EXHAUSTED", "inventory_drift_state":"ENDPOINTS_MATCH", "planned":2, "counts":{"OBSERVED":2}}
         docs = {"host-report.json":{"host_control_detail":{"source_states":{"pve-storage-config":"OBSERVED", "host-block-transport":"OBSERVED"}}},
-                "page-coverage.json":{"all_fixed_pages_qualified":True}}
+                "page-coverage.json":{"all_fixed_pages_qualified":True, "coverage":"WINDOW_END_OBSERVED_NOT_SNAPSHOT",
+                                      "duplicate_keys":0,"order_inversions_observed":0}}
         with patch.object(raw, "_meta", side_effect=lambda fd, name: docs[name]):
             self.assertEqual(c._native_exit(ledger, report), 0)
+            pages = docs["page-coverage.json"]
+            for field, value in (("duplicate_keys",1),("order_inversions_observed",1),("coverage","PAGE_LIMIT_REACHED")):
+                original = pages[field]
+                pages[field] = value
+                self.assertEqual(c._native_exit(ledger, report), 1)
+                pages[field] = original
             self.assertEqual(c._native_exit(ledger, {**report, "counts":{"OBSERVED":1,"PARTIAL":1}}), 1)
             self.assertEqual(c._native_exit(ledger, {**report, "inventory_drift_state":"UNKNOWN"}), 1)
             self.assertEqual(c._native_exit(ledger, {**report, "stop_reason":"COLLECTION_CUTOFF"}), 1)
@@ -437,6 +444,11 @@ class DeepAdmissionTests(unittest.TestCase):
                 "pve-storage-config":blob([{"storage":"local-zfs","type":"zfspool","pool":"tank/vmdata"}])}
         data["guest-nodes-final"] = data["guest-nodes"]
         data["guest-resources-final"] = data["guest-resources"]
+        for page in c.PAGES:
+            data[page] = b"[]"
+        data[c.PAGES[0]] = blob([{"node":node,"type":"vzdump","starttime":window["since"],
+            "upid":f"UPID:{node}:00000001:00000002:{window['since']:08X}:vzdump:100:PRIVATE_SENTINEL@pam:",
+            "endtime":window["since"]+1,"status":"ERROR PRIVATE_SENTINEL"}])
         @contextmanager
         def leaf(**kwargs):
             self.assertIs(kwargs["deadline"],deadline)
@@ -485,6 +497,13 @@ class DeepAdmissionTests(unittest.TestCase):
         self.assertEqual(receipt["audit_status"],"PARTIAL")
         self.assertGreaterEqual(json.loads((path/"manifest.json").read_text())["collection_started_elapsed_ns"],900*a.NS)
         self.assertEqual(json.loads((path/"host-report.json").read_text())["pve_version"]["pve-manager"],"8.4.1")
+        pages = json.loads((path/"page-coverage.json").read_text())
+        self.assertTrue(pages["all_fixed_pages_qualified"])
+        self.assertEqual(pages["coverage"],"WINDOW_END_OBSERVED_NOT_SNAPSHOT")
+        self.assertFalse(pages["full_history_verified"])
+        self.assertEqual([r["qualified_row_count"] for r in pages["pages"]],[1]+[0]*19)
+        report = json.loads((path/"host-report.json").read_text())
+        self.assertEqual(report["host_control_detail"]["backup_task_index"]["outcomes"]["FAILED"],1)
         self.assertEqual(c.verify_native_session(path,expected_admission_sha256=receipt["admission_sha256"]),
                          {k:v for k,v in receipt.items() if k!="replay"})
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))

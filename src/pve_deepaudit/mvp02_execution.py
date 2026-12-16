@@ -2748,10 +2748,66 @@ def _qga_exec_projection(kind):
         *raw.DEB_PAGES)}
 
 
+BACKUP_TASK_PROJECTION = "backup-task-index-v3"
+
+
+def _project_backup_task_page(data, node):
+    """Project only qualified task index observations, never UPID or error text.
+
+    The canonical task key digest preserves duplicate detection across pages.
+    The caller's exact window is checked again by the C06 ledger; the broad
+    envelope here only validates the source row shape and timestamp range.
+    """
+    rows = json.loads(data.decode("utf-8", "strict"), object_pairs_hook=raw._local_task_pairs,
+                      parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
+    keys = raw._local_task_keys(rows, {"node": node, "since": 0, "until": 4102444800})
+    if keys is None:
+        raise ValueError("Unqualified backup task index page")
+    projected = []
+    for row, key in zip(rows, keys):
+        # Reuse the existing local task outcome semantics for this single
+        # row; do not collapse duplicates at this projection stage.
+        window = {"node": node, "since": 0, "until": 4102444800}
+        _, observations = raw._local_backup_observations(
+            {raw.PAGE_IDS[0]: raw._metadata_bytes([row])}, window, raw.PAGE_IDS[:1], "PLAN_EXHAUSTED")
+        if len(observations) != 1:
+            raise ValueError("Unqualified backup task outcome")
+        observation = observations[0]
+        projected.append({"task_key_sha256": _digest([BACKUP_TASK_PROJECTION, key]),
+                          "starttime": observation["starttime"], "endtime": observation["endtime"],
+                          "state": observation["state"]})
+    return {"schema": BACKUP_TASK_PROJECTION, "rows": projected}
+
+
+def _backup_task_page_rows(data, *, window=None):
+    value = json.loads(data.decode("ascii", "strict"), object_pairs_hook=raw._unique_pairs)
+    if (type(value) is not dict or set(value) != {"schema", "rows"}
+            or value["schema"] != BACKUP_TASK_PROJECTION or type(value["rows"]) is not list
+            or len(value["rows"]) > raw.PAGE_SIZE
+            or json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii") != data):
+        raise ValueError("Invalid projected backup task page")
+    since, until = (0, 4102444800) if window is None else (window["since"], window["until"])
+    for row in value["rows"]:
+        if (type(row) is not dict or set(row) != {"task_key_sha256", "starttime", "endtime", "state"}
+                or not raw._is_sha(row["task_key_sha256"]) or type(row["starttime"]) is not int
+                or not since <= row["starttime"] <= until
+                or row["state"] not in ("OK", "WARNINGS", "FAILED", "RUNNING", "UNKNOWN")):
+            raise ValueError("Invalid projected backup task row")
+        end = row["endtime"]
+        if (end is not None and (type(end) is not int or not row["starttime"] <= end <= 4102444800)
+                or row["state"] == "RUNNING" and end is not None
+                or row["state"] in ("OK", "WARNINGS", "FAILED") and end is None):
+            raise ValueError("Invalid projected backup task timing")
+    return value["rows"]
+
+
 def _verify_projected_stdout(kind, data, *, node):
     """Revalidate normalized evidence without treating it as raw source bytes."""
     try:
         base = kind[4:] if kind.startswith("qga-") and kind != "qga-capabilities" else kind
+        if kind == BACKUP_TASK_PROJECTION:
+            _backup_task_page_rows(data)
+            return True
         if kind == "usb-boot-digest":
             return re.fullmatch(rb"[0-9a-f]{64}", data) is not None
         if kind == P3_DOCKER:
@@ -2866,6 +2922,8 @@ def _project_stdout(kind, data, *, node):
     def parsed():
         return json.loads(data.decode("utf-8", "strict"), object_pairs_hook=raw._unique_pairs,
                           parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
+    if kind == BACKUP_TASK_PROJECTION:
+        return "SUCCESS", encoded(_project_backup_task_page(data, node))
     if kind in ("p3-nic-driver", "p3-nic-link"):
         return "SUCCESS", encoded(_p3_nic_metadata(kind, data))
     if kind in P3_HOST_VECTORS:

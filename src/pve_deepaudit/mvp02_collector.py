@@ -405,6 +405,8 @@ def projection_kind(dispatch):
     if dispatch.family == "discovery":
         projection = {"guest-nodes": "nodes", "guest-resources": "resources"}[operation.removesuffix("-final")]
     elif dispatch.family == "host":
+        if operation in PAGES:
+            return ex.BACKUP_TASK_PROJECTION
         if operation in ex.P3_NIC_IDS:
             return "p3-nic-driver" if "-driver-" in operation else "p3-nic-link"
         projection = {"host-platform": "kernel", "host-os-release": "os-release", "pve-version": "pve-manager-version",
@@ -1142,6 +1144,50 @@ class Ledger:
         return state
 
 
+def _projected_backup_observations(pages, window):
+    """C06 v3 task-key index only, with no complete snapshot inference."""
+    seen, duplicates, refs, counts, short = {}, set(), [], [], False
+    previous, inversions, status = None, 0, "WINDOW_END_OBSERVED_NOT_SNAPSHOT"
+    for op in PAGES:
+        try:
+            rows = ex._backup_task_page_rows(pages[op], window=window)
+        except (KeyError, ValueError, TypeError, UnicodeError, RecursionError):
+            counts.append(None)
+            status = "PARTIAL"
+            continue
+        refs.append(op)
+        counts.append(len(rows))
+        for i, row in enumerate(rows):
+            start, key = row["starttime"], row["task_key_sha256"]
+            if short:
+                status = "PARTIAL"
+            if previous is not None and start > previous:
+                inversions += 1
+            previous = start
+            if key in seen:
+                duplicates.add(key)
+                continue
+            seen[key] = {"operation": op, "row_index": i, "starttime": start,
+                         "endtime": row["endtime"], "state": row["state"]}
+        short = short or len(rows) < raw.PAGE_SIZE
+    if status != "PARTIAL" and not short:
+        status = "PAGE_LIMIT_REACHED"
+    if duplicates or inversions:
+        status = "PARTIAL"
+    records = [dict(row, state="UNKNOWN") if key in duplicates else row for key, row in seen.items()]
+    outcomes = {state: 0 for state in ("OK", "WARNINGS", "FAILED", "RUNNING", "UNKNOWN")}
+    for row in records:
+        outcomes[row["state"]] += 1
+    pagination = {"status": status, "page_counts_observed": counts, "snapshot_complete": False}
+    summary = {"scope": "reported-vzdump-task-index-not-backup-artifact-or-restore",
+               "coverage": "PARTIAL" if outcomes["UNKNOWN"] else status,
+               "observed_distinct_task_keys": len(records) if refs else None,
+               "outcomes": outcomes if refs else None, "duplicate_keys": len(duplicates),
+               "order_inversions_observed": inversions, "evidence_ids": refs,
+               "snapshot_complete": False, "guest_backup_verified": False, "restore_verified": False}
+    return summary, records, pagination
+
+
 def _work_evidence(ledger, work):
     ops = [work.slot, *(work.slot + "-" + phase for phase in raw.GUEST_PHASES)]
     return [{"record": op + ".result.json", "sha256": ex._digest(ledger.results[op]),
@@ -1378,6 +1424,14 @@ def _collect(ledger, manifest, deadline):
             state, why = ("OBSERVED", "CAPTURE_COMPLETE") if capture == "SUCCESS" else (
                 "UNCERTAIN_EXECUTION" if ledger.last_outcome and ledger.last_outcome["execution_uncertain"] else "PARTIAL",
                 ledger.last_outcome["reason"] if ledger.last_outcome else capture)
+            if ledger.projected and w.source in PAGES and state == "OBSERVED":
+                try:
+                    _, data = raw._guest_saved(fd, w.slot, ex.SEGMENT)
+                    rows = ex._backup_task_page_rows(data, window=window)
+                    if any(row["state"] == "UNKNOWN" for row in rows):
+                        state, why = "PARTIAL", "BACKUP_TASK_OUTCOME_UNQUALIFIED"
+                except (ValueError, TypeError, UnicodeError, RecursionError):
+                    state, why = "PARTIAL", "BACKUP_TASK_WINDOW_UNQUALIFIED"
             if w.source in ex.P3_NIC_IDS and state != "UNCERTAIN_EXECUTION":
                 candidates = _p3_nic_targets(fd, node)
                 if candidates is not None and int(w.source[-2:]) >= len(candidates):
@@ -1723,12 +1777,15 @@ def _collect(ledger, manifest, deadline):
         state, data = raw._guest_saved(fd, op, ex.SEGMENT)
         if state == "SUCCESS":
             pages[op] = data
-    summary, task_rows = raw._local_backup_observations(pages, window, PAGES, "PLAN_EXHAUSTED")
+    if ledger.projected:
+        summary, task_rows, pagination = _projected_backup_observations(pages, window)
+    else:
+        summary, task_rows = raw._local_backup_observations(pages, window, PAGES, "PLAN_EXHAUSTED")
+        pagination = raw._assess_pages(pages, window, PAGES, "PLAN_EXHAUSTED")
     page_rows = [{"source": op, "index": i,
                   "capture_state": ledger.results.get(op, {}).get("state", "NOT_ATTEMPTED"),
                   "stdout_sha256": ledger.results.get(op, {}).get("streams", {}).get("stdout", {}).get("sha256")}
                  for i, op in enumerate(PAGES)]
-    pagination = raw._assess_pages(pages, window, PAGES, "PLAN_EXHAUSTED")
     for row, qualified_count in zip(page_rows, pagination["page_counts_observed"]):
         row["qualified_row_count"] = qualified_count
     ledger.put("page-coverage.json", {"window": window, "pages": page_rows,
@@ -2185,7 +2242,9 @@ def _native_exit(ledger, report):
     if (report.get("inventory_drift_state") != "ENDPOINTS_MATCH" or not report.get("planned")
             or sum(report["counts"].values()) != report["planned"]
             or any(state not in ("OBSERVED", "NOT_APPLICABLE") for state in report["counts"])
-            or pages.get("all_fixed_pages_qualified") is not True):
+            or pages.get("all_fixed_pages_qualified") is not True
+            or pages.get("coverage") != "WINDOW_END_OBSERVED_NOT_SNAPSHOT"
+            or pages.get("duplicate_keys") != 0 or pages.get("order_inversions_observed") != 0):
         return 1
     return 0
 
