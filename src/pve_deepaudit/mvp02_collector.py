@@ -807,13 +807,16 @@ class Ledger:
         self.check()
         if name in self.files:
             raise raw.LocalAuditError("Duplicate ledger record")
-        charge = ((len(raw._metadata_bytes(doc)) + 4095) // 4096) * 4096 + 4096
+        # Normalize exactly as before (including JSON object keys), then
+        # reuse the same canonical bytes for accounting, replay and chaining.
+        encoded = raw._metadata_bytes(doc)
+        charge = ((len(encoded) + 4095) // 4096) * 4096 + 4096
         if self.stored + charge > ex.DISK_CAP:
             if self.recording:
                 raise ex.StorageInterrupted("C06 ledger storage limit during publication")
             raise raw.LocalAuditError("C06 ledger storage limit")
         if not self.recording:
-            if raw._metadata_bytes(raw._meta(self.fd, name)) != raw._metadata_bytes(doc):
+            if raw._metadata_bytes(raw._meta(self.fd, name)) != encoded:
                 raise raw.LocalAuditError("C06 ledger replay mismatch")
         else:
             fs = os.fstatvfs(self.fd)
@@ -823,7 +826,7 @@ class Ledger:
             raw._publish(self.fd, name, doc)
         self.files.add(name)
         self.stored += charge
-        self.chain = ex._chain(self.chain, doc)
+        self.chain = hashlib.sha256((self.chain + hashlib.sha256(encoded).hexdigest()).encode("ascii")).hexdigest()
         # Only newly committed or independently compared records qualify.
         # A start marker or pressure heartbeat alone does not.
         if not name.endswith(".start.json") and not name.startswith("pressure-"):
@@ -1778,7 +1781,7 @@ def _collect(ledger, manifest, deadline):
     metadata_slots = {t["type"]+":"+t["vmid"]: i for i,t in enumerate((*selected,*external))}
     app_slots = {(w.unit.target,w.source): w.slot for w in work if w.source in ("pbs-acl", "pbs-versions", ex.P3_DOCKER)}
     for i, (key, target) in enumerate(targets.items()):
-        row = deep._project_guest_ledger(fd, guest_verdict, only=key, route_index=route_index)["guests"][0]
+        row = deep._project_guest_ledger(fd, guest_verdict, only=key, route_index=route_index, rows_only=True)[0]
         row["generation"] = generations[key]
         row["source_states"] = by_target[key]
         row["bounded_stage_complete"] = False

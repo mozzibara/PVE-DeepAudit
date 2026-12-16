@@ -46,6 +46,53 @@ class CollectorTests(unittest.TestCase):
         with patch.object(ex, "_memory_ready", return_value=True):
             return c.run_fixture(self.base, node="fixture", window=self.window, fixtures=data, **kwargs)
 
+    def test_canonical_ledger_chain_reuses_exact_normalized_bytes(self):
+        fd = raw._private_dir(self.base)
+        try:
+            record = {2: ["x"], 10: {"z": 1, "a": True}}
+            normalized = json.loads(raw._metadata_bytes(record))
+            ledger = c.Ledger(fd, fixtures={})
+            ledger.put("record.json", record)
+            expected = ex._chain("0" * 64, normalized)
+            self.assertEqual(ledger.chain, expected)
+            self.assertEqual(ledger.stored, ((len(raw._metadata_bytes(normalized))+4095)//4096)*4096+4096)
+            self.assertEqual((self.base/"record.json").read_bytes(), raw._metadata_bytes(normalized))
+            replay = c.Ledger(fd)
+            replay.put("record.json", record)
+            self.assertEqual(replay.chain, expected)
+            with self.assertRaisesRegex(raw.LocalAuditError, "replay mismatch"):
+                c.Ledger(fd).put("record.json", {2: ["changed"], 10: {"z": 1, "a": True}})
+        finally:
+            os.close(fd)
+
+    def test_c06_row_projection_does_not_construct_discarded_envelope(self):
+        _, _, data = self.fixtures(0, 1)
+        path = self.run_case(data)
+        # Compare the exact same row computation with and without the unused
+        # legacy envelope; retain all source reads and the regular C06 replay.
+        fd = raw._private_dir(path)
+        try:
+            manifest = c._read_manifest(fd, path)
+            inventory = deep._c06_inventory(raw._guest_json(fd, "guest-nodes", ex.SEGMENT),
+                raw._guest_json(fd, "guest-resources", ex.SEGMENT), manifest["node"])
+            source = raw._meta(fd, "guest-resources.result.json")["streams"]["stdout"]["sha256"]
+            plan = dict(node=manifest["node"], inventory=inventory, origin_run=manifest["session"],
+                origin_inventory_sha256=source, projection_profile=deep.PROFILE, collector_profile=c.PROFILE,
+                metadata_profile=raw.GUEST_METADATA_PROFILE, qga_metadata_profile=raw.QGA_DIRECT_PROFILE,
+                runtime_profile=raw.GUEST_RUNTIME_PROFILE, partition_profile=raw.PARTITION_PROFILE,
+                appliance_profile=raw.GUEST_APPLIANCE_PROFILE)
+            verdict = {"schema": deep.SCHEMA_GUEST, "guest_plan": plan, "segment_bytes": ex.SEGMENT,
+                "outcomes": {}, "integrity_verified": True, "source_observed_sha256": "a" * 64,
+                "stop_reason": "PLAN_EXHAUSTED"}
+            key = "lxc:100"
+            expected = deep._project_guest_ledger(fd, verdict, only=key)["guests"]
+            with patch.object(deep, "_source_digest", side_effect=AssertionError("unused envelope digest")):
+                self.assertEqual(deep._project_guest_ledger(fd, verdict, only=key, rows_only=True), expected)
+            with self.assertRaises(raw.LocalAuditError):
+                deep._project_guest_ledger(fd, verdict, rows_only=True)
+        finally:
+            os.close(fd)
+
     def test_r0_r5_fixed_routes_and_replay(self):
         _, _, data = self.fixtures(2, 1)
         path = self.run_case(data)

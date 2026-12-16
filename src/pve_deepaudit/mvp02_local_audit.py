@@ -2104,12 +2104,14 @@ def _analyze_guest_local(path, *, verdict=None):
     return report
 
 
-def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
+def _project_guest_ledger(fd, verdict, *, only=None, route_index=None, rows_only=False):
     from .admin_readonly_runtime import LINUX_DISTRIBUTION_MANAGERS
     from .technical_reports import _admin_linux_detail
     if verdict["schema"] != SCHEMA_GUEST:
         raise LocalAuditError("Guest raw schema required")
     plan, size = verdict["guest_plan"], verdict["segment_bytes"]
+    if type(rows_only) is not bool or (rows_only and (only is None or plan.get("collector_profile") != C06_PLAN)):
+        raise LocalAuditError("C06 single-row projection required")
     if route_index is not None and type(route_index) is not C06RouteIndex:
         raise LocalAuditError("Invalid C06 route index")
     selected = ({t["vmid"]: i for i, t in enumerate(_guest_selected(plan))}
@@ -2454,6 +2456,12 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None):
         else:
             row["state"] = "PARSE_FAILED" if failures else "UNKNOWN"
         row["evidence_operations"] = [op for op in verdict["sealed_evidence"] if op.startswith(prefix)]
+    # C06 persists each row under its own source-bound session envelope.
+    # Do not construct/hash an unused legacy report envelope for every row.
+    if rows_only:
+        if len(rows) != 1:
+            raise LocalAuditError("C06 single-row projection mismatch")
+        return rows
     return {"schema": GUEST_REPORT_SCHEMA, "projection_profile": PROFILE, "private_only": True, "integrity_verified": verdict["integrity_verified"],
             "full_inventory_verified": False, "fresh_inventory_matched": fresh, "guests": rows,
             "bounded_stage_complete": verdict["integrity_verified"] and fresh and all(row["bounded_stage_complete"] for row in rows),

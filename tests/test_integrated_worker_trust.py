@@ -35,6 +35,16 @@ class IsolationTests(unittest.TestCase):
             self.assertFalse(isolated_runner._fixed_failure("python311", "tests", "OS_ERROR"))
             log.assert_not_called()
 
+    def test_fixed_timing_is_hosted_only_and_preserves_limit(self):
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}, clear=True), \
+                patch.object(isolated_runner.time, "monotonic_ns", return_value=601_000_000_000), \
+                patch("builtins.print") as log:
+            isolated_runner._fixed_timing("python311", "tests", 1_000_000_000, "WALL_TIMEOUT")
+            log.assert_called_once_with("FIXED_SUITE_TIMING", "python311", "tests", "WALL_TIMEOUT", 600000, 600000, flush=True)
+        with patch.dict(os.environ, {}, clear=True), patch("builtins.print") as log:
+            isolated_runner._fixed_timing("python311", "tests", 0, "PASS")
+            log.assert_not_called()
+
     def test_unknown_runtime_or_action_denied(self):
         for version, action in (("python", "tests"), ("python311", "shell")):
             with self.assertRaises(ValueError):
