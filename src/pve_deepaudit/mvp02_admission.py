@@ -19,6 +19,7 @@ MANIFEST_SCHEMA = "pve-deepaudit-deep-session-v1"
 NAMESPACE = "pve-deepaudit-deep-execution"
 SCOPE = "all-discovered-local-host-and-guests"
 MAX_PLAN = 16384
+UPDATE_ATTEMPT = "pve-deepaudit-native-deep-update-attempt-v1"
 _ACTIVE = ContextVar("mvp02_native_admission", default=None)
 
 
@@ -62,21 +63,82 @@ def _review_binding(review):
             "review_sha256": review["review_sha256"], "options": review["requested_options"], "budget": review["budget"]}
 
 
+def _update_binding(record, commit):
+    _require(type(record) is dict and set(record) == {"schema", "old_commit", "new_commit",
+             "plan_sha256", "bundle_approval_sha256", "control_manifest_sha256", "release_manifest_sha256"}
+             and record["schema"] == UPDATE_ATTEMPT
+             and record["new_commit"] == commit and _hex(record["old_commit"], 40)
+             and record["old_commit"] != commit and _hex(record["plan_sha256"], 64)
+             and _hex(record["bundle_approval_sha256"], 64)
+             and _hex(record["control_manifest_sha256"], 64) and _hex(record["release_manifest_sha256"], 64))
+    return dict(record)
+
+
+def _reserved_update(commit, *, consume=False, expected=None):
+    """Reuse the existing private update ledger, never refund an attempt.
+
+    v2 records are not interpreted as v3 approval. The existing release lock
+    surrounds this check and consumption; _publish also denies overwrite and
+    uncommitted remnants after interruption.
+    """
+    import os
+    from . import local_audit as raw
+    _require(_hex(commit, 40))
+    folder = rm.NATIVE_AUDIT_ROOT.parent
+    stem = "integration-update-" + commit
+    marker = folder / (stem + ".reserved")
+    if not consume and not os.path.lexists(marker):
+        return None
+    rm._protected_parent(folder)
+    fd = raw._private_dir(folder)
+    try:
+        data = _private_approval_input(marker, 8192)
+        record = json.loads(data, object_pairs_hook=rm._pairs)
+        if not consume and type(record) is dict and record.get("schema") == "pve-deepaudit-native-update-attempt-v1":
+            return None
+        record = _update_binding(record, commit)
+        _require(data == _canonical(record))
+        name = stem + ".audit-consumed"
+        _require(not any(os.path.lexists(folder / (name + suffix))
+                         for suffix in ("", ".pending", ".checkpoint.pending")))
+        if consume:
+            _require(record == expected)
+            raw._check_path_binding(folder, fd)
+            raw._publish(fd, name, record)
+        return record
+    finally:
+        os.close(fd)
+
+
+def _operator_deadline(start, boot):
+    """Carry the trusted local operator's original in-boot clock, never renew."""
+    deadline = SessionDeadline()
+    _require(type(start) is int and 0 <= start <= deadline._start and ex._boot_id() == boot)
+    deadline._start = start
+    _require(deadline.remaining_ns(collection=True) > 0)
+    return deadline
+
+
 def make_plan(review, *, control_commit, control_manifest_sha256, target_sha256, approval_id,
-              issued_at, expires_at):
+              issued_at, expires_at, update=None):
     """Build canonical signing bytes from independently verified review inputs."""
     _require(_hex(control_commit, 40) and _hex(control_manifest_sha256, 64)
              and _hex(target_sha256, 64) and _hex(approval_id, 32)
              and type(issued_at) is int and type(expires_at) is int
              and 0 <= issued_at < expires_at <= issued_at + SESSION_SECONDS)
+    if update is not None:
+        update = _update_binding(update, review["commit"])
+        _require(update["control_manifest_sha256"] == control_manifest_sha256
+                 and update["release_manifest_sha256"] == review["manifest_sha256"])
     return _canonical({"schema": PLAN_SCHEMA, **_review_binding(review),
                        "control_commit": control_commit, "control_manifest_sha256": control_manifest_sha256,
                        "target_sha256": target_sha256, "scope": SCOPE, "approval_id": approval_id,
-                       "issued_at": issued_at, "expires_at": expires_at})
+                       "issued_at": issued_at, "expires_at": expires_at,
+                       **({"update": update} if update is not None else {})})
 
 
 def verify_plan(data, signature, signers, *, review, control_commit, control_manifest_sha256,
-                target_sha256, now):
+                target_sha256, now, update=None):
     """Verify exact canonical bytes, including all review and target bindings.
 
     Inputs named review/control/target must originate independently of the plan.
@@ -88,7 +150,7 @@ def verify_plan(data, signature, signers, *, review, control_commit, control_man
         _require(type(plan) is dict)
         expected = make_plan(review, control_commit=control_commit,
                              control_manifest_sha256=control_manifest_sha256, target_sha256=target_sha256,
-                             approval_id=plan["approval_id"], issued_at=plan["issued_at"], expires_at=plan["expires_at"])
+                             approval_id=plan["approval_id"], issued_at=plan["issued_at"], expires_at=plan["expires_at"], update=update)
         _require(data == expected and plan["issued_at"] <= now < plan["expires_at"])
     except (KeyError, TypeError, ValueError, UnicodeError, RecursionError) as exc:
         raise rm.ReleaseDenied("Invalid MVP02 execution plan") from exc
@@ -151,10 +213,14 @@ def _native_admission(expected_commit, data, signature, *, target_sha256, sessio
                  and meta.st_nlink == 1 and not meta.st_mode & 0o022)
         verified = verify_plan(data, signature, signers, review=review, control_commit=control_commit,
                                control_manifest_sha256=control["manifest_sha256"], target_sha256=target_sha256,
-                               now=int(time.time()))
+                               now=int(time.time()), update=_reserved_update(expected_commit))
         manifest = start_manifest(verified, session=session, boot=ex._boot_id(), deadline=deadline)
         _require(verified["plan"]["issued_at"] <= int(time.time()) < verified["plan"]["expires_at"])
         _require(ex._boot_id() == manifest["boot"] and deadline.remaining_ns(collection=True) > 0)
+        # Consume the signed update reservation before the execution approval.
+        # A crash between the two claims remains a spent update, not a retry.
+        if "update" in verified["plan"]:
+            _reserved_update(expected_commit, consume=True, expected=verified["plan"]["update"])
         rm._protected_parent(rm.NATIVE_SESSION_LEDGER)
         rm._claim_native_session(rm.NATIVE_SESSION_LEDGER, verified["plan"]["approval_id"],
                                  receipt=_canonical({"schema": PLAN_SCHEMA, "plan_sha256": verified["plan_sha256"],
@@ -196,7 +262,7 @@ def validate_start_manifest(manifest):
         expected = make_plan(review, control_commit=plan["control_commit"],
                              control_manifest_sha256=plan["control_manifest_sha256"],
                              target_sha256=plan["target_sha256"], approval_id=plan["approval_id"],
-                             issued_at=plan["issued_at"], expires_at=plan["expires_at"])
+                             issued_at=plan["issued_at"], expires_at=plan["expires_at"], update=plan.get("update"))
         _require(expected == _canonical(plan))
         start = manifest["start_boottime_ns"]
         rebuilt = start_manifest({"plan": plan, "plan_sha256": _sha(expected)}, session=manifest["session"],
@@ -273,7 +339,7 @@ def _private_approval_input(path, cap):
     return rm.read_regular_bounded(path, cap, min_bytes=1, require_private=True, require_single_link=True)
 
 
-def native_deep_exec(expected_commit, plan, signature, plan_sha256, confirmation):
+def native_deep_exec(expected_commit, plan, signature, plan_sha256, confirmation, *, update_start=None, update_boot=None):
     """Local trusted Control entry; no key use, signing, installation or retry."""
     try:
         deadline = SessionDeadline()
@@ -284,6 +350,12 @@ def native_deep_exec(expected_commit, plan, signature, plan_sha256, confirmation
         data = _private_approval_input(plan, MAX_PLAN)
         _private_approval_input(signature, 8192)
         _require(_sha(data) == plan_sha256 and deadline.remaining_ns(collection=True)>0)
+        document = json.loads(data, object_pairs_hook=rm._pairs)
+        _require(type(document) is dict)
+        if "update" in document:
+            deadline = _operator_deadline(update_start, update_boot)
+        else:
+            _require(update_start is None and update_boot is None)
         return _native_deep_exec(expected_commit, data, Path(signature), deadline=deadline)
     except KeyboardInterrupt:
         return {"profile": rm.DEEP_PROFILE, "exit_code": 130, "integrity_verified": False}
@@ -307,4 +379,5 @@ def native_deep_plan(expected_commit, approval_id, issued_at, expires_at):
         _, target = native_target_identity()
         _require(type(issued_at) is int and type(expires_at) is int and issued_at <= int(time.time()) < expires_at)
         return make_plan(review, control_commit=control_commit, control_manifest_sha256=control["manifest_sha256"],
-                         target_sha256=target, approval_id=approval_id, issued_at=issued_at, expires_at=expires_at)
+                         target_sha256=target, approval_id=approval_id, issued_at=issued_at, expires_at=expires_at,
+                         update=_reserved_update(expected_commit))

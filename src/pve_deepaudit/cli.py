@@ -1288,9 +1288,13 @@ def main(argv: list[str] | None = None) -> int:
     p_deep_exec.add_argument("--signature", type=Path, required=True)
     p_deep_exec.add_argument("--plan-sha256", required=True)
     p_deep_exec.add_argument("--confirm", required=True)
+    p_deep_exec.add_argument("--update-start-boottime-ns", type=int)
+    p_deep_exec.add_argument("--update-boot")
     def do_deep_exec(a):
         from .mvp02_admission import native_deep_exec
-        result = native_deep_exec(a.expected_commit, a.plan, a.signature, a.plan_sha256, a.confirm)
+        kwargs = {} if a.update_start_boottime_ns is None and a.update_boot is None else {
+            "update_start": a.update_start_boottime_ns, "update_boot": a.update_boot}
+        result = native_deep_exec(a.expected_commit, a.plan, a.signature, a.plan_sha256, a.confirm, **kwargs)
         print(json.dumps(result, sort_keys=True))
         return result["exit_code"]
     p_deep_exec.set_defaults(func=do_deep_exec)

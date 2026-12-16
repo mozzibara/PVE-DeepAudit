@@ -149,6 +149,109 @@ class NativePersonalUpdateTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["timeout"], rm.PERSONAL_OPERATOR_TIMEOUT)
         self.assertGreater(rm.PERSONAL_OPERATOR_TIMEOUT, rm.PERSONAL_CHILD_TIMEOUT + rm.PERSONAL_REPLAY_TIMEOUT)
 
+    def test_deep_update_record_version_and_one_shot_reservation(self):
+        from pve_deepaudit import mvp02_admission as deep
+        ob = fixture()
+        old = en.make_plan(ob,allow_limited=True,personal_local=True)
+        plan = en.make_plan(ob,allow_limited=True,deep_local=True)
+        digest = en.plan_digest(plan)
+        self.assertEqual(plan["schema"],en.DEEP_PLAN)
+        self.assertEqual(plan["audit_profile"],rm.DEEP_PROFILE)
+        self.assertNotEqual(en.plan_digest(old),digest)
+        with self.assertRaises(ValueError):
+            en.plan_digest({**plan,"schema":en.PLAN})
+        with self.assertRaises(ValueError):
+            en.make_plan(ob,allow_limited=True,deep_local=True,personal_local=True)
+        approval = {"commit":COMMIT,"plan_sha256":digest,"control_manifest_sha256":"d"*64,
+                    "release_manifest_sha256":"e"*64}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            confirm = "UPDATE_AND_AUDIT:"+ob["installed"]["commit"]+":"+COMMIT+":"+digest
+            record = en.attempt_record(plan,"f"*64,approval=approval)
+            self.assertEqual(record["schema"],deep.UPDATE_ATTEMPT)
+            marker = en.reserve_attempt(root,plan,"f"*64,confirm,approval=approval)
+            self.assertEqual(marker.read_bytes(),deep._canonical(record))
+            with self.assertRaises((OSError,ValueError)):
+                en.reserve_attempt(root,plan,"f"*64,confirm,approval=approval)
+            with self.assertRaises(ValueError):
+                en.consume_audit(root,plan,"f"*64)
+            with self.assertRaises(ValueError):
+                en.consume_audit(root,old,"f"*64)
+            self.assertFalse(marker.with_suffix(".audit-consumed").exists())
+
+    def test_deep_operator_checks_reservation_and_receipt_without_retry(self):
+        from pve_deepaudit import mvp02_admission as deep
+        start = (123,"12345678-1234-1234-1234-123456789abc")
+        plan = en.make_plan(fixture(),allow_limited=True,deep_local=True)
+        approval = {**VERIFIED,"plan_sha256":en.plan_digest(plan),"control_manifest_sha256":"d"*64,
+                    "release_manifest_sha256":VERIFIED["manifest_sha256"]}
+        attempt = en.attempt_record(plan,"f"*64,approval=approval)
+        doc = {"schema":deep.PLAN_SCHEMA,"profile":rm.DEEP_PROFILE,"update":attempt,"commit":COMMIT,
+               "release_id":approval["release_id"],"manifest_sha256":approval["release_manifest_sha256"],
+               "control_manifest_sha256":approval["control_manifest_sha256"],"registry_sha256":"c"*64,
+               "options":{"usb_smart":True,"mounted_backup_metadata":True,"safe_export":False}}
+        data = deep._canonical(doc)
+        digest = deep._sha(data)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            marker = root/("integration-update-"+COMMIT+".reserved")
+            marker.write_bytes(deep._canonical(attempt))
+            signature = root/"signature"
+            signature.write_bytes(b"fixture")
+            path = root/"plan"
+            path.write_bytes(data)
+            receipt = {"schema":"pve-deepaudit-native-deep-receipt-v1","profile":rm.DEEP_PROFILE,
+                       "session":"run-"+"1"*32,"admission_sha256":"2"*64,"plan_sha256":digest,
+                       "commit":COMMIT,"manifest_sha256":approval["release_manifest_sha256"],"registry_sha256":"c"*64,
+                       "actual_options":doc["options"],"actual_options_verified":True,"actual_pve":True,
+                       "observation_scope":"recorded-native-discovery-not-live-replay","full_inventory_verified":False,
+                       "audit_status":"PARTIAL","exit_code":1,"report_sha256":"3"*64,"integrity_verified":True}
+            receipt["replay"] = {"state":"REPLAY_VERIFIED","integrity_verified":True,"result_sha256":deep._sha(deep._canonical(receipt))}
+            def child(argv,original):
+                self.assertEqual(original,start)
+                self.assertIn("native-deep-exec",argv)
+                self.assertEqual(argv[-4:],["--update-start-boottime-ns","123","--update-boot",start[1]])
+                marker.with_suffix(".audit-consumed").write_bytes(deep._canonical(attempt))
+                return 1,deep._canonical(receipt)
+            with patch.object(rm,"native_services_inactive",return_value=True), \
+                 patch.object(op,"_deep_remaining",return_value=5000), \
+                 patch.object(deep,"_private_approval_input",side_effect=lambda p,n:Path(p).read_bytes()), \
+                 patch.object(op,"_deep_child",side_effect=child) as execute:
+                with self.assertRaises(ValueError):
+                    op.accept_deep(rm,COMMIT,attempt,approval,path,signature,"0"*64,start,root)
+                execute.assert_not_called()
+                result = op.accept_deep(rm,COMMIT,attempt,approval,path,signature,digest,start,root)
+                self.assertEqual(result["exit_code"],1)
+                self.assertTrue(result["integrity_verified"])
+                self.assertTrue(result["update"]["attempt_consumed"])
+                with self.assertRaises(ValueError):
+                    op.accept_deep(rm,COMMIT,attempt,approval,path,signature,digest,start,root)
+                execute.assert_called_once()
+            # No verified receipt for an interrupted or unverified child.
+            marker.with_suffix(".audit-consumed").unlink()
+            with patch.object(rm,"native_services_inactive",return_value=True), \
+                 patch.object(op,"_deep_remaining",return_value=5000), \
+                 patch.object(deep,"_private_approval_input",side_effect=lambda p,n:Path(p).read_bytes()), \
+                 patch.object(op,"_deep_child",side_effect=KeyboardInterrupt) as execute:
+                result = op.accept_deep(rm,COMMIT,attempt,approval,path,signature,digest,start,root)
+                self.assertEqual(result["exit_code"],130)
+                self.assertFalse(result["integrity_verified"])
+                self.assertTrue(result["update"]["operator_reconciliation_required"])
+                execute.assert_called_once()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux boot clock and subprocess pipe required")
+    def test_deep_operator_bounded_child_pipe(self):
+        start = op.deep_clock()
+        code,data = op._deep_child([sys.executable,"-I","-c","print('disposable')"],start)
+        self.assertEqual((code,data),(0,b"disposable\n"))
+        with self.assertRaises(ValueError):
+            op._deep_child([sys.executable,"-I","-c","print('x'*9000)"],start)
+        with patch.object(op,"deep_clock",return_value=(start[0]+82801*10**9,start[1])), \
+             patch.object(op.subprocess,"Popen") as spawn:
+            with self.assertRaises(ValueError):
+                op._deep_child([sys.executable],start)
+            spawn.assert_not_called()
+
     def test_minimum_domain_counts_do_not_export_identifiers(self):
         host = {"operations": [{"operation": "cpu", "collection_state": "SUCCESS",
                  "normalization_state": "OBSERVED"}], "host_inventory_detail": {"personal_host": {

@@ -407,7 +407,7 @@ def projection_kind(dispatch):
     elif dispatch.family == "host":
         if operation in ex.P3_NIC_IDS:
             return "p3-nic-driver" if "-driver-" in operation else "p3-nic-link"
-        projection = {"host-platform": "kernel", "host-os-release": "os-release",
+        projection = {"host-platform": "kernel", "host-os-release": "os-release", "pve-version": "pve-manager-version",
                       "host-memory": "memory", "pve-node-status": "node-status",
                       "cpu": "cpu-topology", "usb-tree": "usb-tree-summary", "personal-zpool-list": "zpool-capacity",
                       **{op: "usb-boot-digest" for op in ("device-boot-before", "device-boot-after")},
@@ -1590,6 +1590,11 @@ def _collect(ledger, manifest, deadline):
             "host_control_detail": deep._host_control_detail(fd, host_view),
             "operations": [{"operation": w.source, "capture_state": ledger.results.get(w.slot, {}).get("state", "NOT_ATTEMPTED")}
                            for w in work if w.unit.target == "host"], "full_inventory_verified": False}
+    if ledger.native is not None and ledger.results.get("pve-version", {}).get("state") == "SUCCESS":
+        _, version = raw._guest_saved(fd, "pve-version", ex.SEGMENT)
+        if not ex._verify_projected_stdout("pve-manager-version", version, node=node):
+            raise raw.LocalAuditError("Native PVE version projection mismatch")
+        host["pve_version"] = dict(line.split(": ", 1) for line in version.decode("ascii").splitlines())
     # Keep newly qualified passive hardware/storage evidence independently
     # sourced; USB tree counts do not establish disk-to-bridge identity.
     p2 = {}
@@ -2147,7 +2152,7 @@ def verify_receipt(path):
 def _native_manifest(fd, path):
     from .mvp02_admission import validate_start_manifest
     manifest = raw._meta(fd, "manifest.json")
-    if (type(manifest) is not dict or set(manifest) != {"schema", "session", "boot", "node", "window", "source_sha256", "admission"}
+    if (type(manifest) is not dict or set(manifest) != {"schema", "session", "boot", "node", "window", "source_sha256", "admission", "collection_started_elapsed_ns"}
             or manifest["schema"] != "pve-deepaudit-native-c06-v1" or manifest["session"] != Path(path).name
             or manifest["source_sha256"] != _source_sha()):
         raise raw.LocalAuditError("Native C06 manifest mismatch")
@@ -2164,7 +2169,9 @@ def _native_manifest(fd, path):
 def _native_exit(ledger, report):
     # Preserve the v2 minimum Host collection semantics, but grade from this
     # independently reconstructed C06 source ledger and dispositions only.
-    required = ("kernel", "cpu", "block-devices", "interfaces", "pve-version", "guest-nodes", "guest-resources",
+    # host-platform is the existing hostname-free uname -srm projection;
+    # the unprojected legacy uname -a route is not a success prerequisite.
+    required = ("host-platform", "cpu", "block-devices", "interfaces", "pve-version", "guest-nodes", "guest-resources",
                 "pve-storage-config", "host-block-transport")
     if any(ledger.results.get(op, {}).get("state") != "SUCCESS" for op in required) or ledger.discovered is None:
         return 3
@@ -2184,6 +2191,11 @@ def _native_exit(ledger, report):
 
 
 def _native_drive(ledger, manifest, deadline):
+    start = manifest["collection_started_elapsed_ns"]
+    if (type(start) is not int or not 0 <= start < 82_800 * ex.NS or
+            (ledger.recording and start != ledger.budget.started)):
+        raise raw.LocalAuditError("Native initial batch timing mismatch")
+    ledger.batch_start = ledger.native_elapsed_end = start
     ledger.put("manifest.json", manifest)
     report = _drive(ledger, manifest, deadline)
     receipt = {"schema": "pve-deepaudit-native-deep-receipt-v1", "profile": report["profile"],
@@ -2258,7 +2270,7 @@ def _run_native_session(base, admission, deadline, *, node, window):
                 ledger = Ledger(fd, recording=True, native=admission, budget=budget, boundary=boundary,
                                 check=check, deadline=deadline, pressure_enabled=True, delegated=True,
                                 kernel_pressure=True, projected=True, window=window)
-                receipt = _native_drive(ledger, manifest, deadline)
+                receipt = _native_drive(ledger, {**manifest, "collection_started_elapsed_ns": budget.started}, deadline)
                 replay = ex._bounded_replay(path, deadline, ex.Policy(), boundary, collector=True, native_admission=admission)
                 expected = ex._digest({**receipt, "integrity_verified": True})
                 if replay != {"state": "REPLAY_VERIFIED", "integrity_verified": True, "result_sha256": expected}:

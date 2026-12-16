@@ -314,7 +314,7 @@ class DeepAdmissionTests(unittest.TestCase):
     def test_native_exit_requires_semantic_coverage_not_capture_count(self):
         from pve_deepaudit import mvp02_collector as c, local_audit as raw
         from types import SimpleNamespace
-        required = ("kernel", "cpu", "block-devices", "interfaces", "pve-version", "guest-nodes", "guest-resources",
+        required = ("host-platform", "cpu", "block-devices", "interfaces", "pve-version", "guest-nodes", "guest-resources",
                     "pve-storage-config", "host-block-transport")
         ledger = SimpleNamespace(fd=None, discovered=0, results={op:{"state":"SUCCESS"} for op in required})
         report = {"stop_reason":"PLAN_EXHAUSTED", "inventory_drift_state":"ENDPOINTS_MATCH", "planned":2, "counts":{"OBSERVED":2}}
@@ -325,8 +325,169 @@ class DeepAdmissionTests(unittest.TestCase):
             self.assertEqual(c._native_exit(ledger, {**report, "counts":{"OBSERVED":1,"PARTIAL":1}}), 1)
             self.assertEqual(c._native_exit(ledger, {**report, "inventory_drift_state":"UNKNOWN"}), 1)
             self.assertEqual(c._native_exit(ledger, {**report, "stop_reason":"COLLECTION_CUTOFF"}), 1)
-            ledger.results["kernel"]["state"] = "ACCESS_UNAVAILABLE"
+            ledger.results["host-platform"]["state"] = "ACCESS_UNAVAILABLE"
             self.assertEqual(c._native_exit(ledger, report), 3)
+
+    def test_deep_update_signature_and_durable_consume_bind_exact_active_pair(self):
+        from types import SimpleNamespace
+        folder = self.folder / "update"
+        folder.mkdir(mode=0o700)
+        ledger = self.folder / "claims"
+        ledger.mkdir(mode=0o700)
+        record = {"schema": a.UPDATE_ATTEMPT, "old_commit": "0"*40, "new_commit": "a"*40,
+                  "plan_sha256": "2"*64, "bundle_approval_sha256": "3"*64,
+                  "control_manifest_sha256": "e"*64, "release_manifest_sha256": "b"*64}
+        reserved = folder / ("integration-update-" + "a"*40 + ".reserved")
+        consumed = reserved.with_suffix(".audit-consumed")
+        reserved.write_bytes(a._canonical(record))
+        reserved.chmod(0o600)
+        update = a.make_plan(**self.binding, approval_id="1"*32, issued_at=100, expires_at=200, update=record)
+        with patch.object(rm,"_command") as command:
+            with self.assertRaises(rm.ReleaseDenied):
+                self.verify(update)  # not independently reserved
+            with self.assertRaises(rm.ReleaseDenied):
+                self.verify(self.raw, update=record)  # cannot downgrade
+            command.assert_not_called()
+            self.assertEqual(self.verify(update, update=record)["plan"]["update"],record)
+        with self.assertRaises(rm.ReleaseDenied):
+            a.make_plan(**self.binding, approval_id="1"*32, issued_at=100, expires_at=200,
+                        update={**record,"release_manifest_sha256":"0"*64})
+        release = {"commit":"a"*40,"release_id":self.review["release_id"],"manifest_sha256":"b"*64}
+        @contextmanager
+        def locked(commit):
+            self.assertEqual(commit,release["commit"])
+            yield release
+        from pathlib import Path
+        original = Path.lstat
+        def metadata(path):
+            return SimpleNamespace(st_mode=0o100600,st_uid=0,st_gid=0,st_nlink=1) if path==self.signature else original(path)
+        with patch.object(rm,"_require_root"), patch.object(rm,"_verify_control_origin"), \
+             patch.object(rm,"native_release_session",side_effect=locked), \
+             patch.object(rm,"_control_anchor",return_value=(self.signers,"d"*40)), \
+             patch.object(rm,"verify_bundle",return_value={"commit":"d"*40,"manifest_sha256":"e"*64}), \
+             patch.object(rm,"review_deep_profile",return_value=self.review), \
+             patch.object(rm,"native_services_inactive",return_value=True), patch.object(rm,"_protected_parent"), \
+             patch.object(rm,"NATIVE_AUDIT_ROOT",folder/"audits"),patch.object(rm,"NATIVE_SESSION_LEDGER",ledger), \
+             patch.object(a,"_private_approval_input",side_effect=lambda path,cap:Path(path).read_bytes()), \
+             patch.object(a.time,"time",return_value=150), patch.object(Path,"lstat",metadata):
+            kwargs = {"target_sha256":"f"*64,"session":"run-"+"2"*32}
+            with patch.object(rm,"_command",side_effect=rm.ReleaseDenied("bad signature")):
+                with self.assertRaises(rm.ReleaseDenied):
+                    with a._native_admission(release["commit"],update,self.signature,**kwargs):
+                        self.fail("invalid signature admitted")
+                self.assertFalse(consumed.exists())
+            with patch.object(rm,"_command"):
+                with self.assertRaisesRegex(RuntimeError,"interrupted"):
+                    with a._native_admission(release["commit"],update,self.signature,**kwargs) as (manifest,deadline):
+                        self.assertEqual(a.validate_start_manifest(manifest),manifest)
+                        self.assertEqual(consumed.read_bytes(),a._canonical(record))
+                        self.assertEqual(len(list(ledger.glob("*.used"))),1)
+                        raise RuntimeError("interrupted")
+                for data in (update,self.raw):
+                    with self.assertRaises(rm.ReleaseDenied):
+                        with a._native_admission(release["commit"],data,self.signature,**kwargs):
+                            self.fail("consumed update admitted twice")
+        self.assertEqual(consumed.read_bytes(),a._canonical(record))
+
+    def test_operator_deadline_is_original_boot_clock_not_new_budget(self):
+        from pve_deepaudit import mvp02_scheduler as scheduler
+        now = 100000*a.NS
+        clock = patch.object(scheduler,"_boottime_ns",return_value=now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        boot = a.ex._boot_id()
+        start = now - 900*a.NS
+        deadline = a._operator_deadline(start,boot)
+        self.assertEqual(deadline.absolute_ns(),start+86400*a.NS)
+        self.assertEqual(deadline.absolute_ns(collection=True),start+82800*a.NS)
+        self.assertGreaterEqual(deadline.elapsed_ns(),900*a.NS)
+        for invalid, identity in ((now+86400*a.NS,boot),(now-82801*a.NS,boot),(start,"other-boot"),(True,boot)):
+            with self.assertRaises(rm.ReleaseDenied):
+                a._operator_deadline(invalid,identity)
+
+    def test_native_partial_real_ledger_and_replay_with_original_operator_start(self):
+        # Disposable fixed transport outputs only; no PVE or real cgroup.
+        import hashlib
+        from types import SimpleNamespace
+        from pve_deepaudit import mvp02_collector as c, local_audit as raw
+        from pve_deepaudit import mvp02_scheduler as scheduler
+        real_clock = scheduler._boottime_ns
+        start = real_clock()
+        shifted = lambda: real_clock()+900*a.NS
+        for module in (scheduler,ex):
+            clock = patch.object(module,"_boottime_ns",side_effect=shifted)
+            clock.start()
+            self.addCleanup(clock.stop)
+        deadline = a._operator_deadline(start,ex._boot_id())
+        manifest = self._admitted_test_manifest(deadline)
+        base = self.folder/"partial"
+        base.mkdir(mode=0o700)
+        node = "fixture"
+        window = {"node":node,"since":1700000000,"until":1700000000+90*86400}
+        boundary = ex.Leaf(None,lambda:None)
+        sample = dict(memory_kib=1024*1024,cpu_psi=0,memory_psi=0,io_psi=0,cpu_busy=0,load_per_cpu=0)
+        blob = lambda value:json.dumps(value).encode()
+        data = {"guest-nodes":blob([{"node":node,"status":"online"}]),"guest-resources":blob([]),
+                "host-platform":b"Linux 6.8.12-pve x86_64\n",
+                "pve-version":b"proxmox-ve: 8.4.0 (running kernel: 6.8.12-pve)\npve-manager: 8.4.1 (running version: 8.4.1/PRIVATE_SENTINEL)\n",
+                "cpu":blob({"lscpu":[{"field":"Architecture:","data":"x86_64"},{"field":"CPU(s):","data":"4"}]}),
+                "interfaces":blob([{"ifindex":1,"ifname":"lo"}]),
+                "block-devices":blob({"blockdevices":[{"name":"zd0","type":"disk","size":10}]}),
+                "host-block-transport":blob({"blockdevices":[{"name":"zd0","type":"disk","size":10}]}),
+                "pve-storage-config":blob([{"storage":"local-zfs","type":"zfspool","pool":"tank/vmdata"}])}
+        data["guest-nodes-final"] = data["guest-nodes"]
+        data["guest-resources-final"] = data["guest-resources"]
+        @contextmanager
+        def leaf(**kwargs):
+            self.assertIs(kwargs["deadline"],deadline)
+            yield boundary
+        def capture(fd,**kwargs):
+            dispatch = kwargs["expected_dispatch"]
+            kind = c.projection_kind(dispatch)
+            value = data.get(dispatch.operation)
+            receipt = {"state":"PARTIAL","reason":"ACCESS_UNAVAILABLE","returncode":None,
+                       "released":False,"host_containment_verified":False,"streams":{}}
+            if value is not None:
+                state, projected = ex._project_stdout(kind,value,node=node)
+                self.assertEqual(state,"SUCCESS")
+                receipt.update(state="OBSERVED",reason="COMMAND_COMPLETE",returncode=0,
+                               released=True,host_containment_verified=True)
+                for name, payload in (("stdout",projected),("stderr",b"")):
+                    sink = raw._SegmentSink(fd,dispatch.operation+"."+name,ex.SEGMENT)
+                    try:
+                        sink.append(payload)
+                        sink.finish()
+                    finally:
+                        sink.close()
+                    receipt["streams"][name] = {"bytes":len(payload),"sha256":hashlib.sha256(payload).hexdigest(),"parts":sink.parts}
+                receipt["projection"] = {"kind":kind,"state":state,"input_stdout_bytes":len(value),
+                    "input_stderr_bytes":0,"input_stdout_sha256":hashlib.sha256(value).hexdigest(),
+                    "projected_stdout_sha256":hashlib.sha256(projected).hexdigest(),"source_bytes_retained":False}
+            return {"dispatch":dispatch,"projection_kind":kind,"capture":receipt,
+                    "outcome":ex.production_failure(receipt,family=dispatch.family)}
+        token = a._ACTIVE.set((manifest,a._canonical(manifest),deadline))
+        try:
+            with patch.object(a,"native_target_identity",return_value=(node,manifest["target_sha256"])), \
+                 patch.object(ex,"delegated_leaf",side_effect=leaf), \
+                 patch.object(boundary,"check_limits"),patch.object(boundary,"usage",return_value=0), \
+                 patch.object(boundary,"populated",return_value=False),patch.object(boundary,"set_rate"), \
+                 patch.object(boundary,"attach"), \
+                 patch.object(ex.KernelPressureSampler,"sample",autospec=True,side_effect=lambda self,elapsed:(elapsed,sample)), \
+                 patch.object(ex.os,"fstatvfs",return_value=SimpleNamespace(f_blocks=5242880,f_bavail=2621440,f_frsize=4096)), \
+                 patch.object(ex,"_capture_registered_candidate",side_effect=capture):
+                receipt = c._run_native_session(base,manifest,deadline,node=node,window=window)
+        finally:
+            a._ACTIVE.reset(token)
+        path = base/manifest["session"]
+        self.assertEqual(receipt["exit_code"],1)
+        self.assertTrue(receipt["integrity_verified"])
+        self.assertFalse(receipt["full_inventory_verified"])
+        self.assertEqual(receipt["audit_status"],"PARTIAL")
+        self.assertGreaterEqual(json.loads((path/"manifest.json").read_text())["collection_started_elapsed_ns"],900*a.NS)
+        self.assertEqual(json.loads((path/"host-report.json").read_text())["pve_version"]["pve-manager"],"8.4.1")
+        self.assertEqual(c.verify_native_session(path,expected_admission_sha256=receipt["admission_sha256"]),
+                         {k:v for k,v in receipt.items() if k!="replay"})
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH signing tool required")
     def test_real_disposable_signature_and_namespace(self):

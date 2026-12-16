@@ -2905,6 +2905,24 @@ def _project_stdout(kind, data, *, node):
             return state, b""
         return "SUCCESS", encoded({"exited": 1, "exitcode": 0, "out-truncated": 0,
                                    "out-data": value.decode("ascii")})
+    if kind == "pve-manager-version":
+        # Fixed pveversion -v. Only the two core package versions are
+        # retained; build strings, hostname and other package rows are not.
+        lines = data.decode("ascii", "strict").splitlines()
+        if len(lines) > 256 or len(data) > 65536:
+            raise ValueError("PVE version bound")
+        found = {}
+        for line in lines:
+            name, sep, version = line.partition(": ")
+            if name not in ("pve-manager", "proxmox-ve"):
+                continue
+            match = re.fullmatch(r"([0-9][A-Za-z0-9.+:~\-]{0,63})(?: \([^\r\n]{1,256}\))?", version)
+            if not sep or name in found or match is None:
+                raise ValueError("Unqualified PVE package version")
+            found[name] = match[1]
+        if "pve-manager" not in found:
+            raise ValueError("PVE manager version missing")
+        return "SUCCESS", ("".join(f"{k}: {found[k]}\n" for k in sorted(found))).encode("ascii")
     if kind in ("kernel", "guest-kernel"):
         value = data.decode("ascii", "strict").strip().split()
         if (len(value) != 3 or value[0] not in (("Linux", "FreeBSD") if kind == "guest-kernel" else ("Linux",)) or
