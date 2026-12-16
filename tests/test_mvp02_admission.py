@@ -421,7 +421,50 @@ class DeepAdmissionTests(unittest.TestCase):
     def test_native_full_running_lxc_real_ledger(self):
         self._native_roundtrip(full=True, guest=True)
 
-    def _native_roundtrip(self, *, full, guest=False):
+    def test_pbs_capacity_disposition_regression(self):
+        from pve_deepaudit import mvp02_collector as c
+        cases = (
+            ("complete", {"total":100,"used":40,"avail":60}, 1, False, False, False, "OBSERVED"),
+            ("missing_capacity", {}, 1, False, False, False, "PARTIAL"),
+            ("omitted_stores", {"total":100,"used":40,"avail":60}, 5, False, False, False, "PARTIAL"),
+            ("denied", {}, 1, True, False, False, "PARTIAL"),
+            ("unknown_count", {"total":100,"used":40,"avail":60}, 1, False, True, False, "PARTIAL"),
+            ("deadline", {"total":100,"used":40,"avail":60}, 1, False, False, True, "PARTIAL"),
+            ("partial_capacity", {"total":100}, 1, False, False, False, "PARTIAL"),
+            ("zero_capacity", {"total":0,"used":0,"avail":0}, 1, False, False, False, "PARTIAL"),
+            ("full_disk", {"total":100,"used":100,"avail":0}, 1, False, False, False, "OBSERVED"),
+        )
+        for label, capacity, stores, denied, missing_count, deadline, expected in cases:
+            with self.subTest(case=label):
+                calls = []
+                def check():
+                    if deadline and len(calls)>=2:
+                        raise TimeoutError("fixture deadline")
+                def get(path):
+                    calls.append(path)
+                    if path == "version":
+                        return {"version":"4.2.0"}
+                    if path == "admin/datastore":
+                        return [{"store":f"s{i}"} for i in range(stores)]
+                    if path.endswith("/status"):
+                        if denied:
+                            raise PermissionError("fixture ACL")
+                        return capacity
+                    if "/namespace?" in path or "/snapshots?" in path:
+                        return []
+                    if "/groups?" in path:
+                        return [{"backup-type":"vm", **({} if missing_count else {"backup-count":1})}]
+                    raise AssertionError(path)
+                receipt = ex._p3_pbs_native_receipt(ex._p3_pbs_native_detail(
+                    get, ("s0/approved",), namespace_children=False, check=check))
+                self.assertEqual(c._p3_disposition(ex.P3_NATIVE_PBS, receipt)[0], expected)
+                self.assertEqual(len(calls),len(set(calls)))
+                self.assertFalse(receipt["all_namespaces_visible_proven"])
+
+    def test_native_pbs_missing_capacity_real_ledger_partial(self):
+        self._native_roundtrip(full=True, pbs_capacity_missing=True)
+
+    def _native_roundtrip(self, *, full, guest=False, pbs_capacity_missing=False):
         # Disposable fixed transport outputs only; no PVE or real cgroup.
         import hashlib
         from types import SimpleNamespace
@@ -488,7 +531,10 @@ class DeepAdmissionTests(unittest.TestCase):
                          "p3-time":b'{"time":1700000000}',"p3-subscription":b'{"status":"notfound"}',"p3-repositories":b'{"files":[],"errors":[]}',
                          "p3-ipv6-runtime":b"[]","p3-uptime":b"86400.25 100.0\n","p3-time-sync":b"NTP=yes\nNTPSynchronized=yes\n","p3-kernel-log":b"",
                          "p3-nft-rules":nft,"personal-nft-tables":nft,"personal-nft-ruleset":nft,
-                         ex.P3_NATIVE_PBS:blob(ex._p3_pbs_native_detail(lambda path:{"version":{"version":"4.2.0"},"admin/datastore":[]}[path],[],namespace_children=False,check=lambda:None))})
+                         ex.P3_NATIVE_PBS:blob(ex._p3_pbs_native_detail(lambda path:{"version":{"version":"4.2.0"},
+                             "admin/datastore":[{"store":"s0"}],
+                             "admin/datastore/s0/status":{} if pbs_capacity_missing else {"total":100,"used":40,"avail":60},
+                             "admin/datastore/s0/namespace?max-depth=1":[]}[path],[],namespace_children=False,check=lambda:None))})
             for op in ("p3-sdn-vnets","p3-sdn-zones","p3-users","p3-roles","p3-acl","p3-ha","p3-replication"):
                 data[op]=b"[]"
             for op in ("pressure-cpu","pressure-memory","pressure-io"):
@@ -562,7 +608,8 @@ class DeepAdmissionTests(unittest.TestCase):
         finally:
             a._ACTIVE.reset(token)
         path = base/manifest["session"]
-        if full and receipt["exit_code"]!=0:
+        expected_success = full and not pbs_capacity_missing
+        if expected_success and receipt["exit_code"]!=0:
             debug=[]
             for f in sorted(path.glob("disposition-*.json")):
                 row=json.loads(f.read_text())
@@ -571,10 +618,13 @@ class DeepAdmissionTests(unittest.TestCase):
                         plan=json.loads(p.read_text())
                         if plan["unit"]["key"]==row["key"]:debug.append((plan["source"],row["reason"]))
             self.fail(repr(debug))
-        self.assertEqual(receipt["exit_code"],0 if full else 1)
+        self.assertEqual(receipt["exit_code"],0 if expected_success else 1)
         self.assertTrue(receipt["integrity_verified"])
         self.assertFalse(receipt["full_inventory_verified"])
-        self.assertEqual(receipt["audit_status"],"BOUNDED_SUCCESS" if full else "PARTIAL")
+        self.assertEqual(receipt["audit_status"],"BOUNDED_SUCCESS" if expected_success else "PARTIAL")
+        if full:
+            dispositions = {r["source"]:r for r in (json.loads(f.read_text()) for f in path.glob("disposition-*.json"))}
+            self.assertEqual(dispositions[ex.P3_NATIVE_PBS]["state"],"PARTIAL" if pbs_capacity_missing else "OBSERVED")
         self.assertGreaterEqual(json.loads((path/"manifest.json").read_text())["collection_started_elapsed_ns"],900*a.NS)
         self.assertEqual(json.loads((path/"host-report.json").read_text())["pve_version"]["pve-manager"],"8.4.1")
         pages = json.loads((path/"page-coverage.json").read_text())

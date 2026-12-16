@@ -1354,6 +1354,9 @@ def _p3_disposition(kind, detail):
                     and all(r["state"]=="PARTIAL" for r in rows.values())
                     and all((kind,f"store-{i}") in rows for i in range(n) for kind in ("status","namespace"))
                     and all((kind,f"target-{i}") in rows for i in range(detail["configured_scope_count"]) for kind in ("groups","snapshots"))
+                    and all(r["metadata"].get("capacity_visible") is True
+                            and {"total", "used", "avail"} <= set(r["metadata"])
+                            for r in rows.values() if r["kind"]=="status")
                     and all(r["metadata"].get("snapshot_count_complete") is True for r in rows.values() if r["kind"]=="groups")
                     and all(x["protected"] is not None and x["verification"]!="unknown" for r in rows.values() if r["kind"]=="snapshots" for x in r["metadata"]["rows"]))
     else:
