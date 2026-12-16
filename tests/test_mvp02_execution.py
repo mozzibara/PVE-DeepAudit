@@ -291,6 +291,31 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(deadline.absolute_ns(),endpoint)
         self.assertEqual(deadline.absolute_ns(collection=True),cutoff)
 
+    def test_guest_executable_summary_privacy_and_replay(self):
+        kind = "guest-executable-summary"
+        data = b"1 /opt/PRIVATE_SENTINEL/python3\n2 /usr/bin/bash\n"
+        state, payload = e._project_stdout(kind,data,node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertNotIn(b"PRIVATE_SENTINEL",payload)
+        self.assertNotIn(b"/usr/",payload)
+        observed = json.loads(payload)
+        self.assertEqual(observed["rows_observed"],2)
+        self.assertEqual(observed["runtime_basename_counts"],{"python3":1})
+        self.assertTrue(e._verify_projected_stdout(kind,payload,node="fixture"))
+        partial = e._project_stdout(kind,b"1 /opt/PRIVATE_SENTINEL/python3\n2 /bad path\n",node="fixture")[1]
+        self.assertEqual(json.loads(partial)["state"],"PARTIAL")
+        self.assertTrue(e._verify_projected_stdout(kind,partial,node="fixture"))
+        with self.assertRaises(ValueError):
+            e._project_stdout(kind,b"1 /usr/bin/bash\n1 /bin/bash\n",node="fixture")
+        for changed in ({**observed,"process_identity_verified":True}, {**observed,"qualified_paths":1},
+                        {**observed,"path_categories":{"PRIVATE_SENTINEL":2}}):
+            self.assertFalse(e._verify_projected_stdout(kind,json.dumps(changed,sort_keys=True,separators=(",", ":")).encode(),node="fixture"))
+        envelope=json.dumps({"exited":1,"exitcode":0,"out-data":data.decode()}).encode()
+        state, wrapped=e._project_stdout("qga-"+kind,envelope,node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertNotIn(b"PRIVATE_SENTINEL",wrapped)
+        self.assertTrue(e._verify_projected_stdout("qga-"+kind,wrapped,node="fixture"))
+
     def test_production_projection_minimizes_fields_and_rejects_duplicates(self):
         def project(kind, doc):
             return e._project_stdout(kind, json.dumps(doc).encode(), node="fixture")

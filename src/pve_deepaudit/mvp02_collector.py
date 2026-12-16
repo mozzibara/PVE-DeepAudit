@@ -494,6 +494,8 @@ def projection_kind(dispatch):
                     elif remote and probe in ("process-names", "listeners") and vector[9:] in (
                             ("/bin/ps", "-ax", "-o", "comm="), ("/usr/bin/sockstat", "-46ln", "-P", "tcp,udp")):
                         projection = "freebsd-" + probe
+                    elif probe == raw.GUEST_RUNTIME_PROBE and vector[9 if remote else 4:] == raw.GUEST_RUNTIME_ARGV:
+                        projection = "guest-executable-summary"
                     elif probe in ("process-names", "listeners", "mountinfo"):
                         projection = "count-linux-" + probe
                     if projection is not None and remote:
@@ -1656,6 +1658,13 @@ def _collect(ledger, manifest, deadline):
                 elif observed == "OBSERVED":
                     guards[unit.target] = after
                     state, why = "OBSERVED", "GUARDED_CAPTURE_COMPLETE"
+                    if ledger.projected and w.source == raw.GUEST_RUNTIME_PROBE:
+                        try:
+                            detail = ex._guest_executable_summary(value.encode("ascii"), projected=True)
+                            if detail["state"] != "OBSERVED":
+                                state, why = "PARTIAL", "GUEST_EXECUTABLE_PATHS_PARTIAL"
+                        except (ValueError, TypeError, AttributeError, UnicodeError, RecursionError):
+                            state, why = "PARTIAL", "GUEST_EXECUTABLE_SUMMARY_UNQUALIFIED"
                     if w.source == ex.P3_DOCKER:
                         state, why = "PARTIAL", "DOCKER_BOUNDED_METADATA"
                     if w.source in ex.P3_PBS:

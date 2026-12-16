@@ -384,11 +384,14 @@ def _deep_sftp(doc,stage,name,local_name,cap,end,*,exact=None):
         progress=_deep_clock();last=0
         while True:
             now=_deep_clock();require(now<end and now-progress<120)
+            # Sample bytes after observing termination, not the other way
+            # around: the final write can race the prior stat and poll.
+            finished=child.poll() is not None
             if os.path.lexists(path):
                 info=path.lstat();require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_uid==os.geteuid()
                                          and not info.st_mode&0o077 and last<=info.st_size<=cap)
                 if info.st_size>last:last=info.st_size;progress=now
-            if child.poll() is not None:break
+            if finished:break
             time.sleep(min(.25,max(0,end-now)))
         require(child.returncode==0 and 0<last<=cap and (exact is None or last==exact) and _deep_clock()<end)
     finally:_stop_owned(child)

@@ -88,6 +88,96 @@ class StrictTransportInventoryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):t.verify_deep_archive(forged,bad,receipt,t._deep_clock()+10)
                 ssh.assert_not_called()
 
+    def test_deep_sftp_final_size_sampled_after_child_exit(self):
+        import native_remote_transfer as t
+        import io, tempfile
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            stage=Path(tmp)
+            path=stage/"received.zip"
+            class Child:
+                stdin=io.BytesIO()
+                returncode=0
+                def poll(self):
+                    if not path.exists():
+                        path.write_bytes(b"abc")
+                        path.chmod(0o600)
+                    return 0
+            doc={"target":"root@fixture.invalid","port":22,"identity":"/fixture/identity"}
+            with patch.object(t.subprocess,"Popen",return_value=Child()), \
+                 patch.object(t.shutil,"disk_usage",return_value=SimpleNamespace(free=128*1024**2)):
+                result=t._deep_sftp(doc,stage,"run-"+"1"*32+"-native-audit.zip","received.zip",3,t._deep_clock()+5,exact=3)
+            self.assertEqual(result.read_bytes(),b"abc")
+
+    @unittest.skipUnless(sys.platform=="linux", "Linux disposable subprocess required")
+    def test_deep_sftp_owned_child_progress_and_deadlines(self):
+        import native_remote_transfer as t
+        import tempfile, subprocess
+        from types import SimpleNamespace
+        # Replace only the external SFTP executable. The actual subprocess,
+        # pipe, file-size cap, progress monitor and cleanup remain active.
+        original=subprocess.Popen
+        writer="import os,sys,time;sys.stdin.buffer.read();f=os.open('received.zip',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600);os.write(f,b'a');time.sleep(.3);os.write(f,b'bc');os.close(f)"
+        silent="import sys,time;sys.stdin.buffer.read();time.sleep(30)"
+        doc={"target":"root@fixture.invalid","port":22,"identity":"/fixture/identity"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(t.shutil,"disk_usage",return_value=SimpleNamespace(free=128*1024**2)):
+            base=Path(tmp)
+            for mode,program,absolute in (("progress",writer,5),("idle",silent,3600),("absolute",silent,80)):
+                stage=base/mode;stage.mkdir(mode=0o700)
+                children=[]
+                def spawn(argv,**kwargs):
+                    self.assertEqual(argv[0],"/usr/bin/sftp")
+                    self.assertIn("StrictHostKeyChecking=yes",argv)
+                    self.assertIn("GlobalKnownHostsFile=/dev/null",argv)
+                    child=original([sys.executable,"-I","-c",program],**kwargs)
+                    children.append(child);return child
+                clock=t._deep_clock
+                start=clock()
+                scale=1 if mode=="progress" else 1000
+                accelerated=lambda: start+(clock()-start)*scale
+                with patch.object(t.subprocess,"Popen",side_effect=spawn),patch.object(t,"_deep_clock",side_effect=accelerated):
+                    # Allow the actual child to start before the accelerated
+                    # clock is checked by the transfer monitor.
+                    end=start+absolute
+                    if mode=="progress":
+                        result=t._deep_sftp(doc,stage,"run-"+"1"*32+"-native-audit.zip","received.zip",3,end,exact=3)
+                        self.assertEqual(result.read_bytes(),b"abc")
+                    else:
+                        with self.assertRaises(ValueError):
+                            t._deep_sftp(doc,stage,"run-"+"1"*32+"-native-audit.zip","received.zip",3,end,exact=3)
+                self.assertEqual(len(children),1)
+                self.assertIsNotNone(children[0].poll())
+                if mode!="progress":self.assertNotEqual(children[0].returncode,0)
+
+    def test_deep_windows_redirected_downloads_command_contract(self):
+        import native_remote_transfer as t
+        import tempfile
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"archive.zip";path.write_bytes(b"verified fixture");path.chmod(0o600)
+            descriptor={"archive_name":"run-"+"1"*32+"-native-audit.zip","archive_bytes":path.stat().st_size,
+                        "archive_sha256":hashlib.sha256(path.read_bytes()).hexdigest()}
+            source=r"\\wsl.localhost\Fixture\private\archive.zip"
+            def invoke(argv,**kwargs):
+                self.assertTrue(kwargs["check"])
+                if argv[0]=="/usr/bin/wslpath":
+                    self.assertEqual(argv[1:],["-w",str(path)])
+                    return SimpleNamespace(stdout=(source+"\n").encode())
+                self.assertEqual(argv[1:4],["-NoProfile","-NonInteractive","-EncodedCommand"])
+                script=base64.b64decode(argv[4]).decode("utf-16-le")
+                import re,json
+                request=re.search(r"FromBase64String\('([A-Za-z0-9+/=]+)'\)",script)[1]
+                self.assertEqual(json.loads(base64.b64decode(request)),{"source":source,"name":descriptor["archive_name"],
+                    "bytes":descriptor["archive_bytes"],"sha256":descriptor["archive_sha256"]})
+                for token in ("shell:Downloads","SetAccessRuleProtection($true,$false)","CreateNew","Get-FileHash","ReparsePoint"):
+                    self.assertIn(token,script)
+                self.assertNotIn(source,script)
+                return SimpleNamespace(stdout=b"VERIFIED\n")
+            with patch.object(t,"private_path"),patch.object(Path,"read_text",return_value="microsoft-standard-WSL2"), \
+                 patch.object(Path,"is_file",return_value=True),patch.object(t.subprocess,"run",side_effect=invoke) as run:
+                self.assertTrue(t.copy_windows_downloads(path,descriptor,t._deep_clock()+10))
+                self.assertEqual(run.call_count,2)
+
     def test_inventory_rejects_ambiguous_list(self):
         import native_preflight as p
         good=b'[{"type":"qemu","vmid":101,"node":"fixture","status":"running","id":"qemu/101"}]'

@@ -2744,7 +2744,7 @@ def _qga_exec_projection(kind):
         "kernel", "os-release", "packages-deb", "packages-rpm", "packages-apk", "packages-freebsd",
         "service-files", "service-units", "timer-files", "timer-units",
         "linux-interfaces", "count-linux-process-names", "count-linux-listeners", "count-linux-mountinfo",
-        *P2_FREEBSD_TYPED, "init-kind",
+        "guest-executable-summary", *P2_FREEBSD_TYPED, "init-kind",
         *raw.DEB_PAGES)}
 
 
@@ -2925,10 +2925,52 @@ def _host_slot_complete(kind, value):
     return True
 
 
+def _guest_executable_summary(data, *, projected=False):
+    """Reuse the legacy lexical counts, never retain guest PID or path text."""
+    if projected:
+        value = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs,
+                           parse_constant=raw._invalid_constant)
+    else:
+        value = raw._process_executable_observation(data.decode("utf-8", "strict"))
+    fields = {"state", "rows_observed", "qualified_paths", "unqualified_paths", "path_categories",
+              "runtime_basename_counts", "process_identity_verified", "application_binding_verified",
+              "complete_inventory_verified"}
+    if (type(value) is not dict or set(value) != fields or value["state"] not in ("OBSERVED", "PARTIAL")
+            or any(value[k] is not False for k in ("process_identity_verified", "application_binding_verified", "complete_inventory_verified"))):
+        raise ValueError("Unqualified guest executable summary")
+    n, qualified, missing = (value[k] for k in ("rows_observed", "qualified_paths", "unqualified_paths"))
+    if (not _p2_uint(n,8192) or n == 0 or not _p2_uint(qualified,n) or not _p2_uint(missing,n)
+            or qualified+missing != n or value["state"] != ("PARTIAL" if missing else "OBSERVED")):
+        raise ValueError("Inconsistent guest executable summary")
+    for name, allowed in (("path_categories", {"LOCAL","SYSTEM","OPT","USER","SERVICE","STATE","TEMPORARY","OTHER"}),
+                          ("runtime_basename_counts", {"dockerd","containerd","podman","conmon","crio","kubelet","runc","crun","java","node","python","python3","dotnet"})):
+        counts = value[name]
+        if (type(counts) is not dict or not set(counts) <= allowed
+                or any(not _p2_uint(v,qualified) or v == 0 for v in counts.values())
+                or sum(counts.values()) > qualified or name == "path_categories" and sum(counts.values()) != qualified):
+            raise ValueError("Invalid guest executable count")
+    return value
+
+
 def _verify_projected_stdout(kind, data, *, node):
     """Revalidate normalized evidence without treating it as raw source bytes."""
     try:
         base = kind[4:] if kind.startswith("qga-") and kind != "qga-capabilities" else kind
+        if base == "guest-executable-summary":
+            if kind != base:
+                from . import mvp02_local_audit as deep
+                state, output = deep.qga_completion(data, encoding="pve-text")
+                if state != "SUCCESS":
+                    return False
+                inner = output.encode("ascii")
+            else:
+                inner = data
+            value = _guest_executable_summary(inner, projected=True)
+            canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+            if kind != base:
+                canonical = json.dumps({"exited":1,"exitcode":0,"out-truncated":0,"out-data":canonical.decode("ascii")},
+                                       sort_keys=True,separators=(",", ":")).encode("ascii")
+            return canonical == data
         if kind in HOST_TYPED:
             value = _host_slot_metadata(kind,data,projected=True)
             return json.dumps(value,sort_keys=True,separators=(",",":"),allow_nan=False).encode("ascii")==data
@@ -3049,6 +3091,8 @@ def _project_stdout(kind, data, *, node):
     def parsed():
         return json.loads(data.decode("utf-8", "strict"), object_pairs_hook=raw._unique_pairs,
                           parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
+    if kind == "guest-executable-summary":
+        return "SUCCESS", encoded(_guest_executable_summary(data))
     if kind in HOST_TYPED:
         return "SUCCESS", encoded(_host_slot_metadata(kind,data))
     if kind == BACKUP_TASK_PROJECTION:

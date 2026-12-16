@@ -418,7 +418,10 @@ class DeepAdmissionTests(unittest.TestCase):
     def test_native_partial_real_ledger_and_replay_with_original_operator_start(self):
         self._native_roundtrip(full=False)
 
-    def _native_roundtrip(self, *, full):
+    def test_native_full_running_lxc_real_ledger(self):
+        self._native_roundtrip(full=True, guest=True)
+
+    def _native_roundtrip(self, *, full, guest=False):
         # Disposable fixed transport outputs only; no PVE or real cgroup.
         import hashlib
         from types import SimpleNamespace
@@ -494,6 +497,24 @@ class DeepAdmissionTests(unittest.TestCase):
                 data[op]=f"Id={unit}\nLoadState=loaded\nActiveState={'active' if op.endswith('nft') else 'inactive'}\nSubState={'running' if op.endswith('nft') else 'dead'}\n".encode()
             for i,unit in enumerate(raw.PERSONAL_UNITS):
                 data[f"personal-unit-{i}"]=f"Id={unit}\nLoadState=loaded\nActiveState=active\nSubState=running\nMainPID=1\nFragmentPath=/etc/systemd/system/PRIVATE_SENTINEL.service\n".encode()
+        if guest:
+            self.assertTrue(full)
+            data["guest-resources"] = data["guest-resources-final"] = blob([
+                {"vmid":100,"type":"lxc","node":node,"status":"running"}])
+            data.update({"g000-kernel-read":b"Linux 6.1 x86_64\n",
+                         "g000-os-read":b"ID=debian\nVERSION_ID=12\n",
+                         "g000-init-kind-read":b"systemd\n",
+                         "g000-packages-read":b"bash\t5.2\tamd64\tii \t\nprocps\t1\tamd64\tii \t\niproute2\t1\tamd64\tii \t\ncoreutils\t1\tamd64\tii \t\n",
+                         "g000-service-files-read":data["host-service-files"],
+                         "g000-service-units-read":data["host-service-units"],
+                         "g000-timer-files-read":data["host-timer-files"],
+                         "g000-timer-units-read":data["host-timer-units"],
+                         "g000-process-names-read":data["host-process-names"],
+                         "g000-interfaces-read":data["interfaces"],
+                         "g000-listeners-read":data["host-listeners"],
+                         "g000-mountinfo-read":data["host-mountinfo"],
+                         "g000-process-executables-read":b"1 /opt/PRIVATE_SENTINEL/python3\n",
+                         "x000-p3-snapshot":b"[]","x000-p3-pending":b"[]"})
         @contextmanager
         def leaf(**kwargs):
             self.assertIs(kwargs["deadline"],deadline)
@@ -502,6 +523,8 @@ class DeepAdmissionTests(unittest.TestCase):
             dispatch = kwargs["expected_dispatch"]
             kind = c.projection_kind(dispatch)
             value = data.get(dispatch.operation)
+            if guest and kind in ("guard-config","guard-status"):
+                value = blob({"digest":"a"*40,"vmid":100}) if kind=="guard-config" else blob({"vmid":100,"status":"running","pid":10,"uptime":100})
             receipt = {"state":"PARTIAL","reason":"ACCESS_UNAVAILABLE","returncode":None,
                        "released":False,"host_containment_verified":False,"streams":{}}
             if value is not None:
@@ -541,7 +564,7 @@ class DeepAdmissionTests(unittest.TestCase):
         path = base/manifest["session"]
         if full and receipt["exit_code"]!=0:
             debug=[]
-            for f in sorted(path.glob("unit-*.json")):
+            for f in sorted(path.glob("disposition-*.json")):
                 row=json.loads(f.read_text())
                 if row["state"] not in ("OBSERVED","NOT_APPLICABLE"):
                     for p in path.glob("plan-*.json"):
@@ -561,6 +584,14 @@ class DeepAdmissionTests(unittest.TestCase):
         self.assertEqual([r["qualified_row_count"] for r in pages["pages"]],[1]+[0]*19)
         report = json.loads((path/"host-report.json").read_text())
         self.assertEqual(report["host_control_detail"]["backup_task_index"]["outcomes"]["FAILED"],1)
+        if guest:
+            observed = json.loads((path/"guest-000.json").read_text())
+            self.assertEqual(observed["operations"]["process-executables"],"OBSERVED")
+            runtime = observed["observations"]["runtime_executables"]
+            self.assertEqual(runtime["path_categories"],{"OPT":1})
+            self.assertEqual(runtime["runtime_basename_counts"],{"python3":1})
+            self.assertFalse(runtime["process_identity_verified"])
+            self.assertEqual(observed["personal_runtime_paths"]["process_paths"],[])
         self.assertEqual(c.verify_native_session(path,expected_admission_sha256=receipt["admission_sha256"]),
                          {k:v for k,v in receipt.items() if k!="replay"})
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
@@ -581,6 +612,30 @@ class DeepAdmissionTests(unittest.TestCase):
             self.assertEqual(json.loads(z.read("receipt.json")),receipt)
             self.assertEqual({f.removeprefix("session/"):z.read(f) for f in z.namelist() if f.startswith("session/")},snapshot)
         self.assertEqual({f.name:f.read_bytes() for f in path.iterdir()},snapshot)
+        if guest:
+            import sys
+            from types import SimpleNamespace
+            with patch.object(sys,"path",[str(Path(__file__).resolve().parents[1]/"ops/native"),*sys.path]):
+                import native_remote_transfer as client
+            # Transfer only the actual server-generated ZIP; replace the
+            # network boundary, not the client receipt/archive verifier.
+            stage=base/"pc-fixture";stage.mkdir(mode=0o700)
+            descriptor_path=base/(manifest["session"]+"-native-archive.json")
+            receipt_path=base/(manifest["session"]+"-native-verification.json")
+            args=SimpleNamespace(command="fetch-only",receipt=str(receipt_path),descriptor=str(descriptor_path))
+            def receive(doc,folder,desc,end):
+                self.assertEqual(desc,descriptor)
+                dest=folder/"received.zip"
+                shutil.copyfile(archive,dest);dest.chmod(0o600)
+                return dest
+            with patch.object(client,"private_path"),patch.object(client,"_deep_stage",return_value=({},stage)), \
+                 patch.object(client,"deep_download",side_effect=receive),patch.object(client,"_deep_ssh") as ssh:
+                result,code=client.deep_run(args)
+            self.assertEqual(code,0)
+            self.assertEqual(result["status"],"VERIFIED_PRIVATE_AUDIT_DOWNLOAD")
+            self.assertEqual((stage/descriptor["archive_name"]).read_bytes(),archive.read_bytes())
+            self.assertFalse(result["automatic_audit_retry"])
+            ssh.assert_not_called()
 
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH signing tool required")

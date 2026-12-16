@@ -2317,7 +2317,11 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None, rows_only
                            if manager == "deb" else "PLATFORM_NOT_REVIEWED")
             row["metadata_eligibility"][probe] = eligibility
             value, state = values[probe]
-            projection = _process_executable_observation(value if eligibility == "ELIGIBLE" and state == "observed" else None)
+            if verdict.get("projected_fixture") is True and eligibility == "ELIGIBLE" and state == "observed":
+                from . import mvp02_execution as execution
+                projection = execution._guest_executable_summary(value.encode("ascii"), projected=True)
+            else:
+                projection = _process_executable_observation(value if eligibility == "ELIGIBLE" and state == "observed" else None)
             if row["operations"][probe] == "OBSERVED":
                 row["operations"][probe] = projection["state"]
             else:
@@ -2413,7 +2417,7 @@ def _project_guest_ledger(fd, verdict, *, only=None, route_index=None, rows_only
             exe, exe_state = values.get(GUEST_RUNTIME_PROBE,(None,"unavailable"))
             mount, mount_state = values.get("mountinfo",(None,"unavailable"))
             row["personal_runtime_paths"] = _personal_runtime_paths(
-                exe if exe_state == "observed" else None,
+                exe if exe_state == "observed" and verdict.get("projected_fixture") is not True else None,
                 mount if mount_state == "observed" and verdict.get("projected_fixture") is not True else None)
         if plan.get("appliance_profile") == GUEST_APPLIANCE_PROFILE and target["type"] == "lxc":
             applicability = {}
