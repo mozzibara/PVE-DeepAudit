@@ -24,6 +24,27 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(cmd.count("--ro-bind"), 3)
         self.assertEqual(cmd[-1], "/fixed/run_fixed.py")
 
+    def test_fixed_failure_diagnostics_are_hosted_only(self):
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}, clear=True), \
+                patch("builtins.print") as log:
+            for reason, status in (("WALL_TIMEOUT", None), ("SIGNAL", -9), ("NONZERO_EXIT", 1), ("OS_ERROR", None)):
+                self.assertFalse(isolated_runner._fixed_failure("python311", "tests", reason, status))
+                log.assert_called_with("FIXED_SUITE_FAILURE", "python311", "tests", reason,
+                                       status if status is not None else "-", flush=True)
+        with patch.dict(os.environ, {}, clear=True), patch("builtins.print") as log:
+            self.assertFalse(isolated_runner._fixed_failure("python311", "tests", "OS_ERROR"))
+            log.assert_not_called()
+
+    def test_fixed_timing_is_hosted_only_and_preserves_limit(self):
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}, clear=True), \
+                patch.object(isolated_runner.time, "monotonic_ns", return_value=601_000_000_000), \
+                patch("builtins.print") as log:
+            isolated_runner._fixed_timing("python311", "tests", 1_000_000_000, "WALL_TIMEOUT")
+            log.assert_called_once_with("FIXED_SUITE_TIMING", "python311", "tests", "WALL_TIMEOUT", 600000, 600000, flush=True)
+        with patch.dict(os.environ, {}, clear=True), patch("builtins.print") as log:
+            isolated_runner._fixed_timing("python311", "tests", 0, "PASS")
+            log.assert_not_called()
+
     def test_unknown_runtime_or_action_denied(self):
         for version, action in (("python", "tests"), ("python311", "shell")):
             with self.assertRaises(ValueError):

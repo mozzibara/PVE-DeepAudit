@@ -56,6 +56,24 @@ class ImmutableReleaseTests(unittest.TestCase):
         self.assertEqual(result["manifest_sha256"], hashlib.sha256((self.bundle/"manifest.json").read_bytes()).hexdigest())
         self.assertTrue(result["signature_valid"])
 
+    def test_i44_deep_review_exact_signed_source(self):
+        from pve_deepaudit import __version__
+        from pve_deepaudit.release_management import review_deep_profile
+        import hashlib
+        with self.assertRaises(ReleaseDenied):
+            review_deep_profile(self.bundle,self.signers,expected_commit=SHA,expected_manifest_sha256=self.check()["manifest_sha256"])
+        candidate=self.root/"candidate"
+        build_bundle(Path(__file__).resolve().parents[1],candidate,SHA,__version__,self.key,verify_git=False)
+        digest=hashlib.sha256((candidate/"manifest.json").read_bytes()).hexdigest()
+        result=review_deep_profile(candidate,self.signers,expected_commit=SHA,expected_manifest_sha256=digest)
+        self.assertEqual(result["profile"],"personal-local-v3")
+        self.assertEqual(result["budget"]["session_seconds"],86400)
+        self.assertEqual(result["budget"]["collection_seconds"],82800)
+        self.assertFalse(result["execution_authorized"])
+        self.assertFalse(result["actual_options_verified"])
+        with self.assertRaises(ReleaseDenied):
+            review_deep_profile(candidate,self.signers,expected_commit="d"*40,expected_manifest_sha256=digest)
+
     def test_02_tampered_code_and_manifest_rejected(self):
         target = self.bundle / "src" / "pve_deepaudit" / "cli.py"
         target.write_text("def main(): return 1\n")

@@ -327,6 +327,160 @@ def accept_personal(rm, commit):
     return result
 
 
+def deep_clock():
+    """Suspend-aware, local boot identity; no monotonic fallback."""
+    import time
+    import uuid
+    require(hasattr(time,"CLOCK_BOOTTIME"))
+    start = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    boot = str(uuid.UUID(Path("/proc/sys/kernel/random/boot_id").read_text().strip()))
+    return start, boot
+
+
+def _deep_remaining(start):
+    now, boot = deep_clock()
+    require(boot == start[1] and type(start[0]) is int and 0 <= start[0] <= now)
+    return max(0, (start[0] + 86_400_000_000_000 - now) / 1_000_000_000)
+
+
+def _deep_child(argv, start):
+    """One fixed child, bounded receipt and original absolute boot deadline."""
+    import selectors
+    import signal
+    require(_deep_remaining(start) > 3600)
+    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, shell=False,
+                             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+    try:
+        data = bytearray()
+        with selectors.DefaultSelector() as poll:
+            poll.register(child.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = _deep_remaining(start)
+                if remaining <= 0:
+                    raise TimeoutError("Native operator absolute deadline")
+                if not poll.select(min(remaining, .25)):
+                    continue
+                part = os.read(child.stdout.fileno(), 8193-len(data))
+                if not part:
+                    break
+                data.extend(part)
+                require(len(data) <= 8192)
+        while True:
+            remaining = _deep_remaining(start)
+            if remaining <= 0:
+                raise TimeoutError("Native operator absolute deadline")
+            try:
+                code = child.wait(timeout=min(remaining, .25))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        require(_deep_remaining(start) > 0)
+        return code, bytes(data)
+    finally:
+        try:
+            # Only our direct Control child, never a guest or host service.
+            # No verified result is returned on lost containment or deadline.
+            if child.poll() is None:
+                child.send_signal(signal.SIGINT)
+                try:
+                    child.wait(timeout=min(5, _deep_remaining(start)))
+                except (subprocess.TimeoutExpired, ValueError):
+                    child.kill()
+                    try:
+                        child.wait(timeout=min(10, _deep_remaining(start)))
+                    except (subprocess.TimeoutExpired, ValueError):
+                        pass
+        finally:
+            child.stdout.close()
+
+
+def _deep_consumption(rm, folder, attempt):
+    from pve_deepaudit.mvp02_admission import _private_approval_input
+    name = "integration-update-" + attempt["new_commit"] + ".audit-consumed"
+    path = folder / name
+    try:
+        if any(os.path.lexists(folder / (name + suffix)) for suffix in (".pending", ".checkpoint.pending")):
+            return None
+        if not os.path.lexists(path):
+            return False
+        return True if _private_approval_input(path,8192) == kit.canonical(attempt) else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def accept_deep(rm, commit, attempt, approval, plan, signature, digest, start, folder):
+    """Separate v3 signed execution following the exact reserved update.
+
+    The installed Control (not the reviewed Kit or this operator) verifies
+    the execution signature and durably consumes both approval records.
+    """
+    from pve_deepaudit import mvp02_admission as deep
+    require(kit.SHA40.fullmatch(commit) and kit.SHA64.fullmatch(digest)
+            and rm.native_services_inactive() and _deep_remaining(start) > 3600)
+    require(attempt["new_commit"] == commit and attempt["schema"] == deep.UPDATE_ATTEMPT
+            and attempt["control_manifest_sha256"] == approval["control_manifest_sha256"]
+            and attempt["release_manifest_sha256"] == approval["release_manifest_sha256"])
+    marker = folder / ("integration-update-" + commit + ".reserved")
+    require(deep._private_approval_input(marker,8192) == kit.canonical(attempt)
+            and _deep_consumption(rm,folder,attempt) is False)
+    data = deep._private_approval_input(plan,deep.MAX_PLAN)
+    deep._private_approval_input(signature,8192)
+    document = load(data)
+    require(data == kit.canonical(document) and kit.sha(data) == digest
+            and document.get("schema") == deep.PLAN_SCHEMA and document.get("profile") == rm.DEEP_PROFILE
+            and document.get("update") == attempt and document.get("commit") == commit
+            and document.get("release_id") == approval["release_id"]
+            and document.get("manifest_sha256") == approval["release_manifest_sha256"]
+            and document.get("control_manifest_sha256") == approval["control_manifest_sha256"])
+    argv = ["/usr/bin/python3", "-I", "-B", str(rm.CONTROL / "entrypoint.py"),
+            "native-deep-exec", "--expected-commit", commit, "--plan", str(plan),
+            "--signature", str(signature), "--plan-sha256", digest, "--confirm", "DEEP:"+commit+":"+digest,
+            "--update-start-boottime-ns", str(start[0]), "--update-boot", start[1]]
+    def failed(code):
+        return {"profile": rm.DEEP_PROFILE, "exit_code": code, "integrity_verified": False}
+    try:
+        code, output = _deep_child(argv,start)
+        result = load(output)
+        require(type(result) is dict and type(result.get("exit_code")) is int and result["exit_code"] == code
+                and result.get("profile") == rm.DEEP_PROFILE)
+        if code in (0,1,3):
+            require(set(result) == {"schema","profile","session","admission_sha256","plan_sha256","commit",
+                    "manifest_sha256","registry_sha256","actual_options","actual_options_verified","actual_pve",
+                    "observation_scope","full_inventory_verified","audit_status","exit_code","report_sha256","integrity_verified","replay"}
+                    and result.get("schema") == "pve-deepaudit-native-deep-receipt-v1"
+                    and result.get("commit") == commit and result.get("plan_sha256") == digest
+                    and result.get("manifest_sha256") == approval["release_manifest_sha256"]
+                    and result.get("registry_sha256") == document["registry_sha256"]
+                    and result.get("actual_options") == document["options"] and result.get("actual_options_verified") is True
+                    and result.get("full_inventory_verified") is False and result.get("integrity_verified") is True
+                    and result.get("observation_scope") == "recorded-native-discovery-not-live-replay"
+                    and type(result.get("actual_pve")) is bool and (code == 3 or result["actual_pve"])
+                    and result.get("audit_status") == {0:"BOUNDED_SUCCESS",1:"PARTIAL",3:"REQUIRED_COLLECTION_FAILED"}[code]
+                    and type(result.get("session")) is str and re.fullmatch(r"run-[0-9a-f]{32}",result["session"])
+                    and all(type(result.get(k)) is str and kit.SHA64.fullmatch(result[k]) for k in ("admission_sha256","report_sha256"))
+                    and result.get("replay") == {"state":"REPLAY_VERIFIED","integrity_verified":True,
+                        "result_sha256":kit.sha(kit.canonical({k:v for k,v in result.items() if k != "replay"}))}
+                    and _deep_consumption(rm,folder,attempt) is True)
+        else:
+            require(code in (2,4,130) and result == failed(code))
+    except KeyboardInterrupt:
+        result = failed(130)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError):
+        result = failed(4)
+    consumed = _deep_consumption(rm,folder,attempt)
+    if result.get("integrity_verified") is True:
+        try:
+            require(consumed is True and _deep_remaining(start) > 0)
+        except (OSError, ValueError, RuntimeError):
+            result = failed(4)
+    return {**result, "automatic_deployment_enabled":False,
+            "update":{"attempt":attempt,"attempt_consumed":consumed,
+                      "active_pair_verified_before_audit":True,
+                      "rollback_performed_by_audit_update":False,
+                      "operator_reconciliation_required":result["exit_code"] not in (0,1)}}
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)

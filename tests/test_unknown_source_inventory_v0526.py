@@ -57,14 +57,21 @@ ADMIN_READONLY_REHEARSALS = frozenset({"admin_readonly_runtime"})
 # Separate private local raw writer/supervisor; no normalized health claims.
 # Its negative and interruption cases are test_local_audit.py.
 LOCAL_RAW_INFRASTRUCTURE = frozenset({"local_audit"})
+# MVP02 separate projection and bounded execution paths, not direct analyzers.
+# Negative cases: test_mvp02_projection, test_mvp02_integration,
+# test_mvp02_scheduler, test_mvp02_execution and test_mvp02_v2_boundary.
+MVP02_OFFLINE_PROJECTIONS = frozenset({"mvp02_projection", "mvp02_local_audit"})
+MVP02_BOUNDED_EXECUTION = frozenset({"mvp02_scheduler", "mvp02_execution", "mvp02_collector"})
+# Signed admission/receipt infrastructure, not an analyzer or fixture source.
+MVP02_NATIVE_ADMISSION = frozenset({"mvp02_admission"})
 # Separate from production collectors: data-only, explicitly unverified imports.
 
 class UnknownScopeInventory(unittest.TestCase):
     def test_every_pve_python_source_has_explicit_audit_classification(self):
         src = Path(__file__).resolve().parents[1] / "src" / "pve_deepaudit"
         actual = {p.stem for p in src.glob("*.py")}
-        groups = (DIRECT, UNTRUSTED_IMPORTS, CROSS_LAYER, INFRASTRUCTURE, OFFLINE_GUEST_ANALYZERS, GUEST_LOCAL_COLLECTORS, PROJECTED_WORKER_ADVISORS, ADMIN_READONLY_PROJECTORS, ADMIN_READONLY_REHEARSALS, LOCAL_RAW_INFRASTRUCTURE)
-        self.assertEqual(len(actual), 95)
+        groups = (DIRECT, UNTRUSTED_IMPORTS, CROSS_LAYER, INFRASTRUCTURE, OFFLINE_GUEST_ANALYZERS, GUEST_LOCAL_COLLECTORS, PROJECTED_WORKER_ADVISORS, ADMIN_READONLY_PROJECTORS, ADMIN_READONLY_REHEARSALS, LOCAL_RAW_INFRASTRUCTURE, MVP02_OFFLINE_PROJECTIONS, MVP02_BOUNDED_EXECUTION, MVP02_NATIVE_ADMISSION)
+        self.assertEqual(len(actual), 101)
         self.assertEqual(actual, set().union(*groups))
         for i, group in enumerate(groups):
             for other in groups[i + 1:]:

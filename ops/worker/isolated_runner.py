@@ -12,6 +12,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import time
 
 from ops.worker import approval_issuer as issuer, autodeploy as gate
 
@@ -84,6 +85,31 @@ def _tool(path: Path) -> None:
         raise gate.DeploymentDenied("Setuid or non-executable sandbox tool")
 
 
+def _fixed_failure(interpreter, action, reason, status=None):
+    # Emit only trusted, bounded classifications on hosted CI. Never export
+    # candidate stdout/stderr or change the boolean admission contract.
+    if (os.environ.get("GITHUB_ACTIONS") == "true" and
+            os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"):
+        try:
+            print("FIXED_SUITE_FAILURE", interpreter, action, reason,
+                  status if status is not None else "-", flush=True)
+        except OSError:
+            pass
+    return False
+
+
+def _fixed_timing(interpreter, action, started_ns, outcome):
+    # Trusted parent clock only. No child output, no new acceptance condition.
+    if (os.environ.get("GITHUB_ACTIONS") == "true" and
+            os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"):
+        try:
+            print("FIXED_SUITE_TIMING", interpreter, action, outcome,
+                  (time.monotonic_ns() - started_ns) // 1_000_000,
+                  TIMEOUT[action] * 1000, flush=True)
+        except OSError:
+            pass
+
+
 def run_fixed(candidate: Path, interpreter: str, action: str, *,
               uid: int, gid: int, fixed: Path = FIXED,
               rootfs: Path = ROOTFS) -> bool:
@@ -105,6 +131,7 @@ def run_fixed(candidate: Path, interpreter: str, action: str, *,
     argv = [str(PRLIMIT), "--as=2147483648", "--nproc=64", "--nofile=128",
             "--fsize=33554432", "--core=0", "--cpu=600", "--"]
     argv += sandbox_command(rootfs, candidate, fixed, interpreter, action)
+    started_ns, outcome = time.monotonic_ns(), "ABORTED"
     try:
         with subprocess.Popen(argv, user=uid, group=gid, extra_groups=[],
                               umask=0o077, cwd="/", start_new_session=True,
@@ -112,17 +139,23 @@ def run_fixed(candidate: Path, interpreter: str, action: str, *,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, close_fds=True) as proc:
             try:
-                return proc.wait(timeout=TIMEOUT[action]) == 0
+                rc = proc.wait(timeout=TIMEOUT[action])
+                outcome = "PASS" if rc == 0 else "SIGNAL" if rc < 0 else "NONZERO_EXIT"
+                return True if rc == 0 else _fixed_failure(interpreter, action, outcome, rc)
             except subprocess.TimeoutExpired:
+                outcome = "WALL_TIMEOUT"
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
                 proc.kill()
                 proc.wait()
-                return False
+                return _fixed_failure(interpreter, action, "WALL_TIMEOUT")
     except OSError:
-        return False
+        outcome = "OS_ERROR"
+        return _fixed_failure(interpreter, action, outcome)
+    finally:
+        _fixed_timing(interpreter, action, started_ns, outcome)
 
 
 def run_projected(candidate: Path, input_dir: Path, *, uid: int, gid: int) -> bytes:

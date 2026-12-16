@@ -17,11 +17,70 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 175
+EXPECTED_CALLSITES = 209
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
 REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
+    ("mvp02_collector", "inspect_interrupted_session", "fcntl.flock"):
+        ("fixture-inspection-lock", "exclusive nonblocking existing parent lock; read-only crash prefix inspection, no resume", "0700-private-local", "offline-fixture"),
+    ("mvp02_collector", "run_fixture", "fcntl.flock"):
+        ("fixture-session-lock", "private directory lock for new C06 fixture ledger", "0700/0600-private-local", "offline-fixture"),
+    ("mvp02_collector", "_run_native_session", "fcntl.flock"):
+        ("native-c06-session-lock", "exclusive nonblocking existing private audit root; exact consumed admission and unique run", "0700/0600-private-local", "native-v3-candidate"),
+    ("mvp02_collector", "export_native_session", "fcntl.flock"):
+        ("native-export-lock", "exclusive private audit parent lock", "0700/0600-private-local", "native-v3-retrieval"),
+    ("mvp02_collector", "export_native_session", "os.fdopen"):
+        ("native-archive-stage", "new private pending ZIP only", "0700/0600-private-local", "native-v3-retrieval"),
+    ("mvp02_collector", "export_native_session", "os.open"):
+        ("native-sealed-evidence-read", "fixed snapshot member read-only nofollow and identity checked", "0700/0600-private-local", "native-v3-retrieval"),
+    ("mvp02_collector", "export_native_session", "archive.open"):
+        ("native-archive-member", "stored ZIP member from sealed private evidence", "0700/0600-private-local", "native-v3-retrieval"),
+    ("mvp02_collector", "export_native_session", "out.write"):
+        ("native-archive-member", "bounded streaming bytes of verified source", "0700/0600-private-local", "native-v3-retrieval"),
+    ("mvp02_collector", "export_native_session", "os.fsync"):
+        ("native-archive-publication", "durable private ZIP and directory publication", "0700/0600-private-local", "native-v3-retrieval"),
+    # MVP02 I04/I46: bounded C06 supervisor; actual candidate requires consumed Native Context.
+    ("mvp02_execution", "_p2_usb_field", "path.open"):
+        ("fixed-usb-sysfs-read", "fixed sysfs disk and USB ancestor attributes, 128-byte ASCII limit, no identifiers persisted", "offline-host-read", "review-candidate"),
+    ("mvp02_execution", "_p2_usb_capture", "os.open"):
+        ("fixed-usb-device-read", "exact sealed sd disk, O_RDONLY/O_NONBLOCK/O_NOFOLLOW/CLOEXEC; same open description, explicit SAT power guard", "offline-host-read", "review-candidate"),
+    ("mvp02_execution", "_p2_lvm_confined_report", "os.open"):
+        ("fixed-lvm-device-read", "sealed eligible NVMe PV only; read-only/no-follow/nonblocking handle, before/after identity; not same-OFD LVM proof", "offline-host-read", "review-candidate"),
+    ("mvp02_execution", "_guarded_stdout", "subprocess.Popen"):
+        ("fixed-native-guarded-query", "fixed scoped LVM or NIC/firewall query in admitted leaf; transient bounded output and exact pre/post identity; no raw persistence", "private-session-pipe", "native-v3-candidate"),
+    ("mvp02_execution", "read_pressure_summary", "open"):
+        ("kernel-pressure-read", "six fixed procfs summaries, read-only ASCII, 64KiB cap; normalized counters only", "offline-host-read", "offline-fixture"),
+    ("mvp02_execution", "_write_control", "os.open"):
+        ("fixture-cgroup-control", "owned leaf fixed controls only; no controller activation", "delegated-session-boundary", "fixture-or-native-candidate"),
+    ("mvp02_execution", "_write_control", "os.write"):
+        ("fixture-cgroup-control", "exact limit, own gated child PID or own leaf kill", "delegated-session-boundary", "fixture-or-native-candidate"),
+    ("mvp02_execution", "delegated_leaf", "os.open"):
+        ("fixture-cgroup-directory/control", "exclusive predelegated parent and unique own leaf", "delegated-session-boundary", "fixture-or-native-candidate"),
+    ("mvp02_execution", "delegated_leaf", "fcntl.flock"):
+        ("fixture-cgroup-lock", "nonblocking cooperative lock on existing delegated parent", "delegated-session-boundary", "fixture-or-native-candidate"),
+    ("mvp02_execution", "delegated_leaf", "os.mkdir"):
+        ("fixture-cgroup-leaf", "new unique owned leaf only", "delegated-session-boundary", "fixture-or-native-candidate"),
+    ("mvp02_execution", "delegated_leaf", "os.rmdir"):
+        ("fixture-cgroup-leaf", "remove only identity-checked empty own leaf", "delegated-session-boundary", "fixture-or-native-candidate"),
+    ("mvp02_execution", "_capture_worker", "subprocess.Popen"):
+        ("fixed-offline-worker", "fixed fixture or admitted registered worker, gated stdin, bounded projected streams", "private-session", "fixture-or-native-candidate"),
+    ("mvp02_execution", "_capture_worker", "os.write"):
+        ("fixed-worker-gate", "single release byte to just-created child pipe", "private-fixture", "offline-fixture"),
+    ("mvp02_execution", "_run_session", "fcntl.flock"):
+        ("fixture-session-lock", "nonblocking lock of explicit private output directory", "0700/0600-private-local", "offline-fixture"),
+    ("mvp02_execution", "__call__", "os.write"):
+        ("supervisor-progress-pipe", "one of H/P/W/E single bytes on private nonblocking supervisor pipe; no source data", "offline-fixture-pipe", "offline-fixture"),
+    ("mvp02_execution", "_supervise_fixture", "os.write"):
+        ("supervisor-receipt-pipe", "at most 4096 bytes to just-created private parent pipe; no file write", "private-session-pipe", "fixture-or-native-candidate"),
+    ("mvp02_execution", "_bounded_replay", "subprocess.Popen"):
+        ("fixed-offline-replay", "private session path, fixed verifier, exact independent admission digest for Native, bounded receipt", "private-session", "fixture-or-native-candidate"),
+    ("mvp02_execution", "_bounded_replay", "os.write"):
+        ("fixed-replay-gate", "single release byte to just-created verifier pipe", "private-fixture", "offline-fixture"),
+    ("cli", "do_deep_plan", "sys.stdout.write"):
+        ("private-unsigned-plan", "canonical local v3 plan only; no signing, private key or actual audit result", "local-operator-stdout", "native-v3-candidate"),
+    ("mvp02_execution", "_native_guarded_network_worker", "sys.stdout.buffer.write"):
+        ("guarded-worker-pipe", "bounded fixed NIC/firewall output only after pre/post identity equality; parent projects before persistence", "private-session-pipe", "native-v3-candidate"),
     # UC STEP 02: 18 explicitly reviewed local-only sites (13 keys).
     # Raw persistence is NOT a portable/AI output and never changes legacy gates.
     ("local_audit", "_control_read", "os.open"):
@@ -80,6 +139,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("local-segment-durability", "new private part directory and retained chunk checkpoints", "0700/0600/private-local", "local-run"),
     ("local_audit", "_run", "fcntl.flock"):
         ("nonblocking-local-run-lock", "same private output directory; no file creation", "no-data-write", "local-run"),
+    ("mvp02_local_audit", "_run", "fcntl.flock"):
+        ("nonblocking-local-run-lock", "synthetic-only versioned private output directory; no file creation", "no-data-write", "local-run"),
     ("local_audit", "guard", "open"):
         ("device-boot-identity-read", "fixed kernel boot_id path, bounded ASCII read only", "no-write", "unregistered-device-primitive"),
     ("local_audit", "_read_blob", "os.open"):

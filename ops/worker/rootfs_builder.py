@@ -23,7 +23,8 @@ EXCLUDED = {"site-packages","dist-packages","__pycache__"}
 TOOLS = ("/usr/bin/git","/usr/bin/ssh-keygen","/bin/sh","/usr/bin/env",
          "/usr/bin/true","/usr/bin/false","/usr/bin/cat","/usr/bin/bash",
          "/usr/bin/timeout","/usr/bin/chmod","/usr/bin/readlink",
-         "/usr/bin/mkdir","/usr/bin/rm","/usr/bin/id","/usr/bin/dpkg")
+         "/usr/bin/mkdir","/usr/bin/rm","/usr/bin/id","/usr/bin/dpkg",
+         "/usr/bin/uname")
 MAX_TOTAL = 3_000_000_000
 MAX_FILE = 256_000_000
 MAX_ENTRIES = 200_000

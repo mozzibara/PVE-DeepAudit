@@ -434,7 +434,7 @@ def systemd_services() -> dict[str, Any]:
     return project_systemd_services(outputs)
 
 
-def project_systemd_services(outputs: dict[str, Any]) -> dict[str, Any]:
+def project_systemd_services(outputs: dict[str, Any], *, unit_validator=None) -> dict[str, Any]:
     """Pure shared service/timer parser. No host or guest command execution."""
     if type(outputs) is not dict or set(outputs) != {"service", "timer"}:
         raise ValueError("Incomplete systemd source map")
@@ -449,6 +449,13 @@ def project_systemd_services(outputs: dict[str, Any]) -> dict[str, Any]:
         if type(raw) is not str or len(raw) > MAX_OUTPUT:
             return None, "unavailable"
         return raw, state
+    def valid_unit(value, kind):
+        if unit_validator is None:
+            return bool(_clean(value, UNIT))
+        try:
+            return unit_validator(value, kind=kind) == value
+        except ValueError:
+            return False
     result: dict[str, Any] = {
         "status": "observed", "installed": [], "runtime": [],
         "timers": [], "timer_runtime": [], "failed": [], "malformed": 0,
@@ -473,7 +480,7 @@ def project_systemd_services(outputs: dict[str, Any]) -> dict[str, Any]:
             capped |= len(lines) > 5000
             for line in lines[:5000]:
                 parts = line.split()
-                if len(parts) < 2 or not _clean(parts[0], UNIT) or not parts[0].endswith(f".{kind}"):
+                if len(parts) < 2 or not valid_unit(parts[0], kind) or not parts[0].endswith(f".{kind}"):
                     result["malformed"] += 1
                     continue
                 result[installed_key].append({"unit": parts[0], "state": (
@@ -486,7 +493,7 @@ def project_systemd_services(outputs: dict[str, Any]) -> dict[str, Any]:
             capped |= len(lines) > 5000
             for line in lines[:5000]:
                 parts = line.lstrip("● ").split(maxsplit=4)
-                if len(parts) < 4 or not _clean(parts[0], UNIT) or not parts[0].endswith(f".{kind}"):
+                if len(parts) < 4 or not valid_unit(parts[0], kind) or not parts[0].endswith(f".{kind}"):
                     result["malformed"] += 1
                     continue
                 item = {"unit": parts[0],

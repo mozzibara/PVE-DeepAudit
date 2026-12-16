@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO / "src"), str(REPO)]
 from ops.worker import approval_issuer as issuer, autodeploy as gate
 from ops.worker import coordinator as co, isolated_runner as sandbox
-from ops.worker import pipeline, supervisor, recovery, attestation_plan
+from ops.worker import pipeline, supervisor, recovery, attestation_plan, rootfs_builder
 from pve_deepaudit import release_management as releases
 
 TRUSTED = co.TRUSTED
@@ -114,11 +114,9 @@ def build_rootfs(pythons):
 def add_fixture_tools(root):
     # Only the real binaries needed by the synthetic Git/OpenSSH test fixtures,
     # plus minimal shell utilities. No host /etc, home, sockets or network mount.
-    tools=["/usr/bin/git","/usr/bin/ssh-keygen","/bin/sh","/usr/bin/env",
-           "/usr/bin/true","/usr/bin/false","/usr/bin/cat","/usr/bin/bash",
-           "/usr/bin/timeout","/usr/bin/chmod","/usr/bin/readlink",
-           "/usr/bin/mkdir","/usr/bin/rm","/usr/bin/id","/usr/bin/dpkg"]
-    for elf in tools:
+    # Reuse the reviewed rootfs tool inventory, including the exact
+    # C06 fixed platform query dependency; avoid CI/operator list drift.
+    for elf in rootfs_builder.TOOLS:
         p=Path(elf)
         copy_file(p,root/p.relative_to("/"))
         result=execute(["/usr/bin/ldd",p],capture_output=True,text=True).stdout

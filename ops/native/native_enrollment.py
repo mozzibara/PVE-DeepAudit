@@ -19,6 +19,8 @@ import native_preflight as preflight
 OBS="pve-deepaudit-native-update-observation-v1"
 PLAN="pve-deepaudit-native-update-plan-v1"
 ATTEMPT="pve-deepaudit-native-update-attempt-v1"
+DEEP_PLAN="pve-deepaudit-native-deep-update-plan-v1"
+DEEP_ATTEMPT="pve-deepaudit-native-deep-update-attempt-v1"
 STATUS={"CONFIGURED_UNVERIFIED","MISSING","BLOCKED"}
 STATES={"running","stopped","paused","suspended","unknown"}
 RELEASE=re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{12}\Z")
@@ -155,22 +157,23 @@ def validate_admin_baseline(value):
     return dict(value)
 
 
-def make_plan(ob, *, allow_limited=False, admin_mode=False, admin_baseline=None, personal_local=False):
+def make_plan(ob, *, allow_limited=False, admin_mode=False, admin_baseline=None, personal_local=False, deep_local=False):
     enrolled=validate_observation(ob)
     require(type(allow_limited) is bool and type(admin_mode) is bool and ob["reviewed_commit"]!=ob["installed"]["commit"])
     require(not admin_mode or len(ob["guests"])<=256)
     require(admin_mode==(admin_baseline is not None))
     require(type(personal_local) is bool and not (personal_local and admin_mode))
-    if personal_local:
+    require(type(deep_local) is bool and not (deep_local and (personal_local or admin_mode)))
+    if personal_local or deep_local:
         # The signed update still binds the observed installation and plan.
         # Local QGA/LXC/PBS eligibility is determined by the fixed Local engine;
         # do not demand Legacy TLS/PBS registration or claim live access here.
         require(allow_limited)
-        return {"schema": PLAN, "observation": ob, "allow_limited": allow_limited,
+        return {"schema": DEEP_PLAN if deep_local else PLAN, "observation": ob, "allow_limited": allow_limited,
                 "guest_tls": False, "pbs_enabled": False,
                 "targets": [{**row, "action": "PERSONAL_LOCAL_ELIGIBILITY"}
                             for row in sorted(ob["guests"], key=identity)],
-                "audit_profile": "personal-local-v2",
+                "audit_profile": "personal-local-v3" if deep_local else "personal-local-v2",
                 "provisioning_authorized": False, "automatic_deployment_enabled": False}
     if admin_mode:
         admin_baseline=validate_admin_baseline(admin_baseline)
@@ -208,8 +211,9 @@ def plan_digest(plan):
     fields="schema observation allow_limited guest_tls pbs_enabled targets provisioning_authorized automatic_deployment_enabled"
     admin="admin_mode" in plan
     personal="audit_profile" in plan
+    deep=plan.get("schema")==DEEP_PLAN
     exact(plan,fields+(" admin_mode admin_baseline" if admin else "")+(" audit_profile" if personal else ""))
-    require(plan==make_plan(plan["observation"],allow_limited=plan["allow_limited"],admin_mode=admin,admin_baseline=plan.get("admin_baseline"),personal_local=personal))
+    require(plan==make_plan(plan["observation"],allow_limited=plan["allow_limited"],admin_mode=admin,admin_baseline=plan.get("admin_baseline"),personal_local=personal and not deep,deep_local=deep))
     return kit.sha(kit.canonical(plan))
 
 
@@ -293,13 +297,23 @@ def protected_workspace(folder):
             stat.S_IMODE(meta.st_mode)==0o700)
 
 
-def attempt_record(plan,bundle_digest):
+def attempt_record(plan,bundle_digest,*,approval=None):
     digest=plan_digest(plan)
     pin(bundle_digest)
     ob=plan["observation"]
-    return {"schema":ATTEMPT,"old_commit":ob["installed"]["commit"],
+    deep=plan["schema"]==DEEP_PLAN
+    record={"schema":DEEP_ATTEMPT if deep else ATTEMPT,"old_commit":ob["installed"]["commit"],
             "new_commit":ob["reviewed_commit"],"plan_sha256":digest,
             "bundle_approval_sha256":bundle_digest}
+    if deep:
+        require(type(approval) is dict and approval.get("commit")==record["new_commit"]
+                and approval.get("plan_sha256")==digest)
+        for name in ("control_manifest_sha256","release_manifest_sha256"):
+            pin(approval.get(name))
+            record[name]=approval[name]
+    else:
+        require(approval is None)
+    return record
 
 
 def sync(folder):
@@ -310,8 +324,8 @@ def sync(folder):
         os.close(fd)
 
 
-def reserve_attempt(folder,plan,bundle_digest,confirmation):
-    record=attempt_record(plan,bundle_digest)
+def reserve_attempt(folder,plan,bundle_digest,confirmation,*,approval=None):
+    record=attempt_record(plan,bundle_digest,approval=approval)
     require(confirmation=="UPDATE_AND_AUDIT:"+record["old_commit"]+":"+record["new_commit"]+":"+record["plan_sha256"])
     protected_workspace(folder)
     marker=folder/("integration-update-"+record["new_commit"]+".reserved")
@@ -322,6 +336,9 @@ def reserve_attempt(folder,plan,bundle_digest,confirmation):
 
 def consume_audit(folder,plan,bundle_digest):
     record=attempt_record(plan,bundle_digest)
+    # v3 consumption occurs only inside installed Control after separate
+    # execution signature validation. Never pre-consume or downgrade it.
+    require(record["schema"]==ATTEMPT)
     protected_workspace(folder)
     stem="integration-update-"+record["new_commit"]
     require(kit.read_file(folder/(stem+".reserved"),8192)==kit.canonical(record))
@@ -676,7 +693,9 @@ def main(argv=None):
             p.add_argument("--output",type=Path,required=True)
             p.add_argument("--allow-limited",action="store_true")
             p.add_argument("--admin-mode",action="store_true")
-            p.add_argument("--personal-local",action="store_true",help="Bind the Personal Local v2 profile into the signed update plan")
+            profiles=p.add_mutually_exclusive_group()
+            profiles.add_argument("--personal-local",action="store_true",help="Bind the Personal Local v2 profile into the signed update plan")
+            profiles.add_argument("--deep-local",action="store_true",help="Bind the distinct v3 deep update plan; separate execution signature required")
             p.add_argument("--baseline-run-id")
             p.add_argument("--baseline-report-sha256")
             p.add_argument("--baseline-register-sha256")
@@ -697,9 +716,17 @@ def main(argv=None):
                 p.add_argument("--baseline-register-sha256")
                 if action=="audit-update":
                     p.add_argument("--execution-mode",choices=op.EXECUTION_MODES,default="DIRECT_ADMIN")
+                    p.add_argument("--deep-plan",type=Path)
+                    p.add_argument("--deep-signature",type=Path)
+                    p.add_argument("--deep-plan-sha256")
     a=parser.parse_args(argv)
     try:
         os.umask(0o077)
+        deep_inputs = tuple(getattr(a,name,None) for name in ("deep_plan","deep_signature","deep_plan_sha256"))
+        deep_start = None
+        if any(v is not None for v in deep_inputs):
+            require(all(v is not None for v in deep_inputs))
+            deep_start = op.deep_clock()
         if a.action=="propose":
             ob=op.load(kit.read_file(a.observation,2_000_000))
             intent=op.load(kit.read_file(a.intent,65536))
@@ -717,7 +744,7 @@ def main(argv=None):
             fields=(a.baseline_run_id,a.baseline_report_sha256,a.baseline_register_sha256)
             require(all(v is not None for v in fields) if a.admin_mode else all(v is None for v in fields))
             baseline=dict(zip(("run_id","report_sha256","register_sha256"),fields)) if a.admin_mode else None
-            plan=make_plan(ob,allow_limited=a.allow_limited,admin_mode=a.admin_mode,admin_baseline=baseline,personal_local=a.personal_local)
+            plan=make_plan(ob,allow_limited=a.allow_limited,admin_mode=a.admin_mode,admin_baseline=baseline,personal_local=a.personal_local,deep_local=a.deep_local)
             require(a.output.is_absolute() and not os.path.lexists(a.output)
                     and not any(p.is_symlink() for p in a.output.parents))
             a.output.mkdir(mode=0o700)
@@ -767,18 +794,28 @@ def main(argv=None):
                         require(rm._version_tuple(approval["release_id"])>rm._version_tuple(ob["installed"]["release_id"]))
                         require(a.confirm=="UPDATE_AND_AUDIT:"+ob["installed"]["commit"]+":"+a.commit+":"+a.plan_sha256)
                         stage_admin_approval(rm,a,plan,approval,folder,stage=True)
-                        reserve_attempt(folder,plan,a.bundle_approval_sha256,a.confirm)
+                        reserve_attempt(folder,plan,a.bundle_approval_sha256,a.confirm,
+                                        approval=approval if plan["schema"]==DEEP_PLAN else None)
                         result={"status":"RESERVED_NOT_APPLIED","commit":a.commit,"automatic_deployment_enabled":False}
                     else:
                         personal=plan.get("audit_profile")=="personal-local-v2"
-                        require(a.confirm==("PERSONAL-AUDIT:" if personal else "AUDIT:")+a.commit+":"+a.plan_sha256)
-                        if personal:
+                        deep=plan.get("audit_profile")=="personal-local-v3"
+                        require(deep==(deep_start is not None))
+                        require(a.confirm==("DEEP-AUDIT:" if deep else "PERSONAL-AUDIT:" if personal else "AUDIT:")+a.commit+":"+a.plan_sha256)
+                        if personal or deep:
                             require(a.execution_mode=="DIRECT_ADMIN")
                         check_scope(plan,fresh,after=True)
                         require(fresh["installed"]["release_id"]==approval["release_id"])
                         for name in ("control","release"):
                             require(fresh["installed"][name+"_manifest"]==approval[name+"_manifest_sha256"])
                         admin_digest=stage_admin_approval(rm,a,plan,approval,folder,stage=False)
+                        if deep:
+                            require(admin_digest is None)
+                            attempt=attempt_record(plan,a.bundle_approval_sha256,approval=approval)
+                            result=op.accept_deep(rm,a.commit,attempt,approval,a.deep_plan,a.deep_signature,
+                                                  a.deep_plan_sha256,deep_start,folder)
+                            print(json.dumps(result,sort_keys=True,allow_nan=False))
+                            return result["exit_code"]
                         consume_audit(folder,plan,a.bundle_approval_sha256)
                         if personal:
                             require(admin_digest is None)
@@ -817,6 +854,11 @@ def main(argv=None):
                         result["status"]="LOCAL_INTEGRATED_AUDIT_VERIFIED"
         print(json.dumps(result,sort_keys=True,allow_nan=False))
         return 0
+    except KeyboardInterrupt:
+        if a.action!="audit-update" or getattr(a,"deep_plan",None) is None:
+            raise
+        print('{"profile":"personal-local-v3","exit_code":130,"integrity_verified":false,"automatic_deployment_enabled":false}')
+        return 130
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError):
         print('{"status":"BLOCKED_OPERATOR_REVIEW_REQUIRED","automatic_deployment_enabled":false}')
         return 2
