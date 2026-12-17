@@ -776,6 +776,35 @@ class CollectorTests(unittest.TestCase):
             self.assertTrue(capture["evidence"]["remote_completion_verified"])
             self.assertEqual(capture["projection"]["kind"],"qga-"+page)
 
+    def test_idless_direct_osinfo_is_partial_without_target_block(self):
+        from pve_deepaudit.admin_readonly_runtime import fixed_qga_argv
+        _, _, data = self.fixtures(2, kind="qemu")
+        caps = frozenset(("guest-exec", "guest-exec-status", "guest-get-osinfo"))
+        for vmid, osinfo in (("100", {"name":"PRIVATE_SENTINEL", "machine":"amd64"}),
+                             ("101", {"id":None})):
+            target = {"vmid":vmid,"type":"qemu","route":"qga-probe","state":"running","reason":"candidate-only"}
+            data[("/usr/sbin/qm","guest","cmd",vmid,"info")] = blob({"supported_commands":[{"name":n,"enabled":True} for n in sorted(caps)]})
+            data[("/usr/sbin/qm","guest","cmd",vmid,"get-osinfo")] = blob(osinfo)
+            data[fixed_qga_argv(target,Operation.KERNEL,caps)] = blob({"exited":1,"exitcode":0,"out-data":"Linux 6.1 x86_64\n"})
+            data[fixed_qga_argv(target,Operation.OS,caps)] = blob({"exited":1,"exitcode":0,"out-data":"ID=debian\nVERSION_ID=12\n"})
+        path = self.run_case(data, projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        row = json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(row["operations"]["qga-get-osinfo"], "PARTIAL")
+        self.assertEqual(row["observations"]["qga_metadata"]["qga-get-osinfo"], {"status":"partial", "reported_os_id":None})
+        self.assertEqual(row["operations"]["kernel"], "OBSERVED")
+        self.assertEqual(row["operations"]["os"], "OBSERVED")
+        self.assertEqual(row["observations"]["platform"]["distribution_id"], "debian")
+        dispositions = [json.loads(p.read_text()) for p in path.glob("disposition-*.json")]
+        good = [d for d in dispositions if d["target"] == "qemu:100" and d["source"] == "qga-get-osinfo"]
+        self.assertEqual([(d["state"],d["reason"]) for d in good], [("PARTIAL","QGA_OS_ID_UNQUALIFIED")])
+        self.assertFalse(any(d["target"] == "qemu:100" and d["reason"] == "TARGET_BLOCKED" for d in dispositions))
+        bad = [d for d in dispositions if d["target"] == "qemu:101" and d["source"] == "qga-get-osinfo"]
+        self.assertEqual([d["state"] for d in bad], ["UNCERTAIN_EXECUTION"])
+        self.assertTrue(any(d["target"] == "qemu:101" and d["reason"] == "TARGET_BLOCKED" for d in dispositions))
+        self.assertFalse((path/"g001-kernel-read.start.json").exists())
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
     def test_p3_host_management_network_and_guest_declaration_replay(self):
         _,_,data=self.fixtures(0,1)
         target={"type":"lxc","vmid":"100"}
