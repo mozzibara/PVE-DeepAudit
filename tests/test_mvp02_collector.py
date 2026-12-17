@@ -832,6 +832,22 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(page["rows"],[{"enable":True,"expire":0}])
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
+    def test_bridge_vlan_and_pci_compatibility_capture_replay(self):
+        _, _, data = self.fixtures(0)
+        vector = raw._fixed_host_vectors("bridge-vlan-runtime",v2=False,window=self.window)[0]
+        data[vector] = blob([{"ifname":"br"+str(i),"vlans":[{"vlan":v} for v in range(1,4095)]}
+                             for i in range(3)])
+        data[ex.P2_HOST_VECTORS["p2-pci"]] = (b"0000:00:01.0 0106: 8086:1234\n"
+            b"\tDeviceName: PRIVATE_SENTINEL\tSubsystem: 8086:5678\n\tKernel driver in use: ahci\n")
+        path = self.run_case(data,projected=True)
+        self.assertTrue(c.verify_session(path)["integrity_verified"])
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        vlan = json.loads((path/"host-control-p3-bridge-vlan-runtime-0000.json").read_text())["rows"]
+        self.assertEqual(vlan,[{"ifname":"br"+str(i),"vlan":1,"vlanEnd":4094,"flags":[]} for i in range(3)])
+        pci = json.loads((path/"host-control-p2_passive-p2_pci-0000.json").read_text())["rows"]
+        self.assertEqual(pci,[{"address":"0000:00:01.0","class":"0106","vendor":"8086","device":"1234","driver":"ahci"}])
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+
     def test_p3_residual_network_and_pve_target_metadata_replay(self):
         _,_,data=self.fixtures(0,1)
         target={"type":"lxc","vmid":"100"}

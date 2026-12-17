@@ -129,11 +129,24 @@ def _p2_host_typed(kind, data, *, projected=False):
             raise ValueError("DMI unavailable")
     elif kind == "p2-pci":
         rows = []
+        header = re.compile(r"([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]) ([0-9a-f]{4}): ([0-9a-f]{4}):([0-9a-f]{4})(?: \(rev [0-9a-f]{2}\))?")
+        label_allowed = False
         for line in text.splitlines():
-            m = re.fullmatch(r"([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]) ([0-9a-f]{4}): ([0-9a-f]{4}):([0-9a-f]{4})(?: \(rev [0-9a-f]{2}\))?", line)
+            m = header.fullmatch(line)
             if m:
                 rows.append(dict(zip(("address","class","vendor","device"),m.groups()), driver=None))
-            elif rows and (m := re.fullmatch(r"\s+Kernel driver in use: ([A-Za-z0-9_-]{1,64})", line)):
+                label_allowed = True
+                continue
+            # pciutils -nk may print a firmware DeviceName immediately after
+            # the numeric header, without a newline before Subsystem.
+            # Discard the label; never interpret a fused driver or device.
+            if label_allowed and re.fullmatch(r"\tDeviceName: [ -~]{0,1023}(?:\tSubsystem: [0-9a-f]{4}:[0-9a-f]{4})?", line):
+                if header.search(line):
+                    raise ValueError("Ambiguous PCI device label")
+                label_allowed = False
+                continue
+            label_allowed = False
+            if rows and (m := re.fullmatch(r"\s+Kernel driver in use: ([A-Za-z0-9_-]{1,64})", line)):
                 if rows[-1]["driver"] is not None:
                     raise ValueError("Duplicate PCI driver")
                 rows[-1]["driver"] = m[1]
@@ -2008,8 +2021,6 @@ def _p3_vlan_rows(value):
         clean = []
         for v in _p3_rows(vlans, 4094):
             entries += 1
-            if entries > 8192:
-                raise ValueError("VLAN source cap")
             vid, end = v.get("vlan"), v.get("vlanEnd", v.get("vlan"))
             if not _p2_uint(vid, 4094) or not vid or not _p2_uint(end, 4094) or end < vid:
                 raise ValueError("Unqualified VLAN range")
@@ -2018,6 +2029,25 @@ def _p3_vlan_rows(value):
                 raise ValueError("Unqualified VLAN flags")
             clean.append({"vlan": vid, **({"vlanEnd": end} if end != vid else {}), "flags": sorted(set(flags))})
         rows.append({"ifname": name, "vlans": clean})
+    # Preserve historical successful projections byte-for-byte. Expanded
+    # bridge JSON is already bounded by PROJECTION_CAP and the per-interface
+    # and interface-count limits. Only oversized representations are reduced;
+    # retain the existing 8192 projected-range cap without dropping membership.
+    if entries > 8192:
+        entries = 0
+        for row in rows:
+            compact = []
+            for v in row["vlans"]:
+                if (compact and compact[-1]["flags"] == v["flags"] and
+                        "PVID" not in v["flags"] and
+                        compact[-1].get("vlanEnd", compact[-1]["vlan"]) + 1 == v["vlan"]):
+                    compact[-1]["vlanEnd"] = v.get("vlanEnd", v["vlan"])
+                else:
+                    compact.append(v)
+            row["vlans"] = compact
+            entries += len(compact)
+            if entries > 8192:
+                raise ValueError("VLAN source cap")
     return rows
 
 
