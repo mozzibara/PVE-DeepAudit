@@ -1,0 +1,69 @@
+name: R02 scoped RED GREEN (diagnostic only)
+on:
+  push:
+    branches: ["diagnostic/pr162-r02-red-green-20261217"]
+permissions:
+  contents: read
+jobs:
+  targeted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 0141b0f4d77e2936bd6626b05efe191edc4854a8
+          path: red
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: fd9ee9d1c3c91a480d03f1f00934222db1ea3b40
+          path: green
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.13"
+      - name: Verify exact RED and GREEN source pins
+        run: |
+          set -eu
+          test "$(git -C red rev-parse HEAD)" = 0141b0f4d77e2936bd6626b05efe191edc4854a8
+          test "$(git -C red rev-parse HEAD^{tree})" = ecc329148b1a58b9263168311b68d91fc2c1496e
+          test "$(git -C green rev-parse HEAD)" = fd9ee9d1c3c91a480d03f1f00934222db1ea3b40
+          test "$(git -C green rev-parse HEAD^{tree})" = ac472664223440f2e954517fd92abe625b5fd681
+          test "$(git -C red rev-parse HEAD:src/pve_deepaudit/local_audit.py)" = 014d53320c2ca24d1f8edb0158b41baf2294bd9b
+          test "$(git -C green rev-parse HEAD:src/pve_deepaudit/local_audit.py)" = 014d53320c2ca24d1f8edb0158b41baf2294bd9b
+      - name: RED on exact previous product source using new tests
+        run: |
+          set -eu
+          cp green/tests/test_mvp02_execution.py red/tests/test_mvp02_execution.py
+          cd red
+          PYTHONPATH=src:tests:. python -B - <<'PY'
+          import unittest
+          cases = {
+              "test_bridge_vlan_expanded_ranges_preserve_membership_and_replay": "ValueError: VLAN source cap",
+              "test_pci_optional_devicename_is_discarded_and_replayable": "ValueError: Unqualified PCI row",
+          }
+          for case, expected in cases.items():
+              suite = unittest.defaultTestLoader.loadTestsFromName("test_mvp02_execution.ExecutionTests."+case)
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              if (result.testsRun != 1 or len(result.errors) != 1 or result.failures or result.skipped
+                  or expected not in result.errors[0][1]):
+                  raise SystemExit("Expected exact RED not reproduced: "+case)
+              print("R02_RED_VERIFIED",case,expected,flush=True)
+          PY
+      - name: GREEN and existing affected regression tests
+        working-directory: green
+        env:
+          PYTHONPATH: src:tests:.
+        run: |
+          set -eu
+          python -B -m unittest -v \
+            test_mvp02_execution.ExecutionTests.test_bridge_vlan_expanded_ranges_preserve_membership_and_replay \
+            test_mvp02_execution.ExecutionTests.test_pci_optional_devicename_is_discarded_and_replayable \
+            test_mvp02_execution.ExecutionTests.test_p3_network_management_projection_and_privacy \
+            test_mvp02_execution.ExecutionTests.test_p2_hardware_storage_and_freebsd_negative_projections \
+            test_mvp02_execution.ExecutionTests.test_direct_osinfo_optional_identity_minimized_and_replayable \
+            test_mvp02_collector.CollectorTests.test_bridge_vlan_and_pci_compatibility_capture_replay \
+            test_mvp02_collector.CollectorTests.test_p3_host_management_network_and_guest_declaration_replay \
+            test_mvp02_collector.CollectorTests.test_p2_hardware_zfs_mount_capacity_and_replay \
+            test_mvp02_collector.CollectorTests.test_idless_direct_osinfo_is_partial_without_target_block
+          echo 'R02_GREEN_VERIFIED tests=9 DIAGNOSTIC_ONLY NO_INSTALLATION_AUTHORIZATION'
