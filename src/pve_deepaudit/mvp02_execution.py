@@ -3523,6 +3523,14 @@ def _project_stdout(kind, data, *, node):
         if type(value) is dict and set(value) in ({"data"}, {"result"}):
             value = next(iter(value.values()))
         if kind == "direct-osinfo":
+            # GuestOSInfo.id is optional. Preserve only nonblank field presence
+            # for the existing parser's partial/unavailable distinction, not
+            # actual optional text or a guessed OS identity. Replay is idempotent.
+            if type(value) is dict and "id" not in value:
+                optional = {"kernel-release", "kernel-version", "machine", "name", "pretty-name",
+                            "version", "version-id", "variant", "variant-id"}
+                if set(value) <= optional and all(type(v) is str for v in value.values()):
+                    return "SUCCESS", encoded({k: "[redacted]" for k, v in value.items() if v.strip()})
             if type(value) is not dict or type(value.get("id")) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", value["id"]):
                 raise ValueError("Unqualified QGA OS identity")
             return "SUCCESS", encoded({"id": value["id"] if value["id"] in QGA_OS_IDENTITIES | {"mswindows","windows"} else "other"})

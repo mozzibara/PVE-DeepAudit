@@ -361,6 +361,32 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             e._project_stdout("pressure-cpu", b"some avg10=1 avg10=2\n", node="fixture")
 
+    def test_direct_osinfo_optional_identity_minimized_and_replayable(self):
+        kind = "direct-osinfo"
+        optional = {"name": "PRIVATE_SENTINEL", "kernel-release": "14.2-RELEASE", "machine": "amd64"}
+        for value in (optional, {"data": optional}, {"result": optional}, {}, {"name": " "}):
+            with self.subTest(value=value):
+                state, normalized = e._project_stdout(kind, json.dumps(value).encode(), node="fixture")
+                self.assertEqual(state, "SUCCESS")
+                self.assertTrue(e._verify_projected_stdout(kind, normalized, node="fixture"))
+                self.assertNotIn(b"PRIVATE_SENTINEL", normalized)
+                self.assertNotIn(b"14.2-RELEASE", normalized)
+                self.assertNotIn(b"amd64", normalized)
+                self.assertEqual(raw._qga_direct_projection("qga-get-osinfo", normalized.decode()),
+                                 raw._qga_direct_projection("qga-get-osinfo", json.dumps(value)))
+                self.assertIsNone(raw._qga_direct_projection("qga-get-osinfo", normalized.decode())["reported_os_id"])
+        for value in ({"id":"freebsd","name":"PRIVATE_SENTINEL"}, {"id":"private-unknown"}):
+            state, normalized = e._project_stdout(kind, json.dumps(value).encode(), node="fixture")
+            self.assertEqual(state, "SUCCESS")
+            self.assertEqual(json.loads(normalized), {"id": "freebsd" if value["id"] == "freebsd" else "other"})
+            self.assertTrue(e._verify_projected_stdout(kind, normalized, node="fixture"))
+        for payload in (b'{"id":null}', b'{"id":""}', b'{"id":1}', b'{"id":"bad/id"}',
+                        b'{"name":1}', b'{"unexpected":"PRIVATE_SENTINEL"}', b'{"name":"a","name":"b"}',
+                        b'{"data":{"result":{}}}', b'{"data":{},"result":{}}', b'[]', b'null', b'{"name":NaN}'):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                e._project_stdout(kind, payload, node="fixture")
+        self.assertFalse(e._verify_projected_stdout(kind, b'{"name":"PRIVATE_SENTINEL"}', node="fixture"))
+
     def test_p1_qga_selector_and_typed_systemd_projection(self):
         page=raw.DEB_PAGES[0]
         empty={"exited":1,"exitcode":1,"out-data":"","err-data":"dpkg-query: no packages found matching "+raw._deb_pattern(page)+"\n"}

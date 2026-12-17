@@ -1661,6 +1661,11 @@ def _collect(ledger, manifest, deadline):
                 elif observed == "OBSERVED":
                     guards[unit.target] = after
                     state, why = "OBSERVED", "GUARDED_CAPTURE_COMPLETE"
+                    if ledger.projected and w.source == "qga-get-osinfo":
+                        # A completed direct read can lack OS identity. Do not
+                        # claim full observation or block independent later reads.
+                        if raw._qga_direct_projection(w.source, value)["status"] != "observed":
+                            state, why = "PARTIAL", "QGA_OS_ID_UNQUALIFIED"
                     if ledger.projected and w.source == raw.GUEST_RUNTIME_PROBE:
                         try:
                             detail = ex._guest_executable_summary(value.encode("ascii"), projected=True)
