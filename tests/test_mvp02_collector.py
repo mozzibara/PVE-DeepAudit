@@ -776,6 +776,35 @@ class CollectorTests(unittest.TestCase):
             self.assertTrue(capture["evidence"]["remote_completion_verified"])
             self.assertEqual(capture["projection"]["kind"],"qga-"+page)
 
+    def test_idless_direct_osinfo_is_partial_without_target_block(self):
+        from pve_deepaudit.admin_readonly_runtime import fixed_qga_argv
+        _, _, data = self.fixtures(2, kind="qemu")
+        caps = frozenset(("guest-exec", "guest-exec-status", "guest-get-osinfo"))
+        for vmid, osinfo in (("100", {"name":"PRIVATE_SENTINEL", "machine":"amd64"}),
+                             ("101", {"id":None})):
+            target = {"vmid":vmid,"type":"qemu","route":"qga-probe","state":"running","reason":"candidate-only"}
+            data[("/usr/sbin/qm","guest","cmd",vmid,"info")] = blob({"supported_commands":[{"name":n,"enabled":True} for n in sorted(caps)]})
+            data[("/usr/sbin/qm","guest","cmd",vmid,"get-osinfo")] = blob(osinfo)
+            data[fixed_qga_argv(target,Operation.KERNEL,caps)] = blob({"exited":1,"exitcode":0,"out-data":"Linux 6.1 x86_64\n"})
+            data[fixed_qga_argv(target,Operation.OS,caps)] = blob({"exited":1,"exitcode":0,"out-data":"ID=debian\nVERSION_ID=12\n"})
+        path = self.run_case(data, projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        row = json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(row["operations"]["qga-get-osinfo"], "PARTIAL")
+        self.assertEqual(row["observations"]["qga_metadata"]["qga-get-osinfo"], {"status":"partial", "reported_os_id":None})
+        self.assertEqual(row["operations"]["kernel"], "OBSERVED")
+        self.assertEqual(row["operations"]["os"], "OBSERVED")
+        self.assertEqual(row["observations"]["platform"]["distribution_id"], "debian")
+        dispositions = [json.loads(p.read_text()) for p in path.glob("disposition-*.json")]
+        good = [d for d in dispositions if d["target"] == "qemu:100" and d["source"] == "qga-get-osinfo"]
+        self.assertEqual([(d["state"],d["reason"]) for d in good], [("PARTIAL","QGA_OS_ID_UNQUALIFIED")])
+        self.assertFalse(any(d["target"] == "qemu:100" and d["reason"] == "TARGET_BLOCKED" for d in dispositions))
+        bad = [d for d in dispositions if d["target"] == "qemu:101" and d["source"] == "qga-get-osinfo"]
+        self.assertEqual([d["state"] for d in bad], ["UNCERTAIN_EXECUTION"])
+        self.assertTrue(any(d["target"] == "qemu:101" and d["reason"] == "TARGET_BLOCKED" for d in dispositions))
+        self.assertFalse((path/"g001-kernel-read.start.json").exists())
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
     def test_p3_host_management_network_and_guest_declaration_replay(self):
         _,_,data=self.fixtures(0,1)
         target={"type":"lxc","vmid":"100"}
@@ -801,6 +830,22 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(host["observations"]["p3"]["p3-time-sync"],{"NTP":True,"NTPSynchronized":False})
         page=json.loads((path/"host-control-p3-p3-users-0000.json").read_text())
         self.assertEqual(page["rows"],[{"enable":True,"expire":0}])
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_bridge_vlan_and_pci_compatibility_capture_replay(self):
+        _, _, data = self.fixtures(0)
+        vector = raw._fixed_host_vectors("bridge-vlan-runtime",v2=False,window=self.window)[0]
+        data[vector] = blob([{"ifname":"br"+str(i),"vlans":[{"vlan":v} for v in range(1,4095)]}
+                             for i in range(3)])
+        data[ex.P2_HOST_VECTORS["p2-pci"]] = (b"0000:00:01.0 0106: 8086:1234\n"
+            b"\tDeviceName: PRIVATE_SENTINEL\tSubsystem: 8086:5678\n\tKernel driver in use: ahci\n")
+        path = self.run_case(data,projected=True)
+        self.assertTrue(c.verify_session(path)["integrity_verified"])
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        vlan = json.loads((path/"host-control-p3-bridge-vlan-runtime-0000.json").read_text())["rows"]
+        self.assertEqual(vlan,[{"ifname":"br"+str(i),"vlan":1,"vlanEnd":4094,"flags":[]} for i in range(3)])
+        pci = json.loads((path/"host-control-p2_passive-p2_pci-0000.json").read_text())["rows"]
+        self.assertEqual(pci,[{"address":"0000:00:01.0","class":"0106","vendor":"8086","device":"1234","driver":"ahci"}])
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
     def test_p3_residual_network_and_pve_target_metadata_replay(self):

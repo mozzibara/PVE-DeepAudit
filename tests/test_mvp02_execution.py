@@ -361,6 +361,32 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             e._project_stdout("pressure-cpu", b"some avg10=1 avg10=2\n", node="fixture")
 
+    def test_direct_osinfo_optional_identity_minimized_and_replayable(self):
+        kind = "direct-osinfo"
+        optional = {"name": "PRIVATE_SENTINEL", "kernel-release": "14.2-RELEASE", "machine": "amd64"}
+        for value in (optional, {"data": optional}, {"result": optional}, {}, {"name": " "}):
+            with self.subTest(value=value):
+                state, normalized = e._project_stdout(kind, json.dumps(value).encode(), node="fixture")
+                self.assertEqual(state, "SUCCESS")
+                self.assertTrue(e._verify_projected_stdout(kind, normalized, node="fixture"))
+                self.assertNotIn(b"PRIVATE_SENTINEL", normalized)
+                self.assertNotIn(b"14.2-RELEASE", normalized)
+                self.assertNotIn(b"amd64", normalized)
+                self.assertEqual(raw._qga_direct_projection("qga-get-osinfo", normalized.decode()),
+                                 raw._qga_direct_projection("qga-get-osinfo", json.dumps(value)))
+                self.assertIsNone(raw._qga_direct_projection("qga-get-osinfo", normalized.decode())["reported_os_id"])
+        for value in ({"id":"freebsd","name":"PRIVATE_SENTINEL"}, {"id":"private-unknown"}):
+            state, normalized = e._project_stdout(kind, json.dumps(value).encode(), node="fixture")
+            self.assertEqual(state, "SUCCESS")
+            self.assertEqual(json.loads(normalized), {"id": "freebsd" if value["id"] == "freebsd" else "other"})
+            self.assertTrue(e._verify_projected_stdout(kind, normalized, node="fixture"))
+        for payload in (b'{"id":null}', b'{"id":""}', b'{"id":1}', b'{"id":"bad/id"}',
+                        b'{"name":1}', b'{"unexpected":"PRIVATE_SENTINEL"}', b'{"name":"a","name":"b"}',
+                        b'{"data":{"result":{}}}', b'{"data":{},"result":{}}', b'[]', b'null', b'{"name":NaN}'):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                e._project_stdout(kind, payload, node="fixture")
+        self.assertFalse(e._verify_projected_stdout(kind, b'{"name":"PRIVATE_SENTINEL"}', node="fixture"))
+
     def test_p1_qga_selector_and_typed_systemd_projection(self):
         page=raw.DEB_PAGES[0]
         empty={"exited":1,"exitcode":1,"out-data":"","err-data":"dpkg-query: no packages found matching "+raw._deb_pattern(page)+"\n"}
@@ -447,6 +473,69 @@ class ExecutionTests(unittest.TestCase):
                              ("p3-network-config",[{"iface":"../etc"}]),("p3-dns",{"dns1":"not-an-address"})):
             with self.subTest(kind=kind),self.assertRaises((ValueError,TypeError)):
                 e._project_stdout(kind,json.dumps(payload).encode(),node="fixture")
+
+    def test_bridge_vlan_expanded_ranges_preserve_membership_and_replay(self):
+        kind = "p3-bridge-vlan"
+        def project(rows):
+            return e._project_stdout(kind, json.dumps(rows).encode(), node="fixture")
+        def membership(rows):
+            return {r["ifname"]: {(vid, tuple(sorted(set(v.get("flags", [])))))
+                    for v in r["vlans"] for vid in range(v["vlan"], v.get("vlanEnd", v["vlan"]) + 1)}
+                    for r in rows}
+        source = [{"ifname": "br"+str(i), "vlans": [{"vlan": vid,
+                   **({"flags": ["PVID", "Egress Untagged"]} if vid == 1 else
+                      {"flags": ["Egress Untagged"]} if 20 <= vid <= 30 else {})}
+                   for vid in range(1,4095) if vid != 100]} for i in range(3)]
+        source[0]["private"] = "PRIVATE_SENTINEL"
+        state, data = project(source)
+        self.assertEqual(state, "SUCCESS")
+        clean = json.loads(data)
+        self.assertEqual(membership(clean), membership(source))
+        self.assertLess(sum(len(r["vlans"]) for r in clean), 30)
+        self.assertNotIn(b"PRIVATE_SENTINEL", data)
+        self.assertTrue(e._verify_projected_stdout(kind, data, node="fixture"))
+        historical = [{"ifname":"br0","vlans":[{"vlan":20,"flags":[]},{"vlan":21,"flags":[]}]}]
+        self.assertEqual(project(historical)[1], json.dumps(historical, sort_keys=True, separators=(",",":")).encode())
+        boundary = [{"ifname":"br"+str(i),"vlans":[{"vlan":v} for v in range(1,n+1)]}
+                    for i,n in enumerate((4094,4094,4))]
+        self.assertEqual(sum(len(r["vlans"]) for r in json.loads(project(boundary)[1])),8192)
+        irreducible = [{"ifname":"br"+str(i),"vlans":[{"vlan":v,"flags":["Egress Untagged"] if v%2 else []}
+                       for v in range(1,4095)]} for i in range(3)]
+        with self.assertRaisesRegex(ValueError,"VLAN source cap"):
+            project(irreducible)
+        for invalid in ({"vlan":4095},{"vlan":100,"vlanEnd":99},{"vlan":100,"flags":["PRIVATE_SENTINEL"]}):
+            broken = source[:-1]+[{**source[-1],"vlans":[*source[-1]["vlans"][:-1],invalid]}]
+            with self.assertRaises(ValueError):
+                project(broken)
+        with self.assertRaises(ValueError):
+            project([*source,source[0]])
+        with self.assertRaisesRegex(ValueError,"Projection input bound"):
+            e._project_stdout(kind,b" "* (e.PROJECTION_CAP+1),node="fixture")
+
+    def test_pci_optional_devicename_is_discarded_and_replayable(self):
+        kind = "p2-pci"
+        header = b"0000:00:01.0 0106: 8086:1234 (rev 02)\n"
+        driver = b"\tKernel driver in use: ahci\n"
+        state, original = e._project_stdout(kind,header+driver,node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        for label in (b"\tDeviceName: PRIVATE_SENTINEL\n",
+                      b"\tDeviceName: PRIVATE_SENTINEL\tSubsystem: 8086:5678\n"):
+            state, data = e._project_stdout(kind,header+label+driver,node="fixture")
+            self.assertEqual((state,data),("SUCCESS",original))
+            self.assertNotIn(b"PRIVATE_SENTINEL",data)
+            self.assertTrue(e._verify_projected_stdout(kind,data,node="fixture"))
+            self.assertEqual(json.loads(data)[0]["driver"],"ahci")
+        state, no_driver = e._project_stdout(kind,header+b"\tDeviceName: PRIVATE_SENTINEL\n",node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertIsNone(json.loads(no_driver)[0]["driver"])
+        for invalid in (b"\tDeviceName: x\n\tDeviceName: y\n", b"\tDeviceName: x\tKernel driver in use: fake\n",
+                        b"\tDeviceName: "+b"x"*1024+b"\n",b"\tDeviceName: x\x1b[31m\n",
+                        b"\tDeviceName: x0000:00:02.0 0106: 8086:1234\n",
+                        b"\tUnknown: x\n",driver+b"\tDeviceName: x\n",
+                        driver+driver,header):
+            with self.subTest(invalid=invalid[:40]), self.assertRaises(ValueError):
+                e._project_stdout(kind,header+invalid,node="fixture")
+        self.assertFalse(e._verify_projected_stdout(kind,b'[{"address":"PRIVATE_SENTINEL"}]',node="fixture"))
 
     def test_p3_residual_network_and_management_metadata(self):
         for kind,value in (("p3-nft-rules",json.dumps({"nftables":[{"metainfo":{}},{"table":{"family":"inet","name":"PRIVATE_SENTINEL"}},{"chain":{"family":"inet","name":"PRIVATE_SENTINEL"}},{"rule":{"family":"inet","expr":["PRIVATE_SENTINEL"]}}]}).encode()),("p3-iptables-rules",b"*filter\n:INPUT DROP [0:0]\n-A INPUT -m comment --comment PRIVATE_SENTINEL -j ACCEPT\nCOMMIT\n")):
