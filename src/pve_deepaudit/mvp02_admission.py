@@ -74,12 +74,118 @@ def _update_binding(record, commit):
     return dict(record)
 
 
-def _reserved_update(commit, *, consume=False, expected=None):
-    """Reuse the existing private update ledger, never refund an attempt.
+def _terminal_claims(commit, active, *, update, deadline, require_empty=False):
+    """Reconcile current-version private claims with already sealed receipts.
 
-    v2 records are not interpreted as v3 approval. The existing release lock
-    surrounds this check and consumption; _publish also denies overwrite and
-    uncommitted remnants after interruption.
+    The caller holds the existing active release lock. This is a bounded
+    metadata check, not a new replay or a live collection. Historical v2
+    one-use markers remain opaque and are never upgraded to v3 authority.
+    """
+    import os
+    from . import local_audit as raw
+    directory = rm.NATIVE_SESSION_LEDGER
+    rm._protected_parent(directory)
+    ledger = raw._private_dir(directory)
+    audit_fd = None
+    try:
+        names = os.listdir(ledger)
+        _require(len(names) < 8192)
+        snapshot = raw._file_snapshot(ledger)
+        _require(set(names) == set(snapshot))
+        updates = 0
+        sessions = set()
+        for name in names:
+            _require(deadline.remaining_ns(collection=True) > 0)
+            _require(re.fullmatch(r"[0-9a-f]{64}\.used", name) is not None)
+            data = raw._read_blob(ledger, name, 4096, metadata=True)
+            if not data:  # original v2 one-use marker, no v3 claim
+                continue
+            claim = json.loads(data, object_pairs_hook=rm._pairs)
+            _require(type(claim) is dict)
+            if claim.get("schema") == "pve-deepaudit-admin-launch-v1":
+                _require(_hex(claim.get("commit"), 40) and claim["commit"] != commit)
+                continue
+            _require(set(claim) == {"schema", "plan_sha256", "session", "commit"}
+                     and claim["schema"] == PLAN_SCHEMA and _hex(claim["commit"], 40)
+                     and _hex(claim["plan_sha256"], 64)
+                     and type(claim["session"]) is str
+                     and re.fullmatch(r"run-[0-9a-f]{32}", claim["session"]) is not None
+                     and data == _canonical(claim))
+            if claim["commit"] != commit:
+                continue
+            _require(not require_empty and claim["session"] not in sessions)
+            session = claim["session"]
+            sessions.add(session)
+            if audit_fd is None:
+                audit_fd = raw._private_dir(rm.NATIVE_AUDIT_ROOT)
+            leaf_path = rm.NATIVE_AUDIT_ROOT / session
+            leaf = raw._private_dir(leaf_path)
+            try:
+                outer = raw._meta(leaf, "manifest.json")
+                _require(type(outer) is dict and set(outer) == {
+                    "schema", "session", "boot", "node", "window", "source_sha256",
+                    "admission", "collection_started_elapsed_ns"}
+                    and outer["schema"] == "pve-deepaudit-native-c06-v1"
+                    and outer["session"] == session)
+                admission = validate_start_manifest(outer["admission"])
+                _require(admission["session"] == session and admission["commit"] == commit
+                         and admission["plan_sha256"] == claim["plan_sha256"]
+                         and outer["boot"] == admission["boot"]
+                         and outer["source_sha256"] == admission["registry_sha256"]
+                         and type(outer["collection_started_elapsed_ns"]) is int
+                         and 0 <= outer["collection_started_elapsed_ns"] < COLLECTION_SECONDS * NS
+                         and all(admission.get(k) == v for k, v in active.items())
+                         and name == _sha(admission["approval_id"].encode("ascii")) + ".used")
+                prior_update = admission["signed_plan"].get("update")
+                if prior_update is not None:
+                    _require(update is not None and prior_update == update)
+                    updates += 1
+                report = raw._meta(leaf, "report.json")
+                binding = native_result_binding(admission, True)
+                _require(type(report) is dict and report.get("private_only") is True
+                         and report.get("full_inventory_verified") is False
+                         and all(_canonical(report.get(k)) == _canonical(v) for k, v in binding.items()))
+                receipt = raw._meta(audit_fd, session + "-native-verification.json")
+                _require(type(receipt) is dict and type(receipt.get("exit_code")) is int
+                         and receipt["exit_code"] in (0, 1))
+                status = {0: "BOUNDED_SUCCESS", 1: "PARTIAL"}[receipt["exit_code"]]
+                _require(report.get("state") == status)
+                closure = {"schema": "pve-deepaudit-native-deep-receipt-v1",
+                           **{k: admission[k] for k in ("profile", "session", "commit",
+                               "manifest_sha256", "registry_sha256", "plan_sha256")},
+                           "admission_sha256": _sha(_canonical(admission)),
+                           "actual_options": admission["approved_options"], "actual_options_verified": True,
+                           "actual_pve": True, "observation_scope": binding["observation_scope"],
+                           "full_inventory_verified": False, "audit_status": status,
+                           "exit_code": receipt["exit_code"], "report_sha256": ex._digest(report)}
+                _require(_canonical(raw._meta(leaf, "native-closure.json")) == _canonical(closure))
+                body = {**closure, "integrity_verified": True}
+                expected = {**body, "replay": {"state": "REPLAY_VERIFIED", "integrity_verified": True,
+                                              "result_sha256": ex._digest(body)}}
+                _require(_canonical(receipt) == _canonical(expected)
+                         and _canonical(raw._meta(audit_fd, session + "-native-verification.json")) == _canonical(expected))
+                raw._check_binding(audit_fd, session, leaf)
+                raw._check_path_binding(leaf_path, leaf)
+            finally:
+                os.close(leaf)
+        _require(updates == (1 if update is not None else 0)
+                 and deadline.remaining_ns(collection=True) > 0)
+        raw._finish_snapshot(directory, ledger, snapshot)
+        if audit_fd is not None:
+            raw._check_path_binding(rm.NATIVE_AUDIT_ROOT, audit_fd)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, RecursionError) as exc:
+        raise rm.ReleaseDenied("Native audit history requires operator reconciliation") from exc
+    finally:
+        if audit_fd is not None:
+            os.close(audit_fd)
+        os.close(ledger)
+
+
+def _reserved_update(commit, *, consume=False, expected=None, active=None, deadline=None):
+    """Preserve the one-use update ledger; admit only reconciled new approvals.
+
+    v2 records are not interpreted as v3 approval. The release lock surrounds
+    this check and consumption. A consumed record alone is never terminal.
     """
     import os
     from . import local_audit as raw
@@ -87,7 +193,14 @@ def _reserved_update(commit, *, consume=False, expected=None):
     folder = rm.NATIVE_AUDIT_ROOT.parent
     stem = "integration-update-" + commit
     marker = folder / (stem + ".reserved")
+    name = stem + ".audit-consumed"
+    # A missing final name is not proof of absence if publication was interrupted.
+    _require(not any(os.path.lexists(folder / (n + suffix))
+                     for n in (marker.name, name) for suffix in (".pending", ".checkpoint.pending")))
     if not consume and not os.path.lexists(marker):
+        _require(not os.path.lexists(folder / name))
+        if active is not None:
+            _terminal_claims(commit, active, update=None, deadline=deadline)
         return None
     rm._protected_parent(folder)
     fd = raw._private_dir(folder)
@@ -98,16 +211,31 @@ def _reserved_update(commit, *, consume=False, expected=None):
             return None
         record = _update_binding(record, commit)
         _require(data == _canonical(record))
-        name = stem + ".audit-consumed"
-        _require(not any(os.path.lexists(folder / (name + suffix))
-                         for suffix in ("", ".pending", ".checkpoint.pending")))
+        if os.path.lexists(folder / name):
+            _require(not consume and active is not None
+                     and _private_approval_input(folder / name, 8192) == data
+                     and active["control_manifest_sha256"] == record["control_manifest_sha256"]
+                     and active["manifest_sha256"] == record["release_manifest_sha256"])
+            _terminal_claims(commit, active, update=record, deadline=deadline)
+            raw._check_path_binding(folder, fd)
+            return None
         if consume:
             _require(record == expected)
             raw._check_path_binding(folder, fd)
             raw._publish(fd, name, record)
+        elif active is not None:
+            _terminal_claims(commit, active, update=None, deadline=deadline, require_empty=True)
         return record
     finally:
         os.close(fd)
+
+
+def _history_binding(review, control_commit, control_manifest_sha256, target_sha256):
+    """Bind old terminal metadata to independent active installation and host."""
+    return {**{k: review[k] for k in ("profile", "commit", "release_id", "manifest_sha256",
+                                      "registry_sha256", "review_sha256")},
+            "control_commit": control_commit, "control_manifest_sha256": control_manifest_sha256,
+            "target_sha256": target_sha256}
 
 
 def _operator_deadline(start, boot):
@@ -213,7 +341,9 @@ def _native_admission(expected_commit, data, signature, *, target_sha256, sessio
                  and meta.st_nlink == 1 and not meta.st_mode & 0o022)
         verified = verify_plan(data, signature, signers, review=review, control_commit=control_commit,
                                control_manifest_sha256=control["manifest_sha256"], target_sha256=target_sha256,
-                               now=int(time.time()), update=_reserved_update(expected_commit))
+                               now=int(time.time()), update=_reserved_update(expected_commit,
+                                   active=_history_binding(review, control_commit, control["manifest_sha256"], target_sha256),
+                                   deadline=deadline))
         manifest = start_manifest(verified, session=session, boot=ex._boot_id(), deadline=deadline)
         _require(verified["plan"]["issued_at"] <= int(time.time()) < verified["plan"]["expires_at"])
         _require(ex._boot_id() == manifest["boot"] and deadline.remaining_ns(collection=True) > 0)
@@ -380,7 +510,9 @@ def native_deep_plan(expected_commit, approval_id, issued_at, expires_at):
         _require(type(issued_at) is int and type(expires_at) is int and issued_at <= int(time.time()) < expires_at)
         return make_plan(review, control_commit=control_commit, control_manifest_sha256=control["manifest_sha256"],
                          target_sha256=target, approval_id=approval_id, issued_at=issued_at, expires_at=expires_at,
-                         update=_reserved_update(expected_commit))
+                         update=_reserved_update(expected_commit,
+                             active=_history_binding(review, control_commit, control["manifest_sha256"], target),
+                             deadline=SessionDeadline()))
 
 
 def native_deep_export(expected_commit,session,admission_sha256,receipt_sha256,confirmation):

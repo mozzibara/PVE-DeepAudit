@@ -409,6 +409,8 @@ class DeepAdmissionTests(unittest.TestCase):
                          "window": {"node": "fixture", "since": 1, "until": 2},
                          "source_sha256": admission["registry_sha256"], "admission": admission,
                          "collection_started_elapsed_ns": 0}
+                report = {**a.native_result_binding(admission, True), "private_only": True,
+                          "full_inventory_verified": False, "state": "PARTIAL"}
                 closure = {"schema": "pve-deepaudit-native-deep-receipt-v1",
                            **{k: admission[k] for k in ("profile", "session", "commit",
                               "manifest_sha256", "registry_sha256", "plan_sha256")},
@@ -416,11 +418,12 @@ class DeepAdmissionTests(unittest.TestCase):
                            "actual_options": admission["approved_options"], "actual_options_verified": True,
                            "actual_pve": True, "observation_scope": "recorded-native-discovery-not-live-replay",
                            "full_inventory_verified": False, "audit_status": "PARTIAL",
-                           "exit_code": 1, "report_sha256": "9"*64}
+                           "exit_code": 1, "report_sha256": ex._digest(report)}
                 body = {**closure, "integrity_verified": True}
                 receipt = {**body, "replay": {"state": "REPLAY_VERIFIED", "integrity_verified": True,
                                               "result_sha256": ex._digest(body)}}
-                for path, document in ((leaf/"manifest.json", outer), (leaf/"native-closure.json", closure),
+                for path, document in ((leaf/"manifest.json", outer), (leaf/"report.json", report),
+                                       (leaf/"native-closure.json", closure),
                                        (audits/(session+"-native-verification.json"), receipt)):
                     path.write_bytes(a._canonical(document))
                     path.chmod(0o600)
