@@ -394,6 +394,65 @@ class DeepAdmissionTests(unittest.TestCase):
                     with self.assertRaises(rm.ReleaseDenied):
                         with a._native_admission(release["commit"],data,self.signature,**kwargs):
                             self.fail("consumed update admitted twice")
+            # A separate synthetic terminal state, not recovery or a live run.
+            # The real collector publishes this receipt only after replay and
+            # containment cleanup. Preserve the existing interrupted-state test.
+            audits = folder / "audits"
+            audits.mkdir(mode=0o700)
+
+            def finish_fixture(admission):
+                session = admission["session"]
+                leaf = audits / session
+                leaf.mkdir(mode=0o700)
+                outer = {"schema": "pve-deepaudit-native-c06-v1", "session": session,
+                         "boot": admission["boot"], "node": "fixture",
+                         "window": {"node": "fixture", "since": 1, "until": 2},
+                         "source_sha256": admission["registry_sha256"], "admission": admission,
+                         "collection_started_elapsed_ns": 0}
+                closure = {"schema": "pve-deepaudit-native-deep-receipt-v1",
+                           **{k: admission[k] for k in ("profile", "session", "commit",
+                              "manifest_sha256", "registry_sha256", "plan_sha256")},
+                           "admission_sha256": a._sha(a._canonical(admission)),
+                           "actual_options": admission["approved_options"], "actual_options_verified": True,
+                           "actual_pve": True, "observation_scope": "recorded-native-discovery-not-live-replay",
+                           "full_inventory_verified": False, "audit_status": "PARTIAL",
+                           "exit_code": 1, "report_sha256": "9"*64}
+                body = {**closure, "integrity_verified": True}
+                receipt = {**body, "replay": {"state": "REPLAY_VERIFIED", "integrity_verified": True,
+                                              "result_sha256": ex._digest(body)}}
+                for path, document in ((leaf/"manifest.json", outer), (leaf/"native-closure.json", closure),
+                                       (audits/(session+"-native-verification.json"), receipt)):
+                    path.write_bytes(a._canonical(document))
+                    path.chmod(0o600)
+                return audits/(session+"-native-verification.json")
+
+            receipt_path = finish_fixture(manifest)
+            receipt_bytes = receipt_path.read_bytes()
+            fresh = a.make_plan(**self.binding, approval_id="3"*32, issued_at=100, expires_at=200)
+            with patch.object(rm, "_command"), patch.object(a,"native_target_identity",return_value=("fixture","f"*64)):
+                for suffix in (".pending", ".checkpoint.pending"):
+                    pending = Path(str(consumed)+suffix)
+                    pending.touch(mode=0o600)
+                    with self.assertRaises(rm.ReleaseDenied):
+                        a.native_deep_plan(release["commit"],"3"*32,100,200)
+                    pending.unlink()
+                receipt_path.write_bytes(a._canonical({**json.loads(receipt_bytes), "plan_sha256":"0"*64}))
+                with self.assertRaises(rm.ReleaseDenied):
+                    a.native_deep_plan(release["commit"],"3"*32,100,200)
+                receipt_path.write_bytes(receipt_bytes)
+                self.assertEqual(a.native_deep_plan(release["commit"],"3"*32,100,200),fresh)
+                for digit in ("3","4"):
+                    standalone = a.make_plan(**self.binding,approval_id=digit*32,issued_at=100,expires_at=200)
+                    with a._native_admission(release["commit"],standalone,self.signature,
+                                             target_sha256="f"*64,session="run-"+digit*32) as (next_manifest,_):
+                        self.assertNotIn("update",next_manifest["signed_plan"])
+                    finish_fixture(next_manifest)
+                    for used in (update,standalone):
+                        with self.assertRaises(rm.ReleaseDenied):
+                            with a._native_admission(release["commit"],used,self.signature,**kwargs):
+                                self.fail("used approval admitted")
+                self.assertEqual(len(list(ledger.glob("*.used"))),3)
+                self.assertEqual(receipt_path.read_bytes(),receipt_bytes)
         self.assertEqual(consumed.read_bytes(),a._canonical(record))
 
     def test_operator_deadline_is_original_boot_clock_not_new_budget(self):
