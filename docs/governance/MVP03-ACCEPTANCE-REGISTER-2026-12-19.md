@@ -1,12 +1,12 @@
-# MVP03 Acceptance Register — STEP00–01 closure
-2026-12-19 KST. Applies only to MVP03 scope and bounded cause selection; not product, operational or release acceptance. Authority and evidence: [approved scope and closure](./MVP03-STEP00-01-APPROVAL-AND-REQUIRED-SCOPE-2026-12-18.md); [registered scope](./MVP03-UNIVERSAL-SCOPE-V1.md); [Residual Register](./MVP03-RESIDUAL-REGISTER-2026-12-19.md). Original scope document is the immutable registration proposal, superseded only as to approval status by the approval/closure record.
+# MVP03 Acceptance Register — STEP00–02 bounded acceptance
+2026-12-19 KST. Applies to MVP03 scope, bounded cause selection and exact W1 offline package acceptance; not operational or release acceptance. Authority and evidence: [approved scope and closure](./MVP03-STEP00-01-APPROVAL-AND-REQUIRED-SCOPE-2026-12-18.md); [registered scope](./MVP03-UNIVERSAL-SCOPE-V1.md); [Residual Register](./MVP03-RESIDUAL-REGISTER-2026-12-19.md). Original scope document is the immutable registration proposal, superseded only as to approval status by the approval/closure record.
 | Gate | Status | Evidence / exit condition |
 |---|---|---|
 | STEP00 | APPROVED | Explicit 2026-12-18 owner approval C01–12/T01–18 + A01–04; constraints unchanged. |
 | STEP01 / BAK-18 | COMPLETE_BOUNDED | 179 comparison fields, 38 zero-qualified rows classified P9/D7/I12/L10; source and existing safe L09/field evidence; 61-row Blueprint top-level crosswalk reused, not clause-level audit. |
 | STEP01 targeted private cause review | PASS_BOUNDED | Operator exit 0, selected JSON 23, local archive/descriptor and recorded replay receipt binding; selected report hashes; no external independent digest pin or new replay. Remaining unknowns have explicit disposition/owner in residual register. |
 | BAK-18 issue closure | AUTHORIZED_BOUNDED | Owner 2026-12-19 closure instruction; canonical registers stored and verified before Linear Done; no claim all causes resolved. |
-| STEP02 / W1 / BAK-19 | OPEN | C01/C05, T01–05/17/18; PR #164 separate verification and acceptance. |
+| STEP02 / W1 / BAK-19 | COMPLETE_BOUNDED / PASS_EQUIVALENT_EVIDENCE | Owner A approval MVP03-W1-EQUIVALENT-ACCEPTANCE-V1; exact candidate 4f1fc370962f3a61ed410132f41c0413f4f59ddd / fd885210f0671816e3048d8d0adc4940ded6732c; T01–05/17/18 PASS_BOUNDED 7/7. Dedicated run 50491733862 attempt 1 and 2 FAILURE retained, latest 8/9 workflows and 13/14 jobs. Exact bootstrap job 155795635239 both fixed tests PASS; attempt 2 python313 PASS. RR06 OPEN. Closure authorized after persistence verification; PR #164 unmerged. |
 | STEP03 / W2 | OPEN | C02/A01/A02, T06/07/14/17; bounded typed declaration/resource scope. |
 | STEP04 / W3 | OPEN | C03/C04/A01/A03, T08–10/17; guarded route detail/diagnosis. |
 | STEP05 / W4 | OPEN | C06–09/A01–03, T11–15/17; correction and qualification. |
@@ -15,3 +15,5 @@
 | STEP08 | OPEN | Exact offline candidate, relevant CI/kit and historical replay compatibility per LEAN. |
 | STEP09–10 | HOLD_SEPARATE_APPROVAL | Repeat actual audit and rebuilt-host acceptance/freeze require distinct owner authorization. |
 MVP01 1ff0695db48bdb11b8c830d431eeb8c5f72829af/tree 9c56eb0946706243a30144eed3904df77674a348 FROZEN; MVP02 9cda842fd0dfcc6d60aa2d960796c7686d25240c/tree 2ab3dc83eb6451fb7a2cd30c9ae0d4a8b82dc9dd FROZEN_BOUNDED. Existing V12/V13/V14, F04/F05 and BAK-16/17 unchanged. Production HOLD, Auto Deploy DISABLED. No new operational authority.
+
+W1 owner-approved equivalent evidence is package-specific, not whole MVP03 offline/release or live acceptance, not a CI check override. See the STEP02 decision appendix in the Governance record for exact logs, digests and contract dispositions. W2 is the next mandatory package. STEP08 requires relevant exact-candidate revalidation; no automatic carry-forward of this exception.
