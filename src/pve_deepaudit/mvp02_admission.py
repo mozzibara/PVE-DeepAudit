@@ -88,12 +88,22 @@ def _terminal_claims(commit, active, *, update, deadline, require_empty=False):
     ledger = raw._private_dir(directory)
     audit_fd = None
     try:
+        # Independently enumerate the native run namespace as well as claims.
+        # Otherwise a removed or zeroed standalone claim can be mistaken for
+        # an absent claim or an opaque v2 marker and its approval reused.
+        rm._protected_parent(rm.NATIVE_AUDIT_ROOT)
+        audit_fd = raw._private_dir(rm.NATIVE_AUDIT_ROOT)
+        audit_names = os.listdir(audit_fd)
+        _require(len(audit_names) < 16384)
+        audit_snapshot = raw._file_snapshot(audit_fd)
+        _require(set(audit_names) == set(audit_snapshot))
         names = os.listdir(ledger)
         _require(len(names) < 8192)
         snapshot = raw._file_snapshot(ledger)
         _require(set(names) == set(snapshot))
         updates = 0
         sessions = set()
+        all_claims = {}
         for name in names:
             _require(deadline.remaining_ns(collection=True) > 0)
             _require(re.fullmatch(r"[0-9a-f]{64}\.used", name) is not None)
@@ -111,13 +121,13 @@ def _terminal_claims(commit, active, *, update, deadline, require_empty=False):
                      and type(claim["session"]) is str
                      and re.fullmatch(r"run-[0-9a-f]{32}", claim["session"]) is not None
                      and data == _canonical(claim))
+            session = claim["session"]
+            _require(session not in all_claims)
+            all_claims[session] = claim
             if claim["commit"] != commit:
                 continue
-            _require(not require_empty and claim["session"] not in sessions)
-            session = claim["session"]
+            _require(not require_empty)
             sessions.add(session)
-            if audit_fd is None:
-                audit_fd = raw._private_dir(rm.NATIVE_AUDIT_ROOT)
             leaf_path = rm.NATIVE_AUDIT_ROOT / session
             leaf = raw._private_dir(leaf_path)
             try:
@@ -168,11 +178,54 @@ def _terminal_claims(commit, active, *, update, deadline, require_empty=False):
                 raw._check_path_binding(leaf_path, leaf)
             finally:
                 os.close(leaf)
+        # The native v3 runner owns run-<hex> at the top-level audit root;
+        # v2 Personal and administrative runs use separate namespaces.
+        # Check both final and interrupted receipt names. Do not replay or
+        # reinterpret a historical version's reports.
+        for name in audit_names:
+            _require(deadline.remaining_ns(collection=True) > 0)
+            match = re.fullmatch(r"(run-[0-9a-f]{32})(-native-verification\.json(?:\.pending|\.checkpoint\.pending)?)?", name)
+            if match is None:
+                continue
+            session, receipt_name = match.groups()
+            _require(session in all_claims)
+            claim = all_claims[session]
+            if claim["commit"] == commit:
+                _require(session in sessions)
+                continue  # current claims already require exact terminal evidence
+            # A historical claim cannot hide a current run by changing only
+            # its commit. Check available historical identity metadata, while
+            # leaving an interrupted historical run and its consumed slot intact.
+            if receipt_name:
+                if receipt_name != "-native-verification.json":
+                    continue
+                prior = raw._meta(audit_fd, name)
+                _require(type(prior) is dict and prior.get("session") == session
+                         and prior.get("commit") == claim["commit"]
+                         and prior.get("plan_sha256") == claim["plan_sha256"])
+            else:
+                leaf_path = rm.NATIVE_AUDIT_ROOT / session
+                leaf = raw._private_dir(leaf_path)
+                try:
+                    try:
+                        prior = raw._meta(leaf, "manifest.json")
+                    except FileNotFoundError:
+                        # No completed receipt means this can be an earlier
+                        # version's interrupted, still-consumed run.
+                        _require(session + "-native-verification.json" not in audit_snapshot)
+                    else:
+                        _require(type(prior) is dict and prior.get("schema") == "pve-deepaudit-native-c06-v1"
+                                 and prior.get("session") == session and type(prior.get("admission")) is dict
+                                 and prior["admission"].get("commit") == claim["commit"]
+                                 and prior["admission"].get("plan_sha256") == claim["plan_sha256"])
+                    raw._check_binding(audit_fd, session, leaf)
+                    raw._check_path_binding(leaf_path, leaf)
+                finally:
+                    os.close(leaf)
         _require(updates == (1 if update is not None else 0)
                  and deadline.remaining_ns(collection=True) > 0)
         raw._finish_snapshot(directory, ledger, snapshot)
-        if audit_fd is not None:
-            raw._check_path_binding(rm.NATIVE_AUDIT_ROOT, audit_fd)
+        raw._finish_snapshot(rm.NATIVE_AUDIT_ROOT, audit_fd, audit_snapshot)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, RecursionError) as exc:
         raise rm.ReleaseDenied("Native audit history requires operator reconciliation") from exc
     finally:
@@ -208,6 +261,8 @@ def _reserved_update(commit, *, consume=False, expected=None, active=None, deadl
         data = _private_approval_input(marker, 8192)
         record = json.loads(data, object_pairs_hook=rm._pairs)
         if not consume and type(record) is dict and record.get("schema") == "pve-deepaudit-native-update-attempt-v1":
+            if active is not None:
+                _terminal_claims(commit, active, update=None, deadline=deadline)
             return None
         record = _update_binding(record, commit)
         _require(data == _canonical(record))
@@ -313,6 +368,33 @@ def start_manifest(verified, *, session, boot, deadline):
             "fixture_only": False, "full_inventory_verified": False}
 
 
+def _publish_deep_claim(approval_id, claim):
+    """Reuse exclusive checkpointed publication, not a zero-length v2 marker.
+
+    Under the release lock a pending or checkpoint-pending file blocks the
+    next admission. No new on-disk schema; the final name and bytes stay
+    compatible with existing v3 claims. Never remove or refund a used slot.
+    """
+    import os
+    from . import local_audit as raw
+    _require(_hex(approval_id, 32))
+    directory = rm.NATIVE_SESSION_LEDGER
+    rm._protected_parent(directory)
+    fd = raw._private_dir(directory)
+    name = _sha(approval_id.encode("ascii")) + ".used"
+    try:
+        _require(len(os.listdir(fd)) < 8192 and not raw._metadata_pending(fd, name))
+        raw._check_path_binding(directory, fd)
+        raw._publish(fd, name, claim)
+        _require(not raw._metadata_pending(fd, name)
+                 and raw._read_blob(fd, name, 4096, metadata=True) == _canonical(claim))
+        raw._check_path_binding(directory, fd)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise rm.ReleaseDenied("Native session claim requires operator reconciliation") from exc
+    finally:
+        os.close(fd)
+
+
 @contextmanager
 def _native_admission(expected_commit, data, signature, *, target_sha256, session, deadline=None):
     """Internal runner boundary; no public invocation or launch path.
@@ -351,10 +433,9 @@ def _native_admission(expected_commit, data, signature, *, target_sha256, sessio
         # A crash between the two claims remains a spent update, not a retry.
         if "update" in verified["plan"]:
             _reserved_update(expected_commit, consume=True, expected=verified["plan"]["update"])
-        rm._protected_parent(rm.NATIVE_SESSION_LEDGER)
-        rm._claim_native_session(rm.NATIVE_SESSION_LEDGER, verified["plan"]["approval_id"],
-                                 receipt=_canonical({"schema": PLAN_SCHEMA, "plan_sha256": verified["plan_sha256"],
-                                                     "session": session, "commit": expected_commit}))
+        _publish_deep_claim(verified["plan"]["approval_id"], {
+            "schema": PLAN_SCHEMA, "plan_sha256": verified["plan_sha256"],
+            "session": session, "commit": expected_commit})
         token = _ACTIVE.set((manifest, _canonical(manifest), deadline))
         try:
             yield manifest, deadline

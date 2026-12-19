@@ -83,6 +83,11 @@ class DeepAdmissionTests(unittest.TestCase):
     def test_lock_and_durable_consume_before_yield_no_refund(self):
         ledger = self.folder / "ledger"
         ledger.mkdir(mode=0o700)
+        audits = self.folder / "audits"
+        audits.mkdir(mode=0o700)
+        # Opaque historical v2 one-use marker remains compatible.
+        old_marker = ledger / (a._sha(("9" * 32).encode("ascii")) + ".used")
+        old_marker.touch(mode=0o600)
         events = []
         release = {"commit": "a" * 40, "release_id": self.review["release_id"], "manifest_sha256": "b" * 64}
 
@@ -101,10 +106,10 @@ class DeepAdmissionTests(unittest.TestCase):
              patch.object(rm, "verify_bundle", return_value={"commit": "d" * 40, "manifest_sha256": "e" * 64}), \
              patch.object(rm, "review_deep_profile", return_value=self.review), \
              patch.object(rm, "native_services_inactive", return_value=True), patch.object(rm, "_protected_parent"), \
-             patch.object(rm, "NATIVE_SESSION_LEDGER", ledger), patch.object(rm, "_command"), \
-             patch.object(a.time, "time", return_value=150), \
+             patch.object(rm, "NATIVE_SESSION_LEDGER", ledger), patch.object(rm, "NATIVE_AUDIT_ROOT", audits), \
+             patch.object(rm, "_command"), patch.object(a.time, "time", return_value=150), \
              patch.object(a.ex, "_boot_id", return_value="12345678-1234-1234-1234-123456789abc"):
-            # Only the fixture's signature metadata is mocked; the O_EXCL/fsync claim is real.
+            # Only signature metadata is mocked; claim publication is real.
             from types import SimpleNamespace
             original = Path.lstat
             def metadata(path):
@@ -114,7 +119,8 @@ class DeepAdmissionTests(unittest.TestCase):
                     with a._native_admission(release["commit"], self.raw, self.signature,
                                              target_sha256="f" * 64, session="run-" + "2" * 32) as (manifest, _):
                         self.assertEqual(events, ["locked"])
-                        self.assertEqual(len(list(ledger.glob("*.used"))), 1)
+                        self.assertEqual(len(list(ledger.glob("*.used"))), 2)
+                        self.assertEqual(old_marker.read_bytes(), b"")
                         self.assertEqual(manifest["state"], "ADMITTED_NOT_STARTED")
                         raise RuntimeError("interrupted")
                 with self.assertRaises(rm.ReleaseDenied):
@@ -348,6 +354,8 @@ class DeepAdmissionTests(unittest.TestCase):
         consumed = reserved.with_suffix(".audit-consumed")
         reserved.write_bytes(a._canonical(record))
         reserved.chmod(0o600)
+        audits = folder / "audits"
+        audits.mkdir(mode=0o700)
         update = a.make_plan(**self.binding, approval_id="1"*32, issued_at=100, expires_at=200, update=record)
         with patch.object(rm,"_command") as command:
             with self.assertRaises(rm.ReleaseDenied):
@@ -397,9 +405,6 @@ class DeepAdmissionTests(unittest.TestCase):
             # A separate synthetic terminal state, not recovery or a live run.
             # The real collector publishes this receipt only after replay and
             # containment cleanup. Preserve the existing interrupted-state test.
-            audits = folder / "audits"
-            audits.mkdir(mode=0o700)
-
             def finish_fixture(admission):
                 session = admission["session"]
                 leaf = audits / session
@@ -456,7 +461,57 @@ class DeepAdmissionTests(unittest.TestCase):
                                 self.fail("used approval admitted")
                 self.assertEqual(len(list(ledger.glob("*.used"))),3)
                 self.assertEqual(receipt_path.read_bytes(),receipt_bytes)
+                # A missing/truncated standalone claim must not be interpreted
+                # as clean history or a legacy empty marker. A falsely changed
+                # commit must not hide this current terminal session either.
+                marker = ledger / (a._sha(("4"*32).encode("ascii")) + ".used")
+                original_claim = marker.read_bytes()
+                for bad in (None, b"", a._canonical({**json.loads(original_claim), "commit":"0"*40})):
+                    with self.subTest(claim=bad):
+                        if bad is None:
+                            marker.unlink()
+                        else:
+                            marker.write_bytes(bad)
+                        try:
+                            with self.assertRaises(rm.ReleaseDenied):
+                                a.native_deep_plan(release["commit"],"5"*32,100,200)
+                        finally:
+                            marker.write_bytes(original_claim)
+                            marker.chmod(0o600)
+                for suffix in (".pending", ".checkpoint.pending"):
+                    pending = Path(str(marker)+suffix)
+                    pending.touch(mode=0o600)
+                    try:
+                        with self.assertRaises(rm.ReleaseDenied):
+                            a.native_deep_plan(release["commit"],"5"*32,100,200)
+                    finally:
+                        pending.unlink()
+                self.assertEqual(a.native_deep_plan(release["commit"],"5"*32,100,200),
+                                 a.make_plan(**self.binding,approval_id="5"*32,issued_at=100,expires_at=200))
         self.assertEqual(consumed.read_bytes(),a._canonical(record))
+
+    def test_deep_claim_interrupted_checkpoint_stays_blocked(self):
+        from pve_deepaudit import local_audit as raw
+        ledger = self.folder / "claims"
+        ledger.mkdir(mode=0o700)
+        audits = self.folder / "audits"
+        audits.mkdir(mode=0o700)
+        claim = {"schema": a.PLAN_SCHEMA, "plan_sha256": a._sha(self.raw),
+                 "session": "run-"+"2"*32, "commit": "a"*40}
+        active = a._history_binding(self.review, "d"*40, "e"*64, "f"*64)
+        with patch.object(rm, "_protected_parent"), patch.object(rm, "NATIVE_SESSION_LEDGER", ledger), \
+             patch.object(rm, "NATIVE_AUDIT_ROOT", audits):
+            with patch.object(raw, "_rename_noreplace", side_effect=OSError("interrupted publication")):
+                with self.assertRaises(rm.ReleaseDenied):
+                    a._publish_deep_claim("1"*32, claim)
+            name = a._sha(("1"*32).encode("ascii")) + ".used"
+            self.assertFalse((ledger/name).exists())
+            self.assertTrue((ledger/(name+".pending")).exists())
+            self.assertTrue((ledger/(name+".checkpoint.pending")).exists())
+            with self.assertRaises(rm.ReleaseDenied):
+                a._terminal_claims("a"*40, active, update=None, deadline=SessionDeadline())
+            with self.assertRaises(rm.ReleaseDenied):
+                a._publish_deep_claim("1"*32, claim)
 
     def test_operator_deadline_is_original_boot_clock_not_new_budget(self):
         from pve_deepaudit import mvp02_scheduler as scheduler
