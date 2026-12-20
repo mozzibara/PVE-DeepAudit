@@ -17,3 +17,11 @@
 MVP01 1ff0695db48bdb11b8c830d431eeb8c5f72829af/tree 9c56eb0946706243a30144eed3904df77674a348 FROZEN; MVP02 9cda842fd0dfcc6d60aa2d960796c7686d25240c/tree 2ab3dc83eb6451fb7a2cd30c9ae0d4a8b82dc9dd FROZEN_BOUNDED. Existing V12/V13/V14, F04/F05 and BAK-16/17 unchanged. Production HOLD, Auto Deploy DISABLED. No new operational authority.
 
 W1 owner-approved equivalent evidence is package-specific, not whole MVP03 offline/release or live acceptance, not a CI check override. See the STEP02 decision appendix in the Governance record for exact logs, digests and contract dispositions. W2 is the next mandatory package. STEP08 requires relevant exact-candidate revalidation; no automatic carry-forward of this exception.
+
+## 2026-12-20 — W2 field policy decision (not implementation acceptance)
+| Gate | Status | Evidence / exit condition |
+|---|---|---|
+| STEP03 / W2 / BAK-20 field policy | APPROVED_FIELD_POLICY_BOUNDED | [MVP03-W2-MINIMUM-PRIVACY-ALLOWLIST-V1](./MVP03-W2-MINIMUM-PRIVACY-ALLOWLIST-V1.md); exact P/T and S1/S2/M/Z approved, E/X/D unchanged; original SHA-256 af4bd2ed36f2be9484f6a49e210e745358c7e78360299f540cca91fb690d3d61. |
+| STEP03 / W2 product | PARTIAL_IMPLEMENTATION / OPEN | 03510c9ef824d9f0405349727d483319407e23b3; exact CI 8/9 workflows, 12/14 jobs; [independent review](https://github.com/mozzibara/PVE-DeepAudit/pull/164#issuecomment-7883893243). Field-policy approval only; remaining route/schema implementation, privacy/negative/replay/synthetic and exact CI acceptance required. RR06 OPEN; no equivalent acceptance inherited. |
+| Actual operations | HOLD_SEPARATE_APPROVAL | No live collection/install/update/audit/sign/permission/export/retrieval/replay/SSH/PBS or Main merge/release; existing resource limits and frozen baselines retained. |
+Historical scope-selected and W1 rows above preserved; this appendix supersedes only current W2 field-policy pending status and records the existing partial implementation, not completion or any new acceptance.
