@@ -37,3 +37,6 @@ BAK20 In Progress; W2 PARTIAL_IMPLEMENTATION/OPEN; W3–W5 and STEP08 OPEN, STEP
 
 ## 2026-12-20 — Approved Native-first acceptance-path selection
 [MVP03-NATIVE-FIRST-ACCEPTANCE-V1](./MVP03-NATIVE-FIRST-ACCEPTANCE-V1.md) approved by owner; mandatory product scope and sequential W2–5 order unchanged. A unchanged independent Native Worker-free Python3.13 trial authorized, existing 600s/partition retained, B not approved. Exact common Fixed Suite equivalent evidence may be assessed; only optional disabled Worker deployment-specific lifecycle eligible for explicit limited deferral. W2 OPEN until evidence and bounded acceptance; no new coding scope, no live approval, no merge or release. RR06 OPEN; no more hosted reruns.
+
+## 2026-12-20 — A verification exit remains blocked
+A original full Native 3.13 execution timed out; partial skip/failure indicators and environment differences remain. See [Acceptance Register](./MVP03-ACCEPTANCE-REGISTER-2026-12-19.md). A not accepted, B not approved; preserve W2 OPEN and existing sequential gate. No additional CI, code, or operational action. Next decision: independently qualified test environment or separate bounded B design/approval; common Fixed Suite and Worker-specific disposition still need evidence assessment.

@@ -28,3 +28,6 @@ R-BAK18-04 remains OPEN_SAFETY_BOUNDARY: W1 guard regression accepted bounded; W
 
 ## 2026-12-20 — RR06 Native-first residual disposition
 [MVP03-NATIVE-FIRST-ACCEPTANCE-V1](./MVP03-NATIVE-FIRST-ACCEPTANCE-V1.md) OWNER_APPROVED_BOUNDED_POLICY. Preserve original failures and RR06/R-BAK19-01 OPEN. Exact Native 3.13 rerun 156234834787 again 600s timeout; sequential revalidation stopped, fixed and Worker not redispatched. A independent exact unchanged Runner permitted; result and environmental qualifications pending. No new retry or timeout relaxation. Optional Worker-specific lifecycle may be deferred only under explicit bounded disposition and disabled/nondependency proof; common safety not deferred. STEP08 exact integrated revalidation and separate STEP09–10 authority retained. No historical mutation or new residual ID.
+
+## 2026-12-20 — A independent verification residual
+A unchanged Native Runner attempt FAIL_TIMEOUT_INCOMPLETE, 600s child timeout (whole runner 603.34s, exit1), partial skip/failure symbols without final summary, Debian13/Python3.13.5/OpenSSH missing at recovery. [Exact result](./MVP03-ACCEPTANCE-REGISTER-2026-12-19.md) records all pins and receipt hashes. RR06 and R-BAK19-01 OPEN; no proven source defect or equivalence, no retry or B sharding authority. Historical records retained; approved Native-first policy remains in force.
