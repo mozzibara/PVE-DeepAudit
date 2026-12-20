@@ -2151,7 +2151,23 @@ def _collect(ledger, manifest, deadline):
                             pass
                 row["p3_pbs_acl"] = {"metadata": acl, "all_acl_paths_visible_proven": False}
 
-        for filename, doc in raw._guest_report_pages(row, i):
+        documents = raw._guest_report_pages(row, i)
+        if ledger.projected and documents[-1][1].get("state") == "DEFERRED_SIZE_LIMIT":
+            # The new report detail must not displace previously supported
+            # evidence or widen the existing 64 KiB publication contract.
+            w2 = row["w2_native"]
+            row["w2_native"] = {**w2, "declaration": {**w2["declaration"],
+                "state": "DEFERRED_SIZE_LIMIT", "volume_slots": None, "network_slots": None}}
+            documents = raw._guest_report_pages(row, i)
+            if documents[-1][1].get("state") == "DEFERRED_SIZE_LIMIT":
+                row["w2_native"] = {"state": "DEFERRED_SIZE_LIMIT"}
+                documents = raw._guest_report_pages(row, i)
+                if documents[-1][1].get("state") == "DEFERRED_SIZE_LIMIT":
+                    # No room even for the marker: preserve the original
+                    # report contract. Missing W2 detail is not absence proof.
+                    row.pop("w2_native")
+                    documents = raw._guest_report_pages(row, i)
+        for filename, doc in documents:
             ledger.put(filename, doc)
     report = {**ledger.report_binding(), "private_only": True,
               **({"delegated_fixture_recorded": manifest["delegated_fixture"],

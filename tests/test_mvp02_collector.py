@@ -878,6 +878,30 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
         self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
 
+    def test_w2_report_cap_retains_existing_evidence_and_replay(self):
+        _, _, data = self.fixtures(0, 1, "qemu")
+        target = {"type": "qemu", "vmid": "100"}
+        store = "s"*100
+        data[_target_path("fixture", target, "config")] = blob({"digest": "a"*40, "vmid": 100,
+            **{f"scsi{i}": f"{store}:vm-100-disk-{i+100000000}" for i in range(128)},
+            **{f"net{i}": "virtio=PRIVATE_SENTINEL,bridge=vmbr0,tag=20,firewall=0" for i in range(32)}})
+        vector = raw._fixed_host_vectors("pve-storage-config", v2=False, window=self.window)[0]
+        data[vector] = blob([{"storage": store, "type": "zfspool", "pool": "tank/vmdata"}])
+        data[ex.P2_HOST_VECTORS["p2-zfs-properties"]] = "".join(
+            f"tank/vmdata/vm-100-disk-{i+100000000}\tvolume\t100\t200\t50\t500\t0\t0\n" for i in range(128)).encode()
+        path = self.run_case(data, projected=True)
+        report = path / "guest-000.json"
+        row = json.loads(report.read_text())
+        self.assertLessEqual(report.stat().st_size, raw.META_CAP)
+        self.assertEqual(row["state"], "GUEST_STOPPED")
+        self.assertEqual(len(row["p2_volume_membership"]), 128)
+        self.assertEqual(len(row["p3_network_declaration"]), 32)
+        self.assertEqual(row["w2_native"]["declaration"]["state"], "DEFERRED_SIZE_LIMIT")
+        self.assertIsNone(row["w2_native"]["declaration"]["volume_slots"])
+        self.assertIsNone(row["w2_native"]["declaration"]["network_slots"])
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
     def test_bridge_vlan_and_pci_compatibility_capture_replay(self):
         _, _, data = self.fixtures(0)
         vector = raw._fixed_host_vectors("bridge-vlan-runtime",v2=False,window=self.window)[0]
