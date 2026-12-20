@@ -540,6 +540,84 @@ def _p3_guest_network(config, links, *, node):
     return rows
 
 
+
+def _w2_native_scope(fd, plan, target, row, guard, *, node, stores, links, blocked):
+    """Private report qualification from existing projected C06 evidence only.
+
+    No new capture, source field, raw identifier or effective configuration claim.
+    The fixture parser receives only canonical already-allowed volume slots.
+    """
+    declaration = {"state": "ACCESS_UNAVAILABLE", "evidence_operations": [],
+                   "volume_slots": None, "network_slots": None, "slot_inventory_verified": False}
+    workload = {"state": "ACCESS_UNAVAILABLE", "running_guard_qualified": False,
+                "cgroup_attribution_verified": False, "ancestor_limits_verified": False}
+    result = {"declaration": declaration, "workload": workload, "backing_evidence": "ACCESS_UNAVAILABLE",
+              "bridge_evidence": "ACCESS_UNAVAILABLE", "pending_evidence": "ACCESS_UNAVAILABLE",
+              "snapshot_evidence": "ACCESS_UNAVAILABLE", "current_configuration_verified": False,
+              "additional_actual_fields_authorized": False}
+    state = row.get("state")
+    if blocked or state == "TARGET_CHANGED":
+        declaration["state"] = workload["state"] = "TARGET_CHANGED" if state == "TARGET_CHANGED" else "UNKNOWN"
+        return result
+    config = row.get("pve_configuration", {})
+    ops = config.get("evidence_operations", [])
+    stopped = state == "GUEST_STOPPED"
+    if stopped:
+        workload["state"] = "NOT_APPLICABLE"
+        qualified = (row.get("p2_volume_membership_scope", {}).get("state") == "DECLARATION_ONLY" and
+                     len(ops) == 1 and re.fullmatch(r"e" + deep.C06_SLOT_PATTERN + r"-config", ops[0]))
+    else:
+        qualified = False
+        if (state not in ("UNKNOWN", "ACCESS_UNAVAILABLE") and guard is not None and len(ops) == 2 and
+                ops[0].endswith("-pre-config") and ops[1] == ops[0].removesuffix("-pre-config") + "-post-config" and
+                config.get("state") in ("OBSERVED", "UNKNOWN")):
+            prefix = ops[0].removesuffix("-pre-config")
+            before = raw._guest_guard(fd, plan, target, prefix, "pre", ex.SEGMENT)
+            after = raw._guest_guard(fd, plan, target, prefix, "post", ex.SEGMENT)
+            qualified = raw._guest_same(before, after) and raw._guest_same(after, guard)
+            if qualified:
+                workload.update(state="BLOCKED_BY_POLICY", running_guard_qualified=True)
+    metadata = row.get("p3_pve_metadata", {})
+    for field, count in (("pending_evidence", "pending_count"), ("snapshot_evidence", "snapshot_count")):
+        if type(metadata.get(count)) is int:
+            result[field] = "OBSERVED"
+    if not qualified:
+        return result
+    declaration["evidence_operations"] = ops
+    docs = [_p3_saved(fd, op, "guard-config", node=node, projected=True) for op in ops]
+    doc = docs[0]
+    if (type(doc) is not dict or any(d != doc for d in docs) or doc.get("lock") is not None or
+            ("vmid" in doc and doc["vmid"] != int(target["vmid"]))):
+        declaration["state"] = "UNQUALIFIED"
+        return result
+    volume = {k: v for k, v in doc.items() if re.fullmatch(
+        r"(?:ide|sata|scsi|virtio|unused|mp)[0-9]{1,3}|rootfs|efidisk0|tpmstate0", k)}
+    if len(volume) > 128:
+        declaration["state"] = "DEFERRED_SIZE_LIMIT"
+        return result
+    slots = ex._w2_declared_fixture(volume, target["type"])["slots"]
+    network = row.get("p3_network_declaration")
+    declaration.update(state="DECLARATION_ONLY" if stopped else "GUARDED_DECLARATION_ONLY",
+                       volume_slots=slots,
+                       network_slots=None if network is None else [
+                           {"slot": r["slot"], "vlan_tag": r["vlan_tag"], "firewall": None if r["firewall_declared"] is None
+                            else ex._w2_switch(r["firewall_declared"])} for r in network])
+    # An empty projection never establishes the absence of a device. Missing
+    # host sources never establish an absent backend or bridge.
+    members = row.get("p2_volume_membership")
+    if slots and type(stores) is list and members:
+        result["backing_evidence"] = ("METADATA_MATCH_ONLY" if all(r["backend_membership_verified"] for r in members)
+                                      and {r["slot"] for r in members} == set(slots)
+                                      and all(v["state"] == "DECLARED" for v in slots.values()) else "PARTIAL")
+    elif not slots:
+        result["backing_evidence"] = "NOT_OBSERVED"
+    if network and links is not None:
+        result["bridge_evidence"] = "LABEL_MATCH_ONLY" if all(r["bridge_label_observed"] for r in network) else "PARTIAL"
+    elif network == []:
+        result["bridge_evidence"] = "NOT_OBSERVED"
+    return result
+
+
 def _source_sha():
     return ex._digest([hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), deep._source_digest(), ex._source_digest(),
         *[hashlib.sha256(Path(__file__).with_name(n).read_bytes()).hexdigest()
@@ -2024,6 +2102,9 @@ def _collect(ledger, manifest, deadline):
                 "pending_categories": None if pending is None else dict(Counter(r["category"] for r in pending if r["pending"] or r["delete"])),
                 "evidence_operations": [f"x{j:03d}-{source}" for source in ex.P3_TARGET_METADATA],
                 "configuration_consistency_verified": False, "full_inventory_verified": False}
+        if ledger.projected:
+            row["w2_native"] = _w2_native_scope(fd, plan, target, row, guards.get(key), node=node,
+                stores=stores, links=p3["ip-links"], blocked=key in blocked)
         if key not in blocked and row.get("state") not in ("GUEST_STOPPED", "TARGET_CHANGED", "UNKNOWN", "ACCESS_UNAVAILABLE"):
             row["p3_docker_scope"] = {"inventory_state": "ACCESS_UNAVAILABLE", "activation_excluded_verified": False,
                                        "actual_transport_verified": False}

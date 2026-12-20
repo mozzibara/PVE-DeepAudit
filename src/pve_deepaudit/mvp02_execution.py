@@ -4967,3 +4967,48 @@ def _w2_cgroup_fixture(files):
             result[name] = {"state": "UNQUALIFIED"}
     return {"scope": "synthetic-local-cgroup-v2-sample", "fields": result,
             "attribution_verified": False, "ancestor_limits_verified": False}
+
+
+def _w2_cgroup_binding_fixture(target, before, after, local, ancestors):
+    """Synthetic identity/ancestry oracle only; not a live route or proof.
+
+    Caller fixtures model transient kernel identities, never paths. Return no
+    identity tokens, and do not combine weights/protections or shared quotas.
+    """
+    denied = {"state": "UNQUALIFIED", "fixture_binding_verified": False,
+              "attribution_verified": False, "ancestor_limits_verified": False}
+    def identity(pair):
+        return type(pair) is tuple and len(pair) == 2 and all(type(x) is int and 0 < x < 2**64 for x in pair)
+    def valid(stamp):
+        return (type(stamp) is dict and set(stamp) == {"target", "boot", "pid", "starttime", "namespace", "group", "ancestors", "member", "root_reached"}
+                and type(stamp["target"]) is tuple and len(stamp["target"]) == 2
+                and stamp["target"][0] in ("qemu", "lxc") and type(stamp["target"][1]) is int
+                and 100 <= stamp["target"][1] <= 999999999 and stamp["target"] == target
+                and type(stamp["boot"]) is str and re.fullmatch(r"[0-9a-f]{64}", stamp["boot"])
+                and all(type(stamp[k]) is int and 0 < stamp[k] < 2**64 for k in ("pid", "starttime", "namespace"))
+                and identity(stamp["group"]) and type(stamp["ancestors"]) is tuple and len(stamp["ancestors"]) <= 32
+                and all(identity(x) for x in stamp["ancestors"])
+                and len(set((stamp["group"], *stamp["ancestors"]))) == 1 + len(stamp["ancestors"])
+                and stamp["member"] is True and stamp["root_reached"] is True)
+    if not valid(before) or not valid(after):
+        return denied
+    if before != after:
+        return {**denied, "state": "TARGET_CHANGED"}
+    if (type(local) is not tuple or len(local) != 2 or not identity(local[0]) or local[0] != before["group"]
+            or type(ancestors) is not tuple or len(ancestors) != len(before["ancestors"])):
+        return denied
+    limits = ("cpu.max", "memory.max", "memory.swap.max")
+    try:
+        sample = _w2_cgroup_fixture(local[1])
+        hierarchy = []
+        for item, expected in zip(ancestors, before["ancestors"]):
+            if (type(item) is not tuple or len(item) != 2 or not identity(item[0]) or item[0] != expected
+                    or type(item[1]) is not dict or set(item[1]) - set(limits)):
+                return denied
+            parsed = _w2_cgroup_fixture(item[1])["fields"]
+            hierarchy.append({k: parsed[k] for k in limits})
+    except (ValueError, TypeError):
+        return denied
+    return {**denied, "state": "SYNTHETIC_BOUND", "fixture_binding_verified": True,
+            "local_fields": sample["fields"], "ancestor_hard_controls": hierarchy,
+            "shared_ancestor_quota_dedicated": False}

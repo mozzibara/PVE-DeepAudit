@@ -1539,6 +1539,31 @@ class W2FixtureTests(unittest.TestCase):
         for raw in ("store:vm-100-disk-0,ro=1,ro=0", "store:vm-100-disk-0,volume=other", "store:vm-100-disk-0,size=999999P", "store:vm-100-disk-0,cache=secret"):
             with self.subTest(raw=raw):
                 self.assertEqual(e._w2_declared_fixture({"scsi0": raw}, "qemu")["slots"]["scsi0"], {"state":"UNQUALIFIED"})
+    def test_w2_synthetic_cgroup_identity_and_ancestors(self):
+        target = ("lxc", 100)
+        stamp = {"target": target, "boot": "a"*64, "pid": 12, "starttime": 42, "namespace": 5,
+                 "group": (1, 20), "ancestors": ((1, 10), (1, 1)), "member": True, "root_reached": True}
+        local = ((1, 20), {"cpu.weight": "100", "memory.current": "0", "memory.min": "4096"})
+        ancestors = (((1, 10), {"cpu.max": "20000 100000", "memory.max": "1000000"}), ((1, 1), {"memory.max": "max"}))
+        out = e._w2_cgroup_binding_fixture(target, stamp, dict(stamp), local, ancestors)
+        self.assertTrue(out["fixture_binding_verified"])
+        self.assertFalse(out["attribution_verified"])
+        self.assertFalse(out["ancestor_limits_verified"])
+        self.assertFalse(out["shared_ancestor_quota_dedicated"])
+        self.assertEqual(out["local_fields"]["memory.current"]["value"], 0)
+        self.assertEqual(out["ancestor_hard_controls"][0]["cpu.max"]["value"]["quota_usec"], 20000)
+        self.assertEqual(out["ancestor_hard_controls"][1]["memory.swap.max"]["state"], "NOT_OBSERVED")
+        self.assertNotIn(stamp["boot"], json.dumps(out))
+        for change in ({"pid": 13}, {"starttime": 43}, {"namespace": 6}, {"boot": "b"*64}, {"group": (1, 21)}, {"ancestors": ((1, 11), (1, 1))}):
+            with self.subTest(change=change):
+                self.assertEqual(e._w2_cgroup_binding_fixture(target, stamp, {**stamp, **change}, local, ancestors)["state"], "TARGET_CHANGED")
+        for before, sample, chain in (({**stamp, "member": False}, local, ancestors),
+                                      ({**stamp, "root_reached": False}, local, ancestors),
+                                      (stamp, ((1, 21), local[1]), ancestors),
+                                      (stamp, local, ancestors[::-1]), (stamp, local, ancestors[:1]),
+                                      (stamp, ((1, 20), {"../PRIVATE_SENTINEL": "1"}), ancestors)):
+            self.assertEqual(e._w2_cgroup_binding_fixture(target, before, before, sample, chain)["state"], "UNQUALIFIED")
+
     def test_cgroup_local_and_missing(self):
         out = e._w2_cgroup_fixture({"cpu.weight":"100", "cpu.max":"max 100000", "memory.current":"0", "memory.events":"oom 0\noom_kill 1\n"})
         self.assertEqual(out["fields"]["cpu.max"]["value"], {"quota_usec":"max", "period_usec":100000})

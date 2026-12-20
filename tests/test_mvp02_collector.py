@@ -832,6 +832,52 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(page["rows"],[{"enable":True,"expire":0}])
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
+    def test_w2_native_stopped_scope_replay(self):
+        _, _, data = self.fixtures(0, 1, "qemu")
+        t = {"type": "qemu", "vmid": "100"}
+        data[_target_path("fixture", t, "config")] = blob({"digest": "a"*40, "vmid": 100,
+            "scsi0": "local-zfs:vm-100-disk-0,size=1G,ro=1", "net0": "virtio=PRIVATE_SENTINEL,bridge=vmbr0,tag=20,firewall=0",
+            "cores": 4, "memory": 8192, "hostpci0": "PRIVATE_SENTINEL", "sshkeys": "PRIVATE_SENTINEL"})
+        path = self.run_case(data, projected=True)
+        row = json.loads((path / "guest-000.json").read_text())
+        w2 = row["w2_native"]
+        self.assertEqual(w2["declaration"]["state"], "DECLARATION_ONLY")
+        self.assertEqual(w2["declaration"]["volume_slots"], {"scsi0": {"state": "DECLARED", "source_kind": "managed-selector", "effective_attachment_verified": False}})
+        self.assertEqual(w2["declaration"]["network_slots"], [{"slot": "net0", "vlan_tag": 20, "firewall": False}])
+        self.assertEqual(w2["backing_evidence"], "ACCESS_UNAVAILABLE")
+        self.assertEqual(w2["bridge_evidence"], "ACCESS_UNAVAILABLE")
+        self.assertEqual(w2["workload"]["state"], "NOT_APPLICABLE")
+        self.assertFalse(w2["declaration"]["slot_inventory_verified"])
+        self.assertFalse(w2["current_configuration_verified"])
+        self.assertNotIn("size_bytes", str(w2))
+        self.assertNotIn("hostpci0", str(w2))
+        self.assertNotIn("cores", str(w2))
+        self.assertFalse(list(path.glob("g[0-9]*.start.json")))
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_w2_native_running_scope_and_blocked_fields(self):
+        _, _, data = self.fixtures(1, 0, "lxc")
+        t = {"type": "lxc", "vmid": "100"}
+        data[_target_path("fixture", t, "config")] = blob({"digest": "a"*40, "vmid": 100,
+            "rootfs": "local-zfs:subvol-100-disk-0,ro=0", "mp0": "/PRIVATE_SENTINEL,mp=/private", "unprivileged": 0})
+        for endpoint in ("snapshot", "pending"):
+            data[("/usr/bin/pvesh", "get", "/nodes/fixture/lxc/100/"+endpoint, "--output-format", "json")] = blob([])
+        path = self.run_case(data, projected=True)
+        row = json.loads((path / "guest-000.json").read_text())
+        w2 = row["w2_native"]
+        self.assertEqual(w2["declaration"]["state"], "GUARDED_DECLARATION_ONLY")
+        self.assertEqual(set(w2["declaration"]["volume_slots"]), {"rootfs"})
+        self.assertEqual(w2["workload"]["state"], "BLOCKED_BY_POLICY")
+        self.assertTrue(w2["workload"]["running_guard_qualified"])
+        self.assertFalse(w2["workload"]["cgroup_attribution_verified"])
+        self.assertEqual(w2["pending_evidence"], "OBSERVED")
+        self.assertEqual(w2["snapshot_evidence"], "OBSERVED")
+        self.assertEqual(row["p3_pve_metadata"]["pending_count"], 0)
+        self.assertEqual(row["p3_pve_metadata"]["snapshot_count"], 0)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
     def test_bridge_vlan_and_pci_compatibility_capture_replay(self):
         _, _, data = self.fixtures(0)
         vector = raw._fixed_host_vectors("bridge-vlan-runtime",v2=False,window=self.window)[0]
@@ -1149,6 +1195,12 @@ class CollectorTests(unittest.TestCase):
             else:
                 self.assertEqual(row["p2_volume_membership_scope"]["state"],"CONFIG_UNQUALIFIED")
                 self.assertNotIn("p2_volume_membership",row)
+            w2 = row["w2_native"]
+            if i == 0:
+                self.assertEqual(w2["backing_evidence"], "METADATA_MATCH_ONLY")
+            else:
+                self.assertIsNone(w2["declaration"]["volume_slots"])
+            self.assertEqual(w2["workload"]["state"], "NOT_APPLICABLE")
         self.assertFalse(list(path.glob("g[0-9]*.start.json")))
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
@@ -1335,6 +1387,9 @@ class CollectorTests(unittest.TestCase):
         result = json.loads((path/"g000-generation-pre-config.result.json").read_text())
         self.assertEqual(result["state"],"COMMAND_FAILED")
         self.assertFalse((path/"g000-kernel-read.start.json").exists())
+        w2 = json.loads((path / "guest-000.json").read_text())["w2_native"]
+        self.assertFalse(w2["workload"]["running_guard_qualified"])
+        self.assertIsNone(w2["declaration"]["volume_slots"])
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
 
     def test_projected_discovery_failure_seals_partial_without_guest_reads(self):
