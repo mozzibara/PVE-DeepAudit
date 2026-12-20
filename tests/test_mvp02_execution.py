@@ -1564,6 +1564,70 @@ class W2FixtureTests(unittest.TestCase):
                                       (stamp, ((1, 20), {"../PRIVATE_SENTINEL": "1"}), ancestors)):
             self.assertEqual(e._w2_cgroup_binding_fixture(target, before, before, sample, chain)["state"], "UNQUALIFIED")
 
+    def test_w2_approved_scalar_fixture_projection_and_receipt(self):
+        data = {"digest": "a"*40, "memory": 1024, "balloon": 0, "cores": 2, "cpulimit": 0.5,
+                "onboot": False, "bios": "PRIVATE_SENTINEL", "swap": 5, "sshkeys": "PRIVATE_SENTINEL",
+                "_w2": {"fields": {"memory": 99}}}
+        _, projected = e._w2_fixture_projection("guard-config", json.dumps(data).encode(), node="fixture", guest="qemu")
+        doc = json.loads(projected)
+        fields = doc["_w2"]["fields"]
+        self.assertEqual(fields["memory"]["value"], 1024**3)
+        self.assertEqual(fields["balloon"]["value"], 0)
+        self.assertIs(fields["onboot"]["value"], False)
+        self.assertEqual(fields["bios"]["value"], "unknown")
+        self.assertNotIn("swap", fields)
+        self.assertNotIn(b"PRIVATE_SENTINEL", projected)
+        self.assertTrue(e._verify_projected_stdout("guard-config", projected, node="fixture"))
+        for name, value in (("cores", {"state": "DECLARED_API_REPORTED", "value": True, "unit": "count"}),
+                            ("memory", {"state": "DECLARED_API_REPORTED", "value": 1, "unit": "bytes"}),
+                            ("password", {"state": "UNQUALIFIED"})):
+            changed = json.loads(projected)
+            changed["_w2"]["fields"][name] = value
+            self.assertFalse(e._verify_projected_stdout("guard-config", json.dumps(changed, sort_keys=True, separators=(",", ":")).encode(), node="fixture"))
+        self.assertNotIn(b'"_w2"', e._project_stdout("guard-config", json.dumps(data).encode(), node="fixture")[1])
+
+    def test_w2_approved_pending_and_runtime_receipts(self):
+        raw = [{"key": "memory", "value": "512", "pending": "1024"},
+               {"key": "onboot", "pending": "0"}, {"key": "cores", "value": "2", "delete": 2},
+               {"key": "sshkeys", "pending": "PRIVATE_SENTINEL"}]
+        _, pending = e._w2_fixture_projection("p3-pending", json.dumps(raw).encode(), node="fixture", guest="lxc")
+        rows = json.loads(pending)
+        self.assertEqual([r["_w2"]["state"] for r in rows[:3]], ["PENDING_CHANGE", "PENDING_ADD", "PENDING_DELETE"])
+        self.assertEqual(rows[0]["_w2"]["fields"]["value"]["value"], 512*1024**2)
+        self.assertIs(rows[1]["_w2"]["fields"]["pending"]["value"], False)
+        self.assertNotIn("_w2", rows[3])
+        self.assertNotIn(b"PRIVATE_SENTINEL", pending)
+        self.assertTrue(e._verify_projected_stdout("p3-pending", pending, node="fixture"))
+        rows[0]["_w2"]["state"] = "PENDING_DELETE"
+        self.assertFalse(e._verify_projected_stdout("p3-pending", json.dumps(rows, sort_keys=True, separators=(",", ":")).encode(), node="fixture"))
+        _, status = e._w2_fixture_projection("guard-status", b'{"status":"running","pid":1,"uptime":0,"cpu":0,"mem":0,"maxmem":512,"swap":0,"balloon":0}', node="fixture", guest="lxc")
+        self.assertTrue(e._verify_projected_stdout("guard-status", status, node="fixture"))
+        self.assertEqual(json.loads(status)["_w2"]["fields"]["mem"]["value"], 0)
+        self.assertNotIn("balloon", json.loads(status)["_w2"]["fields"])
+        self.assertEqual(e._w2_cgroup_fixture({"cpu.weight":"0"})["fields"]["cpu.weight"], {"state":"UNQUALIFIED"})
+
+    def test_w2_fixed_dirfd_sample_rejects_symlink_and_overflow(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            (base / "cpu.weight").write_text("100")
+            (base / "memory.max").write_text("max")
+            (base / "memory.current").write_text("9" * 4097)
+            (base / "PRIVATE_SENTINEL").write_text("PRIVATE_SENTINEL")
+            (base / "cpu.max").symlink_to(base / "PRIVATE_SENTINEL")
+            fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fields = e._w2_fixture_dirfd_sample(fd)
+                self.assertEqual(fields["cpu.weight"]["value"], 100)
+                self.assertEqual(fields["memory.max"]["value"], "max")
+                self.assertEqual(fields["cpu.max"], {"state": "UNQUALIFIED"})
+                self.assertEqual(fields["memory.current"], {"state": "UNQUALIFIED"})
+                self.assertEqual(fields["memory.swap.current"], {"state": "NOT_OBSERVED"})
+                self.assertNotIn("PRIVATE_SENTINEL", json.dumps(fields))
+                self.assertEqual(set(e._w2_fixture_dirfd_sample(fd, ancestors=True)), {"cpu.max", "memory.max", "memory.swap.max"})
+            finally:
+                os.close(fd)
+        self.assertEqual(e._w2_cgroup_fixture({"memory.low": "max"})["fields"]["memory.low"], {"state": "UNQUALIFIED"})
+
     def test_cgroup_local_and_missing(self):
         out = e._w2_cgroup_fixture({"cpu.weight":"100", "cpu.max":"max 100000", "memory.current":"0", "memory.events":"oom 0\noom_kill 1\n"})
         self.assertEqual(out["fields"]["cpu.max"]["value"], {"quota_usec":"max", "period_usec":100000})

@@ -851,7 +851,8 @@ class CollectorTests(unittest.TestCase):
         self.assertFalse(w2["current_configuration_verified"])
         self.assertNotIn("size_bytes", str(w2))
         self.assertNotIn("hostpci0", str(w2))
-        self.assertNotIn("cores", str(w2))
+        self.assertEqual(w2["declaration"]["typed_fields"]["cores"]["value"], 4)
+        self.assertFalse(w2["additional_actual_fields_authorized"])
         self.assertFalse(list(path.glob("g[0-9]*.start.json")))
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
         self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
@@ -875,6 +876,29 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(w2["snapshot_evidence"], "OBSERVED")
         self.assertEqual(row["p3_pve_metadata"]["pending_count"], 0)
         self.assertEqual(row["p3_pve_metadata"]["snapshot_count"], 0)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_w2_approved_scalar_native_fixture_replay(self):
+        _, _, data = self.fixtures(1, 0, "lxc")
+        target = {"type": "lxc", "vmid": "100"}
+        data[("/usr/bin/pveversion", "-v")] = b"pve-manager: 9.0.1\n"
+        data[_target_path("fixture", target, "config")] = blob({"digest": "a"*40, "vmid": 100,
+            "cores": 2, "memory": 512, "swap": 0, "unprivileged": 0, "onboot": False, "sshkeys": "PRIVATE_SENTINEL"})
+        data[_target_path("fixture", target, "status/current")] = blob({"status": "running", "pid": 1, "uptime": 10,
+            "vmid": 100, "cpu": 0, "mem": 0, "maxmem": 512*1024**2, "swap": 0})
+        data[("/usr/bin/pvesh", "get", "/nodes/fixture/lxc/100/pending", "--output-format", "json")] = blob([{"key":"memory","value":"512","pending":"1024"},
+            {"key":"sshkeys","pending":"PRIVATE_SENTINEL"}])
+        path = self.run_case(data, projected=True)
+        w2 = json.loads((path / "guest-000.json").read_text())["w2_native"]
+        self.assertTrue(w2["synthetic_schema_only"])
+        self.assertEqual(w2["declaration"]["typed_fields"]["memory"]["value"], 512*1024**2)
+        self.assertIs(w2["declaration"]["typed_fields"]["onboot"]["value"], False)
+        self.assertEqual(w2["runtime_gauges"]["fields"]["mem"]["value"], 0)
+        self.assertEqual(w2["pending_typed"]["rows"][0]["state"], "PENDING_CHANGE")
+        self.assertFalse(w2["pending_typed"]["configuration_consistency_verified"])
+        self.assertFalse(w2["current_configuration_verified"])
+        self.assertFalse(w2["additional_actual_fields_authorized"])
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
         self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
 

@@ -503,6 +503,16 @@ def projection_kind(dispatch):
     return projection
 
 
+def _w2_fixture_guest(argv, kind):
+    # Synthetic schema exercise only, never a package-version support claim.
+    # Guard captures can precede the host version probe; do not make replay
+    # depend on that probe or infer version compatibility from fixture values.
+    if kind not in ("guard-config", "guard-status", "p3-pending") or not argv or len(argv) < 3:
+        return None
+    target = re.fullmatch(r"/nodes/[^/]+/(qemu|lxc)/[1-9][0-9]{2,8}/(?:config|status/current|pending)", argv[2])
+    return target[1] if target else None
+
+
 def _p3_saved(fd, source, kind, *, node, projected):
     state, data = raw._guest_saved(fd, source, ex.SEGMENT)
     if state != "SUCCESS":
@@ -590,6 +600,23 @@ def _w2_native_scope(fd, plan, target, row, guard, *, node, stores, links, block
             ("vmid" in doc and doc["vmid"] != int(target["vmid"]))):
         declaration["state"] = "UNQUALIFIED"
         return result
+    if "_w2" in doc:
+        declaration["typed_fields"] = doc["_w2"]["fields"]
+        result["synthetic_schema_only"] = True
+    if not stopped:
+        status_op = ops[1].removesuffix("-config") + "-status"
+        status = _p3_saved(fd, status_op, "guard-status", node=node, projected=True)
+        if type(status) is dict and "_w2" in status:
+            result["runtime_gauges"] = {"evidence_operation": status_op, "fields": status["_w2"]["fields"]}
+            result["synthetic_schema_only"] = True
+    pending_ops = metadata.get("evidence_operations", [])
+    pending_op = next((op for op in pending_ops if op.endswith("-p3-pending")), None)
+    if pending_op:
+        pending = _p3_saved(fd, pending_op, "p3-pending", node=node, projected=True)
+        if pending is not None and any("_w2" in item for item in pending):
+            result["pending_typed"] = {"evidence_operation": pending_op, "configuration_consistency_verified": False,
+                                       "rows": [item["_w2"] for item in pending if "_w2" in item]}
+            result["synthetic_schema_only"] = True
     volume = {k: v for k, v in doc.items() if re.fullmatch(
         r"(?:ide|sata|scsi|virtio|unused|mp)[0-9]{1,3}|rootfs|efidisk0|tpmstate0", k)}
     if len(volume) > 128:
@@ -939,6 +966,7 @@ class Ledger:
         """
         op, argv = dispatch.operation, dispatch.argv
         kind = projection_kind(dispatch)
+        w2_guest = _w2_fixture_guest(argv, kind) if self.native is None else None
         actual = self.fixed_platform and op == "host-platform" and argv is not None
         remote = argv is not None and argv[:3] == ("/usr/sbin/qm", "guest", "exec")
         duration = self.admission(op, argv)
@@ -1011,7 +1039,8 @@ class Ledger:
                         capture.update(reason="OUTPUT_LIMIT", released=True, host_containment_verified=True)
                     else:
                         try:
-                            state, qualified = ex._project_stdout(kind, value, node=self.window["node"])
+                            state, qualified = (ex._w2_fixture_projection(kind, value, node=self.window["node"], guest=w2_guest)
+                                                if w2_guest else ex._project_stdout(kind, value, node=self.window["node"]))
                             if state == "SUCCESS" and kind in ("guard-config","guard-status"):
                                 target = re.fullmatch(r"/nodes/[^/]+/(?:lxc|qemu)/([1-9][0-9]{2,8})/(?:config|status/current)", argv[2])
                                 doc = json.loads(qualified)
@@ -1107,6 +1136,11 @@ class Ledger:
                 raise raw.LocalAuditError("Projected success lacks evidence")
             if not ex._verify_projected_stdout(kind, stdout, node=self.window["node"]):
                 raise raw.LocalAuditError("Projected stream not canonical")
+            if kind in ("guard-config", "guard-status", "p3-pending"):
+                document = json.loads(stdout)
+                rows = document if kind == "p3-pending" else [document]
+                if any("_w2" in row and (w2_guest is None or row["_w2"]["guest"] != w2_guest) for row in rows):
+                    raise raw.LocalAuditError("W2 synthetic scope mismatch")
             if kind in ("guard-config","guard-status"):
                 target = re.fullmatch(r"/nodes/[^/]+/(?:lxc|qemu)/([1-9][0-9]{2,8})/(?:config|status/current)", argv[2])
                 doc = json.loads(stdout)
@@ -2156,7 +2190,8 @@ def _collect(ledger, manifest, deadline):
             # The new report detail must not displace previously supported
             # evidence or widen the existing 64 KiB publication contract.
             w2 = row["w2_native"]
-            row["w2_native"] = {**w2, "declaration": {**w2["declaration"],
+            row["w2_native"] = {**{k: v for k, v in w2.items() if k not in ("runtime_gauges", "pending_typed")},
+                "declaration": {**{k: v for k, v in w2["declaration"].items() if k != "typed_fields"},
                 "state": "DEFERRED_SIZE_LIMIT", "volume_slots": None, "network_slots": None}}
             documents = raw._guest_report_pages(row, i)
             if documents[-1][1].get("state") == "DEFERRED_SIZE_LIMIT":

@@ -2985,6 +2985,11 @@ def _guest_executable_summary(data, *, projected=False):
 def _verify_projected_stdout(kind, data, *, node):
     """Revalidate normalized evidence without treating it as raw source bytes."""
     try:
+        if kind in ("guard-config", "guard-status", "p3-pending"):
+            doc = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs, parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
+            w2 = _w2_fixture_receipt(kind, doc, node=node)
+            if w2 is not None:
+                return w2 and json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii") == data
         base = kind[4:] if kind.startswith("qga-") and kind != "qga-capabilities" else kind
         if base == "guest-executable-summary":
             if kind != base:
@@ -4920,7 +4925,7 @@ def _w2_cgroup_fixture(files):
             if type(raw_value) is not str or not 0 < len(raw_value) <= 4096 or not raw_value.isascii():
                 raise ValueError("Invalid W2 cgroup text")
             if name == "cpu.weight":
-                value = _w2_uint(raw_value.strip(), 0, 10000)
+                value = _w2_uint(raw_value.strip(), 1, 10000)
             elif name == "cpu.max":
                 cells = raw_value.split()
                 if len(cells) != 2:
@@ -4929,7 +4934,7 @@ def _w2_cgroup_fixture(files):
                          "period_usec": _w2_uint(cells[1], 1)}
             elif name in scalar_limits + scalar_gauges:
                 val = raw_value.strip()
-                value = "max" if name in scalar_limits and val == "max" else _w2_uint(val)
+                value = "max" if name in ("memory.high", "memory.max", "memory.swap.max") and val == "max" else _w2_uint(val)
             elif name in counters:
                 value, seen = {}, set()
                 for line in raw_value.splitlines():
@@ -5012,3 +5017,199 @@ def _w2_cgroup_binding_fixture(target, before, after, local, ancestors):
     return {**denied, "state": "SYNTHETIC_BOUND", "fixture_binding_verified": True,
             "local_fields": sample["fields"], "ancestor_hard_controls": hierarchy,
             "shared_ancestor_quota_dedicated": False}
+
+# W2 approved-field candidate: fixed scalar schema, synthetic C/R/P capture only.
+# Live activation requires version-specific schema and route acceptance.
+def _w2_scalar_specs(guest, kind):
+    if guest not in ('qemu', 'lxc') or kind not in ('guard-config', 'guard-status', 'p3-pending'):
+        raise ValueError('Unregistered W2 scalar scope')
+    q = guest == 'qemu'
+    if kind == 'guard-status':
+        return {'cpu': ('number', 0, 1, 'ratio'), 'cpus': ('number', 0, 65535, 'cpu_count'),
+                **{k: ('uint', 0, 2**64-1, 'bytes') for k in ('mem', 'maxmem', *(('balloon', 'freemem') if q else ('swap', 'maxswap')))},
+                'template': ('bool',)}
+    return {'cores': ('uint', 1, 65535 if q else 8192, 'count'),
+            'cpulimit': ('number', 0, 128 if q else 8192, 'cpu_count'),
+            'cpuunits': ('uint', 1 if q else 0, 262144 if q else 500000, 'declared_units'),
+            'memory': ('mib', 1, (2**64-1)//(1024**2), 'bytes'),
+            **({ 'sockets': ('uint', 1, 65535, 'count'), 'vcpus': ('uint', 0, 65535, 'count'),
+                 'balloon': ('mib', 0, (2**64-1)//(1024**2), 'bytes'), 'numa': ('bool',),
+                 'bios': ('enum', 'seabios', 'ovmf', 'unknown'),
+                 'scsihw': ('enum', 'lsi', 'lsi53c810', 'megasas', 'pvscsi', 'virtio-scsi-pci', 'virtio-scsi-single', 'unknown')}
+               if q else {'swap': ('mib', 0, (2**64-1)//(1024**2), 'bytes'), 'unprivileged': ('bool',)}),
+            **{k: ('bool',) for k in ('onboot', 'template', 'protection')}}
+
+
+def _w2_scalar_value(spec, value, *, normalized=False):
+    name = spec[0]
+    if name == 'bool':
+        if normalized and type(value) is not bool:
+            raise ValueError('Noncanonical W2 boolean')
+        return _w2_switch(value)
+    if name == 'enum':
+        if type(value) is not str or len(value) > 128:
+            raise ValueError('Invalid W2 enum')
+        if normalized and value not in spec[1:]:
+            raise ValueError('Noncanonical W2 enum')
+        return value if value in spec[1:] else 'unknown'
+    lo, hi, unit = spec[1:]
+    if name == 'mib' and normalized:
+        if type(value) is not int or value % (1024**2):
+            raise ValueError('Noncanonical W2 byte value')
+        return _w2_uint(value//(1024**2), lo, hi) * 1024**2
+    if name in ('uint', 'mib'):
+        if normalized and type(value) is not int:
+            raise ValueError('Noncanonical W2 integer')
+        value = _w2_uint(value, lo, hi)
+        return value * 1024**2 if name == 'mib' else value
+    if not normalized and type(value) is str and re.fullmatch(r'[0-9]{1,5}(?:\.[0-9]{1,9})?', value):
+        value = float(value)
+    if type(value) not in (int, float) or not lo <= value <= hi:
+        raise ValueError('Invalid W2 number')
+    return value
+
+
+def _w2_scalar_fields(value, guest, kind, *, normalized=False):
+    specs = _w2_scalar_specs(guest, kind)
+    observed = 'OBSERVED_RUNTIME' if kind == 'guard-status' else 'DECLARED_API_REPORTED'
+    if type(value) is not dict:
+        raise ValueError('Invalid W2 scalar source')
+    out = {}
+    if normalized and not set(value) <= set(specs):
+        raise ValueError('Unregistered W2 field')
+    for key, spec in specs.items():
+        if key not in value:
+            continue  # absent is not false/zero; no invented defaults
+        unit = spec[-1] if spec[0] in ('uint', 'mib', 'number') else None
+        if normalized:
+            entry = value[key]
+            if entry == {'state': 'UNQUALIFIED'}:
+                out[key] = entry
+                continue
+            if type(entry) is not dict or set(entry) != {'state', 'value', 'unit'} or entry['state'] != observed or entry['unit'] != unit:
+                raise ValueError('Invalid W2 scalar receipt')
+            out[key] = {'state': observed, 'value': _w2_scalar_value(spec, entry['value'], normalized=True), 'unit': unit}
+        else:
+            try:
+                out[key] = {'state': observed, 'value': _w2_scalar_value(spec, value[key]), 'unit': unit}
+            except ValueError:
+                out[key] = {'state': 'UNQUALIFIED'}
+    return out
+
+
+def _w2_fixture_projection(kind, data, *, node, guest):
+    """Existing projection plus approved typed synthetic C/R/P evidence.
+
+    Only the synthetic Ledger calls this; the registered worker does not.
+    Never accept a caller-supplied normalized namespace as raw evidence.
+    """
+    state, base = _project_stdout(kind, data, node=node)
+    if state != 'SUCCESS':
+        return state, base
+    source = json.loads(data.decode('utf-8'), object_pairs_hook=raw._unique_pairs,
+                        parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
+    doc = json.loads(base)
+    if kind == 'p3-pending':
+        specs = _w2_scalar_specs(guest, kind)
+        for row, original in zip(doc, source):
+            key = original.get('key')
+            if key not in specs:
+                continue
+            fields = {name: _w2_scalar_fields({key: original[name]}, guest, kind)[key]
+                      for name in ('value', 'pending') if name in original}
+            disposition = ('PENDING_DELETE' if row['delete'] and not row['pending'] else
+                           'PENDING_CHANGE' if row['pending'] and row['current_present'] and not row['delete'] else
+                           'PENDING_ADD' if row['pending'] and not row['current_present'] and not row['delete'] else 'UNQUALIFIED')
+            if row['pending'] or row['delete']:
+                row['_w2'] = {'fixture_only': True, 'guest': guest, 'key': key, 'fields': fields, 'state': disposition}
+    else:
+        fields = _w2_scalar_fields(source, guest, kind)
+        if fields:
+            doc['_w2'] = {'fixture_only': True, 'guest': guest, 'fields': fields}
+    return 'SUCCESS', json.dumps(doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
+
+
+def _w2_fixture_receipt(kind, doc, *, node):
+    """Validate normalized synthetic namespace and original E projection separately."""
+    rows = doc if kind == 'p3-pending' else [doc]
+    if type(rows) is not list or not any(type(row) is dict and '_w2' in row for row in rows):
+        return None
+    if any(type(row) is not dict for row in rows):
+        return False
+    bases, seen = [], set()
+    for row in rows:
+        base = {k: v for k, v in row.items() if k != '_w2'}
+        bases.append(base)
+        if '_w2' not in row:
+            continue
+        w2 = row['_w2']
+        keys = {'fixture_only', 'guest', 'fields'} | ({'key', 'state'} if kind == 'p3-pending' else set())
+        if type(w2) is not dict or set(w2) != keys or w2['fixture_only'] is not True:
+            return False
+        guest = w2['guest']
+        if kind == 'p3-pending':
+            key, fields = w2['key'], w2['fields']
+            if type(key) is not str or key in seen:
+                return False
+            seen.add(key)
+            category = ("cpu" if key in ("cores", "sockets", "cpu", "vcpus", "cpulimit", "cpuunits") else
+                        "memory" if key in ("memory", "balloon", "swap") else "boot" if key == "onboot" else "other")
+            if base.get("category") != category:
+                return False
+            if key not in _w2_scalar_specs(guest, kind) or type(fields) is not dict or set(fields) != ({'value'} if base['current_present'] else set()) | ({'pending'} if base['pending'] else set()):
+                return False
+            expected = ('PENDING_DELETE' if base['delete'] and not base['pending'] else
+                        'PENDING_CHANGE' if base['pending'] and base['current_present'] and not base['delete'] else
+                        'PENDING_ADD' if base['pending'] and not base['current_present'] and not base['delete'] else 'UNQUALIFIED')
+            if w2['state'] != expected or not (base['delete'] or base['pending']):
+                return False
+            for entry in fields.values():
+                _w2_scalar_fields({key: entry}, guest, kind, normalized=True)
+        else:
+            if not w2['fields'] or _w2_scalar_fields(w2['fields'], guest, kind, normalized=True) != w2['fields']:
+                return False
+    base_doc = bases if kind == 'p3-pending' else bases[0]
+    encoded = json.dumps(base_doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
+    return _verify_projected_stdout(kind, encoded, node=node)
+
+
+def _w2_fixture_dirfd_sample(fd, *, ancestors=False):
+    """Exercise the fixed-file reader on an already opened synthetic dirfd.
+
+    No pathname or file selector argument. A real G route still needs an
+    independently qualified workload root, cgroup2 fs and pre/post binding.
+    This helper never establishes those facts or registers a live route.
+    """
+    if type(ancestors) is not bool or not stat.S_ISDIR(os.fstat(fd).st_mode):
+        raise ValueError('Invalid W2 fixture directory')
+    all_names = tuple(_w2_cgroup_fixture({})['fields'])
+    names = ('cpu.max', 'memory.max', 'memory.swap.max') if ancestors else all_names
+    root = os.fstat(fd)
+    files, rejected = {}, set()
+    for name in names:
+        try:
+            handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=fd)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            rejected.add(name)
+            continue
+        try:
+            info = os.fstat(handle)
+            if not stat.S_ISREG(info.st_mode) or info.st_dev != root.st_dev:
+                raise ValueError('Invalid W2 control file')
+            data = bytearray()
+            while len(data) <= 4096:
+                chunk = os.read(handle, 4097-len(data))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            if len(data) > 4096:
+                raise ValueError('W2 control limit')
+            files[name] = data.decode('ascii')
+        except (OSError, ValueError, UnicodeError):
+            rejected.add(name)
+        finally:
+            os.close(handle)
+    parsed = _w2_cgroup_fixture(files)['fields']
+    return {name: {'state': 'UNQUALIFIED'} if name in rejected else parsed[name] for name in names}
