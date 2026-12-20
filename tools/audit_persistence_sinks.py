@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 210
+EXPECTED_CALLSITES = 212
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -41,6 +41,10 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
     ("mvp02_collector", "export_native_session", "os.fsync"):
         ("native-archive-publication", "durable private ZIP and directory publication", "0700/0600-private-local", "native-v3-retrieval"),
     # MVP02 I04/I46: bounded C06 supervisor; actual candidate requires consumed Native Context.
+    ("mvp02_execution", "_w2_g_chain", "os.open"):
+        ("fixed-w2-fixture-ancestry-read", "qualified bounded components under synthetic mount dirfd; O_RDONLY/O_DIRECTORY/O_NOFOLLOW; no write or live route", "no-write", "offline-fixture"),
+    ("mvp02_execution", "_w2_g_member", "os.open"):
+        ("fixed-w2-fixture-membership-read", "fixed cgroup.procs, read-only nofollow, 4096-byte bound, transient guarded PID membership only", "no-write", "offline-fixture"),
     ("mvp02_execution", "_w2_fixture_dirfd_sample", "os.open"):
         ("fixed-w2-fixture-control-read", "fixed cgroup-v2 control names, synthetic dirfd only; O_RDONLY/O_NOFOLLOW/O_NONBLOCK, 4096-byte bound; no data sink or live route", "no-write", "offline-fixture"),
     ("mvp02_execution", "_p2_usb_field", "path.open"):

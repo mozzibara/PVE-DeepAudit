@@ -1702,6 +1702,68 @@ class W2FixtureTests(unittest.TestCase):
             self.assertFalse(e._verify_projected_stdout(e.W2_CURRENT, json.dumps(doc, sort_keys=True, separators=(",", ":")).encode(), node="fixture"))
         self.assertFalse(e._verify_projected_stdout(e.W2_CURRENT, e._project_stdout("guard-config", source, node="fixture")[1], node="fixture"))
 
+    def test_w2_workload_root_dirfd_binding_and_privacy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / 'PRIVATE_SLICE' / 'PRIVATE_PAYLOAD'
+            leaf = root / 'PRIVATE_LEAF'
+            leaf.mkdir(parents=True)
+            (leaf / 'cgroup.procs').write_text('42\n')
+            (leaf / 'memory.current').write_text('999999\n')
+            (root / 'memory.current').write_text('0\n')
+            (root / 'cpu.weight').write_text('100\n')
+            (root / 'memory.max').write_text('2048\n')
+            (root.parent / 'memory.max').write_text('1024\n')
+            (base / 'memory.max').write_text('max\n')
+            (root / 'cpu.max').symlink_to(leaf / 'memory.current')
+            fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                target = ('lxc', 100)
+                stat_fields = ['0'] * 49
+                stat_fields[18] = '456'
+                stamp = {'target':target, 'authority':'lxc-limiting-payload', 'authority_pid':42,
+                         'root':'/PRIVATE_SLICE/PRIVATE_PAYLOAD', 'proc_cgroup':'0::/PRIVATE_SLICE/PRIVATE_PAYLOAD/PRIVATE_LEAF\n',
+                         'proc_stat':'42 (PRIVATE_PROCESS) S '+' '.join(stat_fields)+'\n',
+                         'boot':'11111111-2222-3333-4444-555555555555', 'pidns':123, 'mntns':124, 'cgroupns':125,
+                         'mount_identity':e._w2_g_identity(fd), 'mount_root':'/', 'filesystem':'cgroup2'}
+                doc = e._w2_workload_fixture(fd, target, 42, lambda: dict(stamp))
+                self.assertEqual(doc['state'], 'SYNTHETIC_BOUND')
+                self.assertFalse(doc['attribution_verified'])
+                self.assertFalse(doc['ancestor_limits_verified'])
+                self.assertEqual(doc['local_fields']['memory.current']['value'], 0)
+                self.assertEqual(doc['local_fields']['cpu.max'], {'state':'UNQUALIFIED'})
+                self.assertEqual([a['memory.max']['value'] for a in doc['ancestor_hard_controls']], [1024,'max'])
+                encoded = json.dumps(doc, sort_keys=True, separators=(',', ':')).encode()
+                self.assertNotIn(b'PRIVATE_', encoded)
+                self.assertNotIn(stamp['boot'].encode(), encoded)
+                self.assertTrue(e._verify_projected_stdout(e.W2_WORKLOAD, encoded, node='fixture'))
+                for bad in ({**doc, 'fixture_only':False}, {**doc,'attribution_verified':True},
+                            {**doc,'ancestor_hard_controls':doc['ancestor_hard_controls']*17},
+                            {**doc,'local_fields':{**doc['local_fields'],'memory.current':{'state':'PARSED','value':True}}}):
+                    self.assertFalse(e._verify_projected_stdout(e.W2_WORKLOAD, json.dumps(bad, sort_keys=True, separators=(',', ':')).encode(), node='fixture'))
+                for change in ({'root':'/PRIVATE_SLICE/../PRIVATE_PAYLOAD'}, {'root':'/'}, {'root':'/wrong'},
+                               {'authority_pid':43}, {'authority':'qemu-scope'}, {'mount_root':'/subtree'},
+                               {'proc_cgroup':'0::/PRIVATE_SLICE/PRIVATE_PAYLOAD/PRIVATE_LEAF\n1:cpu:/foo\n'}):
+                    self.assertEqual(e._w2_workload_fixture(fd, target, 42, lambda: {**stamp, **change})['state'],'UNQUALIFIED')
+                self.assertEqual(e._w2_workload_fixture(fd, target, 42, lambda: {**stamp,'filesystem':'hybrid'})['state'],'UNSUPPORTED')
+                for changed in ({'pidns':987}, {'mntns':987}, {'cgroupns':987}, {'boot':'21111111-2222-3333-4444-555555555555'}):
+                    observations = iter((stamp, {**stamp,**changed}))
+                    self.assertEqual(e._w2_workload_fixture(fd,target,42,lambda:next(observations))['state'],'TARGET_CHANGED')
+                # Actual directory replacement, membership loss and symlink negatives.
+                def replace_leaf():
+                    leaf.rename(root / 'old')
+                    leaf.mkdir()
+                    (leaf / 'cgroup.procs').write_text('42\n')
+                    return stamp
+                observations = iter((lambda:stamp,replace_leaf))
+                self.assertEqual(e._w2_workload_fixture(fd,target,42,lambda:next(observations)())['state'],'TARGET_CHANGED')
+                (leaf / 'cgroup.procs').write_text('43\n')
+                self.assertEqual(e._w2_workload_fixture(fd,target,42,lambda:stamp)['state'],'UNQUALIFIED')
+                (root / 'alias').symlink_to(leaf, target_is_directory=True)
+                self.assertEqual(e._w2_workload_fixture(fd,target,42,lambda:{**stamp,'proc_cgroup':'0::/PRIVATE_SLICE/PRIVATE_PAYLOAD/alias\n'})['state'],'UNQUALIFIED')
+            finally:
+                os.close(fd)
+
     def test_w2_fixed_dirfd_sample_rejects_symlink_and_overflow(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

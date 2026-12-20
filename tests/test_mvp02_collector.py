@@ -967,6 +967,79 @@ class CollectorTests(unittest.TestCase):
                 self.assertIsNone(c._w2_capture_guest(None, (*base, "--current", "1"), ex.W2_CURRENT, node="fixture", fixture=False))
                 self.assertIsNone(c._w2_fixture_guest((*base, "--snapshot", "arbitrary"), ex.W2_CURRENT))
 
+    def test_w2_workload_fixture_route_and_replay(self):
+        _, _, data = self.fixtures(1, 1, 'qemu')
+        data[('/usr/bin/pveversion','-v')] = b'pve-manager: 9.0.1\n'
+        root = self.base / 'cg-fixture'
+        member = root / 'PRIVATE_SCOPE' / 'PRIVATE_LEAF'
+        member.mkdir(parents=True)
+        (member / 'cgroup.procs').write_text('1\n')
+        (member.parent / 'memory.current').write_text('4096\n')
+        (root / 'memory.max').write_text('8192\n')
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        fields = ['0']*49
+        fields[18] = '123'
+        stamp = {'target':('qemu',100), 'authority':'qemu-scope', 'authority_pid':1,
+                 'root':'/PRIVATE_SCOPE', 'proc_cgroup':'0::/PRIVATE_SCOPE/PRIVATE_LEAF\n',
+                 'proc_stat':'1 (PRIVATE_PROC) S '+' '.join(fields)+'\n',
+                 'boot':'11111111-2222-3333-4444-555555555555','pidns':12,'mntns':13,'cgroupns':14,
+                 'mount_identity':ex._w2_g_identity(fd),'mount_root':'/','filesystem':'cgroup2'}
+        calls = []
+        def observe():
+            calls.append(True)
+            return dict(stamp)
+        try:
+            data[('@w2-workload-fixture','fixture','qemu','100')] = c.W2WorkloadFixture(fd, observe)
+            path = self.run_case(data, projected=True)
+            row = json.loads((path/'guest-000.json').read_text())
+            work = row['w2_native']['workload']
+            self.assertEqual(work['state'],'SYNTHETIC_BOUND')
+            self.assertEqual(work['sample']['local_fields']['memory.current']['value'],4096)
+            self.assertFalse(work['cgroup_attribution_verified'])
+            self.assertEqual(len(calls),2)
+            self.assertEqual(json.loads((path/'guest-001.json').read_text())['w2_native']['workload']['state'],'NOT_APPLICABLE')
+            self.assertFalse(list(path.glob('x001-w2-workload*.start.json')))
+            self.assertTrue(c.verify_receipt(path)['replay']['integrity_verified'])
+            self.assertEqual(len(calls),2)  # replay never calls the observer
+            self.assertNotIn(b'PRIVATE_',b''.join(p.read_bytes() for p in path.iterdir()))
+            dfd = os.open(path,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                plan = json.loads((path/'inventory.json').read_text())
+                denied, kind = c.production_dispatch(dfd,node='fixture',window=self.window,operation='x000-w2-workload',plan=plan)
+                self.assertIsNone(denied.argv)
+                self.assertIsNone(kind)
+            finally:
+                os.close(dfd)
+        finally:
+            os.close(fd)
+
+    def test_w2_workload_inner_drift_stops_target_without_post_reads(self):
+        _, _, data = self.fixtures(1, 0, 'lxc')
+        data[('/usr/bin/pveversion','-v')] = b'pve-manager: 8.4.1\n'
+        root = self.base / 'cg-drift'
+        member = root / 'payload'
+        member.mkdir(parents=True)
+        (member / 'cgroup.procs').write_text('1\n')
+        (member / 'memory.current').write_text('12\n')
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        fields = ['0']*49
+        fields[18] = '123'
+        stamp = {'target':('lxc',100), 'authority':'lxc-limiting-payload', 'authority_pid':1,
+                 'root':'/payload', 'proc_cgroup':'0::/payload\n', 'proc_stat':'1 (proc) S '+' '.join(fields)+'\n',
+                 'boot':'11111111-2222-3333-4444-555555555555','pidns':12,'mntns':13,'cgroupns':14,
+                 'mount_identity':ex._w2_g_identity(fd),'mount_root':'/','filesystem':'cgroup2'}
+        observations = iter((stamp, {**stamp,'mntns':15}))
+        try:
+            data[('@w2-workload-fixture','fixture','lxc','100')] = c.W2WorkloadFixture(fd, lambda: next(observations))
+            path = self.run_case(data, projected=True)
+            row = json.loads((path/'guest-000.json').read_text())
+            self.assertEqual(row['source_states'][ex.W2_WORKLOAD],'UNCERTAIN_EXECUTION')
+            self.assertNotIn('sample',row['w2_native']['workload'])
+            self.assertFalse(list(path.glob('x000-w2-workload-post-*.start.json')))
+            self.assertTrue(c.verify_receipt(path)['replay']['integrity_verified'])
+        finally:
+            os.close(fd)
+
     def test_w2_report_cap_retains_existing_evidence_and_replay(self):
         _, _, data = self.fixtures(0, 1, "qemu")
         target = {"type": "qemu", "vmid": "100"}

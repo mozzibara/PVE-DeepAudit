@@ -1599,6 +1599,7 @@ P3_UNITS = MappingProxyType({"app-docker-unit": "docker.service", "app-pbs-unit"
 P3_NIC_IDS = tuple(f"p3-nic-{kind}-{i:02d}" for i in range(8) for kind in ("driver", "link"))
 P3_TARGET_METADATA = ("p3-snapshot", "p3-pending")
 W2_CURRENT = "w2-current-config"
+W2_WORKLOAD = "w2-workload"
 P3_FIREWALL_UNITS = MappingProxyType({"p3-firewall-legacy": "pve-firewall.service", "p3-firewall-nft": "proxmox-firewall.service"})
 P3_HOST_VECTORS = MappingProxyType({
     "p3-ipv6-runtime": ("/usr/sbin/ip", "-j", "-6", "address", "show"),
@@ -2986,6 +2987,9 @@ def _guest_executable_summary(data, *, projected=False):
 def _verify_projected_stdout(kind, data, *, node):
     """Revalidate normalized evidence without treating it as raw source bytes."""
     try:
+        if kind == W2_WORKLOAD:
+            doc = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs, parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
+            return _w2_g_receipt(doc) and json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii") == data
         if kind in ("guard-config", "guard-status", "p3-pending", W2_CURRENT):
             doc = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs, parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
             w2 = _w2_fixture_receipt(kind, doc, node=node)
@@ -3129,6 +3133,11 @@ def _project_stdout(kind, data, *, node):
     def parsed():
         return json.loads(data.decode("utf-8", "strict"), object_pairs_hook=raw._unique_pairs,
                           parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
+    if kind == W2_WORKLOAD:
+        value = parsed()
+        if not _w2_g_receipt(value):
+            raise ValueError("Invalid workload fixture receipt")
+        return "SUCCESS", encoded(value)
     if kind == "guest-executable-summary":
         return "SUCCESS", encoded(_guest_executable_summary(data))
     if kind in HOST_TYPED:
@@ -5458,3 +5467,181 @@ def _w2_compound_value(family, slot, value, *, normalized=False):
         elif mode == 'fs':
             if type(v) is not list or not 0 < len(v) <= 16 or any(type(x) is not str or x not in fs for x in v) or sorted(set(v)) != v: raise ValueError('Invalid W2 filesystem list')
     return value
+
+# G fixture route: the authority adapter supplies independently identified
+# workload root and process evidence. Never derive the root from a PID leaf.
+_W2_HARD_CONTROLS = ('cpu.max', 'memory.max', 'memory.swap.max')
+_W2_G_DENIED = ('UNQUALIFIED', 'TARGET_CHANGED', 'UNSUPPORTED')
+
+
+def _w2_g_path(path):
+    if type(path) is not str or len(path) > 4096 or not path.startswith('/'):
+        raise ValueError('Invalid workload path')
+    parts = tuple(path[1:].split('/')) if path != '/' else ()
+    if len(parts) > 32 or any(p in ('.', '..') or not re.fullmatch(r'[A-Za-z0-9_.@:-]{1,255}', p) for p in parts):
+        raise ValueError('Invalid workload component')
+    return parts
+
+
+def _w2_g_identity(fd):
+    info = os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError('Not a workload directory')
+    return info.st_dev, info.st_ino
+
+
+def _w2_g_chain(rootfd, parts):
+    """Open only the qualified components relative to a pinned fixture mount."""
+    handles = [os.dup(rootfd)]
+    try:
+        identities = [_w2_g_identity(handles[0])]
+        for part in parts:
+            handle = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=handles[-1])
+            handles.append(handle)
+            identity = _w2_g_identity(handle)
+            if identity[0] != identities[0][0] or identity in identities:
+                raise ValueError('Workload ancestry mismatch')
+            identities.append(identity)
+        return handles, tuple(identities)
+    except BaseException:
+        for handle in reversed(handles):
+            os.close(handle)
+        raise
+
+
+def _w2_g_member(fd, pid):
+    """Check one guarded PID, never return or persist a process list."""
+    handle = os.open('cgroup.procs', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=fd)
+    try:
+        info = os.fstat(handle)
+        if not stat.S_ISREG(info.st_mode) or info.st_dev != os.fstat(fd).st_dev:
+            return False
+        data = bytearray()
+        while len(data) <= 4096:
+            chunk = os.read(handle, 4097-len(data))
+            if not chunk:
+                break
+            data.extend(chunk)
+        if len(data) > 4096 or not data or not data.endswith(b'\n'):
+            return False
+        lines = data.splitlines()
+        if any(not re.fullmatch(rb'[1-9][0-9]{0,9}', line) or int(line) >= 2**31 for line in lines):
+            return False
+        return lines.count(str(pid).encode('ascii')) == 1
+    finally:
+        os.close(handle)
+
+
+def _w2_g_stamp(rootfd, target, pid, doc):
+    keys = {'target', 'authority', 'authority_pid', 'root', 'proc_cgroup', 'proc_stat',
+            'boot', 'pidns', 'mntns', 'cgroupns', 'mount_identity', 'mount_root', 'filesystem'}
+    if type(doc) is not dict or set(doc) != keys or doc['target'] != target or type(doc['authority_pid']) is not int or doc['authority_pid'] != pid:
+        raise ValueError('Workload source mismatch')
+    if doc['filesystem'] != 'cgroup2' or doc['mount_root'] != '/':
+        raise ValueError('Unqualified hierarchy')
+    authority = 'qemu-scope' if target[0] == 'qemu' else 'lxc-limiting-payload'
+    if doc['authority'] != authority or doc['mount_identity'] != _w2_g_identity(rootfd):
+        raise ValueError('Workload root authority mismatch')
+    boot = doc['boot']
+    if type(boot) is not str or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', boot) or boot == '00000000-0000-0000-0000-000000000000':
+        raise ValueError('Invalid boot binding')
+    if any(type(doc[k]) is not int or not 0 < doc[k] < 2**64 for k in ('pidns', 'mntns', 'cgroupns')):
+        raise ValueError('Invalid namespace binding')
+    identity = raw._process_stat_identity(doc['proc_stat'])
+    if identity is None or identity[0] != pid:
+        raise ValueError('Process binding mismatch')
+    membership = doc['proc_cgroup']
+    if type(membership) is not str or len(membership) > 4096 or not membership.startswith('0::') or membership.count('\n') != 1 or not membership.endswith('\n'):
+        raise ValueError('Unsupported membership hierarchy')
+    root, member = _w2_g_path(doc['root']), _w2_g_path(membership[3:-1])
+    if not root or member[:len(root)] != root:
+        raise ValueError('Process outside authoritative workload root')
+    # Raw values and path components are transient; no hash or alias is emitted.
+    stamp = (boot, doc['pidns'], doc['mntns'], doc['cgroupns'], identity, doc['mount_identity'], root, member)
+    return stamp, root, member
+
+
+def _w2_workload_fixture(rootfd, target, pid, observe):
+    """Resolve a fixture root, sample once, rebind all identities afterwards.
+
+    The observer models independent fixed PVE/kernel sources. This is not an
+    installed-version source adapter or a real cgroupfs qualification grant.
+    No actual host paths, global process scan or worker cgroup mutation.
+    """
+    denied = {'state': 'UNQUALIFIED', 'fixture_only': True}
+    if (type(target) is not tuple or len(target) != 2 or target[0] not in ('qemu', 'lxc') or
+            type(target[1]) is not int or not 100 <= target[1] <= 999999999 or type(pid) is not int or not 0 < pid < 2**31):
+        return denied
+    handles, after_handles = [], []
+    sampled = False
+    try:
+        before_doc = observe()
+        if type(before_doc) is dict and before_doc.get('filesystem') in ('cgroup', 'hybrid'):
+            return {**denied, 'state': 'UNSUPPORTED'}
+        before, root, member = _w2_g_stamp(rootfd, target, pid, before_doc)
+        handles, chain = _w2_g_chain(rootfd, member)
+        if not _w2_g_member(handles[-1], pid):
+            return denied
+        sampled = True
+        local = _w2_fixture_dirfd_sample(handles[len(root)])
+        ancestors = [_w2_fixture_dirfd_sample(handles[i], ancestors=True) for i in range(len(root)-1, -1, -1)]
+        after, after_root, after_member = _w2_g_stamp(rootfd, target, pid, observe())
+        if before != after or root != after_root or member != after_member:
+            return {**denied, 'state': 'TARGET_CHANGED'}
+        after_handles, after_chain = _w2_g_chain(rootfd, after_member)
+        if chain != after_chain or not _w2_g_member(after_handles[-1], pid):
+            return {**denied, 'state': 'TARGET_CHANGED'}
+        return {'state': 'SYNTHETIC_BOUND', 'fixture_only': True, 'before_after_match': True,
+                'ancestry_complete': True, 'attribution_verified': False, 'ancestor_limits_verified': False,
+                'shared_ancestor_quota_dedicated': False, 'memory_events_scope': 'UNKNOWN',
+                'local_fields': local, 'ancestor_hard_controls': ancestors}
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+        return {**denied, "state": "TARGET_CHANGED"} if sampled else denied
+    finally:
+        for handle in reversed(after_handles + handles):
+            os.close(handle)
+
+
+def _w2_g_field(name, entry):
+    """Revalidate a projected fixed control by canonical parser round-trip."""
+    if type(entry) is not dict:
+        return False
+    if entry in ({'state': 'NOT_OBSERVED'}, {'state': 'UNQUALIFIED'}):
+        return True
+    if set(entry) != {'state', 'value'} or entry['state'] != 'PARSED':
+        return False
+    v = entry['value']
+    if name == 'cpu.max':
+        if type(v) is not dict or set(v) != {'quota_usec', 'period_usec'}:
+            return False
+        text = f"{v['quota_usec']} {v['period_usec']}"
+    elif name in ('cpu.stat', 'memory.events'):
+        if type(v) is not dict or not v or len(v) > 8:
+            return False
+        text = '\n'.join(f'{k} {n}' for k, n in v.items())
+    elif name.endswith('.pressure'):
+        if type(v) is not dict or not v or len(v) > 2:
+            return False
+        if any(type(row) is not dict or set(row) != {'avg10', 'avg60', 'avg300', 'total'} for row in v.values()):
+            return False
+        text = '\n'.join(f"{k} avg10={row['avg10']:.2f} avg60={row['avg60']:.2f} avg300={row['avg300']:.2f} total={row['total']}" for k, row in v.items())
+    else:
+        text = str(v)
+    parsed = _w2_cgroup_fixture({name: text})['fields'][name]
+    return json.dumps(parsed, sort_keys=True, allow_nan=False) == json.dumps(entry, sort_keys=True, allow_nan=False)
+
+
+def _w2_g_receipt(doc):
+    if type(doc) is not dict or doc.get('fixture_only') is not True:
+        return False
+    if doc.get('state') in _W2_G_DENIED:
+        return set(doc) == {'state', 'fixture_only'}
+    fixed = {'state': 'SYNTHETIC_BOUND', 'fixture_only': True, 'before_after_match': True,
+             'ancestry_complete': True, 'attribution_verified': False, 'ancestor_limits_verified': False,
+             'shared_ancestor_quota_dedicated': False, 'memory_events_scope': 'UNKNOWN'}
+    if set(doc) != set(fixed) | {'local_fields', 'ancestor_hard_controls'} or any(doc[k] is not v if type(v) is bool else doc[k] != v for k, v in fixed.items()):
+        return False
+    fields, ancestors = doc['local_fields'], doc['ancestor_hard_controls']
+    if type(fields) is not dict or set(fields) != set(_w2_cgroup_fixture({})['fields']) or type(ancestors) is not list or not 1 <= len(ancestors) <= 32:
+        return False
+    return all(_w2_g_field(k, v) for k, v in fields.items()) and all(type(row) is dict and set(row) == set(_W2_HARD_CONTROLS) and all(_w2_g_field(k, v) for k, v in row.items()) for row in ancestors)

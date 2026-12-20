@@ -66,7 +66,8 @@ def _work_specs(plan, selected, external, *, w2_current=False):
     for i, target in enumerate(external):
         yield target["type"] + ":" + target["vmid"], 1, "external-config", f"e{i:03d}-config", None
     for i, target in enumerate((*selected, *external)):
-        for source in (*ex.P3_TARGET_METADATA, *((ex.W2_CURRENT,) if w2_current else ())):
+        for source in (*ex.P3_TARGET_METADATA, *((ex.W2_CURRENT,) if w2_current else ()),
+                       *((ex.W2_WORKLOAD,) if w2_current and i < len(selected) else ())):
             yield target["type"] + ":" + target["vmid"], 3, source, f"x{i:03d}-{source}", None
 
 
@@ -262,7 +263,7 @@ def _p3_nic_targets(fd, node):
         return None
 
 
-def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
+def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None, w2_fixture=False):
     """Canonical typed dispatch candidate; never accepts caller argv.
 
     Preserve the existing reviewed vector generators, saved target guards and
@@ -339,7 +340,7 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
         return Dispatch(operation, "host", vector)
     if type(plan) is not dict or plan.get("collector_profile") != PROFILE or plan.get("node") != node:
         raise raw.LocalAuditError("C06 guest dispatch requires bound plan")
-    metadata = re.fullmatch(r"x(" + deep.C06_SLOT_PATTERN + r")-(p3-snapshot|p3-pending|w2-current-config(?:-(?:pre|post)-(?:config|status))?)", operation)
+    metadata = re.fullmatch(r"x(" + deep.C06_SLOT_PATTERN + r")-(p3-snapshot|p3-pending|(?:w2-current-config|w2-workload)(?:-(?:pre|post)-(?:config|status))?)", operation)
     if metadata:
         if route_index is not None and type(route_index) is not deep.C06RouteIndex:
             raise raw.LocalAuditError("Invalid C06 route index")
@@ -360,6 +361,19 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
                 ("vmid" in config and str(config["vmid"]) != target["vmid"])):
             return Dispatch(operation, "guest", None)
         base = _target_path(node, target, "config")
+        if metadata[2].startswith(ex.W2_WORKLOAD):
+            # An internal fixture identity, never an executable vector. No
+            # installed-version authority adapter has been accepted yet.
+            if not w2_fixture or index >= len(selected):
+                return Dispatch(operation, "guest", None, unavailable_reason="PROJECTION_UNREVIEWED")
+            phase = metadata[2].removeprefix(ex.W2_WORKLOAD)
+            if phase:
+                return Dispatch(operation, "guest", _target_path(node, target, "status/current" if phase.endswith("-status") else "config"))
+            before = raw._guest_guard(fd, plan, target, operation, "pre", ex.SEGMENT)
+            initial = raw._guest_guard(fd, plan, target, f"g{index:03d}-generation", "pre", ex.SEGMENT)
+            if not raw._guest_same(initial, before):
+                return Dispatch(operation, "guest", None)
+            return Dispatch(operation, "guest", ("@w2-workload-fixture", node, target["type"], target["vmid"]))
         if metadata[2].startswith(ex.W2_CURRENT):
             if index >= len(selected) and target["state"] != "stopped":
                 return Dispatch(operation, "guest", None)
@@ -405,7 +419,7 @@ def production_dispatch(fd, *, node, window, operation, plan=None, route_index=N
     Reuse the same plan/target guard resolver, never accept an argv override.
     Unreviewed routes retain an explicit unavailable disposition.
     """
-    dispatch = fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=route_index)
+    dispatch = fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=route_index, w2_fixture=w2_fixture)
     # Native-shaped routes use equivalent existing bounded vectors rather
     # than collecting legacy hostname/free-form log data. No change to v2.
     if operation in ("kernel","kernel-warnings","systemd-units"):
@@ -423,6 +437,16 @@ def production_dispatch(fd, *, node, window, operation, plan=None, route_index=N
         if dispatch.argv is not None and not _w2_capture_guest(fd, dispatch.argv, projection, node=node, fixture=w2_fixture, require_version=True):
             dispatch = replace(dispatch.denied(), unavailable_reason="PROJECTION_UNREVIEWED")
             projection = None
+    if re.fullmatch(r"x" + deep.C06_SLOT_PATTERN + r"-w2-workload(?:-(?:pre|post)-(?:config|status))?", operation):
+        # G is synthetic only, including its guards. Reuse the version-shaped
+        # gate without treating a PVE major as actual compatibility evidence.
+        if dispatch.argv is not None:
+            argv, kind = dispatch.argv, projection
+            if projection == ex.W2_WORKLOAD:
+                argv, kind = _target_path(node, {"type": argv[2], "vmid": argv[3]}, "config"), "guard-config"
+            if not _w2_capture_guest(fd, argv, kind, node=node, fixture=w2_fixture, require_version=True):
+                dispatch = replace(dispatch.denied(), unavailable_reason="PROJECTION_UNREVIEWED")
+                projection = None
     return (dispatch if projection is not None or dispatch.argv is None else
             replace(dispatch.denied(), unavailable_reason="PROJECTION_UNREVIEWED"), projection)
 
@@ -465,10 +489,10 @@ def projection_kind(dispatch):
                       **{p: p for p in ("pressure-cpu", "pressure-memory", "pressure-io")},
                       **{"host-"+p: p for p in ("service-files", "service-units", "timer-files", "timer-units")}}.get(operation)
     elif dispatch.family == "guest" and dispatch.argv is not None:
-        metadata = re.fullmatch(r"x" + deep.C06_SLOT_PATTERN + r"-(p3-snapshot|p3-pending|w2-current-config)", operation)
+        metadata = re.fullmatch(r"x" + deep.C06_SLOT_PATTERN + r"-(p3-snapshot|p3-pending|w2-current-config|w2-workload)", operation)
         if metadata:
             return metadata[1]
-        if re.fullmatch(r"x" + deep.C06_SLOT_PATTERN + r"-w2-current-config-(?:pre|post)-(?:config|status)", operation):
+        if re.fullmatch(r"x" + deep.C06_SLOT_PATTERN + r"-(?:w2-current-config|w2-workload)-(?:pre|post)-(?:config|status)", operation):
             return "guard-status" if operation.endswith("-status") else "guard-config"
         if (re.fullmatch(r"e" + deep.C06_SLOT_PATTERN + r"-config", operation) or
                 re.fullmatch(r"g" + deep.C06_SLOT_PATTERN + r"-.+-(?:pre|post)-config", operation)):
@@ -754,6 +778,13 @@ STOP_REASONS = frozenset({"STORAGE_LIMIT", "RESOURCE_PRESSURE", "COLLECTION_CUTO
 class ProjectedFixtureFailure:
     """Synthetic outcome only, never a real worker or admission receipt."""
     reason: str
+
+
+@dataclass(frozen=True)
+class W2WorkloadFixture:
+    """An already-open disposable mount and observer; never Native input."""
+    rootfd: int
+    observe: object
 
 
 class Ledger:
@@ -1079,6 +1110,17 @@ class Ledger:
                     i = self.calls[argv]
                     value = value[min(i, len(value)-1)] if value else None
                 self.calls[argv] += 1
+                if kind == ex.W2_WORKLOAD and value is not None:
+                    if type(value) is not W2WorkloadFixture or argv[0] != "@w2-workload-fixture":
+                        raise raw.LocalAuditError("G requires a workload fixture, not caller bytes")
+                    target = {"type": argv[2], "vmid": argv[3]}
+                    before = raw._guest_guard(self.fd, self.route_plan, target, op, "pre", ex.SEGMENT)
+                    if before is None:
+                        raise raw.LocalAuditError("G requires sealed running guard")
+                    sample = ex._w2_workload_fixture(value.rootfd, (argv[2], int(argv[3])), before[1], value.observe)
+                    # Only normalized P values enter the ledger/provenance.
+                    # No identity/path/PID-list bytes or their hashes are retained.
+                    value = json.dumps(sample, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
                 capture = {"state": "PARTIAL", "reason": dispatch.unavailable_reason or "ACCESS_UNAVAILABLE", "returncode": None,
                            "released": False, "host_containment_verified": False, "remote_completion_verified": False}
                 if type(value) is ProjectedFixtureFailure:
@@ -1193,6 +1235,9 @@ class Ledger:
                 raise raw.LocalAuditError("Projected success lacks evidence")
             if not ex._verify_projected_stdout(kind, stdout, node=self.window["node"]):
                 raise raw.LocalAuditError("Projected stream not canonical")
+            if kind == ex.W2_WORKLOAD and (self.native is not None or argv[0] != "@w2-workload-fixture" or
+                    provenance["input_stdout_bytes"] != len(stdout) or provenance["input_stdout_sha256"] != provenance["projected_stdout_sha256"]):
+                raise raw.LocalAuditError("G fixture provenance mismatch")
             if kind in ("guard-config", "guard-status", "p3-pending", ex.W2_CURRENT):
                 document = json.loads(stdout)
                 rows = document if kind == "p3-pending" else [document]
@@ -1774,7 +1819,7 @@ def _collect(ledger, manifest, deadline):
                     detail = raw._storage_artifact_observation(raw._guest_json(fd, w.slot, ex.SEGMENT))
                     if detail is None or detail["state"] != "OBSERVED":
                         state, why = "PARTIAL", detail["state"] if detail is not None else "BACKUP_METADATA_UNQUALIFIED"
-        elif w.source == ex.W2_CURRENT:
+        elif w.source in (ex.W2_CURRENT, ex.W2_WORKLOAD):
             target = targets[unit.target]
             running = unit.target in guards
             # Run only when the version/route qualifies. No extra live guards
@@ -1793,7 +1838,11 @@ def _collect(ledger, manifest, deadline):
                 if state != "UNCERTAIN_EXECUTION":
                     capture = ledger.call(route(w.slot, plan))
                     released = ledger.last_evidence["released"]
-                    if ledger.last_outcome and ledger.last_outcome["stop_scope"] == "target":
+                    g_sample = (_p3_saved(fd, w.slot, ex.W2_WORKLOAD, node=node, projected=True)
+                                if w.source == ex.W2_WORKLOAD and capture == "SUCCESS" else None)
+                    if g_sample is not None and g_sample["state"] == "TARGET_CHANGED":
+                        state, why = "UNCERTAIN_EXECUTION", "TARGET_GENERATION_CHANGED_OR_UNKNOWN"
+                    elif ledger.last_outcome and ledger.last_outcome["stop_scope"] == "target":
                         state, why = "UNCERTAIN_EXECUTION", ledger.last_outcome["reason"]
                     elif running and released:
                         for suffix in ("post-config", "post-status"):
@@ -1807,13 +1856,21 @@ def _collect(ledger, manifest, deadline):
                         elif state != "UNCERTAIN_EXECUTION":
                             guards[unit.target] = after
                     if state != "UNCERTAIN_EXECUTION" and capture == "SUCCESS":
-                        current = _p3_saved(fd, w.slot, ex.W2_CURRENT, node=node, projected=True)
-                        initial_op = f"e{int(w.slot.split('-')[0][1:])-len(selected):03d}-config"
-                        anchor = raw._guest_json(fd, initial_op, ex.SEGMENT) if not running else {"digest": before[0]}
-                        if type(current) is dict and type(anchor) is dict and current.get("digest") == anchor.get("digest") and current.get("lock") is None:
-                            state, why = "PARTIAL", "CURRENT_CONFIG_REPORTED"
+                        current = _p3_saved(fd, w.slot, w.source, node=node, projected=True)
+                        if w.source == ex.W2_WORKLOAD:
+                            if current is not None and current["state"] == "SYNTHETIC_BOUND":
+                                state, why = "PARTIAL", "SYNTHETIC_WORKLOAD_BOUND"
+                            elif current is not None and current["state"] == "TARGET_CHANGED":
+                                state, why = "UNCERTAIN_EXECUTION", "TARGET_GENERATION_CHANGED_OR_UNKNOWN"
+                            else:
+                                state, why = "ACCESS_UNAVAILABLE", "WORKLOAD_UNQUALIFIED"
                         else:
-                            state, why = "UNCERTAIN_EXECUTION", "TARGET_GENERATION_CHANGED_OR_UNKNOWN"
+                            initial_op = f"e{int(w.slot.split('-')[0][1:])-len(selected):03d}-config"
+                            anchor = raw._guest_json(fd, initial_op, ex.SEGMENT) if not running else {"digest": before[0]}
+                            if type(current) is dict and type(anchor) is dict and current.get("digest") == anchor.get("digest") and current.get("lock") is None:
+                                state, why = "PARTIAL", "CURRENT_CONFIG_REPORTED"
+                            else:
+                                state, why = "UNCERTAIN_EXECUTION", "TARGET_GENERATION_CHANGED_OR_UNKNOWN"
             else:
                 state, why = "ACCESS_UNAVAILABLE", first.unavailable_reason or "ROUTE_UNAVAILABLE"
         elif w.source in ex.P3_TARGET_METADATA:
@@ -2239,6 +2296,12 @@ def _collect(ledger, manifest, deadline):
         if ledger.projected:
             row["w2_native"] = _w2_native_scope(fd, plan, target, row, guards.get(key), node=node,
                 stores=stores, links=p3["ip-links"], blocked=key in blocked)
+            g = f"x{metadata_slots[key]:03d}-{ex.W2_WORKLOAD}"
+            sample = (_p3_saved(fd, g, ex.W2_WORKLOAD, node=node, projected=True)
+                      if key not in blocked and drift_state == "ENDPOINTS_MATCH" and by_target[key].get(ex.W2_WORKLOAD) == "PARTIAL" else None)
+            if sample is not None and sample["state"] == "SYNTHETIC_BOUND":
+                row["w2_native"]["workload"].update(state="SYNTHETIC_BOUND", evidence_operation=g,
+                    sample=sample, cgroup_attribution_verified=False, ancestor_limits_verified=False)
             cc = f"x{metadata_slots[key]:03d}-{ex.W2_CURRENT}"
             current = (_p3_saved(fd, cc, ex.W2_CURRENT, node=node, projected=True)
                        if key not in blocked and drift_state == "ENDPOINTS_MATCH" and by_target[key].get(ex.W2_CURRENT) == "PARTIAL" else None)
@@ -2303,7 +2366,8 @@ def _collect(ledger, manifest, deadline):
             # The new report detail must not displace previously supported
             # evidence or widen the existing 64 KiB publication contract.
             w2 = row["w2_native"]
-            row["w2_native"] = {**{k: v for k, v in w2.items() if k not in ("runtime_gauges", "pending_typed", "current_configuration")},
+            row["w2_native"] = {**{k: v for k, v in w2.items() if k not in ("runtime_gauges", "pending_typed", "current_configuration", "workload")},
+                "workload": {"state": "DEFERRED_SIZE_LIMIT", "cgroup_attribution_verified": False, "ancestor_limits_verified": False},
                 "declaration": {**{k: v for k, v in w2["declaration"].items() if k != "typed_fields"},
                 "state": "DEFERRED_SIZE_LIMIT", "volume_slots": None, "network_slots": None},
                 "current_configuration_verified": False}
