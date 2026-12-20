@@ -561,6 +561,17 @@ def _w2_fixture_guest(argv, kind):
     return target[1] if target else None
 
 
+def _w2_saved_release_profile(fd, guest, *, node):
+    """Reuse existing private E package evidence; no new package command."""
+    if fd is None:
+        return None
+    version_state, version = raw._guest_saved(fd, "pve-version", ex.SEGMENT)
+    package_state, packages = raw._guest_saved(fd, "host-packages", ex.SEGMENT)
+    if version_state != "SUCCESS" or package_state != "SUCCESS":
+        return None
+    return ex._w2_release_profile(guest, version, packages, node=node)
+
+
 def _w2_capture_guest(fd, argv, kind, *, node, fixture, require_version=False):
     guest = _w2_fixture_guest(argv, kind)
     if guest is None or not argv[2].startswith("/nodes/" + node + "/"):
@@ -1055,6 +1066,11 @@ class Ledger:
         op, argv = dispatch.operation, dispatch.argv
         kind = projection_kind(dispatch)
         w2_guest = _w2_capture_guest(self.fd, argv, kind, node=self.window["node"], fixture=self.native is None)
+        # Only previously completed operations qualify. Replay must not use
+        # later package evidence to retroactively qualify the initial guards.
+        w2_release = (_w2_saved_release_profile(self.fd, w2_guest, node=self.window["node"])
+                      if w2_guest and all(self.results.get(op, {}).get("state") == "SUCCESS"
+                                          for op in ("pve-version", "host-packages")) else None)
         actual = self.fixed_platform and op == "host-platform" and argv is not None
         remote = argv is not None and argv[:3] == ("/usr/sbin/qm", "guest", "exec")
         duration = self.admission(op, argv)
@@ -1138,7 +1154,7 @@ class Ledger:
                         capture.update(reason="OUTPUT_LIMIT", released=True, host_containment_verified=True)
                     else:
                         try:
-                            state, qualified = (ex._w2_fixture_projection(kind, value, node=self.window["node"], guest=w2_guest)
+                            state, qualified = (ex._w2_typed_projection(kind, value, node=self.window["node"], guest=w2_guest, fixture_only=True, release=w2_release)
                                                 if w2_guest else ex._project_stdout(kind, value, node=self.window["node"]))
                             if state == "SUCCESS" and kind in ("guard-config","guard-status",ex.W2_CURRENT):
                                 target = re.fullmatch(r"/nodes/[^/]+/(?:lxc|qemu)/([1-9][0-9]{2,8})/(?:config|status/current)", argv[2])
@@ -1242,7 +1258,8 @@ class Ledger:
                 document = json.loads(stdout)
                 rows = document if kind == "p3-pending" else [document]
                 if any("_w2" in row and (w2_guest is None or row["_w2"]["guest"] != w2_guest or
-                       row["_w2"]["fixture_only"] is not (self.native is None)) for row in rows):
+                       row["_w2"]["fixture_only"] is not (self.native is None) or
+                       row["_w2"].get("release") != (w2_release[1] if w2_release else None)) for row in rows):
                     raise raw.LocalAuditError("W2 capture scope mismatch")
             if kind in ("guard-config","guard-status",ex.W2_CURRENT):
                 target = re.fullmatch(r"/nodes/[^/]+/(?:lxc|qemu)/([1-9][0-9]{2,8})/(?:config|status/current)", argv[2])

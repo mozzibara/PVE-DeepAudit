@@ -1518,6 +1518,154 @@ class ExecutionTests(unittest.TestCase):
 
 
 class W2FixtureTests(unittest.TestCase):
+    def test_w2_exact_release_profiles_and_schema(self):
+        for (guest, version), (major, package, _) in e._W2_RELEASES.items():
+            with self.subTest(guest=guest, version=version):
+                manager = f"pve-manager: {major}.0.1\n".encode()
+                rows = f"pve-manager\t{major}.0.1\tall\tii \t\n{package}\t{version}\tamd64\tii \t\n".encode()
+                profile = (guest, version)
+                self.assertEqual(e._w2_release_profile(guest, manager, rows, node="fixture"), profile)
+                self.assertIsNone(e._w2_release_profile(guest, manager, rows.replace(version.encode(), (version+"-unknown").encode()), node="fixture"))
+                self.assertIsNone(e._w2_release_profile(guest, manager, rows.replace(b"ii ", b"rc "), node="fixture"))
+                self.assertIsNone(e._w2_release_profile(guest, manager, rows.splitlines(keepends=True)[0], node="fixture"))
+                self.assertIsNone(e._w2_release_profile(guest, manager, rows + rows.splitlines(keepends=True)[1], node="fixture"))
+                self.assertIsNone(e._w2_release_profile(guest, b"pve-manager: 7.0.1\n", rows, node="fixture"))
+                source = {"digest":"a"*40, "vmid":100, "memory":"current=512" if guest == "qemu" else 512}
+                state, data = e._w2_typed_projection(e.W2_CURRENT, json.dumps(source).encode(), node="fixture", guest=guest, fixture_only=True, release=profile)
+                self.assertEqual(state, "SUCCESS")
+                result = json.loads(data)
+                self.assertEqual(result["_w2"]["fields"]["memory"]["value"], 512*1024**2)
+                self.assertEqual(result["_w2"]["release"], version)
+                self.assertTrue(e._verify_projected_stdout(e.W2_CURRENT, data, node="fixture"))
+                malformed = json.loads(data)
+                malformed["_w2"]["fields"]["memory"] = 5
+                self.assertFalse(e._verify_projected_stdout(e.W2_CURRENT, json.dumps(malformed,sort_keys=True,separators=(",",":")).encode(), node="fixture"))
+                result["_w2"]["release"] = "0.0.0"
+                self.assertFalse(e._verify_projected_stdout(e.W2_CURRENT, json.dumps(result,sort_keys=True,separators=(",",":")).encode(), node="fixture"))
+                source["memory"] = "current=512,current=1024" if guest == "qemu" else "current=512"
+                _, data = e._w2_typed_projection("guard-config", json.dumps(source).encode(), node="fixture", guest=guest, fixture_only=True, release=profile)
+                self.assertEqual(json.loads(data)["_w2"]["fields"]["memory"], {"state":"UNQUALIFIED"})
+                source["scsi31" if guest == "qemu" else "net10"] = "local:volume,size=1G" if guest == "qemu" else "type=veth"
+                with self.assertRaises(ValueError):
+                    e._w2_typed_projection("guard-config", json.dumps(source).encode(), node="fixture", guest=guest, fixture_only=True, release=profile)
+
+    def test_w2_release_authority_fixed_provider_and_denials(self):
+        profile, target = ("qemu", "9.0.15"), ("qemu", 100)
+        good = b"Id=100.scope\nLoadState=loaded\nActiveState=active\nSubState=running\nSlice=qemu.slice\nControlGroup=/qemu.slice/100.scope\n"
+        self.assertEqual(e._w2_authority_path(profile, target, good), "/qemu.slice/100.scope")
+        self.assertEqual(e._w2_authority_vector(profile, target)[-1], "100.scope")
+        for bad in (good.replace(b"100.scope",b"101.scope"), good.replace(b"active\n",b"inactive\n"), good+b"Id=100.scope\n", good.replace(b"qemu.slice/100.scope",b"qemu.slice/../100.scope")):
+            with self.assertRaises(ValueError):
+                e._w2_authority_path(profile, target, bad)
+        lxc = ("lxc","6.0.14")
+        vector = e._w2_authority_vector(lxc, ("lxc",100))
+        self.assertIn("get_cgroup_path($ARGV[0], undef, 1)", vector[3])
+        self.assertEqual(vector[-1], "100")
+        self.assertEqual(e._w2_authority_path(lxc, ("lxc",100), b"/lxc/100/payload\n"), "/lxc/100/payload")
+        for bad in (b"/\n", b"relative\n", b"/lxc/../private\n", b"/lxc/a\n/other\n", b"/" + b"x"*4096 + b"\n"):
+            with self.assertRaises(ValueError):
+                e._w2_authority_path(lxc, ("lxc",100), bad)
+        for bad in (("qemu", True), ("qemu", "100"), ("lxc",100), ("qemu",99)):
+            with self.assertRaises(ValueError):
+                e._w2_authority_vector(profile, bad)
+        with patch.object(e,"_executable_stamp",return_value=("/usr/bin/systemctl",1,2,3,4,5)), patch.object(e,"_guarded_stdout",return_value=good) as reader:
+            self.assertEqual(e._w2_read_authority(profile,target,end=123),"/qemu.slice/100.scope")
+            reader.assert_called_once_with(e._w2_authority_vector(profile,target),end=123,cap=4096)
+        with patch.object(e,"_executable_stamp",side_effect=[("/usr/bin/systemctl",1),("/usr/bin/systemctl",2)]), patch.object(e,"_guarded_stdout",return_value=good):
+            with self.assertRaises(PermissionError):
+                e._w2_read_authority(profile,target,end=123)
+
+    def test_w2_kernel_mount_and_bounded_source_validation(self):
+        procdev, cgdev = os.makedev(0, 18), os.makedev(0, 19)
+        mount = "11 1 0:18 / /proc rw - proc proc rw\n12 1 0:19 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n"
+        self.assertEqual(e._w2_kernel_mounts(mount,procdev,cgdev),((11,procdev),(12,cgdev)))
+        for bad in (mount.replace("0:19","0:20"),mount.replace("/ /sys/fs/cgroup","/sub /sys/fs/cgroup"),mount+"13 12 0:20 / /sys/fs/cgroup/sub rw - tmpfs tmpfs rw\n",mount+"14 1 0:20 / /other rw - cgroup cgroup rw\n",mount+mount, mount.replace("cgroup2","tmpfs"), mount+"x"*4096):
+            with self.assertRaises(ValueError):
+                e._w2_kernel_mounts(bad,procdev,cgdev)
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            (base/"stat").write_text("bounded\n")
+            (base/"mountinfo").write_bytes(b"x"*4097)
+            (base/"cgroup").symlink_to(base/"stat")
+            (base/"ns").mkdir()
+            for name in ("pid","mnt","cgroup"):
+                (base/"ns"/name).symlink_to(name+":[123]")
+            fd=os.open(base, os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                self.assertEqual(e._w2_kernel_text(fd,"stat"),"bounded\n")
+                self.assertEqual(e._w2_kernel_namespaces(fd),(123,123,123))
+                for name in ("mountinfo","cgroup","../stat","unregistered"):
+                    with self.assertRaises((ValueError,OSError)):
+                        e._w2_kernel_text(fd,name)
+                with self.assertRaises(ValueError):
+                    with e._w2_kernel_dirs(fd,("..",)):
+                        pass
+            finally:
+                os.close(fd)
+        self.assertFalse(e._w2_g_receipt({"state":"UNQUALIFIED","fixture_only":False}))
+
+    def test_w2_native_candidate_composed_without_host_reads(self):
+        from contextlib import contextmanager
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            proc = root/"proc"
+            cg = root/"sys/fs/cgroup"
+            member = cg/"qemu.slice/100.scope/leaf"
+            member.mkdir(parents=True)
+            (member/"cgroup.procs").write_text("1234\n")
+            (member.parent/"memory.current").write_text("4096\n")
+            (cg/"memory.max").write_text("8192\n")
+            boot = proc/"sys/kernel/random"
+            boot.mkdir(parents=True)
+            (boot/"boot_id").write_text("11111111-2222-3333-4444-555555555555\n")
+            for pid in ("1", str(os.getpid()), "1234"):
+                ns = proc/pid/"ns"
+                ns.mkdir(parents=True,exist_ok=True)
+                for name in ("pid","mnt","cgroup"):
+                    link = ns/name
+                    if not link.is_symlink():
+                        link.symlink_to(name+":[123]")
+            dev = root.stat().st_dev
+            device = f"{os.major(dev)}:{os.minor(dev)}"
+            (proc/str(os.getpid())/"mountinfo").write_text(f"11 1 {device} / /proc rw - proc proc rw\n12 1 {device} / /sys/fs/cgroup rw - cgroup2 cgroup rw\n")
+            fields = ["0"]*49
+            fields[18] = "123"
+            (proc/"1234/stat").write_text("1234 (PRIVATE_PROC) S " + " ".join(fields) + "\n")
+            (proc/"1234/cgroup").write_text("0::/qemu.slice/100.scope/leaf\n")
+            original = e._w2_kernel_dirs
+            @contextmanager
+            def dirs(parent, parts):
+                if parent is None:
+                    handle = os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+                    try:
+                        yield handle
+                    finally:
+                        os.close(handle)
+                else:
+                    with original(parent,parts) as handle:
+                        yield handle
+            def mount_id(self_fd,handle):
+                return 11 if os.fstat(handle).st_ino == proc.stat().st_ino else 12
+            profile, target = ("qemu","9.0.15"),("qemu",100)
+            with patch.object(e,"_w2_kernel_dirs",side_effect=dirs), patch.object(e,"_w2_kernel_fd_mount",side_effect=mount_id), patch.object(e,"_w2_read_authority",return_value="/qemu.slice/100.scope") as authority:
+                result = e._w2_native_workload_candidate(profile,target,1234,end=time.monotonic()+5)
+                self.assertEqual(result["state"],"OBSERVED_RUNTIME")
+                self.assertEqual(result["local_fields"]["memory.current"]["value"],4096)
+                self.assertFalse(result["ancestor_limits_verified"])
+                self.assertEqual(authority.call_count,2)
+                self.assertNotIn("PRIVATE_PROC",json.dumps(result))
+                self.assertFalse(e._w2_g_receipt(result))  # not yet sealable
+            with patch.object(e,"_w2_kernel_dirs",side_effect=dirs), patch.object(e,"_w2_kernel_fd_mount",side_effect=mount_id), patch.object(e,"_w2_read_authority",side_effect=["/qemu.slice/100.scope","/other"]):
+                result = e._w2_native_workload_candidate(profile,target,1234,end=time.monotonic()+5)
+                self.assertEqual(result,{"state":"TARGET_CHANGED","fixture_only":False})
+
+    def test_w2_reviewed_machine_and_lxc_trunk_shapes(self):
+        for name in ("pc", "pc-8.1", "pc-i440fx-8.1"):
+            fields = e._w2_scalar_fields({"machine":name},"qemu","guard-config")
+            self.assertEqual(fields["machine"]["value"]["family"],"i440fx")
+        fields = e._w2_scalar_fields({"net0":"type=veth,trunks=20;30-31"},"lxc","guard-config")
+        self.assertEqual(fields["net0"],{"state":"UNQUALIFIED"})
+
     def test_declared_explicit_zero_and_false(self):
         out = e._w2_declared_fixture({"balloon": 0, "onboot": False, "cores": 4, "memory": 512}, "qemu")
         self.assertEqual(out["fields"]["balloon"], {"state": "DECLARED", "value": 0})
@@ -1649,7 +1797,7 @@ class W2FixtureTests(unittest.TestCase):
                   'rootfs':'local:subvol-100-disk-0,size=8G,ro=0,acl=1,quota=0',
                   'mp0':'/PRIVATE_SENTINEL,mp=/guest/PRIVATE_SENTINEL,backup=0,ro=1',
                   'mp1':'/dev/PRIVATE_SENTINEL,mp=/data,replicate=0',
-                  'net0':'name=PRIVATE_SENTINEL,type=veth,ip=192.0.2.77/24,hwaddr=PRIVATE_SENTINEL,trunks=20;30-31,link_down=1',
+                  'net0':'name=PRIVATE_SENTINEL,type=veth,ip=192.0.2.77/24,hwaddr=PRIVATE_SENTINEL,trunks=20;30;31,link_down=1',
                   'hostpci0':'mapping=PRIVATE_SENTINEL'}
         _, projected = e._w2_fixture_projection('guard-config', json.dumps(source).encode(), node='fixture', guest='lxc')
         f = json.loads(projected)['_w2']['fields']

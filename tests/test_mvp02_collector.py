@@ -889,7 +889,7 @@ class CollectorTests(unittest.TestCase):
         data[("/usr/bin/pveversion", "-v")] = b"pve-manager: 9.0.1\n"
         data[_target_path("fixture", target, "config")] = blob({"digest": "a"*40, "vmid": 100,
             "cores": 2, "memory": 512, "swap": 0, "unprivileged": 0, "onboot": False, "sshkeys": "PRIVATE_SENTINEL",
-            "mp0": "/PRIVATE_SENTINEL,mp=/data,ro=0", "net0": "name=PRIVATE_SENTINEL,type=veth,trunks=20;30-31"})
+            "mp0": "/PRIVATE_SENTINEL,mp=/data,ro=0", "net0": "name=PRIVATE_SENTINEL,type=veth,trunks=20;30;31"})
         data[_target_path("fixture", target, "status/current")] = blob({"status": "running", "pid": 1, "uptime": 10,
             "vmid": 100, "cpu": 0, "mem": 0, "maxmem": 512*1024**2, "swap": 0})
         data[("/usr/bin/pvesh", "get", "/nodes/fixture/lxc/100/pending", "--output-format", "json")] = blob([{"key":"memory","value":"512","pending":"1024"},
@@ -912,6 +912,27 @@ class CollectorTests(unittest.TestCase):
         self.assertFalse(w2["additional_actual_fields_authorized"])
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
         self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_w2_exact_release_from_sealed_package_evidence_replay(self):
+        _, _, data = self.fixtures(0, 1, "qemu")
+        target = {"type":"qemu", "vmid":"100"}
+        base = _target_path("fixture", target, "config")
+        data[("/usr/bin/pveversion", "-v")] = b"pve-manager: 9.0.1\n"
+        data[raw.HOST_INVENTORY_REGISTRY["host-packages"]] = b"pve-manager\t9.0.1\tall\tii \t\nqemu-server\t9.0.15\tamd64\tii \t\n"
+        data[base] = blob({"digest":"a"*40,"vmid":100,"memory":"current=1024"})
+        data[(*base,"--current","1")] = blob({"digest":"a"*40,"vmid":100,"memory":"current=512"})
+        path = self.run_case(data, projected=True)
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            self.assertEqual(c._w2_saved_release_profile(fd,"qemu",node="fixture"),("qemu","9.0.15"))
+            result = raw._guest_json(fd,"x000-w2-current-config",ex.SEGMENT)
+            self.assertEqual(result["_w2"]["release"],"9.0.15")
+            self.assertTrue(result["_w2"]["fixture_only"])
+            self.assertEqual(result["_w2"]["fields"]["memory"]["value"],512*1024**2)
+            self.assertIsNone(c._w2_capture_guest(fd,(*base,"--current","1"),ex.W2_CURRENT,node="fixture",fixture=False))
+        finally:
+            os.close(fd)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
 
     def test_w2_current_config_stopped_and_running_replay(self):
         for running, stopped, kind in ((0, 1, "qemu"), (1, 0, "lxc")):

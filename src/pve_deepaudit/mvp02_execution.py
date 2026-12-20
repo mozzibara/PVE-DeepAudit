@@ -5051,7 +5051,7 @@ def _w2_scalar_specs(guest, kind):
     return {'cores': ('uint', 1, 65535 if q else 8192, 'count'),
             'cpulimit': ('number', 0, 128 if q else 8192, 'cpu_count'),
             'cpuunits': ('uint', 1 if q else 0, 262144 if q else 500000, 'declared_units'),
-            'memory': ('mib', 1, (2**64-1)//(1024**2), 'bytes'),
+            'memory': ('qmem' if q else 'mib', 16, (2**64-1)//(1024**2), 'bytes'),
             **({ 'sockets': ('uint', 1, 65535, 'count'), 'vcpus': ('uint', 0, 65535, 'count'),
                  'balloon': ('mib', 0, (2**64-1)//(1024**2), 'bytes'), 'numa': ('bool',),
                  'bios': ('enum', 'seabios', 'ovmf', 'unknown'),
@@ -5075,6 +5075,14 @@ def _w2_scalar_value(spec, value, *, normalized=False):
             raise ValueError('Noncanonical W2 enum')
         return value if value in spec[1:] else 'unknown'
     lo, hi, unit = spec[1:]
+    if name == 'qmem':
+        # Both pinned QEMU releases use a current= property with a default key.
+        if not normalized and type(value) is str:
+            props = _w2_props(value, 'current')
+            if set(props) != {'current'}:
+                raise ValueError('Unqualified QEMU memory property')
+            value = props['current']
+        name = 'mib'
     if name == 'mib' and normalized:
         if type(value) is not int or value % (1024**2):
             raise ValueError('Noncanonical W2 byte value')
@@ -5103,7 +5111,7 @@ def _w2_scalar_fields(value, guest, kind, *, normalized=False):
     for key, spec in specs.items():
         if key not in value:
             continue  # absent is not false/zero; no invented defaults
-        unit = spec[-1] if spec[0] in ('uint', 'mib', 'number') else None
+        unit = spec[-1] if spec[0] in ('uint', 'mib', 'qmem', 'number') else None
         if normalized:
             entry = value[key]
             if entry == {'state': 'UNQUALIFIED'}:
@@ -5124,14 +5132,15 @@ def _w2_fixture_projection(kind, data, *, node, guest):
     return _w2_typed_projection(kind, data, node=node, guest=guest, fixture_only=True)
 
 
-def _w2_typed_projection(kind, data, *, node, guest, fixture_only):
+def _w2_typed_projection(kind, data, *, node, guest, fixture_only, release=None):
     """Project fixed C/CC/R/P captures before persistence, not raw sidecars.
 
     The caller binds the guest and fixture bit to the registered vector and
     admission/schema gate. A normalized namespace in source bytes is ignored.
     """
-    if type(fixture_only) is not bool:
+    if type(fixture_only) is not bool or (release is not None and (release not in _W2_RELEASES or release[0] != guest)):
         raise ValueError("Invalid W2 capture scope")
+    profile_fields = {"release": release[1]} if release is not None else {}
     state, base = _project_stdout("guard-config" if kind == W2_CURRENT else kind, data, node=node)
     if state != 'SUCCESS':
         return state, base
@@ -5150,11 +5159,16 @@ def _w2_typed_projection(kind, data, *, node, guest, fixture_only):
                            'PENDING_CHANGE' if row['pending'] and row['current_present'] and not row['delete'] else
                            'PENDING_ADD' if row['pending'] and not row['current_present'] and not row['delete'] else 'UNQUALIFIED')
             if row['pending'] or row['delete']:
-                row['_w2'] = {'fixture_only': fixture_only, 'guest': guest, 'key': key, 'fields': fields, 'state': disposition}
+                if release is not None:
+                    for entry in fields.values():
+                        _w2_release_fields(release, kind, {key: entry})
+                row['_w2'] = {'fixture_only': fixture_only, 'guest': guest, 'key': key, 'fields': fields, 'state': disposition, **profile_fields}
     else:
         fields = _w2_scalar_fields(source, guest, kind)
         if fields or kind == W2_CURRENT:
-            doc['_w2'] = {'fixture_only': fixture_only, 'guest': guest, 'fields': fields}
+            if release is not None:
+                _w2_release_fields(release, kind, fields)
+            doc['_w2'] = {'fixture_only': fixture_only, 'guest': guest, 'fields': fields, **profile_fields}
     return 'SUCCESS', json.dumps(doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
 
 
@@ -5173,9 +5187,12 @@ def _w2_fixture_receipt(kind, doc, *, node):
             continue
         w2 = row['_w2']
         keys = {'fixture_only', 'guest', 'fields'} | ({'key', 'state'} if kind == 'p3-pending' else set())
-        if type(w2) is not dict or set(w2) != keys or type(w2['fixture_only']) is not bool:
+        if type(w2) is not dict or set(w2) not in (keys, keys | {'release'}) or type(w2['fixture_only']) is not bool:
             return False
         guest = w2['guest']
+        release = (guest, w2['release']) if 'release' in w2 else None
+        if release is not None and (type(w2['release']) is not str or release not in _W2_RELEASES):
+            return False
         if kind == 'p3-pending':
             key, fields = w2['key'], w2['fields']
             if type(key) is not str or key in seen:
@@ -5193,12 +5210,16 @@ def _w2_fixture_receipt(kind, doc, *, node):
                 return False
             for entry in fields.values():
                 _w2_scalar_fields({key: entry}, guest, kind, normalized=True)
+                if release is not None:
+                    _w2_release_fields(release, kind, {key: entry})
         else:
+            if release is not None:
+                _w2_release_fields(release, kind, w2['fields'])
             if (not w2['fields'] and kind != W2_CURRENT) or _w2_scalar_fields(w2['fields'], guest, kind, normalized=True) != w2['fields']:
                 return False
     if kind == 'p3-pending':
         guests = {r['_w2']['guest'] for r in rows if '_w2' in r}
-        if len(guests) != 1 or len({r['_w2']['fixture_only'] for r in rows if '_w2' in r}) != 1:
+        if len(guests) != 1 or len({(r['_w2']['fixture_only'], r['_w2'].get('release')) for r in rows if '_w2' in r}) != 1:
             return False
         _w2_field_specs(next(iter(guests)), kind, (r['_w2']['key'] for r in rows if '_w2' in r))
     base_doc = bases if kind == 'p3-pending' else bases[0]
@@ -5392,7 +5413,10 @@ def _w2_compound_value(family, slot, value, *, normalized=False):
             v = value
             out['family'] = ('linux' if v in ('l24', 'l26') else 'windows' if v in ('w2k','w2k3','w2k8','win7','win8','win10','win11','wvista','wxp') else v if v in ('solaris','other') else 'unknown') if family == 'qos' else v if v in enums['los'] else 'unknown'
         elif family == 'machine':
-            m = re.fullmatch(r'(?:pc-)?(i440fx|q35|virt)(?:-([0-9]{1,3})\.([0-9]{1,3})(?:[+-]pve[0-9]{1,3})?)?', p.get('type',''))
+            machine = p.get('type', '')
+            if machine == 'pc' or re.match(r'pc-[0-9]', machine):
+                machine = 'i440fx' + machine[2:]
+            m = re.fullmatch(r'(?:pc-)?(i440fx|q35|virt)(?:-([0-9]{1,3})\.([0-9]{1,3})(?:[+-]pve[0-9]{1,3})?)?', machine)
             out['family'] = m[1] if m else 'unknown'
             if m and m[2]: out['version'] = [int(m[2]), int(m[3])]
         elif family == 'numa':
@@ -5440,7 +5464,10 @@ def _w2_compound_value(family, slot, value, *, normalized=False):
                     model = aliases[0] if aliases else p['model']
                     out['model'] = model if model in models[:-2] else 'other' if model in other_models else 'unknown'
             elif 'type' in p: out['type'] = 'veth' if p['type'] == 'veth' else 'unknown'
-            if 'trunks' in p: out['trunks'] = _w2_ranges(p['trunks'], 1, 4094)
+            if 'trunks' in p:
+                if family == 'netl' and not re.fullmatch(r'[0-9]+(?:;[0-9]+)*', p['trunks']):
+                    raise ValueError('Unqualified LXC trunk syntax')
+                out['trunks'] = _w2_ranges(p['trunks'], 1, 4094)
         elif family in ('usb','pci'):
             if 'mapping' in p and 'host' in p: raise ValueError('Ambiguous W2 passthrough')
             host = p.get('host','')
@@ -5645,3 +5672,266 @@ def _w2_g_receipt(doc):
     if type(fields) is not dict or set(fields) != set(_w2_cgroup_fixture({})['fields']) or type(ancestors) is not list or not 1 <= len(ancestors) <= 32:
         return False
     return all(_w2_g_field(k, v) for k, v in fields.items()) and all(type(row) is dict and set(row) == set(_W2_HARD_CONTROLS) and all(_w2_g_field(k, v) for k, v in row.items()) for row in ancestors)
+
+
+# Reviewed public source releases, not installed-binary or live authorization.
+# Each release is pinned in the MVP03 minimum remaining delivery decision.
+_W2_RELEASES = MappingProxyType({
+    ('qemu', '8.3.8'): (8, 'qemu-server', '78a0c43e7c6b844d1c4f7ce037ce32c9ed6857cd'),
+    ('qemu', '9.0.15'): (9, 'qemu-server', 'e4bf96735f8d9b4a9b1d911ee6420fb1f751f685'),
+    ('lxc', '5.2.6'): (8, 'pve-container', 'a0a7cec91c6f57c4ca3b6317ff12a15d2c528177'),
+    ('lxc', '6.0.14'): (9, 'pve-container', 'c130ab63bac2e46a6bffab3b84f50c014e02c07a'),
+})
+
+
+def _w2_release_profile(guest, manager, packages, *, node):
+    """Match already-sealed E evidence; exact version, not a major-range grant."""
+    if guest not in ('qemu', 'lxc') or not _verify_projected_stdout('pve-manager-version', manager, node=node) or not _verify_projected_stdout('packages-deb', packages, node=node):
+        return None
+    versions = dict(line.split(': ', 1) for line in manager.decode('ascii').splitlines())
+    wanted = 'qemu-server' if guest == 'qemu' else 'pve-container'
+    found = {}
+    for line in packages.decode('ascii').splitlines():
+        name, version, arch, status, _ = line.split('\t')
+        base = name.split(':', 1)[0]
+        if base not in ('pve-manager', wanted):
+            continue
+        if base in found or status != 'ii ' or arch not in ('amd64', 'all') or name not in (base, base + ':' + arch):
+            return None
+        found[base] = version
+    profile = (guest, found.get(wanted))
+    reviewed = _W2_RELEASES.get(profile)
+    if reviewed is None or found.get('pve-manager') != versions['pve-manager'] or not versions['pve-manager'].startswith(str(reviewed[0]) + '.'):
+        return None
+    return profile
+
+
+def _w2_release_slot(profile, slot):
+    if profile not in _W2_RELEASES or not _w2_slot(slot):
+        return False
+    if profile[0] == 'qemu':
+        limits = {'ide': 4, 'sata': 6, 'scsi': 31, 'virtio': 16, 'unused': 256,
+                  'numa': 8, 'hostpci': 16, 'usb': 14, 'net': 32, 'efidisk': 1, 'tpmstate': 1}
+    else:
+        if slot == 'rootfs':
+            return True
+        # Conservative common LXC subset, not a claim about all supported NICs.
+        limits = {'mp': 256, 'net': 10}
+    m = re.fullmatch(r'([a-z]+)([0-9]+)', slot)
+    return bool(m and m[1] in limits and int(m[2]) < limits[m[1]])
+
+
+def _w2_release_fields(profile, kind, fields):
+    """Validate normalized values against the bounded release-specific slots."""
+    if profile not in _W2_RELEASES:
+        raise ValueError('Unreviewed W2 package release')
+    checked = _w2_scalar_fields(fields, profile[0], kind, normalized=True)
+    for key, entry in checked.items():
+        if _w2_slot(key) and not _w2_release_slot(profile, key):
+            raise ValueError('Unqualified release slot')
+        value = entry.get('value')
+        if key in ('boot', 'bootdisk') and type(value) is dict:
+            slots = value.get('order', [value['slot']] if 'slot' in value else [])
+            if any(not _w2_release_slot(profile, slot) for slot in slots):
+                raise ValueError('Unqualified release boot slot')
+    return checked
+
+
+def _w2_authority_vector(profile, target):
+    """Fixed source candidate for a guarded target; no caller command/path."""
+    if (profile not in _W2_RELEASES or type(target) is not tuple or len(target) != 2 or
+            target[0] != profile[0] or type(target[1]) is not int or not 100 <= target[1] <= 999999999):
+        raise ValueError('Unqualified workload authority target')
+    vmid = str(target[1])
+    if target[0] == 'qemu':
+        return ('/usr/bin/systemctl', 'show', '--no-pager',
+                '--property=Id,LoadState,ActiveState,SubState,Slice,ControlGroup', '--', vmid + '.scope')
+    # Both reviewed PVE LXC releases implement the limiting (not ns) path.
+    return ('/usr/bin/perl', '-MPVE::LXC::Command', '-e',
+            'my $p = PVE::LXC::Command::get_cgroup_path($ARGV[0], undef, 1); exit 1 unless defined($p); print "$p\\n";', vmid)
+
+
+def _w2_authority_path(profile, target, data):
+    _w2_authority_vector(profile, target)
+    if type(data) is not bytes or not 0 < len(data) <= 4096 or not data.endswith(b'\n'):
+        raise ValueError('Unqualified authority response')
+    text = data.decode('ascii', 'strict')
+    if target[0] == 'qemu':
+        expected = {'Id': str(target[1]) + '.scope', 'LoadState': 'loaded',
+                    'ActiveState': 'active', 'SubState': 'running', 'Slice': 'qemu.slice'}
+        pairs = [line.split('=', 1) for line in text.splitlines()]
+        if len(pairs) != 6 or any(len(pair) != 2 for pair in pairs) or len(dict(pairs)) != 6:
+            raise ValueError('Ambiguous QEMU scope response')
+        fields = dict(pairs)
+        path = fields.pop('ControlGroup', None)
+        if fields != expected or path != '/qemu.slice/' + str(target[1]) + '.scope':
+            raise ValueError('Unqualified QEMU scope')
+    else:
+        if text.count('\n') != 1:
+            raise ValueError('Ambiguous LXC limiting path')
+        path = text[:-1]
+    if not _w2_g_path(path):
+        raise ValueError('Unqualified workload root')
+    return path  # M only: no path, digest or alias is a P output
+
+
+def _w2_read_authority(profile, target, *, end):
+    """Read candidate authority inside a future admitted worker; not registered.
+
+    The caller still has to bind proc/mount identity and project before sealing.
+    Never invoke from the public CLI or from a Replay verifier.
+    """
+    argv = _w2_authority_vector(profile, target)
+    stamp = _executable_stamp(argv[0])
+    data = _guarded_stdout((stamp[0], *argv[1:]), end=end, cap=4096)
+    if _executable_stamp(argv[0]) != stamp:
+        raise PermissionError('Workload authority executable changed')
+    return _w2_authority_path(profile, target, data)
+
+
+def _w2_kernel_mounts(data, proc_dev, cgroup_dev):
+    """Verify the fixed full-root mounts, never infer from a directory name."""
+    if type(data) is not str or not 0 < len(data) <= 4096 or not data.endswith('\n'):
+        raise ValueError('Unqualified mountinfo bound')
+    found, ids, cgroups = {}, set(), 0
+    wanted = {'/proc': ('proc', proc_dev), '/sys/fs/cgroup': ('cgroup2', cgroup_dev)}
+    for line in data.splitlines():
+        left, sep, right = line.partition(' - ')
+        cells, tail = left.split(), right.split()
+        if (not sep or len(cells) < 6 or len(tail) != 3 or
+                not re.fullmatch(r'[1-9][0-9]{0,19}', cells[0]) or
+                not re.fullmatch(r'[0-9]+:[0-9]+', cells[2]) or cells[0] in ids):
+            raise ValueError('Malformed mountinfo')
+        ids.add(cells[0])
+        mount, fs = cells[4], tail[0]
+        if fs == 'cgroup':
+            raise ValueError('Unsupported hybrid hierarchy')
+        if fs == 'cgroup2':
+            cgroups += 1
+        if mount.startswith('/sys/fs/cgroup/'):
+            raise ValueError('Nested workload mount')
+        if mount not in wanted:
+            continue
+        expected_fs, dev = wanted[mount]
+        major, minor = map(int, cells[2].split(':'))
+        if (mount in found or cells[3] != '/' or fs != expected_fs or
+                (major, minor) != (os.major(dev), os.minor(dev))):
+            raise ValueError('Unqualified kernel mount')
+        found[mount] = (int(cells[0]), dev)
+    if set(found) != set(wanted) or cgroups != 1:
+        raise ValueError('Incomplete kernel mounts')
+    return found['/proc'], found['/sys/fs/cgroup']
+
+
+@contextmanager
+def _w2_kernel_dirs(parent, parts):
+    """Only called with fixed components and one sealed numeric PID/FD."""
+    handles = []
+    try:
+        current = parent
+        for part in parts:
+            if part not in ('/', 'proc', 'sys', 'fs', 'cgroup', 'kernel', 'random', 'ns', 'fdinfo') and not re.fullmatch(r'[1-9][0-9]{0,9}', part):
+                raise ValueError('Unregistered kernel component')
+            handle = os.open(part, FLAGS, dir_fd=current)
+            handles.append(handle)
+            current = handle
+        yield current
+    finally:
+        for handle in reversed(handles):
+            os.close(handle)
+
+
+def _w2_kernel_text(fd, name):
+    if name not in ('mountinfo', 'stat', 'cgroup', 'boot_id') and not re.fullmatch(r'[1-9][0-9]{0,9}', name):
+        raise ValueError('Unregistered kernel file')
+    handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=fd)
+    try:
+        info = os.fstat(handle)
+        if not stat.S_ISREG(info.st_mode) or info.st_dev != os.fstat(fd).st_dev:
+            raise ValueError('Unqualified kernel file')
+        data = bytearray()
+        while len(data) <= 4096:
+            chunk = os.read(handle, 4097-len(data))
+            if not chunk:
+                break
+            data.extend(chunk)
+        if len(data) > 4096:
+            raise ValueError('Kernel file bound')
+        return data.decode('utf-8', 'strict')
+    finally:
+        os.close(handle)
+
+
+def _w2_kernel_namespaces(pidfd):
+    with _w2_kernel_dirs(pidfd, ('ns',)) as nsfd:
+        result = []
+        for name in ('pid', 'mnt', 'cgroup'):
+            match = re.fullmatch(name + r':\[([1-9][0-9]{0,19})\]', os.readlink(name, dir_fd=nsfd))
+            if match is None or int(match[1]) >= 2**64:
+                raise ValueError('Unqualified namespace identity')
+            result.append(int(match[1]))
+        return tuple(result)
+
+
+def _w2_kernel_fd_mount(self_fd, handle):
+    with _w2_kernel_dirs(self_fd, ('fdinfo',)) as fdinfo:
+        data = _w2_kernel_text(fdinfo, str(handle))
+    matches = re.findall(r'^mnt_id:\s*([1-9][0-9]{0,19})$', data, re.MULTILINE)
+    if len(matches) != 1:
+        raise ValueError('Unqualified mount descriptor')
+    return int(matches[0])
+
+
+def _w2_native_workload_candidate(profile, target, pid, *, end):
+    """Actual-source adapter candidate. Not yet a registered/admitted route.
+
+    Reuse the proved resolver; the resulting proof is deliberately NOT an
+    accepted Native receipt until the real scheduler/admission/Z gate is bound.
+    This function never persists an observation, raw identity or path.
+    """
+    denied = {'state': 'UNQUALIFIED', 'fixture_only': False}
+    if type(pid) is not int or not 0 < pid < 2**31:
+        return denied
+    try:
+        _w2_authority_vector(profile, target)
+        with _w2_kernel_dirs(None, ('/',)) as host, _w2_kernel_dirs(host, ('proc',)) as proc, _w2_kernel_dirs(host, ('sys', 'fs', 'cgroup')) as group:
+            self_pid = str(os.getpid())
+            initial = None
+
+            def observe():
+                nonlocal initial
+                if time.monotonic() >= end:
+                    raise ValueError('Workload deadline')
+                with _w2_kernel_dirs(proc, (self_pid,)) as self_fd, _w2_kernel_dirs(proc, ('1',)) as init_fd:
+                    mounts = _w2_kernel_mounts(_w2_kernel_text(self_fd, 'mountinfo'), os.fstat(proc).st_dev, os.fstat(group).st_dev)
+                    if (_w2_kernel_fd_mount(self_fd, proc), _w2_kernel_fd_mount(self_fd, group)) != (mounts[0][0], mounts[1][0]):
+                        raise ValueError('Mount descriptor mismatch')
+                    namespaces = _w2_kernel_namespaces(self_fd)
+                    if namespaces != _w2_kernel_namespaces(init_fd):
+                        raise ValueError('Not the full host namespace')
+                    stamp = (mounts, namespaces)
+                    if initial is not None and initial != stamp:
+                        raise ValueError('Host mount/namespace changed')
+                    initial = stamp
+                with _w2_kernel_dirs(proc, ('sys', 'kernel', 'random')) as boot_fd:
+                    boot = _w2_kernel_text(boot_fd, 'boot_id').removesuffix('\n')
+                with _w2_kernel_dirs(proc, (str(pid),)) as target_fd:
+                    pidns, mntns, cgroupns = _w2_kernel_namespaces(target_fd)
+                    stat_text = _w2_kernel_text(target_fd, 'stat')
+                    membership = _w2_kernel_text(target_fd, 'cgroup')
+                root = _w2_read_authority(profile, target, end=end)
+                return {'target': target, 'authority': 'qemu-scope' if target[0] == 'qemu' else 'lxc-limiting-payload',
+                        'authority_pid': pid, 'root': root, 'proc_cgroup': membership, 'proc_stat': stat_text,
+                        'boot': boot, 'pidns': pidns, 'mntns': mntns, 'cgroupns': cgroupns,
+                        'mount_identity': _w2_g_identity(group), 'mount_root': '/', 'filesystem': 'cgroup2'}
+
+            proof = _w2_workload_fixture(group, target, pid, observe)
+            if proof['state'] != 'SYNTHETIC_BOUND':
+                return {**denied, 'state': proof['state']}
+            # A candidate-only result, explicitly not sealable by _w2_g_receipt.
+            # The physical cgroup proof is qualified here; effective allocation
+            # and complete ancestor *limit values* are deliberately not asserted.
+            return {**proof, 'state': 'OBSERVED_RUNTIME', 'fixture_only': False,
+                    'attribution_verified': True}
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, TimeoutError):
+        return denied
