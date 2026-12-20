@@ -601,8 +601,17 @@ def _w2_native_scope(fd, plan, target, row, guard, *, node, stores, links, block
         declaration["state"] = "UNQUALIFIED"
         return result
     if "_w2" in doc:
-        declaration["typed_fields"] = doc["_w2"]["fields"]
+        fields = doc["_w2"]["fields"]
+        declaration["typed_fields"] = fields
         result["synthetic_schema_only"] = True
+        # The existing host projections prove only canonical selector/bridge
+        # metadata. New declarations do not widen that evidence or prove a mount.
+        if any(re.fullmatch(r"(?:ide|sata|scsi|virtio|unused|mp)[0-9]{1,3}|rootfs|efidisk0|tpmstate0", k) for k in fields):
+            result["backing_evidence_scope"] = "EXISTING_MANAGED_SELECTORS_ONLY"
+        if any(k == "rootfs" or k.startswith("mp") for k in fields):
+            result["mount_runtime_relation"] = "NOT_APPLICABLE" if stopped else "ACCESS_UNAVAILABLE"
+        if any(k.startswith("net") for k in fields):
+            result["runtime_attachment_state"] = "NOT_APPLICABLE" if stopped else "ACCESS_UNAVAILABLE"
     if not stopped:
         status_op = ops[1].removesuffix("-config") + "-status"
         status = _p3_saved(fd, status_op, "guard-status", node=node, projected=True)

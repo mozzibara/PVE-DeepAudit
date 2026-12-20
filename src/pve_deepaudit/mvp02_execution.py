@@ -5042,6 +5042,8 @@ def _w2_scalar_specs(guest, kind):
 
 def _w2_scalar_value(spec, value, *, normalized=False):
     name = spec[0]
+    if name == 'compound':
+        return _w2_compound_value(spec[1], spec[2], value, normalized=normalized)
     if name == 'bool':
         if normalized and type(value) is not bool:
             raise ValueError('Noncanonical W2 boolean')
@@ -5070,10 +5072,10 @@ def _w2_scalar_value(spec, value, *, normalized=False):
 
 
 def _w2_scalar_fields(value, guest, kind, *, normalized=False):
-    specs = _w2_scalar_specs(guest, kind)
-    observed = 'OBSERVED_RUNTIME' if kind == 'guard-status' else 'DECLARED_API_REPORTED'
     if type(value) is not dict:
         raise ValueError('Invalid W2 scalar source')
+    specs = _w2_field_specs(guest, kind, value)
+    observed = 'OBSERVED_RUNTIME' if kind == 'guard-status' else 'DECLARED_API_REPORTED'
     out = {}
     if normalized and not set(value) <= set(specs):
         raise ValueError('Unregistered W2 field')
@@ -5110,7 +5112,7 @@ def _w2_fixture_projection(kind, data, *, node, guest):
                         parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
     doc = json.loads(base)
     if kind == 'p3-pending':
-        specs = _w2_scalar_specs(guest, kind)
+        specs = _w2_field_specs(guest, kind, (r['key'] for r in source))
         for row, original in zip(doc, source):
             key = original.get('key')
             if key not in specs:
@@ -5152,11 +5154,10 @@ def _w2_fixture_receipt(kind, doc, *, node):
             if type(key) is not str or key in seen:
                 return False
             seen.add(key)
-            category = ("cpu" if key in ("cores", "sockets", "cpu", "vcpus", "cpulimit", "cpuunits") else
-                        "memory" if key in ("memory", "balloon", "swap") else "boot" if key == "onboot" else "other")
+            category = _p3_target_metadata('p3-pending', [{'key': key}])[0]['category']
             if base.get("category") != category:
                 return False
-            if key not in _w2_scalar_specs(guest, kind) or type(fields) is not dict or set(fields) != ({'value'} if base['current_present'] else set()) | ({'pending'} if base['pending'] else set()):
+            if key not in _w2_field_specs(guest, kind, (key,)) or type(fields) is not dict or set(fields) != ({'value'} if base['current_present'] else set()) | ({'pending'} if base['pending'] else set()):
                 return False
             expected = ('PENDING_DELETE' if base['delete'] and not base['pending'] else
                         'PENDING_CHANGE' if base['pending'] and base['current_present'] and not base['delete'] else
@@ -5168,6 +5169,11 @@ def _w2_fixture_receipt(kind, doc, *, node):
         else:
             if not w2['fields'] or _w2_scalar_fields(w2['fields'], guest, kind, normalized=True) != w2['fields']:
                 return False
+    if kind == 'p3-pending':
+        guests = {r['_w2']['guest'] for r in rows if '_w2' in r}
+        if len(guests) != 1:
+            return False
+        _w2_field_specs(next(iter(guests)), kind, (r['_w2']['key'] for r in rows if '_w2' in r))
     base_doc = bases if kind == 'p3-pending' else bases[0]
     encoded = json.dumps(base_doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
     return _verify_projected_stdout(kind, encoded, node=node)
@@ -5213,3 +5219,224 @@ def _w2_fixture_dirfd_sample(fd, *, ancestors=False):
             os.close(handle)
     parsed = _w2_cgroup_fixture(files)['fields']
     return {name: {'state': 'UNQUALIFIED'} if name in rejected else parsed[name] for name in names}
+
+# Fixed, version-shaped compound declarations. No live-route authorization.
+def _w2_slot(key):
+    if type(key) is not str or not re.fullmatch(r'(?:ide|sata|scsi|virtio|unused|mp|net|usb|hostpci|numa)(?:0|[1-9][0-9]{0,2})|rootfs|efidisk0|tpmstate0', key):
+        return None
+    match = re.search(r'[0-9]+$', key)
+    return None if match and int(match[0]) > 255 else key
+
+
+def _w2_field_specs(guest, kind, keys):
+    specs = _w2_scalar_specs(guest, kind)
+    if kind == 'guard-status':
+        return specs
+    common = {'ostype': 'qos' if guest == 'qemu' else 'los', 'startup': 'startup'}
+    common.update({'cpu': 'cpu', 'machine': 'machine', 'agent': 'agent', 'boot': 'boot', 'bootdisk': 'bootdisk'} if guest == 'qemu' else {'features': 'features'})
+    for key in keys:
+        slot = _w2_slot(key)
+        if not slot:
+            continue
+        family = ('netq' if guest == 'qemu' else 'netl') if slot.startswith('net') else None
+        if guest == 'qemu':
+            family = ('numa' if slot.startswith('numa') else 'usb' if slot.startswith('usb') else 'pci' if slot.startswith('hostpci') else
+                      'disk' if slot.startswith(('ide', 'sata', 'scsi', 'virtio', 'unused', 'efidisk', 'tpmstate')) else family)
+        elif slot == 'rootfs' or slot.startswith('mp'):
+            family = 'rootfs' if slot == 'rootfs' else 'mount'
+        if family:
+            common[key] = family
+    if sum(v in ('disk', 'rootfs', 'mount') for v in common.values()) > 128:
+        raise ValueError('W2 compound slot bound')
+    specs.update({key: ('compound', family, key) for key, family in common.items()})
+    return specs
+
+
+def _w2_props(value, default=None):
+    if default and type(value) in (bool, int) and default == 'enabled':
+        return {default: value}
+    if type(value) is not str or not 0 < len(value) <= 4096 or not value.isascii() or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError('Invalid W2 property')
+    cells = value.split(',')
+    if len(cells) > 64:
+        raise ValueError('W2 property bound')
+    out = {}
+    for i, cell in enumerate(cells):
+        key, sep, part = cell.partition('=')
+        if not sep and i == 0 and default:
+            key, part = default, key
+        elif not sep:
+            raise ValueError('Invalid W2 option')
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', key) or not part or key in out:
+            raise ValueError('Duplicate or malformed W2 option')
+        out[key] = part
+    return out
+
+
+def _w2_ranges(value, lo, hi, *, normalized=False, limit=128):
+    if normalized:
+        if type(value) is not list or not 0 < len(value) <= limit:
+            raise ValueError('Invalid W2 ranges')
+        pairs = value
+    else:
+        if type(value) is not str or len(value) > 4096:
+            raise ValueError('Invalid W2 range input')
+        pairs = []
+        for cell in value.split(';'):
+            match = re.fullmatch(r'([0-9]{1,5})(?:-([0-9]{1,5}))?', cell)
+            if not match or len(pairs) >= limit:
+                raise ValueError('Invalid W2 range')
+            pairs.append([int(match[1]), int(match[2] or match[1])])
+    if any(type(p) is not list or len(p) != 2 or any(type(n) is not int for n in p) or not lo <= p[0] <= p[1] <= hi for p in pairs):
+        raise ValueError('Invalid W2 range bounds')
+    merged = []
+    for a, b in sorted(pairs):
+        if merged and a <= merged[-1][1]:
+            raise ValueError('Overlapping W2 ranges')
+        if merged and a == merged[-1][1] + 1:
+            merged[-1][1] = b
+        else:
+            merged.append([a, b])
+    if normalized and merged != value:
+        raise ValueError('Noncanonical W2 ranges')
+    return merged
+
+
+def _w2_compound_value(family, slot, value, *, normalized=False):
+    # Values in the schema are fixed categories or strict typed primitives.
+    models = ('virtio', 'e1000', 'e1000e', 'rtl8139', 'vmxnet3', 'other', 'unknown')
+    fs = ('ext4', 'xfs', 'btrfs', 'nfs', 'nfs4', 'cifs', 'fuse', 'overlay', 'tmpfs', 'other')
+    enums = {'cpu': ('host', 'kvm64', 'qemu64', 'x86-64-v2', 'x86-64-v2-AES', 'x86-64-v3', 'x86-64-v4', 'other_builtin', 'custom', 'unknown'),
+             'qos': ('linux', 'windows', 'bsd', 'solaris', 'other', 'unknown'),
+             'los': ('debian', 'ubuntu', 'alpine', 'archlinux', 'fedora', 'centos', 'rocky', 'almalinux', 'opensuse', 'gentoo', 'devuan', 'other', 'unknown'),
+             'machine': ('i440fx', 'q35', 'virt', 'other', 'unknown')}
+    switches = {'agent': ('enabled',), 'features': ('nesting', 'keyctl', 'fuse', 'mknod', 'force_rw_sys'),
+                'disk': ('backup', 'replicate', 'ro', 'ssd', 'iothread'), 'mount': ('backup', 'replicate', 'ro', 'quota', 'acl'),
+                'rootfs': ('replicate', 'ro', 'quota', 'acl'), 'netq': ('link_down',), 'netl': ('link_down',)}
+    schema = {k: ('bool',) for k in switches.get(family, ())}
+    required = set()
+    if family in enums:
+        schema['family'] = ('enum', *enums[family]); required.add('family')
+    if family == 'machine':
+        schema['version'] = ('version',)
+    if family == 'numa':
+        schema.update(cpu_count=('uint', 1, 65536), host_node_count=('uint', 1, 65536), memory_bytes=('uint', 0, 2**64-1))
+    if family == 'agent':
+        schema['type'] = ('enum', 'virtio', 'isa', 'unknown')
+    if family == 'startup':
+        schema.update({k: ('uint', 0, 2**32-1) for k in ('order', 'up', 'down')})
+    if family == 'boot':
+        schema.update(order=('slots',), legacy=('legacy',))
+    if family == 'bootdisk':
+        schema['slot'] = ('slot',); required.add('slot')
+    if family == 'features':
+        schema['mount'] = ('fs',)
+    if family in ('disk', 'mount', 'rootfs'):
+        schema['source_kind'] = ('enum', *(('managed', 'device-path', 'path', 'empty', 'media', 'cloudinit', 'unknown') if family == 'disk' else ('managed', 'bind', 'device', 'unknown')))
+        schema['size_bytes'] = ('uint', 0, 2**64-1); required.add('source_kind')
+        if family == 'disk':
+            schema.update(cache=('enum', 'none', 'directsync', 'writethrough', 'writeback', 'unsafe', 'unknown'), discard=('enum', 'on', 'ignore', 'unknown'), media=('enum', 'disk', 'cdrom', 'unknown'))
+        else:
+            schema['destination_kind'] = ('enum', 'root', 'other', 'unknown') if family == 'mount' else ('enum', 'root')
+            required.add('destination_kind')
+    if family in ('netq', 'netl'):
+        schema['model' if family == 'netq' else 'type'] = ('enum', *(models if family == 'netq' else ('veth', 'other', 'unknown')))
+        schema['trunks'] = ('ranges',)
+    if family in ('usb', 'pci'):
+        schema['category'] = ('enum', *(('usb-port', 'usb-id', 'mapped', 'spice', 'unknown') if family == 'usb' else ('pci-address', 'mapped', 'unknown')))
+        required.add('category')
+    if family == 'disk':
+        if slot.startswith(('ide', 'sata')):
+            for k in ('ro', 'iothread'): schema.pop(k, None)
+        elif slot.startswith('virtio'):
+            schema.pop('ssd', None)
+        elif slot.startswith(('unused', 'efidisk', 'tpmstate')):
+            schema = {k: v for k, v in schema.items() if k == 'source_kind' or k == 'size_bytes' and not slot.startswith('unused')}
+    if not normalized:
+        default = {'cpu': 'cputype', 'machine': 'type', 'agent': 'enabled', 'startup': 'order', 'boot': 'legacy', 'disk': 'file', 'mount': 'volume', 'rootfs': 'volume', 'usb': 'host', 'pci': 'host', 'netq': 'model'}.get(family)
+        p = _w2_props(value, default) if family not in ('qos', 'los', 'bootdisk') else {}
+        out = {k: _w2_switch(p[k]) for k in switches.get(family, ()) if k in p and k in schema}
+        if family == 'cpu':
+            v = p.get('cputype', '')
+            out['family'] = (v if v in enums['cpu'][:7] else 'other_builtin' if v in ('qemu32', 'kvm32', '486', 'pentium', 'pentium2', 'pentium3', 'core2duo', 'Nehalem', 'Westmere', 'SandyBridge', 'IvyBridge', 'Haswell', 'Broadwell', 'Skylake-Client', 'EPYC', 'EPYC-Rome', 'EPYC-Milan') else 'custom' if re.fullmatch(r'custom-[A-Za-z0-9_.-]{1,128}', v) else 'unknown')
+        elif family in ('qos', 'los'):
+            if type(value) is not str or len(value) > 128:
+                raise ValueError('Invalid W2 OS type')
+            v = value
+            out['family'] = ('linux' if v in ('l24', 'l26') else 'windows' if v in ('w2k','w2k3','w2k8','win7','win8','win10','win11','wvista','wxp') else v if v in ('solaris','other') else 'unknown') if family == 'qos' else v if v in enums['los'] else 'unknown'
+        elif family == 'machine':
+            m = re.fullmatch(r'(?:pc-)?(i440fx|q35|virt)(?:-([0-9]{1,3})\.([0-9]{1,3})(?:[+-]pve[0-9]{1,3})?)?', p.get('type',''))
+            out['family'] = m[1] if m else 'unknown'
+            if m and m[2]: out['version'] = [int(m[2]), int(m[3])]
+        elif family == 'numa':
+            for k, label in (('cpus','cpu_count'), ('hostnodes','host_node_count')):
+                if k in p: out[label] = sum(b-a+1 for a,b in _w2_ranges(p[k], 0, 65535))
+            if 'memory' in p: out['memory_bytes'] = _w2_uint(p['memory'], 0, (2**64-1)//1048576)*1048576
+        elif family == 'agent' and 'type' in p:
+            out['type'] = p['type'] if p['type'] in ('virtio','isa') else 'unknown'
+        elif family == 'startup':
+            out.update({k: _w2_uint(p[k], 0, 2**32-1) for k in schema if k in p})
+        elif family == 'boot':
+            if 'legacy' in p: out['legacy'] = p['legacy']
+            if 'order' in p: out['order'] = p['order'].split(';')
+        elif family == 'bootdisk':
+            out['slot'] = value
+        elif family == 'features' and 'mount' in p:
+            cells = p['mount'].split(';')
+            if len(cells) > 16 or len(set(cells)) != len(cells) or any(not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', c) for c in cells): raise ValueError('Invalid W2 mount features')
+            out['mount'] = sorted({c if c in fs else 'other' for c in cells})
+        elif family in ('disk','mount','rootfs'):
+            source = p.get(default, '')
+            if not source or ('file' in p and 'volume' in p): raise ValueError('Ambiguous W2 volume')
+            managed = re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,100}:[^\s,]{1,300}', source) is not None
+            if family == 'disk':
+                if any(k in p and k not in schema for k in ('cache', 'discard', 'media', 'backup', 'replicate', 'ro', 'ssd', 'iothread')):
+                    raise ValueError('Unsupported W2 disk option')
+                out['source_kind'] = ('empty' if source == 'none' else 'cloudinit' if managed and re.fullmatch(r'[^:]+:(?:cloudinit|vm-[0-9]+-cloudinit)', source) else 'media' if managed and p.get('media') == 'cdrom' else 'managed' if managed else 'device-path' if source.startswith('/dev/') else 'path' if source.startswith('/') else 'unknown')
+                for k in ('cache','discard','media'):
+                    if k in p and k in schema: out[k] = p[k] if p[k] in schema[k][1:] else 'unknown'
+            else:
+                out['source_kind'] = 'managed' if managed else 'device' if source.startswith('/dev/') else 'bind' if source.startswith('/') else 'unknown'
+                if family == 'rootfs' and 'backup' in p: raise ValueError('Unsupported W2 rootfs option')
+                dest = p.get('mp','')
+                out['destination_kind'] = 'root' if family == 'rootfs' or dest == '/' else 'other' if dest.startswith('/') else 'unknown'
+            if 'size' in p and 'size_bytes' in schema:
+                m = re.fullmatch(r'([0-9]{1,16})([KMGTP]?)', p['size'])
+                if not m: raise ValueError('Invalid W2 size')
+                out['size_bytes'] = _w2_uint(int(m[1])*1024**(' KMGTP'.index(m[2] or ' ')))
+        elif family in ('netq','netl'):
+            if family == 'netq':
+                other_models = ('ne2k_pci', 'ne2k_isa', 'pcnet', 'e1000-82540em', 'e1000-82544gc', 'e1000-82545em')
+                aliases = [k for k in models[:-2] + other_models if k in p]
+                if len(aliases) > 1 or (aliases and 'model' in p): raise ValueError('Ambiguous W2 NIC model')
+                if aliases or 'model' in p:
+                    model = aliases[0] if aliases else p['model']
+                    out['model'] = model if model in models[:-2] else 'other' if model in other_models else 'unknown'
+            elif 'type' in p: out['type'] = 'veth' if p['type'] == 'veth' else 'unknown'
+            if 'trunks' in p: out['trunks'] = _w2_ranges(p['trunks'], 1, 4094)
+        elif family in ('usb','pci'):
+            if 'mapping' in p and 'host' in p: raise ValueError('Ambiguous W2 passthrough')
+            host = p.get('host','')
+            out['category'] = ('mapped' if 'mapping' in p else 'spice' if family == 'usb' and host == 'spice' else
+                'usb-id' if family == 'usb' and re.fullmatch(r'[0-9a-fA-F]{4}:[0-9a-fA-F]{4}', host) else
+                'usb-port' if family == 'usb' and re.fullmatch(r'[0-9]+-[0-9]+(?:\.[0-9]+)*', host) else
+                'pci-address' if family == 'pci' and re.fullmatch(r'(?:(?:[0-9a-fA-F]{4}:)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}(?:\.[0-7])?)(?:;(?:(?:[0-9a-fA-F]{4}:)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}(?:\.[0-7])?))*', host) else 'unknown')
+        value = out
+    if type(value) is not dict or not value or not required <= set(value) or not set(value) <= set(schema):
+        raise ValueError('Invalid W2 compound receipt')
+    for key, v in value.items():
+        spec = schema[key]; mode = spec[0]
+        if mode in ('bool','enum','uint'):
+            if (mode == 'bool' and type(v) is not bool or mode == 'enum' and (type(v) is not str or v not in spec[1:]) or
+                mode == 'uint' and (type(v) is not int or not spec[1] <= v <= spec[2])): raise ValueError('Invalid W2 compound type')
+        elif mode == 'ranges': _w2_ranges(v, 1, 4094, normalized=True)
+        elif mode == 'version':
+            if value['family'] not in ('i440fx','q35','virt') or type(v) is not list or len(v) != 2 or any(type(n) is not int or not 0 <= n <= 999 for n in v): raise ValueError('Invalid W2 machine version')
+        elif mode in ('slots','slot'):
+            slots = v if mode == 'slots' else [v]
+            if type(slots) is not list or not 0 < len(slots) <= 128 or any(not _w2_slot(s) or not s.startswith(('ide','sata','scsi','virtio') if mode == 'slot' else ('ide','sata','scsi','virtio','net')) for s in slots) or len(set(slots)) != len(slots): raise ValueError('Invalid W2 boot slots')
+        elif mode == 'legacy':
+            if type(v) is not str or not re.fullmatch(r'[acdn]{1,4}', v) or len(set(v)) != len(v): raise ValueError('Invalid W2 legacy boot')
+        elif mode == 'fs':
+            if type(v) is not list or not 0 < len(v) <= 16 or any(type(x) is not str or x not in fs for x in v) or sorted(set(v)) != v: raise ValueError('Invalid W2 filesystem list')
+    return value

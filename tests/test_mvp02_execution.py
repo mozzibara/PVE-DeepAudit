@@ -1606,6 +1606,86 @@ class W2FixtureTests(unittest.TestCase):
         self.assertNotIn("balloon", json.loads(status)["_w2"]["fields"])
         self.assertEqual(e._w2_cgroup_fixture({"cpu.weight":"0"})["fields"]["cpu.weight"], {"state":"UNQUALIFIED"})
 
+    def test_w2_compound_qemu_projection_and_receipt(self):
+        source = {'digest':'a'*40, 'cpu':'custom-PRIVATE_SENTINEL,flags=+PRIVATE_SENTINEL', 'numa0':'cpus=0-3;5,hostnodes=7;9,memory=512',
+                  'ostype':'win11', 'machine':'pc-q35-8.1+pve0,viommu=virtio', 'agent':'enabled=0,type=isa',
+                  'startup':'order=0,up=30,down=0', 'boot':'order=scsi0;net0', 'bootdisk':'scsi0',
+                  'scsi0':'local-zfs:vm-100-disk-0,size=10G,cache=writeback,discard=on,ro=0,iothread=1,backup=0,replicate=1,ssd=1,serial=PRIVATE_SENTINEL',
+                  'ide2':'none,media=cdrom', 'ide3':'local:cloudinit,media=cdrom', 'unused0':'local:vm-100-disk-1',
+                  'efidisk0':'local:vm-100-disk-2,size=4M', 'tpmstate0':'local:vm-100-disk-3,size=4M',
+                  'net0':'virtio=PRIVATE_SENTINEL,bridge=vmbr0,tag=20,firewall=0,trunks=4;2-3,link_down=0',
+                  'usb0':'host=1234:abcd', 'usb1':'host=1-2.3', 'usb2':'spice', 'hostpci0':'mapping=PRIVATE_SENTINEL',
+                  'hostpci1':'0000:ab:cd.1', 'mp0':'/PRIVATE_SENTINEL,mp=/PRIVATE_SENTINEL'}
+        _, projected = e._w2_fixture_projection('guard-config', json.dumps(source).encode(), node='fixture', guest='qemu')
+        fields = json.loads(projected)['_w2']['fields']
+        self.assertEqual(fields['cpu']['value'], {'family':'custom'})
+        self.assertEqual(fields['numa0']['value'], {'cpu_count':5,'host_node_count':2,'memory_bytes':512*1024**2})
+        self.assertEqual(fields['machine']['value'], {'family':'q35','version':[8,1]})
+        self.assertEqual(fields['ostype']['value'], {'family':'windows'})
+        self.assertEqual(fields['agent']['value'], {'enabled':False,'type':'isa'})
+        self.assertEqual(fields['startup']['value'], {'order':0,'up':30,'down':0})
+        self.assertEqual(fields['boot']['value'], {'order':['scsi0','net0']})
+        self.assertEqual(fields['bootdisk']['value'], {'slot':'scsi0'})
+        self.assertEqual(fields['scsi0']['value'], {'source_kind':'managed','size_bytes':10*1024**3,'cache':'writeback','discard':'on','ro':False,'iothread':True,'backup':False,'replicate':True,'ssd':True})
+        self.assertEqual(fields['ide2']['value']['source_kind'], 'empty')
+        self.assertEqual(fields['ide3']['value']['source_kind'], 'cloudinit')
+        self.assertEqual(fields['unused0']['value'], {'source_kind':'managed'})
+        self.assertEqual(fields['efidisk0']['value']['size_bytes'], 4*1024**2)
+        self.assertEqual(fields['tpmstate0']['value']['size_bytes'], 4*1024**2)
+        self.assertEqual(fields['net0']['value'], {'model':'virtio','trunks':[[2,4]],'link_down':False})
+        self.assertEqual([fields[k]['value']['category'] for k in ('usb0','usb1','usb2','hostpci0','hostpci1')], ['usb-id','usb-port','spice','mapped','pci-address'])
+        self.assertNotIn('mp0', fields)
+        for marker in (b'PRIVATE_SENTINEL', b'1234:abcd', b'1-2.3', b'0000:ab:cd.1', b'hostnodes', b'flags'):
+            self.assertNotIn(marker, projected)
+        self.assertTrue(e._verify_projected_stdout('guard-config', projected, node='fixture'))
+        for key, forged in (('net0', {'trunks':[[2,3],[4,4]]}), ('cpu', {'family':'PRIVATE_SENTINEL'}), ('scsi0', {'source_kind':'managed','size_bytes':True}), ('ide2', {'source_kind':'empty','iothread':True}), ('hostpci0', {'category':'mapped','mapping':'PRIVATE_SENTINEL'}), ('boot', {'order':['scsi0','scsi0']})):
+            altered = json.loads(projected)
+            altered['_w2']['fields'][key]['value'] = forged
+            self.assertFalse(e._verify_projected_stdout('guard-config', json.dumps(altered, sort_keys=True, separators=(',',':')).encode(), node='fixture'))
+        self.assertNotIn(b'"_w2"', e._project_stdout('guard-config', json.dumps(source).encode(), node='fixture')[1])
+
+    def test_w2_compound_lxc_and_pending_projection(self):
+        source = {'digest':'a'*40, 'ostype':'debian','features':'nesting=1,keyctl=0,mount=ext4;cifs;PRIVATE_SENTINEL',
+                  'rootfs':'local:subvol-100-disk-0,size=8G,ro=0,acl=1,quota=0',
+                  'mp0':'/PRIVATE_SENTINEL,mp=/guest/PRIVATE_SENTINEL,backup=0,ro=1',
+                  'mp1':'/dev/PRIVATE_SENTINEL,mp=/data,replicate=0',
+                  'net0':'name=PRIVATE_SENTINEL,type=veth,ip=192.0.2.77/24,hwaddr=PRIVATE_SENTINEL,trunks=20;30-31,link_down=1',
+                  'hostpci0':'mapping=PRIVATE_SENTINEL'}
+        _, projected = e._w2_fixture_projection('guard-config', json.dumps(source).encode(), node='fixture', guest='lxc')
+        f = json.loads(projected)['_w2']['fields']
+        self.assertEqual(f['features']['value'], {'nesting':True,'keyctl':False,'mount':['cifs','ext4','other']})
+        self.assertEqual(f['rootfs']['value'], {'source_kind':'managed','destination_kind':'root','size_bytes':8*1024**3,'ro':False,'acl':True,'quota':False})
+        self.assertEqual(f['mp0']['value'], {'source_kind':'bind','destination_kind':'other','backup':False,'ro':True})
+        self.assertEqual(f['mp1']['value']['source_kind'], 'device')
+        self.assertEqual(f['net0']['value'], {'type':'veth','trunks':[[20,20],[30,31]],'link_down':True})
+        self.assertNotIn('hostpci0', f)
+        self.assertNotIn(b'PRIVATE_SENTINEL', projected)
+        self.assertNotIn(b'192.0.2.77', projected)
+        self.assertTrue(e._verify_projected_stdout('guard-config', projected, node='fixture'))
+        raw = [{'key':'mp0','value':source['mp0'],'pending':'/new/PRIVATE_SENTINEL,mp=/data,ro=0'},
+               {'key':'net0','pending':source['net0']},{'key':'features','value':source['features'],'delete':2}, {'key':'sshkeys','pending':'PRIVATE_SENTINEL'}]
+        _, pending = e._w2_fixture_projection('p3-pending', json.dumps(raw).encode(), node='fixture', guest='lxc')
+        rows = json.loads(pending)
+        self.assertEqual([r['_w2']['state'] for r in rows[:3]], ['PENDING_CHANGE','PENDING_ADD','PENDING_DELETE'])
+        self.assertEqual(rows[0]['_w2']['fields']['pending']['value']['ro'], False)
+        self.assertNotIn('_w2', rows[3])
+        self.assertTrue(e._verify_projected_stdout('p3-pending', pending, node='fixture'))
+        self.assertNotIn(b'PRIVATE_SENTINEL', pending)
+        rows[0]['category'] = 'cpu'
+        self.assertFalse(e._verify_projected_stdout('p3-pending', json.dumps(rows, sort_keys=True, separators=(',',':')).encode(), node='fixture'))
+
+    def test_w2_compound_rejects_duplicate_invalid_and_overflow(self):
+        for key, value in (('cpu','host,cputype=kvm64'), ('numa0','cpus=0-2;2-3'), ('agent','enabled=2'),
+                           ('scsi0','local:vm-100-disk-0,ro=1,ro=0'), ('scsi0','local:vm-100-disk-0,size=999999P'),
+                           ('ide0','local:vm-100-disk-0,iothread=1'), ('net0','virtio=SECRET,e1000=SECRET'),
+                           ('net0','virtio=SECRET,trunks=1;1'), ('net0','virtio=SECRET,trunks=4095'),
+                           ('usb0','host=1-2,mapping=SECRET'), ('boot','order=net0;net0'), ('boot','order=PRIVATE_SENTINEL')):
+            with self.subTest(key=key, value=value):
+                out = e._w2_scalar_fields({key:value}, 'qemu','guard-config')
+                self.assertEqual(out[key], {'state':'UNQUALIFIED'})
+        with self.assertRaises(ValueError):
+            e._w2_scalar_fields({f'scsi{i}':'local:vm-100-disk-0' for i in range(129)},'qemu','guard-config')
+
     def test_w2_fixed_dirfd_sample_rejects_symlink_and_overflow(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

@@ -849,8 +849,9 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(w2["workload"]["state"], "NOT_APPLICABLE")
         self.assertFalse(w2["declaration"]["slot_inventory_verified"])
         self.assertFalse(w2["current_configuration_verified"])
-        self.assertNotIn("size_bytes", str(w2))
-        self.assertNotIn("hostpci0", str(w2))
+        self.assertEqual(w2["declaration"]["typed_fields"]["scsi0"]["value"]["size_bytes"], 1024**3)
+        self.assertEqual(w2["declaration"]["typed_fields"]["hostpci0"]["value"], {"category":"unknown"})
+        self.assertEqual(w2["runtime_attachment_state"], "NOT_APPLICABLE")
         self.assertEqual(w2["declaration"]["typed_fields"]["cores"]["value"], 4)
         self.assertFalse(w2["additional_actual_fields_authorized"])
         self.assertFalse(list(path.glob("g[0-9]*.start.json")))
@@ -869,6 +870,9 @@ class CollectorTests(unittest.TestCase):
         w2 = row["w2_native"]
         self.assertEqual(w2["declaration"]["state"], "GUARDED_DECLARATION_ONLY")
         self.assertEqual(set(w2["declaration"]["volume_slots"]), {"rootfs"})
+        self.assertEqual(w2["declaration"]["typed_fields"]["mp0"]["value"], {"source_kind":"bind","destination_kind":"other"})
+        self.assertEqual(w2["mount_runtime_relation"], "ACCESS_UNAVAILABLE")
+        self.assertEqual(w2["backing_evidence_scope"], "EXISTING_MANAGED_SELECTORS_ONLY")
         self.assertEqual(w2["workload"]["state"], "BLOCKED_BY_POLICY")
         self.assertTrue(w2["workload"]["running_guard_qualified"])
         self.assertFalse(w2["workload"]["cgroup_attribution_verified"])
@@ -884,10 +888,13 @@ class CollectorTests(unittest.TestCase):
         target = {"type": "lxc", "vmid": "100"}
         data[("/usr/bin/pveversion", "-v")] = b"pve-manager: 9.0.1\n"
         data[_target_path("fixture", target, "config")] = blob({"digest": "a"*40, "vmid": 100,
-            "cores": 2, "memory": 512, "swap": 0, "unprivileged": 0, "onboot": False, "sshkeys": "PRIVATE_SENTINEL"})
+            "cores": 2, "memory": 512, "swap": 0, "unprivileged": 0, "onboot": False, "sshkeys": "PRIVATE_SENTINEL",
+            "mp0": "/PRIVATE_SENTINEL,mp=/data,ro=0", "net0": "name=PRIVATE_SENTINEL,type=veth,trunks=20;30-31"})
         data[_target_path("fixture", target, "status/current")] = blob({"status": "running", "pid": 1, "uptime": 10,
             "vmid": 100, "cpu": 0, "mem": 0, "maxmem": 512*1024**2, "swap": 0})
         data[("/usr/bin/pvesh", "get", "/nodes/fixture/lxc/100/pending", "--output-format", "json")] = blob([{"key":"memory","value":"512","pending":"1024"},
+            {"key":"mp0","value":"/PRIVATE_SENTINEL,mp=/data,ro=0","pending":"/PRIVATE_SENTINEL,mp=/data,ro=1"},
+            {"key":"net0","pending":"name=PRIVATE_SENTINEL,type=veth,trunks=40"},
             {"key":"sshkeys","pending":"PRIVATE_SENTINEL"}])
         path = self.run_case(data, projected=True)
         w2 = json.loads((path / "guest-000.json").read_text())["w2_native"]
@@ -896,6 +903,10 @@ class CollectorTests(unittest.TestCase):
         self.assertIs(w2["declaration"]["typed_fields"]["onboot"]["value"], False)
         self.assertEqual(w2["runtime_gauges"]["fields"]["mem"]["value"], 0)
         self.assertEqual(w2["pending_typed"]["rows"][0]["state"], "PENDING_CHANGE")
+        rows = w2["pending_typed"]["rows"]
+        self.assertIs(rows[1]["fields"]["pending"]["value"]["ro"], True)
+        self.assertEqual(rows[2]["fields"]["pending"]["value"]["trunks"], [[40,40]])
+        self.assertEqual(w2["runtime_attachment_state"], "ACCESS_UNAVAILABLE")
         self.assertFalse(w2["pending_typed"]["configuration_consistency_verified"])
         self.assertFalse(w2["current_configuration_verified"])
         self.assertFalse(w2["additional_actual_fields_authorized"])
