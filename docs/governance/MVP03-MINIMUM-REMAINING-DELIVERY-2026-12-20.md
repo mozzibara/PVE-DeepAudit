@@ -40,3 +40,6 @@ BAK20 In Progress; W2 PARTIAL_IMPLEMENTATION/OPEN; W3–W5 and STEP08 OPEN, STEP
 
 ## 2026-12-20 — A verification exit remains blocked
 A original full Native 3.13 execution timed out; partial skip/failure indicators and environment differences remain. See [Acceptance Register](./MVP03-ACCEPTANCE-REGISTER-2026-12-19.md). A not accepted, B not approved; preserve W2 OPEN and existing sequential gate. No additional CI, code, or operational action. Next decision: independently qualified test environment or separate bounded B design/approval; common Fixed Suite and Worker-specific disposition still need evidence assessment.
+
+## B selected, environment qualification pending
+Owner approved B sequential independent full partition evidence after A timeout. Source, original partition and discovery inventory verified; four planned shards, zero tests executed because environment lacks OpenSSH and package acquisition unavailable. See [Acceptance Register](./MVP03-ACCEPTANCE-REGISTER-2026-12-19.md). W2 OPEN, common Fixed Suite/Worker disposition and sequential W3–5 gates unchanged. No source or CI change; no operational authority.

@@ -31,3 +31,6 @@ R-BAK18-04 remains OPEN_SAFETY_BOUNDARY: W1 guard regression accepted bounded; W
 
 ## 2026-12-20 — A independent verification residual
 A unchanged Native Runner attempt FAIL_TIMEOUT_INCOMPLETE, 600s child timeout (whole runner 603.34s, exit1), partial skip/failure symbols without final summary, Debian13/Python3.13.5/OpenSSH missing at recovery. [Exact result](./MVP03-ACCEPTANCE-REGISTER-2026-12-19.md) records all pins and receipt hashes. RR06 and R-BAK19-01 OPEN; no proven source defect or equivalence, no retry or B sharding authority. Historical records retained; approved Native-first policy remains in force.
+
+## B approval and environmental blocker
+B owner-approved exact Native partition; actual preflight BLOCKED_ENVIRONMENT, zero shard runs. 2653 occurrences/2652 unique IDs (one pre-existing imported class repeat retained); original module partition 182/11; 26 static OpenSSH-related skip occurrences, required binaries absent and provisioning inaccessible. See [Acceptance Register](./MVP03-ACCEPTANCE-REGISTER-2026-12-19.md). No test reduction/skip bypass, no source defect assertion, no new residual ID, no additional hosted CI. RR06 and R-BAK19-01 remain OPEN; B may run only in qualified environment under approved bounded limits.
