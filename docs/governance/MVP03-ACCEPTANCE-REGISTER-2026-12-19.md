@@ -7,7 +7,7 @@
 | STEP01 targeted private cause review | PASS_BOUNDED | Operator exit 0, selected JSON 23, local archive/descriptor and recorded replay receipt binding; selected report hashes; no external independent digest pin or new replay. Remaining unknowns have explicit disposition/owner in residual register. |
 | BAK-18 issue closure | AUTHORIZED_BOUNDED | Owner 2026-12-19 closure instruction; canonical registers stored and verified before Linear Done; no claim all causes resolved. |
 | STEP02 / W1 / BAK-19 | COMPLETE_BOUNDED / PASS_EQUIVALENT_EVIDENCE | Owner A approval MVP03-W1-EQUIVALENT-ACCEPTANCE-V1; exact candidate 4f1fc370962f3a61ed410132f41c0413f4f59ddd / fd885210f0671816e3048d8d0adc4940ded6732c; T01–05/17/18 PASS_BOUNDED 7/7. Dedicated run 50491733862 attempt 1 and 2 FAILURE retained, latest 8/9 workflows and 13/14 jobs. Exact bootstrap job 155795635239 both fixed tests PASS; attempt 2 python313 PASS. RR06 OPEN. Closure authorized after persistence verification; PR #164 unmerged. |
-| STEP03 / W2 | OPEN | C02/A01/A02, T06/07/14/17; bounded typed declaration/resource scope. |
+| STEP03 / W2 | OPEN / SCOPE_SELECTED | C02/A01/A02, T06/07/14/17; [mandatory implementation selection](./MVP03-W2-MANDATORY-IMPLEMENTATION-SCOPE-2026-12-20.md); no code or acceptance yet, field-level privacy gate retained. |
 | STEP04 / W3 | OPEN | C03/C04/A01/A03, T08–10/17; guarded route detail/diagnosis. |
 | STEP05 / W4 | OPEN | C06–09/A01–03, T11–15/17; correction and qualification. |
 | STEP06 / C11–12 | CONDITIONAL | Only demonstrably necessary, safe and approved; not mandatory scope expansion. |
