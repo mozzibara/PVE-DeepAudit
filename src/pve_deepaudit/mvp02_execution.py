@@ -4795,3 +4795,175 @@ def _bounded_replay(path, deadline, policy, boundary, *, collector=False, native
             finally:
                 proc.stdin.close()
                 proc.stdout.close()
+
+
+# MVP03 W2: pure, bounded parsers; deliberately not registered as live routes.
+def _w2_uint(value, minimum=0, maximum=2**64 - 1):
+    if type(value) is str and re.fullmatch(r"[0-9]{1,20}", value):
+        value = int(value)
+    if type(value) is int and minimum <= value <= maximum:
+        return value
+    raise ValueError("Invalid W2 unsigned value")
+
+
+def _w2_switch(value):
+    if type(value) is bool:
+        return value
+    return bool(_w2_uint(value, 0, 1))
+
+
+def _w2_options(value):
+    if type(value) is not str or not 0 < len(value) <= 4096 or not value.isascii() or any(ord(c) < 32 for c in value):
+        raise ValueError("Invalid W2 declaration")
+    cells = value.split(",")
+    if len(cells) > 64 or not cells[0]:
+        raise ValueError("Invalid W2 declaration")
+    options = {}
+    for cell in cells[1:]:
+        key, sep, part = cell.partition("=")
+        if not sep or not key or not part or key in options:
+            raise ValueError("Invalid W2 declaration option")
+        options[key] = part
+    return cells[0], options
+
+
+def _w2_declared_fixture(config, guest_type):
+    """Pure synthetic projection candidate; not a Native persistence grant.
+
+    Input is a caller-supplied config fixture, not an effective/current proof.
+    Unknown fields and raw selectors are never returned. No default inference.
+    """
+    if guest_type not in ("qemu", "lxc") or type(config) is not dict or len(config) > 256:
+        raise ValueError("Invalid W2 fixture")
+    if any(type(k) is not str or len(k) > 64 for k in config):
+        raise ValueError("Invalid W2 fixture key")
+    shared = {"cores": (1, 65535), "memory": (1, 2**32 - 1), "cpuunits": (1, 2**32 - 1)}
+    limits = {**shared, **({"sockets": (1, 65535), "vcpus": (0, 65535), "balloon": (0, 2**32 - 1)}
+                          if guest_type == "qemu" else {"swap": (0, 2**32 - 1)})}
+    switches = ("onboot", "protection", "template", "numa") if guest_type == "qemu" else ("onboot", "protection", "template", "unprivileged")
+    fields = {}
+    for key in (*limits, *switches):
+        if key not in config:
+            fields[key] = {"state": "NOT_OBSERVED"}
+            continue
+        try:
+            value = _w2_uint(config[key], *limits[key]) if key in limits else _w2_switch(config[key])
+            fields[key] = {"state": "DECLARED", "value": value}
+        except ValueError:
+            fields[key] = {"state": "UNQUALIFIED"}
+    slots = {}
+    for key in sorted(config):
+        if not re.fullmatch(r"(?:ide|sata|scsi|virtio|unused|mp)[0-9]{1,3}|rootfs|efidisk0|tpmstate0|(?:usb|hostpci)[0-9]{1,3}", key):
+            continue
+        if len(slots) >= 128:
+            raise ValueError("W2 slot bound exceeded")
+        if key.startswith(("usb", "hostpci")):
+            slots[key] = {"state": "PRESENT_UNQUALIFIED"}
+            continue
+        is_mount = key == "rootfs" or key.startswith("mp")
+        if is_mount != (guest_type == "lxc"):
+            slots[key] = {"state": "UNQUALIFIED"}
+            continue
+        try:
+            source, options = _w2_options(config[key])
+            if source.startswith(("file=", "volume=")):
+                source = source.split("=", 1)[1]
+            if "file" in options or "volume" in options or not source:
+                raise ValueError("Ambiguous W2 source")
+            kind = ("device-path" if source.startswith("/dev/") else "path" if source.startswith("/") else
+                    "managed-selector" if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}:[^\s,]{1,300}", source) else "unknown")
+            item = {"state": "DECLARED", "source_kind": kind, "effective_attachment_verified": False}
+            for name in ("ro", "backup", "replicate", "ssd", "iothread", "quota", "acl"):
+                if name in options:
+                    item[name] = _w2_switch(options[name])
+            if "size" in options:
+                match = re.fullmatch(r"([0-9]{1,16})([KMGTP]?)", options["size"])
+                if not match:
+                    raise ValueError("Invalid W2 size")
+                item["size_bytes"] = _w2_uint(int(match[1]) * 1024 ** (" KMGTP".index(match[2] or " ")))
+            if "discard" in options:
+                if options["discard"] not in ("on", "ignore"):
+                    raise ValueError("Invalid W2 discard")
+                item["discard"] = options["discard"]
+            if "cache" in options:
+                if options["cache"] not in ("none", "directsync", "writethrough", "writeback", "unsafe"):
+                    raise ValueError("Invalid W2 cache")
+                item["cache"] = options["cache"]
+            slots[key] = item
+        except ValueError:
+            slots[key] = {"state": "UNQUALIFIED"}
+    return {"scope": "synthetic-declaration-only", "fields": fields, "slots": slots,
+            "slot_inventory_verified": False, "current_verified": False}
+
+
+def _w2_cgroup_fixture(files):
+    """Parse a fixed synthetic cgroup v2 sample; never open a file or path.
+
+    A local knob is not a dedicated allocation or an effective ancestor limit.
+    No caller-supplied names/strings are copied to the output.
+    """
+    scalar_limits = ("memory.min", "memory.low", "memory.high", "memory.max", "memory.swap.max")
+    scalar_gauges = ("memory.current", "memory.swap.current")
+    counters = {"cpu.stat": ("usage_usec", "user_usec", "system_usec", "nr_periods", "nr_throttled", "throttled_usec", "nr_bursts", "burst_usec"),
+                "memory.events": ("low", "high", "max", "oom", "oom_kill", "oom_group_kill", "sock_throttled")}
+    pressure = ("cpu.pressure", "memory.pressure", "io.pressure")
+    names = ("cpu.weight", "cpu.max", *scalar_limits, *scalar_gauges, *counters, *pressure)
+    if type(files) is not dict or len(files) > len(names) or any(type(k) is not str or k not in names for k in files):
+        raise ValueError("Unregistered W2 fixture input")
+    result = {}
+    for name in names:
+        if name not in files:
+            result[name] = {"state": "NOT_OBSERVED"}
+            continue
+        try:
+            raw_value = files[name]
+            if type(raw_value) is not str or not 0 < len(raw_value) <= 4096 or not raw_value.isascii():
+                raise ValueError("Invalid W2 cgroup text")
+            if name == "cpu.weight":
+                value = _w2_uint(raw_value.strip(), 0, 10000)
+            elif name == "cpu.max":
+                cells = raw_value.split()
+                if len(cells) != 2:
+                    raise ValueError("Invalid W2 quota")
+                value = {"quota_usec": "max" if cells[0] == "max" else _w2_uint(cells[0], 1),
+                         "period_usec": _w2_uint(cells[1], 1)}
+            elif name in scalar_limits + scalar_gauges:
+                val = raw_value.strip()
+                value = "max" if name in scalar_limits and val == "max" else _w2_uint(val)
+            elif name in counters:
+                value, seen = {}, set()
+                for line in raw_value.splitlines():
+                    cells = line.split()
+                    if len(cells) != 2 or cells[0] in seen or len(seen) >= 64:
+                        raise ValueError("Invalid W2 counters")
+                    seen.add(cells[0])
+                    number = _w2_uint(cells[1])
+                    if cells[0] in counters[name]:
+                        value[cells[0]] = number
+                if not value:
+                    raise ValueError("No recognized W2 counters")
+            else:
+                value = {}
+                for line in raw_value.splitlines():
+                    cells = line.split()
+                    if len(cells) != 5 or cells[0] not in ("some", "full") or cells[0] in value:
+                        raise ValueError("Invalid W2 pressure")
+                    row = {}
+                    for cell, expected in zip(cells[1:], ("avg10", "avg60", "avg300", "total")):
+                        key, sep, val = cell.partition("=")
+                        if not sep or key != expected:
+                            raise ValueError("Invalid W2 pressure key")
+                        if key == "total":
+                            row[key] = _w2_uint(val)
+                        else:
+                            if not re.fullmatch(r"[0-9]{1,3}\.[0-9]{2}", val) or float(val) > 100:
+                                raise ValueError("Invalid W2 pressure value")
+                            row[key] = float(val)
+                    value[cells[0]] = row
+                if not value:
+                    raise ValueError("No W2 pressure sample")
+            result[name] = {"state": "PARSED", "value": value}
+        except ValueError:
+            result[name] = {"state": "UNQUALIFIED"}
+    return {"scope": "synthetic-local-cgroup-v2-sample", "fields": result,
+            "attribution_verified": False, "ancestor_limits_verified": False}

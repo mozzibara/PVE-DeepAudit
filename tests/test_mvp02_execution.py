@@ -1517,5 +1517,50 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(list(self.base.iterdir()), [])
 
 
+class W2FixtureTests(unittest.TestCase):
+    def test_declared_explicit_zero_and_false(self):
+        out = e._w2_declared_fixture({"balloon": 0, "onboot": False, "cores": 4, "memory": 512}, "qemu")
+        self.assertEqual(out["fields"]["balloon"], {"state": "DECLARED", "value": 0})
+        self.assertIs(out["fields"]["onboot"]["value"], False)
+        self.assertEqual(out["fields"]["sockets"]["state"], "NOT_OBSERVED")
+        self.assertFalse(out["current_verified"])
+    def test_declared_wrong_type_and_bounds(self):
+        for bad in (True, -1, 1.2, float("nan"), "1e3", "9"*21):
+            with self.subTest(bad=bad):
+                self.assertEqual(e._w2_declared_fixture({"cores": bad}, "qemu")["fields"]["cores"]["state"], "UNQUALIFIED")
+    def test_mount_source_and_privacy(self):
+        out = e._w2_declared_fixture({"mp0": "/private/SECRET_SENTINEL,mp=/guest/SECRET_SENTINEL,ro=0,backup=1,size=2G", "unprivileged": 1, "swap": 0}, "lxc")
+        self.assertEqual(out["slots"]["mp0"]["source_kind"], "path")
+        self.assertIs(out["slots"]["mp0"]["ro"], False)
+        self.assertEqual(out["slots"]["mp0"]["size_bytes"], 2*1024**3)
+        self.assertFalse(out["slots"]["mp0"]["effective_attachment_verified"])
+        self.assertNotIn("SECRET_SENTINEL", json.dumps(out))
+    def test_duplicate_and_bad_options(self):
+        for raw in ("store:vm-100-disk-0,ro=1,ro=0", "store:vm-100-disk-0,volume=other", "store:vm-100-disk-0,size=999999P", "store:vm-100-disk-0,cache=secret"):
+            with self.subTest(raw=raw):
+                self.assertEqual(e._w2_declared_fixture({"scsi0": raw}, "qemu")["slots"]["scsi0"], {"state":"UNQUALIFIED"})
+    def test_cgroup_local_and_missing(self):
+        out = e._w2_cgroup_fixture({"cpu.weight":"100", "cpu.max":"max 100000", "memory.current":"0", "memory.events":"oom 0\noom_kill 1\n"})
+        self.assertEqual(out["fields"]["cpu.max"]["value"], {"quota_usec":"max", "period_usec":100000})
+        self.assertEqual(out["fields"]["memory.current"]["value"], 0)
+        self.assertEqual(out["fields"]["memory.events"]["value"]["oom"], 0)
+        self.assertEqual(out["fields"]["memory.max"]["state"], "NOT_OBSERVED")
+        self.assertFalse(out["attribution_verified"])
+        self.assertFalse(out["ancestor_limits_verified"])
+    def test_cgroup_malformed(self):
+        for name, text in (("cpu.max", "max 0"), ("memory.current", "max"), ("memory.max", "9"*21), ("cpu.stat", "usage_usec 1\nusage_usec 2"), ("cpu.weight", "10001"), ("memory.events", "oom -1")):
+            with self.subTest(name=name, text=text):
+                self.assertEqual(e._w2_cgroup_fixture({name:text})["fields"][name], {"state":"UNQUALIFIED"})
+    def test_psi_and_unknown_key(self):
+        out = e._w2_cgroup_fixture({"cpu.pressure":"some avg10=0.00 avg60=1.20 avg300=2.50 total=100\n"})
+        self.assertEqual(out["fields"]["cpu.pressure"]["value"]["some"]["avg60"], 1.2)
+        with self.assertRaises(ValueError):
+            e._w2_cgroup_fixture({"../../SECRET_SENTINEL":"1"})
+    def test_bounds(self):
+        with self.assertRaises(ValueError):
+            e._w2_declared_fixture({f"scsi{i}":"store:disk" for i in range(129)}, "qemu")
+        self.assertEqual(e._w2_cgroup_fixture({"memory.current":"1"*4097})["fields"]["memory.current"]["state"], "UNQUALIFIED")
+
+
 if __name__ == "__main__":
     unittest.main()
