@@ -913,6 +913,60 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
         self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
 
+    def test_w2_current_config_stopped_and_running_replay(self):
+        for running, stopped, kind in ((0, 1, "qemu"), (1, 0, "lxc")):
+            with self.subTest(kind=kind):
+                _, _, data = self.fixtures(running, stopped, kind)
+                target = {"type": kind, "vmid": "100"}
+                base = _target_path("fixture", target, "config")
+                cc = (*base, "--current", "1")
+                data[("/usr/bin/pveversion", "-v")] = b"pve-manager: 8.4.1\n"
+                data[base] = blob({"digest":"a"*40, "vmid":100, "memory":1024})
+                data[cc] = blob({"digest":"a"*40, "vmid":100, "memory":512, "sshkeys":"PRIVATE_SENTINEL"})
+                path = self.run_case(data, projected=True)
+                row = json.loads((path / "guest-000.json").read_text())
+                self.assertEqual(row["w2_native"]["declaration"]["typed_fields"]["memory"]["value"], 1024*1024**2)
+                current = row["w2_native"]["current_configuration"]
+                self.assertEqual(current["state"], "CURRENT_CONFIG_REPORTED")
+                self.assertEqual(current["fields"]["memory"]["value"], 512*1024**2)
+                self.assertTrue(current["fixture_only"])
+                self.assertFalse(current["effective_configuration_verified"])
+                self.assertFalse(row["w2_native"]["current_configuration_verified"])
+                self.assertFalse(row["w2_native"]["additional_actual_fields_authorized"])
+                self.assertEqual(tuple(json.loads((path / "x000-w2-current-config.start.json").read_text())["argv"]), cc)
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    plan = json.loads((path / "inventory.json").read_text())
+                    denied, projection = c.production_dispatch(fd, node="fixture", window=self.window,
+                        operation="x000-w2-current-config", plan=plan)
+                    self.assertIsNone(denied.argv)
+                    self.assertIsNone(projection)
+                    self.assertEqual(denied.unavailable_reason, "PROJECTION_UNREVIEWED")
+                finally:
+                    os.close(fd)
+                self.assertEqual(bool(list(path.glob("x000-w2-current-config-*-status.start.json"))), bool(running))
+                self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+                self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_w2_current_config_version_and_digest_fail_closed(self):
+        for version, digest, expected in ((b"pve-manager: 7.4.1\n", "a"*40, "ACCESS_UNAVAILABLE"),
+                                         (b"pve-manager: 9.0.1\n", "b"*40, "UNCERTAIN_EXECUTION")):
+            with self.subTest(version=version):
+                _, _, data = self.fixtures(0, 1, "qemu")
+                t = {"type":"qemu", "vmid":"100"}
+                base = _target_path("fixture", t, "config")
+                data[("/usr/bin/pveversion", "-v")] = version
+                data[(*base, "--current", "1")] = blob({"digest":digest,"vmid":100,"memory":512})
+                path = self.run_case(data, projected=True)
+                row = json.loads((path / "guest-000.json").read_text())
+                self.assertEqual(row["source_states"][ex.W2_CURRENT], expected)
+                self.assertEqual(row["w2_native"]["current_configuration"]["state"], "ACCESS_UNAVAILABLE")
+                self.assertFalse(row["w2_native"]["current_configuration_verified"])
+                self.assertFalse(list(path.glob("x000-w2-current-config-*-status.start.json")))
+                self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+                self.assertIsNone(c._w2_capture_guest(None, (*base, "--current", "1"), ex.W2_CURRENT, node="fixture", fixture=False))
+                self.assertIsNone(c._w2_fixture_guest((*base, "--snapshot", "arbitrary"), ex.W2_CURRENT))
+
     def test_w2_report_cap_retains_existing_evidence_and_replay(self):
         _, _, data = self.fixtures(0, 1, "qemu")
         target = {"type": "qemu", "vmid": "100"}

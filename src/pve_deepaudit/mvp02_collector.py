@@ -52,7 +52,7 @@ def _work(target, generation, stage, source, slot, page=None):
     return Work(Unit(key, target, generation, stage), source, slot, page)
 
 
-def _work_specs(plan, selected, external):
+def _work_specs(plan, selected, external, *, w2_current=False):
     """Finite work sources independent of live generation qualification."""
     for stage, names in ((1, CORE), (2, tuple(n for n in DETAIL if n not in CORE)), (3, DEEP), (4, PAGES)):
         for name in names:
@@ -66,17 +66,17 @@ def _work_specs(plan, selected, external):
     for i, target in enumerate(external):
         yield target["type"] + ":" + target["vmid"], 1, "external-config", f"e{i:03d}-config", None
     for i, target in enumerate((*selected, *external)):
-        for source in ex.P3_TARGET_METADATA:
+        for source in (*ex.P3_TARGET_METADATA, *((ex.W2_CURRENT,) if w2_current else ())):
             yield target["type"] + ":" + target["vmid"], 3, source, f"x{i:03d}-{source}", None
 
 
-def build_plan(plan, generations, host_generation, *, route_index=None):
+def build_plan(plan, generations, host_generation, *, route_index=None, w2_current=False):
     """Every discovered target has a disposition; no eight/900/512 cut."""
     selected = deep._guest_selected(plan) if route_index is None else route_index.selected
     external = deep._guest_external_targets(plan) if route_index is None else route_index.external
     return [_work(target, host_generation if target == "host" else generations[target],
                   stage, source, slot, page)
-            for target, stage, source, slot, page in _work_specs(plan, selected, external)]
+            for target, stage, source, slot, page in _work_specs(plan, selected, external, w2_current=w2_current)]
 
 
 def _put_rows(ledger, prefix, rows):
@@ -339,7 +339,7 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
         return Dispatch(operation, "host", vector)
     if type(plan) is not dict or plan.get("collector_profile") != PROFILE or plan.get("node") != node:
         raise raw.LocalAuditError("C06 guest dispatch requires bound plan")
-    metadata = re.fullmatch(r"x(" + deep.C06_SLOT_PATTERN + r")-(p3-snapshot|p3-pending)", operation)
+    metadata = re.fullmatch(r"x(" + deep.C06_SLOT_PATTERN + r")-(p3-snapshot|p3-pending|w2-current-config(?:-(?:pre|post)-(?:config|status))?)", operation)
     if metadata:
         if route_index is not None and type(route_index) is not deep.C06RouteIndex:
             raise raw.LocalAuditError("Invalid C06 route index")
@@ -360,6 +360,20 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
                 ("vmid" in config and str(config["vmid"]) != target["vmid"])):
             return Dispatch(operation, "guest", None)
         base = _target_path(node, target, "config")
+        if metadata[2].startswith(ex.W2_CURRENT):
+            if index >= len(selected) and target["state"] != "stopped":
+                return Dispatch(operation, "guest", None)
+            phase = metadata[2].removeprefix(ex.W2_CURRENT)
+            if phase:
+                if index >= len(selected):
+                    return Dispatch(operation, "guest", None)
+                return Dispatch(operation, "guest", _target_path(node, target, "status/current" if phase.endswith("-status") else "config"))
+            if index < len(selected):
+                before = raw._guest_guard(fd, plan, target, operation, "pre", ex.SEGMENT)
+                initial = raw._guest_guard(fd, plan, target, f"g{index:03d}-generation", "pre", ex.SEGMENT)
+                if not raw._guest_same(initial, before):
+                    return Dispatch(operation, "guest", None)
+            return Dispatch(operation, "guest", (*base, "--current", "1"))
         endpoint = metadata[2].removeprefix("p3-")
         return Dispatch(operation, "guest", (*base[:2], base[2].removesuffix("config")+endpoint, *base[3:]))
     if not re.fullmatch(r"(?:g" + deep.C06_SLOT_PATTERN + r"-.+|e" + deep.C06_SLOT_PATTERN + r"-config)", operation):
@@ -384,7 +398,7 @@ def fixed_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
     return Dispatch(operation, "guest", vector)
 
 
-def production_dispatch(fd, *, node, window, operation, plan=None, route_index=None):
+def production_dispatch(fd, *, node, window, operation, plan=None, route_index=None, w2_fixture=False):
     """Resolve a production-shaped candidate, not a Native launch grant.
 
     Only sources with a reviewed pre-persistence projection are eligible.
@@ -405,6 +419,10 @@ def production_dispatch(fd, *, node, window, operation, plan=None, route_index=N
         if guard is None or guard.argv is None:
             dispatch=dispatch.denied()
     projection = projection_kind(dispatch)
+    if re.fullmatch(r"x" + deep.C06_SLOT_PATTERN + r"-w2-current-config(?:-(?:pre|post)-(?:config|status))?", operation):
+        if dispatch.argv is not None and not _w2_capture_guest(fd, dispatch.argv, projection, node=node, fixture=w2_fixture, require_version=True):
+            dispatch = replace(dispatch.denied(), unavailable_reason="PROJECTION_UNREVIEWED")
+            projection = None
     return (dispatch if projection is not None or dispatch.argv is None else
             replace(dispatch.denied(), unavailable_reason="PROJECTION_UNREVIEWED"), projection)
 
@@ -447,9 +465,11 @@ def projection_kind(dispatch):
                       **{p: p for p in ("pressure-cpu", "pressure-memory", "pressure-io")},
                       **{"host-"+p: p for p in ("service-files", "service-units", "timer-files", "timer-units")}}.get(operation)
     elif dispatch.family == "guest" and dispatch.argv is not None:
-        metadata = re.fullmatch(r"x" + deep.C06_SLOT_PATTERN + r"-(p3-snapshot|p3-pending)", operation)
+        metadata = re.fullmatch(r"x" + deep.C06_SLOT_PATTERN + r"-(p3-snapshot|p3-pending|w2-current-config)", operation)
         if metadata:
             return metadata[1]
+        if re.fullmatch(r"x" + deep.C06_SLOT_PATTERN + r"-w2-current-config-(?:pre|post)-(?:config|status)", operation):
+            return "guard-status" if operation.endswith("-status") else "guard-config"
         if (re.fullmatch(r"e" + deep.C06_SLOT_PATTERN + r"-config", operation) or
                 re.fullmatch(r"g" + deep.C06_SLOT_PATTERN + r"-.+-(?:pre|post)-config", operation)):
             projection = "guard-config"
@@ -504,13 +524,38 @@ def projection_kind(dispatch):
 
 
 def _w2_fixture_guest(argv, kind):
-    # Synthetic schema exercise only, never a package-version support claim.
-    # Guard captures can precede the host version probe; do not make replay
-    # depend on that probe or infer version compatibility from fixture values.
-    if kind not in ("guard-config", "guard-status", "p3-pending") or not argv or len(argv) < 3:
+    # The exact vector, never a caller-provided guest type or a raw value.
+    if kind not in ("guard-config", "guard-status", "p3-pending", ex.W2_CURRENT) or type(argv) is not tuple or len(argv) < 3:
         return None
-    target = re.fullmatch(r"/nodes/[^/]+/(qemu|lxc)/[1-9][0-9]{2,8}/(?:config|status/current|pending)", argv[2])
+    if argv[:2] != ("/usr/bin/pvesh", "get"):
+        return None
+    endpoint = {"guard-config": "config", "guard-status": "status/current", "p3-pending": "pending", ex.W2_CURRENT: "config"}[kind]
+    suffix = ("--output-format", "json", "--current", "1") if kind == ex.W2_CURRENT else ("--output-format", "json")
+    if argv[3:] != suffix:
+        return None
+    target = re.fullmatch(r"/nodes/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/(qemu|lxc)/[1-9][0-9]{2,8}/" + endpoint, argv[2])
     return target[1] if target else None
+
+
+def _w2_capture_guest(fd, argv, kind, *, node, fixture, require_version=False):
+    guest = _w2_fixture_guest(argv, kind)
+    if guest is None or not argv[2].startswith("/nodes/" + node + "/"):
+        return None
+    if fixture is True and not require_version and kind != ex.W2_CURRENT:
+        return guest  # existing synthetic C/R/P guards precede host version
+    if fixture is not True:
+        # No exact installed package/schema release is independently accepted
+        # yet. Do not turn a pve-manager major or upstream master into a grant.
+        # The real worker is wired to the typed projector, but stays closed.
+        return None
+    if fd is None:
+        return None
+    state, data = raw._guest_saved(fd, "pve-version", ex.SEGMENT)
+    if state != "SUCCESS" or not ex._verify_projected_stdout("pve-manager-version", data, node=node):
+        return None
+    version = dict(line.split(": ", 1) for line in data.decode("ascii").splitlines())["pve-manager"]
+    # Synthetic protocol families only, no actual compatibility assertion.
+    return guest if re.fullmatch(r"[89]\.[0-9]+\.[0-9]+(?:[-+~.][A-Za-z0-9.+~:-]+)?", version) else None
 
 
 def _p3_saved(fd, source, kind, *, node, projected):
@@ -603,7 +648,8 @@ def _w2_native_scope(fd, plan, target, row, guard, *, node, stores, links, block
     if "_w2" in doc:
         fields = doc["_w2"]["fields"]
         declaration["typed_fields"] = fields
-        result["synthetic_schema_only"] = True
+        result["synthetic_schema_only"] = doc["_w2"]["fixture_only"]
+        result["additional_actual_fields_authorized"] = not doc["_w2"]["fixture_only"]
         # The existing host projections prove only canonical selector/bridge
         # metadata. New declarations do not widen that evidence or prove a mount.
         if any(re.fullmatch(r"(?:ide|sata|scsi|virtio|unused|mp)[0-9]{1,3}|rootfs|efidisk0|tpmstate0", k) for k in fields):
@@ -617,7 +663,8 @@ def _w2_native_scope(fd, plan, target, row, guard, *, node, stores, links, block
         status = _p3_saved(fd, status_op, "guard-status", node=node, projected=True)
         if type(status) is dict and "_w2" in status:
             result["runtime_gauges"] = {"evidence_operation": status_op, "fields": status["_w2"]["fields"]}
-            result["synthetic_schema_only"] = True
+            result["synthetic_schema_only"] = status["_w2"]["fixture_only"]
+            result["additional_actual_fields_authorized"] = not status["_w2"]["fixture_only"]
     pending_ops = metadata.get("evidence_operations", [])
     pending_op = next((op for op in pending_ops if op.endswith("-p3-pending")), None)
     if pending_op:
@@ -625,7 +672,8 @@ def _w2_native_scope(fd, plan, target, row, guard, *, node, stores, links, block
         if pending is not None and any("_w2" in item for item in pending):
             result["pending_typed"] = {"evidence_operation": pending_op, "configuration_consistency_verified": False,
                                        "rows": [item["_w2"] for item in pending if "_w2" in item]}
-            result["synthetic_schema_only"] = True
+            result["synthetic_schema_only"] = next(item["_w2"]["fixture_only"] for item in pending if "_w2" in item)
+            result["additional_actual_fields_authorized"] = not result["synthetic_schema_only"]
     volume = {k: v for k, v in doc.items() if re.fullmatch(
         r"(?:ide|sata|scsi|virtio|unused|mp)[0-9]{1,3}|rootfs|efidisk0|tpmstate0", k)}
     if len(volume) > 128:
@@ -975,7 +1023,7 @@ class Ledger:
         """
         op, argv = dispatch.operation, dispatch.argv
         kind = projection_kind(dispatch)
-        w2_guest = _w2_fixture_guest(argv, kind) if self.native is None else None
+        w2_guest = _w2_capture_guest(self.fd, argv, kind, node=self.window["node"], fixture=self.native is None)
         actual = self.fixed_platform and op == "host-platform" and argv is not None
         remote = argv is not None and argv[:3] == ("/usr/sbin/qm", "guest", "exec")
         duration = self.admission(op, argv)
@@ -1050,7 +1098,7 @@ class Ledger:
                         try:
                             state, qualified = (ex._w2_fixture_projection(kind, value, node=self.window["node"], guest=w2_guest)
                                                 if w2_guest else ex._project_stdout(kind, value, node=self.window["node"]))
-                            if state == "SUCCESS" and kind in ("guard-config","guard-status"):
+                            if state == "SUCCESS" and kind in ("guard-config","guard-status",ex.W2_CURRENT):
                                 target = re.fullmatch(r"/nodes/[^/]+/(?:lxc|qemu)/([1-9][0-9]{2,8})/(?:config|status/current)", argv[2])
                                 doc = json.loads(qualified)
                                 if target is None or ("vmid" in doc and doc["vmid"] != int(target[1])):
@@ -1145,12 +1193,13 @@ class Ledger:
                 raise raw.LocalAuditError("Projected success lacks evidence")
             if not ex._verify_projected_stdout(kind, stdout, node=self.window["node"]):
                 raise raw.LocalAuditError("Projected stream not canonical")
-            if kind in ("guard-config", "guard-status", "p3-pending"):
+            if kind in ("guard-config", "guard-status", "p3-pending", ex.W2_CURRENT):
                 document = json.loads(stdout)
                 rows = document if kind == "p3-pending" else [document]
-                if any("_w2" in row and (w2_guest is None or row["_w2"]["guest"] != w2_guest) for row in rows):
-                    raise raw.LocalAuditError("W2 synthetic scope mismatch")
-            if kind in ("guard-config","guard-status"):
+                if any("_w2" in row and (w2_guest is None or row["_w2"]["guest"] != w2_guest or
+                       row["_w2"]["fixture_only"] is not (self.native is None)) for row in rows):
+                    raise raw.LocalAuditError("W2 capture scope mismatch")
+            if kind in ("guard-config","guard-status",ex.W2_CURRENT):
                 target = re.fullmatch(r"/nodes/[^/]+/(?:lxc|qemu)/([1-9][0-9]{2,8})/(?:config|status/current)", argv[2])
                 doc = json.loads(stdout)
                 if target is None or ("vmid" in doc and doc["vmid"] != int(target[1])):
@@ -1510,7 +1559,7 @@ def _collect(ledger, manifest, deadline):
         index = route_index if plan is not None else None
         ledger.route_plan, ledger.route_index = plan, index
         if ledger.projected:
-            return production_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=index)[0]
+            return production_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=index, w2_fixture=ledger.native is None)[0]
         return fixed_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=index)
     ledger.call(route("guest-nodes"))
     ledger.call(route("guest-resources"))
@@ -1561,9 +1610,9 @@ def _collect(ledger, manifest, deadline):
                    "inventory_count": len(inventory), "inventory_pages": (len(inventory)+127)//128,
                    "inventory_sha256": ex._digest(inventory), "page_prefix": "discovery-page"})
         def assignments():
-            for target, stage, source, slot, page in _work_specs(plan, selected, external):
+            for target, stage, source, slot, page in _work_specs(plan, selected, external, w2_current=ledger.projected and ledger.native is None):
                 yield {"target": target, "stage": stage, "source": source, "slot": slot, "page": page}
-        ledger.assigned_sources = sum(1 for _ in _work_specs(plan, selected, external))
+        ledger.assigned_sources = sum(1 for _ in _work_specs(plan, selected, external, w2_current=ledger.projected and ledger.native is None))
         ledger.assignment_pages = _put_rows(ledger, "assignment-page", assignments())
         # The source list remains finite even if materializing its scheduler
         # would exceed the soft envelope. No arbitrary target exclusion.
@@ -1592,7 +1641,7 @@ def _collect(ledger, manifest, deadline):
         generations[key] = ex._digest([generations[key], guard])
     if not ledger.paged:
         ledger.put("inventory.json", plan)
-    work = build_plan(plan, generations, ex._digest([manifest["boot"], node, window]), route_index=route_index)
+    work = build_plan(plan, generations, ex._digest([manifest["boot"], node, window]), route_index=route_index, w2_current=ledger.projected and ledger.native is None)
     by_key = {w.unit.key: w for w in work}
     # A plan record and a terminal disposition each have bounded metadata
     # and block rounding. Reserve one additional MiB for closure/checkpoints.
@@ -1725,6 +1774,48 @@ def _collect(ledger, manifest, deadline):
                     detail = raw._storage_artifact_observation(raw._guest_json(fd, w.slot, ex.SEGMENT))
                     if detail is None or detail["state"] != "OBSERVED":
                         state, why = "PARTIAL", detail["state"] if detail is not None else "BACKUP_METADATA_UNQUALIFIED"
+        elif w.source == ex.W2_CURRENT:
+            target = targets[unit.target]
+            running = unit.target in guards
+            # Run only when the version/route qualifies. No extra live guards
+            # for a blocked version, and no start/status request for stopped.
+            first = route(w.slot + "-pre-config", plan) if running else route(w.slot, plan)
+            if first.argv is not None:
+                if running:
+                    for suffix in ("pre-config", "pre-status"):
+                        ledger.call(route(w.slot + "-" + suffix, plan))
+                        if ledger.last_outcome and ledger.last_outcome["stop_scope"] == "target":
+                            state, why = "UNCERTAIN_EXECUTION", ledger.last_outcome["reason"]
+                            break
+                    before = raw._guest_guard(fd, plan, target, w.slot, "pre", ex.SEGMENT)
+                    if state != "UNCERTAIN_EXECUTION" and not raw._guest_same(guards[unit.target], before):
+                        state, why = "UNCERTAIN_EXECUTION", "TARGET_GENERATION_CHANGED_OR_UNKNOWN"
+                if state != "UNCERTAIN_EXECUTION":
+                    capture = ledger.call(route(w.slot, plan))
+                    released = ledger.last_evidence["released"]
+                    if ledger.last_outcome and ledger.last_outcome["stop_scope"] == "target":
+                        state, why = "UNCERTAIN_EXECUTION", ledger.last_outcome["reason"]
+                    elif running and released:
+                        for suffix in ("post-config", "post-status"):
+                            ledger.call(route(w.slot + "-" + suffix, plan))
+                            if ledger.last_outcome and ledger.last_outcome["stop_scope"] == "target":
+                                state, why = "UNCERTAIN_EXECUTION", ledger.last_outcome["reason"]
+                                break
+                        after = raw._guest_guard(fd, plan, target, w.slot, "post", ex.SEGMENT)
+                        if not raw._guest_same(before, after):
+                            state, why = "UNCERTAIN_EXECUTION", "TARGET_GENERATION_CHANGED_OR_UNKNOWN"
+                        elif state != "UNCERTAIN_EXECUTION":
+                            guards[unit.target] = after
+                    if state != "UNCERTAIN_EXECUTION" and capture == "SUCCESS":
+                        current = _p3_saved(fd, w.slot, ex.W2_CURRENT, node=node, projected=True)
+                        initial_op = f"e{int(w.slot.split('-')[0][1:])-len(selected):03d}-config"
+                        anchor = raw._guest_json(fd, initial_op, ex.SEGMENT) if not running else {"digest": before[0]}
+                        if type(current) is dict and type(anchor) is dict and current.get("digest") == anchor.get("digest") and current.get("lock") is None:
+                            state, why = "PARTIAL", "CURRENT_CONFIG_REPORTED"
+                        else:
+                            state, why = "UNCERTAIN_EXECUTION", "TARGET_GENERATION_CHANGED_OR_UNKNOWN"
+            else:
+                state, why = "ACCESS_UNAVAILABLE", first.unavailable_reason or "ROUTE_UNAVAILABLE"
         elif w.source in ex.P3_TARGET_METADATA:
             capture = ledger.call(route(w.slot, plan))
             if ledger.last_outcome and ledger.last_outcome["execution_uncertain"]:
@@ -2148,6 +2239,19 @@ def _collect(ledger, manifest, deadline):
         if ledger.projected:
             row["w2_native"] = _w2_native_scope(fd, plan, target, row, guards.get(key), node=node,
                 stores=stores, links=p3["ip-links"], blocked=key in blocked)
+            cc = f"x{metadata_slots[key]:03d}-{ex.W2_CURRENT}"
+            current = (_p3_saved(fd, cc, ex.W2_CURRENT, node=node, projected=True)
+                       if key not in blocked and drift_state == "ENDPOINTS_MATCH" and by_target[key].get(ex.W2_CURRENT) == "PARTIAL" else None)
+            if current is not None:
+                typed = current["_w2"]
+                row["w2_native"]["current_configuration"] = {"state": "CURRENT_CONFIG_REPORTED", "evidence_operation": cc,
+                    "fields": typed["fields"], "fixture_only": typed["fixture_only"], "effective_configuration_verified": False}
+                row["w2_native"]["current_configuration_verified"] = not typed["fixture_only"]
+                row["w2_native"]["synthetic_schema_only"] = typed["fixture_only"]
+                row["w2_native"]["additional_actual_fields_authorized"] = not typed["fixture_only"]
+            else:
+                row["w2_native"]["current_configuration"] = {"state": "ACCESS_UNAVAILABLE", "effective_configuration_verified": False,
+                    "reason": "VERSION_SCHEMA_UNQUALIFIED" if ledger.native is not None else "NO_QUALIFIED_CURRENT_CAPTURE"}
         if key not in blocked and row.get("state") not in ("GUEST_STOPPED", "TARGET_CHANGED", "UNKNOWN", "ACCESS_UNAVAILABLE"):
             row["p3_docker_scope"] = {"inventory_state": "ACCESS_UNAVAILABLE", "activation_excluded_verified": False,
                                        "actual_transport_verified": False}
@@ -2199,9 +2303,10 @@ def _collect(ledger, manifest, deadline):
             # The new report detail must not displace previously supported
             # evidence or widen the existing 64 KiB publication contract.
             w2 = row["w2_native"]
-            row["w2_native"] = {**{k: v for k, v in w2.items() if k not in ("runtime_gauges", "pending_typed")},
+            row["w2_native"] = {**{k: v for k, v in w2.items() if k not in ("runtime_gauges", "pending_typed", "current_configuration")},
                 "declaration": {**{k: v for k, v in w2["declaration"].items() if k != "typed_fields"},
-                "state": "DEFERRED_SIZE_LIMIT", "volume_slots": None, "network_slots": None}}
+                "state": "DEFERRED_SIZE_LIMIT", "volume_slots": None, "network_slots": None},
+                "current_configuration_verified": False}
             documents = raw._guest_report_pages(row, i)
             if documents[-1][1].get("state") == "DEFERRED_SIZE_LIMIT":
                 row["w2_native"] = {"state": "DEFERRED_SIZE_LIMIT"}

@@ -1686,6 +1686,22 @@ class W2FixtureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             e._w2_scalar_fields({f'scsi{i}':'local:vm-100-disk-0' for i in range(129)},'qemu','guard-config')
 
+    def test_w2_current_configuration_projection_contract(self):
+        source = json.dumps({"digest": "a"*40, "vmid": 100, "memory": 512,
+            "mp0": "/PRIVATE_SENTINEL,mp=/data,ro=0", "_w2": {"fixture_only": False},
+            "sshkeys": "PRIVATE_SENTINEL"}).encode()
+        for fixture in (True, False):
+            _, projected = e._w2_typed_projection(e.W2_CURRENT, source, node="fixture", guest="lxc", fixture_only=fixture)
+            doc = json.loads(projected)
+            self.assertIs(doc["_w2"]["fixture_only"], fixture)
+            self.assertEqual(doc["_w2"]["fields"]["memory"], {"state":"CURRENT_CONFIG_REPORTED", "value":512*1024**2, "unit":"bytes"})
+            self.assertNotIn(b"PRIVATE_SENTINEL", projected)
+            self.assertTrue(e._verify_projected_stdout(e.W2_CURRENT, projected, node="fixture"))
+            self.assertFalse(e._verify_projected_stdout("guard-config", projected, node="fixture"))
+            doc["_w2"]["fields"]["memory"]["state"] = "DECLARED_API_REPORTED"
+            self.assertFalse(e._verify_projected_stdout(e.W2_CURRENT, json.dumps(doc, sort_keys=True, separators=(",", ":")).encode(), node="fixture"))
+        self.assertFalse(e._verify_projected_stdout(e.W2_CURRENT, e._project_stdout("guard-config", source, node="fixture")[1], node="fixture"))
+
     def test_w2_fixed_dirfd_sample_rejects_symlink_and_overflow(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

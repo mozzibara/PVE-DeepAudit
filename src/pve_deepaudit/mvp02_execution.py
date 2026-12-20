@@ -1598,6 +1598,7 @@ P3_PBS_VECTOR = ("/usr/bin/python3", "-I", "-B", "-c",
 P3_UNITS = MappingProxyType({"app-docker-unit": "docker.service", "app-pbs-unit": "proxmox-backup-proxy.service"})
 P3_NIC_IDS = tuple(f"p3-nic-{kind}-{i:02d}" for i in range(8) for kind in ("driver", "link"))
 P3_TARGET_METADATA = ("p3-snapshot", "p3-pending")
+W2_CURRENT = "w2-current-config"
 P3_FIREWALL_UNITS = MappingProxyType({"p3-firewall-legacy": "pve-firewall.service", "p3-firewall-nft": "proxmox-firewall.service"})
 P3_HOST_VECTORS = MappingProxyType({
     "p3-ipv6-runtime": ("/usr/sbin/ip", "-j", "-6", "address", "show"),
@@ -2985,11 +2986,13 @@ def _guest_executable_summary(data, *, projected=False):
 def _verify_projected_stdout(kind, data, *, node):
     """Revalidate normalized evidence without treating it as raw source bytes."""
     try:
-        if kind in ("guard-config", "guard-status", "p3-pending"):
+        if kind in ("guard-config", "guard-status", "p3-pending", W2_CURRENT):
             doc = json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs, parse_constant=raw._invalid_constant, parse_float=raw._finite_float)
             w2 = _w2_fixture_receipt(kind, doc, node=node)
             if w2 is not None:
                 return w2 and json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii") == data
+            if kind == W2_CURRENT:
+                return False
         base = kind[4:] if kind.startswith("qga-") and kind != "qga-capabilities" else kind
         if base == "guest-executable-summary":
             if kind != base:
@@ -3850,9 +3853,12 @@ def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary
     # interval; the gated worker independently reserves TERM/KILL.
     if duration_ns <= budget.policy.term_ns + budget.policy.kill_ns:
         return unavailable("TIMEOUT_BEFORE_RELEASE")
+    from .mvp02_collector import _w2_capture_guest
+    typed_guest = _w2_capture_guest(fd, dispatch.argv, kind, node=node, fixture=False) if admission is not None else None
     capture = _capture_worker(fd, operation, command, mode="fixed-registered", expected=None,
                               boundary=boundary, budget=budget, duration_ns=duration_ns, cap=cap,
-                              check=check, stored=stored, reserve=reserve, projection=kind, node=node)
+                              check=check, stored=stored, reserve=reserve, projection=kind, node=node, typed_guest=typed_guest,
+                              typed_vmid=int(dispatch.argv[2].split("/")[4]) if typed_guest else None)
     return {"dispatch": dispatch, "projection_kind": kind, "capture": capture,
             "outcome": production_failure(capture, family=dispatch.family, remote=remote)}
 
@@ -3879,7 +3885,7 @@ def capture_fixed_host_fixture(fd, prefix, source, *, window, boundary, budget, 
 
 
 def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, duration_ns, cap, check, stored, reserve,
-                    projection=None, node=None):
+                    projection=None, node=None, typed_guest=None, typed_vmid=None):
     """One shared, gated, bounded capture loop; no public arbitrary-command entry."""
     policy = budget.policy
     begin = _boottime_ns()
@@ -3990,7 +3996,12 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
             contained = boundary.enforced and not boundary.populated()
             if projection is not None and rc == 0:
                 try:
-                    projected_state, qualified = _project_stdout(projection, bytes(transient), node=node)
+                    projected_state, qualified = (_w2_typed_projection(projection, bytes(transient), node=node,
+                        guest=typed_guest, fixture_only=False) if typed_guest else _project_stdout(projection, bytes(transient), node=node))
+                    if typed_guest and projected_state == "SUCCESS" and projection in ("guard-config", "guard-status", W2_CURRENT):
+                        doc = json.loads(qualified)
+                        if "vmid" in doc and doc["vmid"] != typed_vmid:
+                            raise ValueError("W2 target mismatch")
                 except (ValueError, UnicodeError, TypeError, RecursionError):
                     projected_state, qualified = "PARSE_FAILED", b""
                 if projected_state != "SUCCESS":
@@ -5021,7 +5032,7 @@ def _w2_cgroup_binding_fixture(target, before, after, local, ancestors):
 # W2 approved-field candidate: fixed scalar schema, synthetic C/R/P capture only.
 # Live activation requires version-specific schema and route acceptance.
 def _w2_scalar_specs(guest, kind):
-    if guest not in ('qemu', 'lxc') or kind not in ('guard-config', 'guard-status', 'p3-pending'):
+    if guest not in ('qemu', 'lxc') or kind not in ('guard-config', 'guard-status', 'p3-pending', W2_CURRENT):
         raise ValueError('Unregistered W2 scalar scope')
     q = guest == 'qemu'
     if kind == 'guard-status':
@@ -5075,7 +5086,8 @@ def _w2_scalar_fields(value, guest, kind, *, normalized=False):
     if type(value) is not dict:
         raise ValueError('Invalid W2 scalar source')
     specs = _w2_field_specs(guest, kind, value)
-    observed = 'OBSERVED_RUNTIME' if kind == 'guard-status' else 'DECLARED_API_REPORTED'
+    observed = ('OBSERVED_RUNTIME' if kind == 'guard-status' else
+                'CURRENT_CONFIG_REPORTED' if kind == W2_CURRENT else 'DECLARED_API_REPORTED')
     out = {}
     if normalized and not set(value) <= set(specs):
         raise ValueError('Unregistered W2 field')
@@ -5100,12 +5112,18 @@ def _w2_scalar_fields(value, guest, kind, *, normalized=False):
 
 
 def _w2_fixture_projection(kind, data, *, node, guest):
-    """Existing projection plus approved typed synthetic C/R/P evidence.
+    return _w2_typed_projection(kind, data, node=node, guest=guest, fixture_only=True)
 
-    Only the synthetic Ledger calls this; the registered worker does not.
-    Never accept a caller-supplied normalized namespace as raw evidence.
+
+def _w2_typed_projection(kind, data, *, node, guest, fixture_only):
+    """Project fixed C/CC/R/P captures before persistence, not raw sidecars.
+
+    The caller binds the guest and fixture bit to the registered vector and
+    admission/schema gate. A normalized namespace in source bytes is ignored.
     """
-    state, base = _project_stdout(kind, data, node=node)
+    if type(fixture_only) is not bool:
+        raise ValueError("Invalid W2 capture scope")
+    state, base = _project_stdout("guard-config" if kind == W2_CURRENT else kind, data, node=node)
     if state != 'SUCCESS':
         return state, base
     source = json.loads(data.decode('utf-8'), object_pairs_hook=raw._unique_pairs,
@@ -5123,11 +5141,11 @@ def _w2_fixture_projection(kind, data, *, node, guest):
                            'PENDING_CHANGE' if row['pending'] and row['current_present'] and not row['delete'] else
                            'PENDING_ADD' if row['pending'] and not row['current_present'] and not row['delete'] else 'UNQUALIFIED')
             if row['pending'] or row['delete']:
-                row['_w2'] = {'fixture_only': True, 'guest': guest, 'key': key, 'fields': fields, 'state': disposition}
+                row['_w2'] = {'fixture_only': fixture_only, 'guest': guest, 'key': key, 'fields': fields, 'state': disposition}
     else:
         fields = _w2_scalar_fields(source, guest, kind)
-        if fields:
-            doc['_w2'] = {'fixture_only': True, 'guest': guest, 'fields': fields}
+        if fields or kind == W2_CURRENT:
+            doc['_w2'] = {'fixture_only': fixture_only, 'guest': guest, 'fields': fields}
     return 'SUCCESS', json.dumps(doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
 
 
@@ -5146,7 +5164,7 @@ def _w2_fixture_receipt(kind, doc, *, node):
             continue
         w2 = row['_w2']
         keys = {'fixture_only', 'guest', 'fields'} | ({'key', 'state'} if kind == 'p3-pending' else set())
-        if type(w2) is not dict or set(w2) != keys or w2['fixture_only'] is not True:
+        if type(w2) is not dict or set(w2) != keys or type(w2['fixture_only']) is not bool:
             return False
         guest = w2['guest']
         if kind == 'p3-pending':
@@ -5167,16 +5185,16 @@ def _w2_fixture_receipt(kind, doc, *, node):
             for entry in fields.values():
                 _w2_scalar_fields({key: entry}, guest, kind, normalized=True)
         else:
-            if not w2['fields'] or _w2_scalar_fields(w2['fields'], guest, kind, normalized=True) != w2['fields']:
+            if (not w2['fields'] and kind != W2_CURRENT) or _w2_scalar_fields(w2['fields'], guest, kind, normalized=True) != w2['fields']:
                 return False
     if kind == 'p3-pending':
         guests = {r['_w2']['guest'] for r in rows if '_w2' in r}
-        if len(guests) != 1:
+        if len(guests) != 1 or len({r['_w2']['fixture_only'] for r in rows if '_w2' in r}) != 1:
             return False
         _w2_field_specs(next(iter(guests)), kind, (r['_w2']['key'] for r in rows if '_w2' in r))
     base_doc = bases if kind == 'p3-pending' else bases[0]
     encoded = json.dumps(base_doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
-    return _verify_projected_stdout(kind, encoded, node=node)
+    return _verify_projected_stdout("guard-config" if kind == W2_CURRENT else kind, encoded, node=node)
 
 
 def _w2_fixture_dirfd_sample(fd, *, ancestors=False):
