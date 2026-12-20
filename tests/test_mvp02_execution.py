@@ -1518,6 +1518,49 @@ class ExecutionTests(unittest.TestCase):
 
 
 class W2FixtureTests(unittest.TestCase):
+    def test_w2_registered_projection_retains_guard_and_drops_unqualified_gauges(self):
+        profile = ("lxc", "6.0.14")
+        source = {"status":"running","vmid":100,"pid":10,"uptime":10,"mem":1234567}
+        for pid in (10, 11, None):
+            _, data = e._w2_registered_projection("guard-status",json.dumps(source).encode(),node="fixture",release=profile,vmid=100,pid=pid)
+            doc = json.loads(data)
+            self.assertEqual(doc["pid"],10)
+            self.assertEqual("_w2" in doc, pid == 10)
+        with self.assertRaises(ValueError):
+            e._w2_registered_projection("guard-status",json.dumps(source).encode(),node="fixture",release=profile,vmid=101,pid=10)
+        malformed = {"digest":"a"*40,"vmid":100,"memory":512,"net10":"type=veth"}
+        _, data = e._w2_registered_projection("guard-config",json.dumps(malformed).encode(),node="fixture",release=profile,vmid=100)
+        self.assertEqual(json.loads(data)["digest"],"a"*40)
+        self.assertNotIn("_w2", json.loads(data))
+        with self.assertRaises(ValueError):
+            e._w2_registered_projection(e.W2_CURRENT,json.dumps(malformed).encode(),node="fixture",release=profile,vmid=100)
+
+    def test_w2_fixed_native_workload_worker_receipt_scope(self):
+        from io import BytesIO
+        from types import SimpleNamespace
+        profile, target = ("qemu", "9.0.15"), ("qemu", 100)
+        boot = "11111111-2222-3333-4444-555555555555"
+        proof = {"state":"OBSERVED_RUNTIME","fixture_only":False,"before_after_match":True,"ancestry_complete":True,
+            "attribution_verified":True,"ancestor_limits_verified":False,"shared_ancestor_quota_dedicated":False,"memory_events_scope":"UNKNOWN",
+            "local_fields":e._w2_cgroup_fixture({"memory.current":"1234567"})["fields"],
+            "ancestor_hard_controls":[{k:{"state":"NOT_OBSERVED"} for k in e._W2_HARD_CONTROLS}]}
+        selector = json.dumps([list(profile),list(target),1234,boot])
+        output = BytesIO()
+        with patch.object(e.sys,"argv",["worker",selector]),patch.object(e.sys,"stdout",SimpleNamespace(buffer=output)),patch.object(e,"_w2_native_workload_candidate",return_value=proof) as sample:
+            e._native_w2_workload_worker()
+            self.assertEqual(sample.call_args.args,(profile,target,1234))
+            self.assertEqual(sample.call_args.kwargs["expected_boot"],boot)
+        data = output.getvalue()
+        self.assertTrue(e._verify_projected_stdout(e.W2_WORKLOAD,data,node="fixture"))
+        self.assertFalse(e._w2_g_receipt({**json.loads(data),"fixture_only":True}))
+        self.assertFalse(e._w2_g_receipt({**json.loads(data),"release":"9.0.99"}))
+        self.assertFalse(e._w2_g_receipt({**json.loads(data),"release":[]}))
+        self.assertFalse(e._w2_g_receipt({**json.loads(data),"path":"PRIVATE_SENTINEL"}))
+        with patch.object(e.sys,"argv",["worker",json.dumps([["qemu","9.0.99"],list(target),1234,boot])]),patch.object(e,"_w2_native_workload_candidate") as sample:
+            with self.assertRaises(ValueError):
+                e._native_w2_workload_worker()
+            sample.assert_not_called()
+
     def test_w2_exact_release_profiles_and_schema(self):
         for (guest, version), (major, package, _) in e._W2_RELEASES.items():
             with self.subTest(guest=guest, version=version):

@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 214
+EXPECTED_CALLSITES = 215
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -89,6 +89,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("fixed-replay-gate", "single release byte to just-created verifier pipe", "private-fixture", "offline-fixture"),
     ("cli", "do_deep_plan", "sys.stdout.write"):
         ("private-unsigned-plan", "canonical local v3 plan only; no signing, private key or actual audit result", "local-operator-stdout", "native-v3-candidate"),
+    ("mvp02_execution", "_native_w2_workload_worker", "sys.stdout.buffer.write"):
+        ("fixed-workload-receipt-pipe", "approved typed local/ancestor controls and exact release only; raw identities transient; parent validates and seals", "private-session-pipe", "native-v3-candidate"),
     ("mvp02_execution", "_native_guarded_network_worker", "sys.stdout.buffer.write"):
         ("guarded-worker-pipe", "bounded fixed NIC/firewall output only after pre/post identity equality; parent projects before persistence", "private-session-pipe", "native-v3-candidate"),
     # UC STEP 02: 18 explicitly reviewed local-only sites (13 keys).

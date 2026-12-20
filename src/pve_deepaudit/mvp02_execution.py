@@ -3769,16 +3769,32 @@ def _native_guarded_network_worker():
     sys.stdout.buffer.write(data)
 
 
-def _prepare_registered_worker(fd, *, node, window, operation, plan=None, route_index=None, native=False):
+def _prepare_registered_worker(fd, *, node, window, operation, plan=None, route_index=None, native=False, native_boot=None):
     """Prepare a fixed exec program from the current canonical route only.
 
     Private adapter; resolving or preparing a command does not authorize
     executing it. No public argv interface or new Native admission.
     """
     from .mvp02_collector import production_dispatch
-    dispatch, projection = production_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=route_index)
+    dispatch, projection = production_dispatch(fd, node=node, window=window, operation=operation, plan=plan, route_index=route_index, w2_native=native)
     if dispatch.argv is None or projection is None:
         return dispatch, None, None
+    if projection == W2_WORKLOAD:
+        from .mvp02_collector import _w2_saved_release_profile
+        if not native or dispatch.argv[0] != "@w2-workload-native" or native_boot is None:
+            raise PermissionError("G requires admitted Native binding")
+        guest, vmid = dispatch.argv[2:]
+        target = {"type": guest, "vmid": vmid}
+        guard = raw._guest_guard(fd, plan, target, operation, "pre", SEGMENT)
+        profile = _w2_saved_release_profile(fd, guest, node=node)
+        if guard is None or profile is None:
+            raise PermissionError("G saved identity unqualified")
+        selector = [list(profile), [guest, int(vmid)], guard[1], native_boot]
+        vector = (sys.executable, "-I", "-B", "-c",
+                  "import sys;sys.path.insert(0," + repr(str(Path(__file__).resolve().parents[1])) + ");"
+                  "from pve_deepaudit.mvp02_execution import _native_w2_workload_worker;_native_w2_workload_worker()",
+                  json.dumps(selector, separators=(",", ":")))
+        return dispatch, projection, (sys.executable, "-I", "-B", "-c", GATE + "os.execv(sys.argv[1], sys.argv[1:])", *vector)
     vector = raw._trusted_vector(dispatch.argv)
     # The trusted resolver may normalize a reviewed alias, but must preserve
     # every fixed argument and must not add a shell or another command.
@@ -3829,7 +3845,7 @@ def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary
     boundary.check_limits(force=True)
     from .mvp02_collector import production_dispatch
     dispatch, projection = production_dispatch(fd, node=node, window=window,
-                                               operation=operation, plan=plan, route_index=route_index)
+                                               operation=operation, plan=plan, route_index=route_index, w2_native=admission is not None)
     if expected_dispatch is not None and dispatch != expected_dispatch:
         raise raw.LocalAuditError("C06 admitted dispatch drift")
     remote = dispatch.argv is not None and dispatch.argv[:3] == ("/usr/sbin/qm", "guest", "exec")
@@ -3851,7 +3867,8 @@ def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary
         return unavailable(dispatch.unavailable_reason or "ACCESS_UNAVAILABLE")
     try:
         checked, kind, command = _prepare_registered_worker(fd, node=node, window=window,
-                                                            operation=operation, plan=plan, route_index=route_index, native=admission is not None)
+                                                            operation=operation, plan=plan, route_index=route_index, native=admission is not None,
+                                                            native_boot=admission["boot"] if admission is not None else None)
     except FileNotFoundError:
         return unavailable("TOOL_MISSING")
     except PermissionError:
@@ -3862,12 +3879,16 @@ def _capture_registered_candidate(fd, *, node, window, operation, plan, boundary
     # interval; the gated worker independently reserves TERM/KILL.
     if duration_ns <= budget.policy.term_ns + budget.policy.kill_ns:
         return unavailable("TIMEOUT_BEFORE_RELEASE")
-    from .mvp02_collector import _w2_capture_guest
-    typed_guest = _w2_capture_guest(fd, dispatch.argv, kind, node=node, fixture=False) if admission is not None else None
+    from .mvp02_collector import _w2_capture_guest, _w2_saved_release_profile, _w2_status_pid
+    typed_guest = _w2_capture_guest(fd, dispatch.argv, kind, node=node, fixture=False, native=True) if admission is not None else None
+    typed_pid = _w2_status_pid(fd, plan, dispatch.argv, operation, route_index) if typed_guest and kind == "guard-status" else None
+    if kind == "guard-status" and typed_pid is None:
+        typed_guest = None
+    typed_release = _w2_saved_release_profile(fd, typed_guest, node=node) if typed_guest else None
     capture = _capture_worker(fd, operation, command, mode="fixed-registered", expected=None,
                               boundary=boundary, budget=budget, duration_ns=duration_ns, cap=cap,
                               check=check, stored=stored, reserve=reserve, projection=kind, node=node, typed_guest=typed_guest,
-                              typed_vmid=int(dispatch.argv[2].split("/")[4]) if typed_guest else None)
+                              typed_vmid=int(dispatch.argv[2].split("/")[4]) if typed_guest else None, typed_release=typed_release, typed_pid=typed_pid)
     return {"dispatch": dispatch, "projection_kind": kind, "capture": capture,
             "outcome": production_failure(capture, family=dispatch.family, remote=remote)}
 
@@ -3894,7 +3915,7 @@ def capture_fixed_host_fixture(fd, prefix, source, *, window, boundary, budget, 
 
 
 def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, duration_ns, cap, check, stored, reserve,
-                    projection=None, node=None, typed_guest=None, typed_vmid=None):
+                    projection=None, node=None, typed_guest=None, typed_vmid=None, typed_release=None, typed_pid=None):
     """One shared, gated, bounded capture loop; no public arbitrary-command entry."""
     policy = budget.policy
     begin = _boottime_ns()
@@ -3981,7 +4002,8 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
                         input_bytes += allowed
                         if key.data == "stdout":
                             transient.extend(data[:allowed])
-                            source_hash.update(data[:allowed])
+                            if typed_release is None:
+                                source_hash.update(data[:allowed])
                         else:
                             input_stderr += allowed
                         if allowed < len(data):
@@ -4005,12 +4027,8 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
             contained = boundary.enforced and not boundary.populated()
             if projection is not None and rc == 0:
                 try:
-                    projected_state, qualified = (_w2_typed_projection(projection, bytes(transient), node=node,
-                        guest=typed_guest, fixture_only=False) if typed_guest else _project_stdout(projection, bytes(transient), node=node))
-                    if typed_guest and projected_state == "SUCCESS" and projection in ("guard-config", "guard-status", W2_CURRENT):
-                        doc = json.loads(qualified)
-                        if "vmid" in doc and doc["vmid"] != typed_vmid:
-                            raise ValueError("W2 target mismatch")
+                    projected_state, qualified = (_w2_registered_projection(projection, bytes(transient), node=node,
+                        release=typed_release, vmid=typed_vmid, pid=typed_pid) if typed_release else _project_stdout(projection, bytes(transient), node=node))
                 except (ValueError, UnicodeError, TypeError, RecursionError):
                     projected_state, qualified = "PARSE_FAILED", b""
                 if projected_state != "SUCCESS":
@@ -4074,7 +4092,7 @@ def _capture_worker(fd, prefix, command, *, mode, expected, boundary, budget, du
         result["projection"] = {"kind": projection, "state": projected_state,
                                 "input_stdout_bytes": input_bytes - input_stderr,
                                 "input_stderr_bytes": input_stderr,
-                                "input_stdout_sha256": source_hash.hexdigest(),
+                                "input_stdout_sha256": None if typed_release is not None else source_hash.hexdigest(),
                                 "projected_stdout_sha256": hashes["stdout"].hexdigest(),
                                 "source_bytes_retained": False}
         result["remote_completion_verified"] = (_qga_exec_projection(projection)
@@ -5172,6 +5190,32 @@ def _w2_typed_projection(kind, data, *, node, guest, fixture_only, release=None)
     return 'SUCCESS', json.dumps(doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
 
 
+def _w2_registered_projection(kind, data, *, node, release, vmid, pid=None):
+    """Actual fixed capture: preserve E guards and fail closed on P fields.
+
+    Raw response stays transient. A failed extension must not erase an
+    otherwise qualified E guard; CC has no legacy E observation to fall back to.
+    """
+    if release not in _W2_RELEASES or type(vmid) is not int or not 100 <= vmid <= 999999999:
+        raise ValueError("Unqualified W2 registered projection")
+    state, base = _project_stdout("guard-config" if kind == W2_CURRENT else kind, data, node=node)
+    if state != "SUCCESS":
+        return state, base
+    if kind in ("guard-config", "guard-status", W2_CURRENT):
+        doc = json.loads(base)
+        if "vmid" in doc and doc["vmid"] != vmid:
+            raise ValueError("W2 target mismatch")
+        if kind == "guard-status" and (type(pid) is not int or doc.get("pid") != pid or
+                doc.get("status") != "running" or doc.get("qmpstatus") not in (None, "running")):
+            return state, base
+    try:
+        return _w2_typed_projection(kind, data, node=node, guest=release[0], fixture_only=False, release=release)
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        if kind == W2_CURRENT:
+            raise
+        return state, base
+
+
 def _w2_fixture_receipt(kind, doc, *, node):
     """Validate normalized synthetic namespace and original E projection separately."""
     rows = doc if kind == 'p3-pending' else [doc]
@@ -5659,13 +5703,17 @@ def _w2_g_field(name, entry):
 
 
 def _w2_g_receipt(doc):
-    if type(doc) is not dict or doc.get('fixture_only') is not True:
+    if type(doc) is not dict or type(doc.get('fixture_only')) is not bool:
+        return False
+    fixture = doc['fixture_only']
+    scope = {} if fixture else {'guest': doc.get('guest'), 'release': doc.get('release')}
+    if not fixture and (type(scope['guest']) is not str or type(scope['release']) is not str or (scope['guest'], scope['release']) not in _W2_RELEASES):
         return False
     if doc.get('state') in _W2_G_DENIED:
-        return set(doc) == {'state', 'fixture_only'}
-    fixed = {'state': 'SYNTHETIC_BOUND', 'fixture_only': True, 'before_after_match': True,
-             'ancestry_complete': True, 'attribution_verified': False, 'ancestor_limits_verified': False,
-             'shared_ancestor_quota_dedicated': False, 'memory_events_scope': 'UNKNOWN'}
+        return set(doc) == {'state', 'fixture_only'} | set(scope)
+    fixed = {'state': 'SYNTHETIC_BOUND' if fixture else 'OBSERVED_RUNTIME', 'fixture_only': fixture, 'before_after_match': True,
+             'ancestry_complete': True, 'attribution_verified': not fixture, 'ancestor_limits_verified': False,
+             'shared_ancestor_quota_dedicated': False, 'memory_events_scope': 'UNKNOWN', **scope}
     if set(doc) != set(fixed) | {'local_fields', 'ancestor_hard_controls'} or any(doc[k] is not v if type(v) is bool else doc[k] != v for k, v in fixed.items()):
         return False
     fields, ancestors = doc['local_fields'], doc['ancestor_hard_controls']
@@ -5882,11 +5930,10 @@ def _w2_kernel_fd_mount(self_fd, handle):
     return int(matches[0])
 
 
-def _w2_native_workload_candidate(profile, target, pid, *, end):
-    """Actual-source adapter candidate. Not yet a registered/admitted route.
+def _w2_native_workload_candidate(profile, target, pid, *, end, expected_boot=None):
+    """Actual-source adapter called inside the fixed admitted workload worker.
 
-    Reuse the proved resolver; the resulting proof is deliberately NOT an
-    accepted Native receipt until the real scheduler/admission/Z gate is bound.
+    The proof is unsealable without the fixed worker release binding.
     This function never persists an observation, raw identity or path.
     """
     denied = {'state': 'UNQUALIFIED', 'fixture_only': False}
@@ -5915,6 +5962,8 @@ def _w2_native_workload_candidate(profile, target, pid, *, end):
                     initial = stamp
                 with _w2_kernel_dirs(proc, ('sys', 'kernel', 'random')) as boot_fd:
                     boot = _w2_kernel_text(boot_fd, 'boot_id').removesuffix('\n')
+                    if expected_boot is not None and boot != expected_boot:
+                        raise ValueError('Workload boot binding changed')
                 with _w2_kernel_dirs(proc, (str(pid),)) as target_fd:
                     pidns, mntns, cgroupns = _w2_kernel_namespaces(target_fd)
                     stat_text = _w2_kernel_text(target_fd, 'stat')
@@ -5935,3 +5984,23 @@ def _w2_native_workload_candidate(profile, target, pid, *, end):
                     'attribution_verified': True}
     except (OSError, ValueError, TypeError, KeyError, UnicodeError, TimeoutError):
         return denied
+
+
+def _native_w2_workload_worker():
+    """Fixed admitted-leaf adapter. Only normalized receipt reaches stdout."""
+    if len(sys.argv) != 2:
+        raise ValueError("G fixed selector required")
+    selector = json.loads(sys.argv[1])
+    if type(selector) is not list or len(selector) != 4:
+        raise ValueError("G selector malformed")
+    profile, target, pid, boot = selector
+    if (type(profile) is not list or len(profile) != 2 or type(target) is not list or len(target) != 2 or
+            type(pid) is not int or not 0 < pid < 2**31 or type(boot) is not str or str(uuid.UUID(boot)) != boot):
+        raise ValueError("G binding malformed")
+    profile, target = tuple(profile), tuple(target)
+    _w2_authority_vector(profile, target)
+    proof = _w2_native_workload_candidate(profile, target, pid, end=time.monotonic()+12, expected_boot=boot)
+    proof = {**proof, 'guest': profile[0], 'release': profile[1]}
+    if not _w2_g_receipt(proof) or proof['fixture_only'] is not False:
+        raise ValueError("G unqualified receipt")
+    sys.stdout.buffer.write(json.dumps(proof, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii'))

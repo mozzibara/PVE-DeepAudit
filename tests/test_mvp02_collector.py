@@ -1061,6 +1061,25 @@ class CollectorTests(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_w2_native_release_work_assignment_513(self):
+        nodes, rows, _ = self.fixtures(512, 1, "lxc")
+        for mixed in (False, True):
+            if mixed:
+                rows[-1]["type"] = "qemu"
+            inventory = deep._c06_inventory(nodes, rows, "fixture")
+            plan = dict(node="fixture", inventory=inventory, origin_run="run-"+"0"*32,
+                        origin_inventory_sha256="a"*64, projection_profile=deep.PROFILE,
+                        collector_profile=c.PROFILE, metadata_profile=raw.GUEST_METADATA_PROFILE,
+                        qga_metadata_profile=raw.QGA_DIRECT_PROFILE, runtime_profile=raw.GUEST_RUNTIME_PROFILE,
+                        partition_profile=raw.PARTITION_PROFILE, appliance_profile=raw.GUEST_APPLIANCE_PROFILE)
+            generations = {r["type"]+":"+r["vmid"]:"generation" for r in inventory}
+            work = c.build_plan(plan,generations,"host",w2_current=frozenset(("lxc",)))
+            self.assertEqual(len({w.unit.key for w in work}),len(work))
+            self.assertEqual(sum(w.source==ex.W2_CURRENT for w in work),512 if mixed else 513)
+            self.assertEqual(sum(w.source==ex.W2_WORKLOAD for w in work),512)
+            self.assertTrue(all(w.unit.target.startswith("lxc:") for w in work if w.source in (ex.W2_CURRENT,ex.W2_WORKLOAD)))
+            self.assertEqual(sum(w.source=="host-packages" for w in work),1)
+
     def test_w2_report_cap_retains_existing_evidence_and_replay(self):
         _, _, data = self.fixtures(0, 1, "qemu")
         target = {"type": "qemu", "vmid": "100"}

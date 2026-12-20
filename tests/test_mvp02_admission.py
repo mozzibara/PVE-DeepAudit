@@ -538,6 +538,9 @@ class DeepAdmissionTests(unittest.TestCase):
     def test_native_full_running_lxc_real_ledger(self):
         self._native_roundtrip(full=True, guest=True)
 
+    def test_native_w2_release_bound_actual_routes_and_z(self):
+        self._native_roundtrip(full=True, guest=True, w2=True)
+
     def test_pbs_capacity_disposition_regression(self):
         from pve_deepaudit import mvp02_collector as c
         cases = (
@@ -581,7 +584,7 @@ class DeepAdmissionTests(unittest.TestCase):
     def test_native_pbs_missing_capacity_real_ledger_partial(self):
         self._native_roundtrip(full=True, pbs_capacity_missing=True)
 
-    def _native_roundtrip(self, *, full, guest=False, pbs_capacity_missing=False):
+    def _native_roundtrip(self, *, full, guest=False, pbs_capacity_missing=False, w2=False):
         # Disposable fixed transport outputs only; no PVE or real cgroup.
         import hashlib
         from types import SimpleNamespace
@@ -678,6 +681,10 @@ class DeepAdmissionTests(unittest.TestCase):
                          "g000-mountinfo-read":data["host-mountinfo"],
                          "g000-process-executables-read":b"1 /opt/PRIVATE_SENTINEL/python3\n",
                          "x000-p3-snapshot":b"[]","x000-p3-pending":b"[]"})
+        if w2:
+            data["host-packages"] = b"pve-manager\t8.4.1\tall\tii \t\npve-container\t5.2.6\tamd64\tii \t\n"
+            data["x000-w2-current-config"] = blob({"digest":"a"*40,"vmid":100,"memory":512,"sshkeys":"PRIVATE_SENTINEL"})
+            data["x000-p3-pending"] = blob([{"key":"memory","value":512,"pending":1024}])
         @contextmanager
         def leaf(**kwargs):
             self.assertIs(kwargs["deadline"],deadline)
@@ -687,12 +694,28 @@ class DeepAdmissionTests(unittest.TestCase):
             kind = c.projection_kind(dispatch)
             value = data.get(dispatch.operation)
             if guest and kind in ("guard-config","guard-status"):
-                value = blob({"digest":"a"*40,"vmid":100}) if kind=="guard-config" else blob({"vmid":100,"status":"running","pid":10,"uptime":100})
+                value = blob({"digest":"a"*40,"vmid":100, **({"memory":1024,"sshkeys":"PRIVATE_SENTINEL"} if w2 else {})}) if kind=="guard-config" else blob({"vmid":100,"status":"running","pid":10,"uptime":100, **({"mem":1234567} if w2 else {})})
+            profile = None
+            if w2 and kind in ("guard-config", "guard-status", "p3-pending", ex.W2_CURRENT):
+                profile = c._w2_saved_release_profile(fd, "lxc", node=node)
+                if kind == "guard-status" and c._w2_status_pid(fd, kwargs["plan"], dispatch.argv, dispatch.operation, kwargs["route_index"]) is None:
+                    profile = None
+            if w2 and kind == ex.W2_WORKLOAD:
+                self.assertEqual(dispatch.argv, ("@w2-workload-native", node, "lxc", "100"))
+                checked, projection, command = ex._prepare_registered_worker(fd,node=node,window=window,operation=dispatch.operation,plan=kwargs["plan"],route_index=kwargs["route_index"],native=True,native_boot=manifest["boot"])
+                self.assertEqual((checked, projection), (dispatch, kind))
+                self.assertIn("_native_w2_workload_worker", command[-2])
+                self.assertEqual(json.loads(command[-1]), [["lxc","5.2.6"],["lxc",100],10,manifest["boot"]])
+                value = json.dumps({"state":"OBSERVED_RUNTIME", "fixture_only":False,"guest":"lxc","release":"5.2.6",
+                    "before_after_match":True,"ancestry_complete":True,"attribution_verified":True,"ancestor_limits_verified":False,
+                    "shared_ancestor_quota_dedicated":False,"memory_events_scope":"UNKNOWN",
+                    "local_fields":ex._w2_cgroup_fixture({"memory.current":"1234567"})["fields"],
+                    "ancestor_hard_controls":[{k: {"state":"NOT_OBSERVED"} for k in ex._W2_HARD_CONTROLS}]},sort_keys=True,separators=(",", ":")).encode()
             receipt = {"state":"PARTIAL","reason":"ACCESS_UNAVAILABLE","returncode":None,
                        "released":False,"host_containment_verified":False,"streams":{}}
             if value is not None:
                 try:
-                    state, projected = ex._project_stdout(kind,value,node=node)
+                    state, projected = (ex._w2_registered_projection(kind,value,node=node,release=profile,vmid=100,pid=10) if profile else ex._project_stdout(kind,value,node=node))
                 except Exception as error:
                     raise AssertionError((dispatch.operation,kind,str(error))) from error
                 self.assertEqual(state,"SUCCESS")
@@ -707,7 +730,7 @@ class DeepAdmissionTests(unittest.TestCase):
                         sink.close()
                     receipt["streams"][name] = {"bytes":len(payload),"sha256":hashlib.sha256(payload).hexdigest(),"parts":sink.parts}
                 receipt["projection"] = {"kind":kind,"state":state,"input_stdout_bytes":len(value),
-                    "input_stderr_bytes":0,"input_stdout_sha256":hashlib.sha256(value).hexdigest(),
+                    "input_stderr_bytes":0,"input_stdout_sha256":None if profile else hashlib.sha256(value).hexdigest(),
                     "projected_stdout_sha256":hashlib.sha256(projected).hexdigest(),"source_bytes_retained":False}
             return {"dispatch":dispatch,"projection_kind":kind,"capture":receipt,
                     "outcome":ex.production_failure(receipt,family=dispatch.family)}
@@ -759,6 +782,37 @@ class DeepAdmissionTests(unittest.TestCase):
             self.assertEqual(runtime["runtime_basename_counts"],{"python3":1})
             self.assertFalse(runtime["process_identity_verified"])
             self.assertEqual(observed["personal_runtime_paths"]["process_paths"],[])
+        if w2:
+            w = observed["w2_native"]
+            self.assertTrue(w["additional_actual_fields_authorized"])
+            self.assertFalse(w["synthetic_schema_only"])
+            self.assertEqual(w["declaration"]["typed_fields"]["memory"]["value"],1024*1024**2)
+            self.assertEqual(w["current_configuration"]["fields"]["memory"]["value"],512*1024**2)
+            self.assertTrue(w["current_configuration_verified"])
+            self.assertFalse(w["current_configuration"]["effective_configuration_verified"])
+            self.assertEqual(w["workload"]["sample"]["local_fields"]["memory.current"]["value"],1234567)
+            self.assertTrue(w["workload"]["cgroup_attribution_verified"])
+            self.assertFalse(w["workload"]["ancestor_limits_verified"])
+            self.assertEqual(w["runtime_gauges"]["fields"]["mem"]["value"],1234567)
+            self.assertEqual(w["pending_typed"]["rows"][0]["state"],"PENDING_CHANGE")
+            starts = {f.name:json.loads(f.read_text()) for f in path.glob("*.start.json")}
+            self.assertLess(starts["host-packages.start.json"]["sequence"],starts["g000-generation-pre-config.start.json"]["sequence"])
+            self.assertEqual(sum(x["operation"]=="host-packages" for x in starts.values()),1)
+            for op in ("g000-generation-pre-config","x000-w2-current-config","x000-p3-pending"):
+                self.assertIsNone(json.loads((path/(op+".capture.json")).read_text())["projection"]["input_stdout_sha256"])
+            import os
+            dfd = os.open(path,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                self.assertNotIn("_w2",raw._guest_json(dfd,"g000-generation-pre-status",ex.SEGMENT))
+            finally:
+                os.close(dfd)
+            from pve_deepaudit.ai_audit_tools import export_safe_bundle
+            safe_dir = self.folder/"safe-denied"; safe_dir.mkdir(mode=0o700)
+            with self.assertRaises((ValueError,raw.LocalAuditError,OSError)):
+                raw.write_local_safe_bundle(path,safe_dir)
+            with self.assertRaises(ValueError):
+                export_safe_bundle(path,safe_dir)
+            self.assertEqual(list(safe_dir.iterdir()),[])
         self.assertEqual(c.verify_native_session(path,expected_admission_sha256=receipt["admission_sha256"]),
                          {k:v for k,v in receipt.items() if k!="replay"})
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
