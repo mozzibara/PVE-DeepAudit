@@ -1202,6 +1202,8 @@ class CollectorTests(unittest.TestCase):
     def test_w3_private_docker_inspect_and_pbs_job_replay(self):
         _,_,data=self.fixtures(1)
         target={"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
+        data[_target_path("fixture",target,"config")] = blob({"digest":"a"*40,"vmid":100,"rootfs":"pool:subvol-100-disk-0,size=8G","net0":"name=eth0,bridge=vmbr0,tag=20,firewall=0,type=veth"})
+        data[raw._fixed_host_vectors("pve-storage-config",v2=False,window=self.window)[0]] = blob([{"storage":"pool","type":"zfspool","pool":"tank"}])
         data[fixed_lxc_argv(target,Operation.DEB)]=b"docker.io\t26.1.0\tamd64\tii \t\n"
         data[("/usr/sbin/pct","exec","100","--",*raw.GUEST_APPLIANCE_REGISTRY["app-docker-unit"])]=b"Id=docker.service\nLoadState=loaded\nActiveState=active\nMainPID=42\n"
         ident="a"*64; route=f"/containers/{ident}/json"
@@ -1214,8 +1216,12 @@ class CollectorTests(unittest.TestCase):
         data[("/usr/sbin/pct","exec","100","--",*ex.P3_DOCKER_VECTOR)]=blob({"guard":"DIRECT_LISTENER_PINNED","responses":responses,"dispositions":dispositions})
         def get(path):
             if path=="version":return {"version":"4.0.20"}
+            if path=="admin/datastore/store0/snapshots":
+                return [{"backup-type":"ct","backup-id":"100","backup-time":1700000000,"protected":True,"verification":{"state":"ok"}}]
+            if path=="admin/datastore/store1/snapshots":
+                return [{"backup-type":"ct","backup-id":"100","backup-time":1700000000}]
             return []
-        data[ex.P3_PBS_VECTOR]=blob(ex._p3_pbs_native_detail(get,(),namespace_children=False,check=lambda:None,job_metadata=True))
+        data[ex.P3_PBS_VECTOR]=blob(ex._p3_pbs_native_detail(get,("store0","store1"),namespace_children=False,check=lambda:None,job_metadata=True))
         path=self.run_case(data,projected=True)
         self.assertTrue(c.verify_session(path)["integrity_verified"])
         row=json.loads((path/"guest-000.json").read_text())
@@ -1233,6 +1239,47 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises((ValueError,raw.LocalAuditError,OSError)):raw.write_local_safe_bundle(path,safe)
         with self.assertRaises(ValueError):export_safe_bundle(path,safe)
         self.assertEqual(list(safe.iterdir()),[])
+        # Reuse this verified ledger, not an independently edited report.
+        import hashlib
+        from pve_deepaudit.cli import main
+        from contextlib import redirect_stdout
+        from io import StringIO
+        expected_dir = self.base/"expected"; expected_dir.mkdir(mode=0o700)
+        output = self.base/"comparison"; output.mkdir(mode=0o700)
+        def check(kind, selector, field, phase, unit, value):
+            return dict(kind=kind,selector=selector,generation=None if kind=="pbs" else row["generation"],field=field,phase=phase,unit=unit,value=value)
+        sel = "lxc:100/"+ident
+        checks = [check("docker",sel,"Memory","declared","bytes",123456789),
+                  check("docker",sel,"Privileged","declared",None,False),
+                  check("docker",sel,"CapAdd","declared",None,["SYS_ADMIN"]),
+                  check("docker",sel,"MemorySwap","declared","bytes_memory_plus_swap",0),
+                  check("docker",sel,"Memory","effective","bytes",123456789),
+                  check("docker",sel,"health","runtime",None,"healthy"),
+                  check("docker","lxc:100/"+"b"*64,"Memory","declared","bytes",123456789),
+                  check("network","lxc:100","net0.bridge","declared",None,"vmbr0"),
+                  check("network","lxc:100","net0.vlan_tag","declared","vlan_id",20),
+                  check("network","lxc:100","net0.firewall","declared",None,False),
+                  check("volume","lxc:100","rootfs.storage","declared",None,"pool"),
+                  check("volume","lxc:100","rootfs.storage","effective",None,"pool"),
+                  check("volume","lxc:100","rootfs.volume","declared",None,"subvol-100-disk-0"),
+                  check("pbs","target-0","visible_snapshots","runtime","count",1),
+                  check("pbs","target-0","protected_visible_count","runtime","count",1),
+                  check("pbs","target-0","verified_ok_visible_count","runtime","count",1),
+                  check("pbs","target-1","protected_visible_count","runtime","count",0)]
+        expected = {"schema":"pve-deepaudit-local-expected-v1", "session":path.name,
+                    "manifest_sha256":hashlib.sha256((path/"manifest.json").read_bytes()).hexdigest(),
+                    "admission_sha256":None,"fixture_only":True,"node":"fixture","checks":checks}
+        (expected_dir/"expected.json").write_bytes(raw._metadata_bytes(expected)); (expected_dir/"expected.json").chmod(0o600)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["local-compare","--expected",str(expected_dir),str(path),"--output",str(output)]),0)
+        comparison = next(output.iterdir())
+        result = json.loads((comparison/"comparison.json").read_text())
+        self.assertEqual([r["state"] for r in result["checks"]],
+            ["MATCH","MATCH","MATCH","UNKNOWN","UNKNOWN","MATCH","UNKNOWN","MATCH","MATCH","MATCH","MATCH","UNKNOWN","MATCH","MATCH","MATCH","MATCH","UNKNOWN"])
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["local-compare-verify","--expected",str(comparison),str(expected_dir),str(path)]),0)
+        self.assertFalse(result["identity_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL",(comparison/"comparison.json").read_bytes())
         # Existing private report pager handles the maximum 8 x 64 mounts
         # without raising META_CAP or displacing other report evidence.
         mounts=[{"Type":"volume","Name":"v"*195+str(i),"RW":False} for i in range(64)]
@@ -1380,6 +1427,82 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises((ValueError,raw.LocalAuditError,OSError)):raw.write_local_safe_bundle(path,safe)
         with self.assertRaises(ValueError):export_safe_bundle(path,safe)
         self.assertEqual(list(safe.iterdir()),[])
+
+    def test_w5_typed_expected_comparison(self):
+        _, _, data = self.fixtures(0, 1)
+        target = {"type":"lxc", "vmid":"100"}
+        data[_target_path("fixture", target, "config")] = blob({"digest":"a"*40,"memory":1024,"onboot":0,"cores":2})
+        vectors = lambda op: raw._fixed_host_vectors(op, v2=False, window=self.window)[0]
+        data[vectors("pve-storage-config")] = blob([{"storage":"pool","type":"dir","disable":0},{"storage":"missing","type":"dir"}])
+        data[vectors("host-block-transport")] = blob({"blockdevices":[{"name":"sda","type":"disk","model":"Fixture SSD","tran":"sata","size":1024}]})
+        data[vectors("personal-zpool-list")] = b"tank\t1.82T\t512G\t-\tONLINE\n"
+        data[ex.P2_HOST_VECTORS["p2-zfs-properties"]] = b"tank/data\tfilesystem\t10\t20\t10\t-\t0\t0\n"
+        path = self.run_case(data, projected=True)
+        import hashlib
+        guest = json.loads((path/"guest-000.json").read_text())
+        expectation = self.base/"expected"; expectation.mkdir(mode=0o700)
+        out = self.base/"comparison-output"; out.mkdir(mode=0o700)
+        def check(kind, selector, field, phase, unit, value, generation=None):
+            return dict(kind=kind,selector=selector,field=field,phase=phase,unit=unit,value=value,generation=generation)
+        checks = [check("storage","pool","disabled","declared",None,False),
+                  check("storage","pool","disabled","effective",None,False),
+                  check("storage","missing","disabled","declared",None,False),
+                  check("storage","absent","disabled","declared",None,False),
+                  check("disk","/dev/sda","model","reported",None,"Fixture SSD"),
+                  check("zpool","tank","size","runtime","bytes",2000),
+                  check("zpool","tank","size","display","display","1.82T"),
+                  check("zpool","tank","allocated","display","display","500G"),
+                  check("zpool","tank","free","display","display","1G"),
+                  check("zfs-dataset","tank/data","quota","declared","bytes",0),
+                  check("guest","lxc:100","onboot","declared",None,False,guest["generation"]),
+                  check("guest","lxc:100","cores","declared","count",3,guest["generation"]),
+                  check("guest","lxc:100","memory","declared","bytes",1024**3,"0"*64)]
+        doc = {"schema":"pve-deepaudit-local-expected-v1", "session":path.name,
+               "manifest_sha256":hashlib.sha256((path/"manifest.json").read_bytes()).hexdigest(),
+               "admission_sha256":None,"fixture_only":True,"node":"fixture","checks":checks}
+        manifest = expectation/"expected.json"
+        def write(doc):
+            manifest.write_bytes(raw._metadata_bytes(doc)); manifest.chmod(0o600)
+        write(doc)
+        comparison = raw.write_local_comparison(expectation,path,out,expected=True)
+        result = json.loads((comparison/"comparison.json").read_text())
+        self.assertEqual([r["state"] for r in result["checks"]],
+            ["MATCH","UNKNOWN","UNKNOWN","UNKNOWN","UNKNOWN","UNKNOWN","MATCH","DIFFERENT","UNKNOWN","MATCH","MATCH","DIFFERENT","UNKNOWN"])
+        self.assertFalse(result["identity_verified"])
+        self.assertTrue(result["fixture_only"])
+        self.assertTrue(raw.verify_local_comparison(comparison,expectation,path,expected=True)["projection_verified"])
+        self.assertEqual(comparison.stat().st_mode & 0o777,0o700)
+        self.assertEqual((comparison/"comparison.json").stat().st_mode & 0o777,0o600)
+        from pve_deepaudit.history import typed_expected_state
+        self.assertEqual(typed_expected_state(False,0),"UNKNOWN")
+        self.assertEqual(typed_expected_state(0,0.0),"MATCH")
+        self.assertEqual(typed_expected_state({"ro":False},{"ro":False,"backup":True}),"MATCH")
+        self.assertEqual(typed_expected_state({"ro":False,"backup":True},{"ro":True}),"UNKNOWN")
+        # Input replacement between analysis and publication is rejected.
+        observation = raw._w5_observation
+        def changed(*args, **kwargs):
+            result = observation(*args, **kwargs)
+            write({**doc,"checks":[{**checks[0],"value":True},*checks[1:]]})
+            return result
+        with patch.object(raw,"_w5_observation",side_effect=changed),self.assertRaises(raw.LocalAuditError):
+            raw.write_local_comparison(expectation,path,out,expected=True)
+        self.assertEqual(list(out.iterdir()),[comparison])
+        write(doc)
+        # An edited expectation is not the approved comparison input.
+        write({**doc,"checks":[{**checks[0],"value":True},*checks[1:]]})
+        with self.assertRaises(raw.LocalAuditError):raw.verify_local_comparison(comparison,expectation,path,expected=True)
+        for bad in ({**doc,"manifest_sha256":"0"*64},{**doc,"fixture_only":False},
+                    {**doc,"checks":[{**checks[0],"value":0}]},{**doc,"checks":[checks[0],checks[0]]},
+                    {**doc,"checks":[{**checks[0],"field":"unapproved"}]}):
+            write(bad)
+            with self.assertRaises(raw.LocalAuditError):raw.compare_local_runs(expectation,path,expected=True)
+        write(doc)
+        manifest.chmod(0o644)
+        with self.assertRaises(raw.LocalAuditError):raw.compare_local_runs(expectation,path,expected=True)
+        manifest.chmod(0o600)
+        # Edited comparison bytes cannot be verified from sealed sources.
+        (comparison/"comparison.json").write_bytes(raw._metadata_bytes({**result,"identity_verified":True}))
+        with self.assertRaises(raw.LocalAuditError):raw.verify_local_comparison(comparison,expectation,path,expected=True)
 
     def test_p2_passive_host_cpu_usb_zpool(self):
         _, _, data=self.fixtures(0)

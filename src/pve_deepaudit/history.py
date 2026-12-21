@@ -85,6 +85,33 @@ def _compare_instances(before: list[dict[str, Any]], after: list[dict[str, Any]]
     return added, vanished, escalated
 
 
+def typed_expected_state(expected, observed):
+    """Compare only concrete typed observations; absent is not a negative value.
+
+    Compound expectations are a conjunction of explicitly named members, not
+    a complete-inventory assertion. No equality of labels proves identity.
+    """
+    if expected is None or observed is None or observed == "unknown" or expected == "unknown":
+        return "UNKNOWN"
+    if type(expected) is dict:
+        if not expected or type(observed) is not dict:
+            return "UNKNOWN"
+        states = [typed_expected_state(v, observed.get(k)) for k, v in expected.items()]
+        return "UNKNOWN" if "UNKNOWN" in states else "DIFFERENT" if "DIFFERENT" in states else "MATCH"
+    # Existing W2 numeric ratio/count schemas admit int and float; bool never
+    # compares as a number, and byte-valued fields remain strictly integers.
+    if type(expected) in (int, float) and type(observed) in (int, float):
+        return "MATCH" if expected == observed else "DIFFERENT"
+    if type(expected) is not type(observed):
+        return "UNKNOWN"
+    if type(expected) is list:
+        if len(expected) != len(observed):
+            return "DIFFERENT"
+        states = [typed_expected_state(a, b) for a, b in zip(expected, observed)]
+        return "UNKNOWN" if "UNKNOWN" in states else "DIFFERENT" if "DIFFERENT" in states else "MATCH"
+    return "MATCH" if expected == observed else "DIFFERENT"
+
+
 def diff_reports(previous: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
     new, disappeared, escalated = _compare_instances(
         previous.get("findings", []), current.get("findings", []))

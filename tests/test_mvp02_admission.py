@@ -818,6 +818,40 @@ class DeepAdmissionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 export_safe_bundle(path,safe_dir)
             self.assertEqual(list(safe_dir.iterdir()),[])
+            # W5 consumes the exact verified Native ledger, with an independently
+            # supplied admission digest and explicit guest generation, not a report alone.
+            expectation = self.folder/"expected"; expectation.mkdir(mode=0o700)
+            output = self.folder/"comparison"; output.mkdir(mode=0o700)
+            def check(kind, selector, field, phase, unit, value, generation=None):
+                return dict(kind=kind,selector=selector,field=field,phase=phase,unit=unit,value=value,generation=generation)
+            generation = observed["generation"]
+            checks = [check("guest","lxc:100","memory","declared","bytes",1024**3,generation),
+                      check("guest","lxc:100","memory","current","bytes",1024**3,generation),
+                      check("guest","lxc:100","memory","pending","bytes",1024**3,generation),
+                      check("guest","lxc:100","mem","runtime","bytes",1234567,generation),
+                      check("guest","lxc:100","memory","effective","bytes",1024**3,generation),
+                      check("workload","lxc:100","memory.current","runtime","bytes",1234567,generation),
+                      check("workload","lxc:100","memory.max","effective","bytes",1024**3,generation),
+                      check("pbs","server","version","runtime",None,"4.2.0"),
+                      check("pbs","store-0","used","runtime","bytes",40),
+                      check("firewall","cluster","nftables","declared",None,False),
+                      check("host","node","pve-manager","runtime",None,"8.4.1")]
+            doc = {"schema":"pve-deepaudit-local-expected-v1", "session":path.name,
+                   "manifest_sha256":hashlib.sha256((path/"manifest.json").read_bytes()).hexdigest(),
+                   "admission_sha256":receipt["admission_sha256"],"fixture_only":False,"node":node,"checks":checks}
+            manifest_path = expectation/"expected.json"
+            manifest_path.write_bytes(raw._metadata_bytes(doc)); manifest_path.chmod(0o600)
+            result = raw.write_local_comparison(expectation,path,output,expected=True)
+            comparison = json.loads((result/"comparison.json").read_text())
+            self.assertEqual([row["state"] for row in comparison["checks"]],
+                ["MATCH","DIFFERENT","MATCH","MATCH","UNKNOWN","MATCH","UNKNOWN","MATCH","MATCH","MATCH","MATCH"])
+            self.assertFalse(comparison["fixture_only"])
+            self.assertFalse(comparison["identity_verified"])
+            self.assertTrue(raw.verify_local_comparison(result,expectation,path,expected=True)["projection_verified"])
+            with self.assertRaises(ValueError):export_safe_bundle(result,safe_dir)
+            self.assertEqual(list(safe_dir.iterdir()),[])
+            manifest_path.write_bytes(raw._metadata_bytes({**doc,"admission_sha256":"0"*64}))
+            with self.assertRaises(raw.LocalAuditError):raw.compare_local_runs(expectation,path,expected=True)
         self.assertEqual(c.verify_native_session(path,expected_admission_sha256=receipt["admission_sha256"]),
                          {k:v for k,v in receipt.items() if k!="replay"})
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
