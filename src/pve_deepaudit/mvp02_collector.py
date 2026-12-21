@@ -1581,7 +1581,8 @@ def _p3_disposition(kind, detail):
     elif kind == "p3-dns":
         complete = bool(detail)
     elif kind == "p3-firewall-options":
-        complete = "enable" in detail
+        # Explicit enable alone does not establish all declaration fields.
+        complete = {"enable", "ebtables", "nftables", "policy_in", "policy_out", "policy_forward"} <= detail.keys()
     elif kind == "p3-network-config":
         complete = all(r["type"]!="unknown" for r in detail)
     elif kind == "p3-sdn-vnets":
@@ -2121,8 +2122,14 @@ def _collect(ledger, manifest, deadline):
             if state != "SUCCESS" or not ex._verify_projected_stdout(kind, data, node=node):
                 continue
             if source == "personal-zpool-list":
-                p2["zfs_pool_capacity"] = [dict(zip(("pool","size","allocated","free","health"), line.split("\t")))
-                                           for line in data.decode("ascii").splitlines()]
+                rows = [dict(zip(("pool","size","allocated","free","health"), line.split("\t")))
+                        for line in data.decode("ascii").splitlines()]
+                # The registered zpool list command is display-mode, not -p.
+                # Keep the original unit-bearing text, never claim exact bytes.
+                for row in rows:
+                    row["capacity_precision"] = {k: "UNAVAILABLE" if row[k] == "-" else "APPROXIMATE_DISPLAY"
+                                                 for k in ("size", "allocated", "free")}
+                p2["zfs_pool_capacity"] = rows
             else:
                 p2[source.replace("-", "_")] = json.loads(data)
         except (ValueError, TypeError, UnicodeError, RecursionError):

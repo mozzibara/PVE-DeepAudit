@@ -1339,6 +1339,48 @@ class CollectorTests(unittest.TestCase):
         self.assertIsNone(json.loads((path/"g000-service-files-read.start.json").read_text())["argv"])
         self.assertEqual(guest["source_states"]["service-files"],"UNSUPPORTED")
 
+    def test_w4_host_projection_precision_and_declaration_replay(self):
+        verdict={"outcomes":[("host-process-executables","SUCCESS")],"sealed_evidence":{"host-process-executables":{"stdout":{"bytes":1}}},"projected_fixture":True}
+        with patch.object(deep,"_verified_stdout",side_effect=raw.LocalAuditError("integrity")):
+            with self.assertRaisesRegex(raw.LocalAuditError,"integrity"):
+                deep._host_inventory_detail(None,verdict)
+        _,_,data=self.fixtures(0)
+        vectors=lambda name:raw._fixed_host_vectors(name,v2=False,window=self.window)[0]
+        data[vectors("host-process-executables")]=b"1 /usr/bin/systemd\n2 /opt/PRIVATE_SENTINEL (deleted)\n3\n"
+        data[vectors("host-block-transport")]=blob({"blockdevices":[
+            {"name":"sda","type":"disk","model":"Fixture SSD 1","tran":"sata","size":1000,"serial":"PRIVATE_SENTINEL","wwn":"PRIVATE_SENTINEL","children":[{"name":"sda1","type":"part","model":"PRIVATE_SENTINEL"}]},
+            {"name":"nvme0n1","type":"disk","model":"/PRIVATE_SENTINEL","size":2000},
+            {"name":"zd0","type":"disk","model":"PRIVATE_SENTINEL","size":10}]})
+        data[vectors("personal-zpool-list")]=b"tank\t1.82T\t512G\t-\tONLINE\n"
+        data[vectors("pve-storage-config")]=blob([{"storage":"omitted","type":"dir"},{"storage":"enabled","type":"dir","disable":0},{"storage":"disabled","type":"dir","disable":1}])
+        firewall=("/usr/bin/pvesh","get",ex.P3_PVE_PATHS["p3-firewall-options"].format(node="fixture"),"--output-format","json")
+        data[firewall]=blob({"enable":0,"policy_in":"DROP"})
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        host=json.loads((path/"host-report.json").read_text())
+        executable=host["host_inventory_detail"]["namespace_metadata"]["host-process-executables"]
+        obs=executable["observation"]
+        self.assertEqual(executable["state"],"PARTIAL")
+        self.assertEqual((obs["rows_observed"],obs["absolute_paths_observed"],obs["absolute_paths_not_observed"]),(3,2,1))
+        self.assertIsNone(obs["qualified_paths"])
+        self.assertIsNone(obs["unqualified_paths"])
+        self.assertFalse(obs["process_identity_verified"])
+        self.assertEqual(executable["service_label_observation"]["state"],"SOURCE_UNAVAILABLE")
+        rows=lambda field:json.loads((path/f"host-control-{field}-0000.json").read_text())["rows"]
+        disks=rows("control-reported_disks")
+        self.assertEqual([(r["device"],r["model"],r["identity_confidence"]) for r in disks],[("/dev/sda","Fixture SSD 1","path-only"),("/dev/nvme0n1","","path-only")])
+        pool=rows("p2_passive-zfs_pool_capacity")[0]
+        self.assertEqual((pool["size"],pool["allocated"],pool["free"]),("1.82T","512G","-"))
+        self.assertEqual(pool["capacity_precision"],{"size":"APPROXIMATE_DISPLAY","allocated":"APPROXIMATE_DISPLAY","free":"UNAVAILABLE"})
+        self.assertEqual({r["storage"]:r["disabled"] for r in rows("control-storage")},{"omitted":None,"enabled":False,"disabled":True})
+        self.assertFalse(host["host_control_detail"]["observations"]["p3"]["firewall_rules_effective_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
+        from pve_deepaudit.ai_audit_tools import export_safe_bundle
+        safe=self.base/"safe-denied";safe.mkdir(mode=0o700)
+        with self.assertRaises((ValueError,raw.LocalAuditError,OSError)):raw.write_local_safe_bundle(path,safe)
+        with self.assertRaises(ValueError):export_safe_bundle(path,safe)
+        self.assertEqual(list(safe.iterdir()),[])
+
     def test_p2_passive_host_cpu_usb_zpool(self):
         _, _, data=self.fixtures(0)
         vectors=lambda name:raw._fixed_host_vectors(name,v2=False,window=self.window)[0]
@@ -1353,7 +1395,7 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(obs["usb_tree"]["uas_interface_rows"],1)
         self.assertFalse(obs["usb_tree"]["disk_attachment_verified"])
         rows=json.loads((path/"host-control-p2_passive-zfs_pool_capacity-0000.json").read_text())["rows"]
-        self.assertEqual(rows,[{"pool":"tank","size":"100G","allocated":"20G","free":"80G","health":"ONLINE"}])
+        self.assertEqual(rows,[{"pool":"tank","size":"100G","allocated":"20G","free":"80G","health":"ONLINE","capacity_precision":dict.fromkeys(("size","allocated","free"),"APPROXIMATE_DISPLAY")}])
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
     def test_p2_storage_dataset_dm_routes_and_replay(self):

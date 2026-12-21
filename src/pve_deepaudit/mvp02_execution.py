@@ -2027,6 +2027,8 @@ def _p3_nic_metadata(kind, data, *, projected=False):
             fw = firmware if re.fullmatch(r"[0-9][A-Za-z0-9_.+-]{0,63}", firmware) else None
             bus = fields.get("bus-info", "")
             doc = {"driver": name, "firmware_version": fw,
+                   "firmware_state": ("OBSERVED" if fw is not None else "ABSENT" if "firmware-version" not in fields else
+                                      "EMPTY" if not firmware else "UNQUALIFIED"),
                    "bus_kind": "pci" if re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]", bus) else "usb" if bus.startswith("usb-") else "unknown"}
         else:
             speed = re.fullmatch(r"([0-9]{1,7})Mb/s", fields.get("Speed", ""))
@@ -2036,10 +2038,16 @@ def _p3_nic_metadata(kind, data, *, projected=False):
                    "duplex": duplex.lower() if duplex in ("Full", "Half") else None,
                    "link_detected": {"yes": True, "no": False}.get(link)}
     if driver:
-        if (type(doc) is not dict or set(doc) != {"driver", "firmware_version", "bus_kind"} or not _p3_token(doc["driver"]) or
+        # Old projected receipts lack the reason; keep them compatible without
+        # inferring whether a missing firmware value was absent or rejected.
+        keys = {"driver", "firmware_version", "bus_kind"}
+        if (type(doc) is not dict or set(doc) not in (keys, keys | {"firmware_state"}) or not _p3_token(doc["driver"]) or
                 doc["bus_kind"] not in ("pci", "usb", "unknown") or
                 (doc["firmware_version"] is not None and (type(doc["firmware_version"]) is not str or not re.fullmatch(r"[0-9][A-Za-z0-9_.+-]{0,63}", doc["firmware_version"])) )):
             raise ValueError("Unqualified NIC driver receipt")
+        if "firmware_state" in doc and doc["firmware_state"] not in (
+                ("OBSERVED",) if doc["firmware_version"] is not None else ("ABSENT", "EMPTY", "UNQUALIFIED")):
+            raise ValueError("Unqualified firmware state")
     elif (type(doc) is not dict or set(doc) != {"speed_mbps", "duplex", "link_detected"} or
           (doc["speed_mbps"] is not None and (not _p2_uint(doc["speed_mbps"], 10**7-1) or not doc["speed_mbps"])) or
           doc["duplex"] not in (None, "full", "half") or type(doc["link_detected"]) not in (bool, type(None))):
@@ -3362,7 +3370,7 @@ def _verify_projected_stdout(kind, data, *, node):
                         for a, b in zip(value["usb_reported_identity"], identities))):
                 return False
             canonical = json.dumps(block, sort_keys=True, separators=(",", ":")).encode("ascii")
-            return (_verify_projected_stdout("block-topology", canonical, node=node) and
+            return (_project_stdout("block-topology", canonical, node=node, _host_disk_models=True) == ("SUCCESS", canonical) and
                     json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii") == data)
         if kind == "dm-status":
             rows = _p2_thin_rows(json.loads(data.decode("ascii"), object_pairs_hook=raw._unique_pairs))
@@ -3423,7 +3431,7 @@ def _verify_projected_stdout(kind, data, *, node):
         return False
 
 
-def _project_stdout(kind, data, *, node):
+def _project_stdout(kind, data, *, node, _host_disk_models=False):
     """Allowlisted, bounded transient output -> parser-compatible private bytes.
 
     Never persist the original JSON, free-form stderr, or unknown fields.
@@ -3784,13 +3792,22 @@ def _project_stdout(kind, data, *, node):
     if kind == "usb-health":
         return "SUCCESS", encoded(_p2_usb_health_result(value))
     if kind == "usb-block-topology":
-        state, topology = _project_stdout("block-topology", data, node=node)
+        state, topology = _project_stdout("block-topology", data, node=node, _host_disk_models=True)
         return state, encoded({**json.loads(topology), "usb_reported_identity": _p2_usb_reported_identity(value)})
     if kind == "block-topology":
         if not raw._validated_block_tree(value):
             raise ValueError("Unqualified block topology")
-        def item(row):
+        def item(row, *, top_level=False):
             out = {k:row[k] for k in ("name","type")}
+            # Same top-level disk cohort as disk_metrics; model label only,
+            # not serial, WWN, paths, identity or nested-device metadata.
+            if (_host_disk_models and top_level and row["type"] == "disk" and
+                    re.fullmatch(r"(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", row["name"])):
+                model = row.get("model")
+                if type(model) is str and len(model) <= 120:
+                    model = model.strip(" ")
+                    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+ -]{0,119}", model) and model.lower() not in ("unknown", "none", "null", "not specified", "0"):
+                        out["model"] = model
             for k in ("kname","pkname","fstype"):
                 v = row.get(k)
                 if type(v) is str and re.fullmatch(r"[A-Za-z0-9_.+-]{1,100}",v):
@@ -3808,7 +3825,7 @@ def _project_stdout(kind, data, *, node):
             if "children" in row:
                 out["children"] = [item(child) for child in row["children"]]
             return out
-        result = {"blockdevices":[item(row) for row in value["blockdevices"]]}
+        result = {"blockdevices":[item(row, top_level=True) for row in value["blockdevices"]]}
         deep.block_inventory(result)
         return "SUCCESS", encoded(result)
     if kind == "node-status":

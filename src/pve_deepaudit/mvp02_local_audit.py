@@ -1071,15 +1071,32 @@ def _host_inventory_detail(fd, verdict):
             if info["bytes"] > PARSE_CAP:
                 state = "DEFERRED_SIZE_LIMIT"
             else:
+                # Evidence integrity errors must propagate, not become parser states.
+                data = _verified_stdout(fd, op, info, verdict)
                 try:
-                    projection = _process_executable_observation(_verified_stdout(fd, op, info, verdict).decode("utf-8", errors="strict"))
+                    if verdict.get("projected_fixture") is True:
+                        from . import mvp02_execution as execution
+                        summary = execution._host_slot_metadata("process-executable-summary", data, projected=True)
+                        # The sealed summary counts absolute-looking paths, not
+                        # the stricter lexical qualification of legacy ps text.
+                        projection = {"state": "PARTIAL", "rows_observed": summary["processes"],
+                            "absolute_paths_observed": summary["path_observed_count"],
+                            "absolute_paths_not_observed": summary["processes"]-summary["path_observed_count"],
+                            "qualified_paths": None, "unqualified_paths": None,
+                            "path_categories": None, "runtime_basename_counts": None,
+                            "process_identity_verified": False, "application_binding_verified": False,
+                            "complete_inventory_verified": False}
+                    else:
+                        projection = _process_executable_observation(data.decode("utf-8", errors="strict"))
                     state = projection["state"]
-                except UnicodeError:
+                except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
                     state = "PARSE_FAILED"
         coverage[op] = state
         meta[op] = {"state": state, "observation": projection,
                     "evidence_id": op if op in verdict["sealed_evidence"] else None,
-                    "service_label_observation": _runtime_service_label_observation(projection, detail.get("systemd"))}
+                    "service_label_observation": _runtime_service_label_observation(
+                        projection if projection is None or projection.get("runtime_basename_counts") is not None else None,
+                        detail.get("systemd"))}
     return {"scope": "observed-host-packages-services-and-namespace-metadata",
             "source_states": coverage, "observations": detail, "namespace_metadata": meta,
             "systemd_coverage": systemd_coverage(service_files=coverage["host-service-files"],

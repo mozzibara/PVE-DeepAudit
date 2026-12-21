@@ -554,7 +554,7 @@ class ExecutionTests(unittest.TestCase):
             self.assertNotIn(b"PRIVATE_SENTINEL",data)
             return json.loads(data)
         self.assertEqual(project("p3-ipv6-runtime",[{"ifname":"eno1","ifindex":2,"addr_info":[{"family":"inet6","local":"2001:db8::1","prefixlen":64,"scope":"global","dynamic":True,"label":"PRIVATE_SENTINEL"}]}]),[{"ifname":"eno1","ifindex":2,"addresses":[{"prefixlen":64,"scope":"global","dynamic":True}]}])
-        self.assertEqual(project("p3-nic-driver",b"driver: igc\nfirmware-version: 1.2.3\nbus-info: 0000:01:00.0\nprivate: PRIVATE_SENTINEL\n"),{"driver":"igc","firmware_version":"1.2.3","bus_kind":"pci"})
+        self.assertEqual(project("p3-nic-driver",b"driver: igc\nfirmware-version: 1.2.3\nbus-info: 0000:01:00.0\nprivate: PRIVATE_SENTINEL\n"),{"driver":"igc","firmware_version":"1.2.3","firmware_state":"OBSERVED","bus_kind":"pci"})
         self.assertEqual(project("p3-nic-link",b"Settings for eno1:\n Speed: 2500Mb/s\n Duplex: Full\n Link detected: yes\n"),{"speed_mbps":2500,"duplex":"full","link_detected":True})
         self.assertIsNone(project("p3-nic-driver",b"driver: igc\nfirmware-version: PRIVATE_SENTINEL\n")["firmware_version"])
         self.assertEqual(project("p3-uptime",b"86400.25 1234.5\n"),{"uptime_seconds":86400})
@@ -1381,6 +1381,36 @@ class ExecutionTests(unittest.TestCase):
                           ("freebsd-listeners",b"tcp LISTEN 0 0 *:22 *:*\n")):
             with self.assertRaises(ValueError):
                 e._project_stdout(kind,data,node="fixture")
+
+    def test_w4_host_model_nic_and_firewall_qualification(self):
+        from pve_deepaudit import mvp02_collector as collector
+        block={"blockdevices":[{"name":"sda","type":"disk","model":"Fixture SSD 1","serial":"PRIVATE_SENTINEL","tran":"sata","children":[{"name":"sda1","type":"part","model":"PRIVATE_SENTINEL"}]},
+                                {"name":"zd0","type":"disk","model":"PRIVATE_SENTINEL"},
+                                {"name":"nvme0n1","type":"disk","model":"/PRIVATE_SENTINEL"}]}
+        payload=json.dumps(block).encode()
+        state,doc=e._project_stdout("usb-block-topology",payload,node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertTrue(e._verify_projected_stdout("usb-block-topology",doc,node="fixture"))
+        self.assertEqual(json.loads(doc)["blockdevices"][0]["model"],"Fixture SSD 1")
+        self.assertNotIn(b"PRIVATE_SENTINEL",doc)
+        self.assertNotIn(b"model",e._project_stdout("block-topology",payload,node="fixture")[1])
+        for index, model in ((0,"/PRIVATE_SENTINEL"),(1,"Fixture SSD 1")):
+            tampered=json.loads(doc)
+            tampered["blockdevices"][index]["model"]=model
+            self.assertFalse(e._verify_projected_stdout("usb-block-topology",json.dumps(tampered,sort_keys=True,separators=(",",":")).encode(),node="fixture"))
+        self.assertEqual(collector._p3_disposition("p3-firewall-options",{"enable":False})[0],"PARTIAL")
+        self.assertEqual(collector._p3_disposition("p3-firewall-options",{"enable":False,"ebtables":False,"nftables":False,"policy_in":"DROP","policy_out":"ACCEPT","policy_forward":"DROP"})[0],"OBSERVED")
+        for suffix,expected in ((b"", "ABSENT"),(b"firmware-version:\n", "EMPTY"),(b"firmware-version: PRIVATE_SENTINEL\n", "UNQUALIFIED"),(b"firmware-version: 1.2.3\n", "OBSERVED")):
+            with self.subTest(expected=expected):
+                state,doc=e._project_stdout("p3-nic-driver",b"driver: igc\nbus-info: 0000:01:00.0\n"+suffix,node="fixture")
+                self.assertEqual(state,"SUCCESS")
+                self.assertTrue(e._verify_projected_stdout("p3-nic-driver",doc,node="fixture"))
+                self.assertEqual(json.loads(doc)["firmware_state"],expected)
+                self.assertNotIn(b"PRIVATE_SENTINEL",doc)
+        self.assertTrue(e._verify_projected_stdout("p3-nic-driver",b'{"bus_kind":"pci","driver":"igc","firmware_version":null}',node="fixture"))
+        for version,state in ((None,"OBSERVED"),("1.2.3","ABSENT"),(None,"PRIVATE_SENTINEL")):
+            invalid={"bus_kind":"pci","driver":"igc","firmware_version":version,"firmware_state":state}
+            self.assertFalse(e._verify_projected_stdout("p3-nic-driver",json.dumps(invalid,sort_keys=True,separators=(",",":")).encode(),node="fixture"))
 
     def test_normalized_network_and_block_projection_is_replayable(self):
         for kind, raw_bytes, excluded in (

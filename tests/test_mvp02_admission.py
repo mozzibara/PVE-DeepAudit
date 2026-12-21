@@ -584,7 +584,10 @@ class DeepAdmissionTests(unittest.TestCase):
     def test_native_pbs_missing_capacity_real_ledger_partial(self):
         self._native_roundtrip(full=True, pbs_capacity_missing=True)
 
-    def _native_roundtrip(self, *, full, guest=False, pbs_capacity_missing=False, w2=False):
+    def test_w4_native_incomplete_firewall_is_partial(self):
+        self._native_roundtrip(full=True, firewall_incomplete=True)
+
+    def _native_roundtrip(self, *, full, guest=False, pbs_capacity_missing=False, w2=False, firewall_incomplete=False):
         # Disposable fixed transport outputs only; no PVE or real cgroup.
         import hashlib
         from types import SimpleNamespace
@@ -647,7 +650,8 @@ class DeepAdmissionTests(unittest.TestCase):
                          "personal-zpool-list":b"tank\t100G\t20G\t80G\tONLINE\n","personal-zpool-status":b"  pool: tank\n state: ONLINE\n  scan: scrub repaired 0B in 00:01:00 with 0 errors\nconfig:\n        tank ONLINE 0 0 0\n          /dev/disk/by-id/PRIVATE_SENTINEL ONLINE 0 0 0\n",
                          "personal-zfs-list":b"tank/data\t10G\t80G\t/tank/data\n","personal-dm-info":b"vg-lv|253|0|LVM-PRIVATE_SENTINEL|L--w\n","personal-dm-deps":b"vg-lv: 1 dependencies : (8, 1)\n","personal-dm-status":b"vg-thin: 0 1024 thin-pool 1 9/10 20/100 - rw PRIVATE_SENTINEL\n",
                          ex.P2_LVM_OPERATION:blob({"state":"CAPTURED","devices":["nvme0n1p3"],"report":lvm}),"pve-backup-jobs":b"[]",
-                         "p3-network-config":b'[{"iface":"lo","type":"eth"}]',"p3-dns":b'{"dns1":"192.0.2.53"}',"p3-firewall-options":b'{"enable":1}',
+                         "p3-network-config":b'[{"iface":"lo","type":"eth"}]',"p3-dns":b'{"dns1":"192.0.2.53"}',"p3-firewall-options":(b'{"enable":1}' if firewall_incomplete else
+                             b'{"enable":1,"ebtables":1,"nftables":0,"policy_in":"DROP","policy_out":"ACCEPT","policy_forward":"DROP"}'),
                          "p3-time":b'{"time":1700000000}',"p3-subscription":b'{"status":"notfound"}',"p3-repositories":b'{"files":[],"errors":[]}',
                          "p3-ipv6-runtime":b"[]","p3-uptime":b"86400.25 100.0\n","p3-time-sync":b"NTP=yes\nNTPSynchronized=yes\n","p3-kernel-log":b"",
                          "p3-nft-rules":nft,"personal-nft-tables":nft,"personal-nft-ruleset":nft,
@@ -748,7 +752,7 @@ class DeepAdmissionTests(unittest.TestCase):
         finally:
             a._ACTIVE.reset(token)
         path = base/manifest["session"]
-        expected_success = full and not pbs_capacity_missing
+        expected_success = full and not pbs_capacity_missing and not firewall_incomplete
         if expected_success and receipt["exit_code"]!=0:
             debug=[]
             for f in sorted(path.glob("disposition-*.json")):
@@ -765,6 +769,7 @@ class DeepAdmissionTests(unittest.TestCase):
         if full:
             dispositions = {r["source"]:r for r in (json.loads(f.read_text()) for f in path.glob("disposition-*.json"))}
             self.assertEqual(dispositions[ex.P3_NATIVE_PBS]["state"],"PARTIAL" if pbs_capacity_missing else "OBSERVED")
+            self.assertEqual(dispositions["p3-firewall-options"]["state"],"PARTIAL" if firewall_incomplete else "OBSERVED")
         self.assertGreaterEqual(json.loads((path/"manifest.json").read_text())["collection_started_elapsed_ns"],900*a.NS)
         self.assertEqual(json.loads((path/"host-report.json").read_text())["pve_version"]["pve-manager"],"8.4.1")
         pages = json.loads((path/"page-coverage.json").read_text())
