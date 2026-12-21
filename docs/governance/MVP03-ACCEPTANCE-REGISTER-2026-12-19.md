@@ -462,3 +462,32 @@ Owner exact instruction: "`MVP03-MINIMUM-OPERATIONAL-ACCEPTANCE-V2`와 동일 Tr
 
 ## 2026-12-21 KST — STEP09 frozen review criteria (not actual acceptance)
 Owner exact instruction: "`MVP03-STEP09-MINIMUM-ACCEPTANCE-CHECKLIST-V1`을 공식 Governance 및 BAK-25에 반영하고 검수 기준을 동결". [STEP09 checklist V1](./MVP03-STEP09-MINIMUM-ACCEPTANCE-CHECKLIST-V1.md) OWNER_APPROVED/CHECKLIST_FROZEN/LIVE_EVIDENCE_PENDING upon canonical readback. Existing exact Main ACCEPTED_BOUNDED_EQUIVALENT; normal two qualifying actual audit results, C01–10/A01–04 and existing T/Z with access/applicability/conditional qualifications, all38 historical field dispositions not forced values, safety/privacy/identity/history/replay/typed comparison, separate actual acceptance. Seventeen checklist items pending; no PVE access or evidence execution. BAK25 open, BAK26 blocked; no change to STEP08/RR06/M05 historical failures, actual authority or final freeze.
+
+
+## 2026-12-21 KST — STEP09 read-only observation authority
+Owner-approved exact Main read-only observation only, under frozen checklist and V2. Status OBSERVATION_AUTHORIZED / NOT_EXECUTED / OPERATOR_EXECUTION_PENDING. Existing execution context has no local PVE marker or SSH client; no authenticated operator workstation or PVE execution connector available. No connection attempt, no actual observation, no kit/bootstrap transfer, no signing/install/update/audit/private retrieval or service/ledger change. Existing reviewed Native kit/bootstrap must be available at execution; actual protected paths not confirmed. No new approval required for the already authorized observation itself; no automatic retry. Only approved minimized JSON may be returned, private observation and logs retained locally. BAK25 open; all subsequent live approvals and freeze pending. Existing exact Main bounded acceptance and historical CI limitations unchanged.
+
+### Owner approval (verbatim text; paragraph spacing normalized)
+
+# MVP03 STEP09 — 실제 읽기 전용 사전 관측 승인
+
+정확한 Main `2ac217bbe4e273177b26d26e9faef1291f8b478c` 및 Tree `c4e223ddf30c5d1c230fc54c3485d6867f1cef2b`를 대상으로 기존 PVE 환경의 읽기 전용 사전 관측을 승인합니다.
+
+다음 조건을 적용합니다.
+
+- MVP03-MINIMUM-OPERATIONAL-ACCEPTANCE-V2
+- MVP03-STEP09-MINIMUM-ACCEPTANCE-CHECKLIST-V1
+- DEEPAUDIT-LEAN-DELIVERY-V1
+- 기존 UC-R2 및 개인정보 허용목록
+
+기존 인증된 SSH 연결, 기존 설치 상태, 활성 Control/Release, 서명 및 Trust, PVE 호환성, VM/LXC Inventory, Guest/PBS 정책 메타데이터, 감사 저장공간 및 기존 승인 원장 메타데이터의 읽기 전용 관측을 허용합니다.
+
+관측 결과는 신규 비공개 파일에만 저장하고, 기존 승인된 최소화 JSON만 반환합니다.
+
+새로운 서명, Key 생성, 설치, 업데이트, 서비스 활성화, 권한 변경, 실행 예약, 승인 소비, 실제 감사, 기존 원장 및 증거 변경, 개인정보 Raw 조회·반출을 금지합니다.
+
+사전 관측에 실패하거나 기존 설치 및 Trust의 불일치가 확인되면 작업을 중단하고 실제 상태를 보고합니다. 자동 복구나 재실행은 허용하지 않습니다.
+
+이번 승인은 STEP09 사전 관측에만 적용하며 후속 설치·업데이트·감사 및 제품 최종 동결 권한을 부여하지 않습니다.
+
+### End owner approval
