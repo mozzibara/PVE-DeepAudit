@@ -832,6 +832,278 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(page["rows"],[{"enable":True,"expire":0}])
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
+    def test_w2_native_stopped_scope_replay(self):
+        _, _, data = self.fixtures(0, 1, "qemu")
+        t = {"type": "qemu", "vmid": "100"}
+        data[_target_path("fixture", t, "config")] = blob({"digest": "a"*40, "vmid": 100,
+            "scsi0": "local-zfs:vm-100-disk-0,size=1G,ro=1", "net0": "virtio=PRIVATE_SENTINEL,bridge=vmbr0,tag=20,firewall=0",
+            "cores": 4, "memory": 8192, "hostpci0": "PRIVATE_SENTINEL", "sshkeys": "PRIVATE_SENTINEL"})
+        path = self.run_case(data, projected=True)
+        row = json.loads((path / "guest-000.json").read_text())
+        w2 = row["w2_native"]
+        self.assertEqual(w2["declaration"]["state"], "DECLARATION_ONLY")
+        self.assertEqual(w2["declaration"]["volume_slots"], {"scsi0": {"state": "DECLARED", "source_kind": "managed-selector", "effective_attachment_verified": False}})
+        self.assertEqual(w2["declaration"]["network_slots"], [{"slot": "net0", "vlan_tag": 20, "firewall": False}])
+        self.assertEqual(w2["backing_evidence"], "ACCESS_UNAVAILABLE")
+        self.assertEqual(w2["bridge_evidence"], "ACCESS_UNAVAILABLE")
+        self.assertEqual(w2["workload"]["state"], "NOT_APPLICABLE")
+        self.assertFalse(w2["declaration"]["slot_inventory_verified"])
+        self.assertFalse(w2["current_configuration_verified"])
+        self.assertEqual(w2["declaration"]["typed_fields"]["scsi0"]["value"]["size_bytes"], 1024**3)
+        self.assertEqual(w2["declaration"]["typed_fields"]["hostpci0"]["value"], {"category":"unknown"})
+        self.assertEqual(w2["runtime_attachment_state"], "NOT_APPLICABLE")
+        self.assertEqual(w2["declaration"]["typed_fields"]["cores"]["value"], 4)
+        self.assertFalse(w2["additional_actual_fields_authorized"])
+        self.assertFalse(list(path.glob("g[0-9]*.start.json")))
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_w2_native_running_scope_and_blocked_fields(self):
+        _, _, data = self.fixtures(1, 0, "lxc")
+        t = {"type": "lxc", "vmid": "100"}
+        data[_target_path("fixture", t, "config")] = blob({"digest": "a"*40, "vmid": 100,
+            "rootfs": "local-zfs:subvol-100-disk-0,ro=0", "mp0": "/PRIVATE_SENTINEL,mp=/private", "unprivileged": 0})
+        for endpoint in ("snapshot", "pending"):
+            data[("/usr/bin/pvesh", "get", "/nodes/fixture/lxc/100/"+endpoint, "--output-format", "json")] = blob([])
+        path = self.run_case(data, projected=True)
+        row = json.loads((path / "guest-000.json").read_text())
+        w2 = row["w2_native"]
+        self.assertEqual(w2["declaration"]["state"], "GUARDED_DECLARATION_ONLY")
+        self.assertEqual(set(w2["declaration"]["volume_slots"]), {"rootfs"})
+        self.assertEqual(w2["declaration"]["typed_fields"]["mp0"]["value"], {"source_kind":"bind","destination_kind":"other"})
+        self.assertEqual(w2["mount_runtime_relation"], "ACCESS_UNAVAILABLE")
+        self.assertEqual(w2["backing_evidence_scope"], "EXISTING_MANAGED_SELECTORS_ONLY")
+        self.assertEqual(w2["workload"]["state"], "BLOCKED_BY_POLICY")
+        self.assertTrue(w2["workload"]["running_guard_qualified"])
+        self.assertFalse(w2["workload"]["cgroup_attribution_verified"])
+        self.assertEqual(w2["pending_evidence"], "OBSERVED")
+        self.assertEqual(w2["snapshot_evidence"], "OBSERVED")
+        self.assertEqual(row["p3_pve_metadata"]["pending_count"], 0)
+        self.assertEqual(row["p3_pve_metadata"]["snapshot_count"], 0)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_w2_approved_scalar_native_fixture_replay(self):
+        _, _, data = self.fixtures(1, 0, "lxc")
+        target = {"type": "lxc", "vmid": "100"}
+        data[("/usr/bin/pveversion", "-v")] = b"pve-manager: 9.0.1\n"
+        data[_target_path("fixture", target, "config")] = blob({"digest": "a"*40, "vmid": 100,
+            "cores": 2, "memory": 512, "swap": 0, "unprivileged": 0, "onboot": False, "sshkeys": "PRIVATE_SENTINEL",
+            "mp0": "/PRIVATE_SENTINEL,mp=/data,ro=0", "net0": "name=PRIVATE_SENTINEL,type=veth,trunks=20;30;31"})
+        data[_target_path("fixture", target, "status/current")] = blob({"status": "running", "pid": 1, "uptime": 10,
+            "vmid": 100, "cpu": 0, "mem": 0, "maxmem": 512*1024**2, "swap": 0})
+        data[("/usr/bin/pvesh", "get", "/nodes/fixture/lxc/100/pending", "--output-format", "json")] = blob([{"key":"memory","value":"512","pending":"1024"},
+            {"key":"mp0","value":"/PRIVATE_SENTINEL,mp=/data,ro=0","pending":"/PRIVATE_SENTINEL,mp=/data,ro=1"},
+            {"key":"net0","pending":"name=PRIVATE_SENTINEL,type=veth,trunks=40"},
+            {"key":"sshkeys","pending":"PRIVATE_SENTINEL"}])
+        path = self.run_case(data, projected=True)
+        w2 = json.loads((path / "guest-000.json").read_text())["w2_native"]
+        self.assertTrue(w2["synthetic_schema_only"])
+        self.assertEqual(w2["declaration"]["typed_fields"]["memory"]["value"], 512*1024**2)
+        self.assertIs(w2["declaration"]["typed_fields"]["onboot"]["value"], False)
+        self.assertEqual(w2["runtime_gauges"]["fields"]["mem"]["value"], 0)
+        self.assertEqual(w2["pending_typed"]["rows"][0]["state"], "PENDING_CHANGE")
+        rows = w2["pending_typed"]["rows"]
+        self.assertIs(rows[1]["fields"]["pending"]["value"]["ro"], True)
+        self.assertEqual(rows[2]["fields"]["pending"]["value"]["trunks"], [[40,40]])
+        self.assertEqual(w2["runtime_attachment_state"], "ACCESS_UNAVAILABLE")
+        self.assertFalse(w2["pending_typed"]["configuration_consistency_verified"])
+        self.assertFalse(w2["current_configuration_verified"])
+        self.assertFalse(w2["additional_actual_fields_authorized"])
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_w2_exact_release_from_sealed_package_evidence_replay(self):
+        _, _, data = self.fixtures(0, 1, "qemu")
+        target = {"type":"qemu", "vmid":"100"}
+        base = _target_path("fixture", target, "config")
+        data[("/usr/bin/pveversion", "-v")] = b"pve-manager: 9.0.1\n"
+        data[raw.HOST_INVENTORY_REGISTRY["host-packages"]] = b"pve-manager\t9.0.1\tall\tii \t\nqemu-server\t9.0.15\tamd64\tii \t\n"
+        data[base] = blob({"digest":"a"*40,"vmid":100,"memory":"current=1024"})
+        data[(*base,"--current","1")] = blob({"digest":"a"*40,"vmid":100,"memory":"current=512"})
+        path = self.run_case(data, projected=True)
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            self.assertEqual(c._w2_saved_release_profile(fd,"qemu",node="fixture"),("qemu","9.0.15"))
+            result = raw._guest_json(fd,"x000-w2-current-config",ex.SEGMENT)
+            self.assertEqual(result["_w2"]["release"],"9.0.15")
+            self.assertTrue(result["_w2"]["fixture_only"])
+            self.assertEqual(result["_w2"]["fields"]["memory"]["value"],512*1024**2)
+            self.assertIsNone(c._w2_capture_guest(fd,(*base,"--current","1"),ex.W2_CURRENT,node="fixture",fixture=False))
+        finally:
+            os.close(fd)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+
+    def test_w2_current_config_stopped_and_running_replay(self):
+        for running, stopped, kind in ((0, 1, "qemu"), (1, 0, "lxc")):
+            with self.subTest(kind=kind):
+                _, _, data = self.fixtures(running, stopped, kind)
+                target = {"type": kind, "vmid": "100"}
+                base = _target_path("fixture", target, "config")
+                cc = (*base, "--current", "1")
+                data[("/usr/bin/pveversion", "-v")] = b"pve-manager: 8.4.1\n"
+                data[base] = blob({"digest":"a"*40, "vmid":100, "memory":1024})
+                data[cc] = blob({"digest":"a"*40, "vmid":100, "memory":512, "sshkeys":"PRIVATE_SENTINEL"})
+                path = self.run_case(data, projected=True)
+                row = json.loads((path / "guest-000.json").read_text())
+                self.assertEqual(row["w2_native"]["declaration"]["typed_fields"]["memory"]["value"], 1024*1024**2)
+                current = row["w2_native"]["current_configuration"]
+                self.assertEqual(current["state"], "CURRENT_CONFIG_REPORTED")
+                self.assertEqual(current["fields"]["memory"]["value"], 512*1024**2)
+                self.assertTrue(current["fixture_only"])
+                self.assertFalse(current["effective_configuration_verified"])
+                self.assertFalse(row["w2_native"]["current_configuration_verified"])
+                self.assertFalse(row["w2_native"]["additional_actual_fields_authorized"])
+                self.assertEqual(tuple(json.loads((path / "x000-w2-current-config.start.json").read_text())["argv"]), cc)
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    plan = json.loads((path / "inventory.json").read_text())
+                    denied, projection = c.production_dispatch(fd, node="fixture", window=self.window,
+                        operation="x000-w2-current-config", plan=plan)
+                    self.assertIsNone(denied.argv)
+                    self.assertIsNone(projection)
+                    self.assertEqual(denied.unavailable_reason, "PROJECTION_UNREVIEWED")
+                finally:
+                    os.close(fd)
+                self.assertEqual(bool(list(path.glob("x000-w2-current-config-*-status.start.json"))), bool(running))
+                self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+                self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_w2_current_config_version_and_digest_fail_closed(self):
+        for version, digest, expected in ((b"pve-manager: 7.4.1\n", "a"*40, "ACCESS_UNAVAILABLE"),
+                                         (b"pve-manager: 9.0.1\n", "b"*40, "UNCERTAIN_EXECUTION")):
+            with self.subTest(version=version):
+                _, _, data = self.fixtures(0, 1, "qemu")
+                t = {"type":"qemu", "vmid":"100"}
+                base = _target_path("fixture", t, "config")
+                data[("/usr/bin/pveversion", "-v")] = version
+                data[(*base, "--current", "1")] = blob({"digest":digest,"vmid":100,"memory":512})
+                path = self.run_case(data, projected=True)
+                row = json.loads((path / "guest-000.json").read_text())
+                self.assertEqual(row["source_states"][ex.W2_CURRENT], expected)
+                self.assertEqual(row["w2_native"]["current_configuration"]["state"], "ACCESS_UNAVAILABLE")
+                self.assertFalse(row["w2_native"]["current_configuration_verified"])
+                self.assertFalse(list(path.glob("x000-w2-current-config-*-status.start.json")))
+                self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+                self.assertIsNone(c._w2_capture_guest(None, (*base, "--current", "1"), ex.W2_CURRENT, node="fixture", fixture=False))
+                self.assertIsNone(c._w2_fixture_guest((*base, "--snapshot", "arbitrary"), ex.W2_CURRENT))
+
+    def test_w2_workload_fixture_route_and_replay(self):
+        _, _, data = self.fixtures(1, 1, 'qemu')
+        data[('/usr/bin/pveversion','-v')] = b'pve-manager: 9.0.1\n'
+        root = self.base / 'cg-fixture'
+        member = root / 'PRIVATE_SCOPE' / 'PRIVATE_LEAF'
+        member.mkdir(parents=True)
+        (member / 'cgroup.procs').write_text('1\n')
+        (member.parent / 'memory.current').write_text('4096\n')
+        (root / 'memory.max').write_text('8192\n')
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        fields = ['0']*49
+        fields[18] = '123'
+        stamp = {'target':('qemu',100), 'authority':'qemu-scope', 'authority_pid':1,
+                 'root':'/PRIVATE_SCOPE', 'proc_cgroup':'0::/PRIVATE_SCOPE/PRIVATE_LEAF\n',
+                 'proc_stat':'1 (PRIVATE_PROC) S '+' '.join(fields)+'\n',
+                 'boot':'11111111-2222-3333-4444-555555555555','pidns':12,'mntns':13,'cgroupns':14,
+                 'mount_identity':ex._w2_g_identity(fd),'mount_root':'/','filesystem':'cgroup2'}
+        calls = []
+        def observe():
+            calls.append(True)
+            return dict(stamp)
+        try:
+            data[('@w2-workload-fixture','fixture','qemu','100')] = c.W2WorkloadFixture(fd, observe)
+            path = self.run_case(data, projected=True)
+            row = json.loads((path/'guest-000.json').read_text())
+            work = row['w2_native']['workload']
+            self.assertEqual(work['state'],'SYNTHETIC_BOUND')
+            self.assertEqual(work['sample']['local_fields']['memory.current']['value'],4096)
+            self.assertFalse(work['cgroup_attribution_verified'])
+            self.assertEqual(len(calls),2)
+            self.assertEqual(json.loads((path/'guest-001.json').read_text())['w2_native']['workload']['state'],'NOT_APPLICABLE')
+            self.assertFalse(list(path.glob('x001-w2-workload*.start.json')))
+            self.assertTrue(c.verify_receipt(path)['replay']['integrity_verified'])
+            self.assertEqual(len(calls),2)  # replay never calls the observer
+            self.assertNotIn(b'PRIVATE_',b''.join(p.read_bytes() for p in path.iterdir()))
+            dfd = os.open(path,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                plan = json.loads((path/'inventory.json').read_text())
+                denied, kind = c.production_dispatch(dfd,node='fixture',window=self.window,operation='x000-w2-workload',plan=plan)
+                self.assertIsNone(denied.argv)
+                self.assertIsNone(kind)
+            finally:
+                os.close(dfd)
+        finally:
+            os.close(fd)
+
+    def test_w2_workload_inner_drift_stops_target_without_post_reads(self):
+        _, _, data = self.fixtures(1, 0, 'lxc')
+        data[('/usr/bin/pveversion','-v')] = b'pve-manager: 8.4.1\n'
+        root = self.base / 'cg-drift'
+        member = root / 'payload'
+        member.mkdir(parents=True)
+        (member / 'cgroup.procs').write_text('1\n')
+        (member / 'memory.current').write_text('12\n')
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        fields = ['0']*49
+        fields[18] = '123'
+        stamp = {'target':('lxc',100), 'authority':'lxc-limiting-payload', 'authority_pid':1,
+                 'root':'/payload', 'proc_cgroup':'0::/payload\n', 'proc_stat':'1 (proc) S '+' '.join(fields)+'\n',
+                 'boot':'11111111-2222-3333-4444-555555555555','pidns':12,'mntns':13,'cgroupns':14,
+                 'mount_identity':ex._w2_g_identity(fd),'mount_root':'/','filesystem':'cgroup2'}
+        observations = iter((stamp, {**stamp,'mntns':15}))
+        try:
+            data[('@w2-workload-fixture','fixture','lxc','100')] = c.W2WorkloadFixture(fd, lambda: next(observations))
+            path = self.run_case(data, projected=True)
+            row = json.loads((path/'guest-000.json').read_text())
+            self.assertEqual(row['source_states'][ex.W2_WORKLOAD],'UNCERTAIN_EXECUTION')
+            self.assertNotIn('sample',row['w2_native']['workload'])
+            self.assertFalse(list(path.glob('x000-w2-workload-post-*.start.json')))
+            self.assertTrue(c.verify_receipt(path)['replay']['integrity_verified'])
+        finally:
+            os.close(fd)
+
+    def test_w2_native_release_work_assignment_513(self):
+        nodes, rows, _ = self.fixtures(512, 1, "lxc")
+        for mixed in (False, True):
+            if mixed:
+                rows[-1]["type"] = "qemu"
+            inventory = deep._c06_inventory(nodes, rows, "fixture")
+            plan = dict(node="fixture", inventory=inventory, origin_run="run-"+"0"*32,
+                        origin_inventory_sha256="a"*64, projection_profile=deep.PROFILE,
+                        collector_profile=c.PROFILE, metadata_profile=raw.GUEST_METADATA_PROFILE,
+                        qga_metadata_profile=raw.QGA_DIRECT_PROFILE, runtime_profile=raw.GUEST_RUNTIME_PROFILE,
+                        partition_profile=raw.PARTITION_PROFILE, appliance_profile=raw.GUEST_APPLIANCE_PROFILE)
+            generations = {r["type"]+":"+r["vmid"]:"generation" for r in inventory}
+            work = c.build_plan(plan,generations,"host",w2_current=frozenset(("lxc",)))
+            self.assertEqual(len({w.unit.key for w in work}),len(work))
+            self.assertEqual(sum(w.source==ex.W2_CURRENT for w in work),512 if mixed else 513)
+            self.assertEqual(sum(w.source==ex.W2_WORKLOAD for w in work),512)
+            self.assertTrue(all(w.unit.target.startswith("lxc:") for w in work if w.source in (ex.W2_CURRENT,ex.W2_WORKLOAD)))
+            self.assertEqual(sum(w.source=="host-packages" for w in work),1)
+
+    def test_w2_report_cap_retains_existing_evidence_and_replay(self):
+        _, _, data = self.fixtures(0, 1, "qemu")
+        target = {"type": "qemu", "vmid": "100"}
+        store = "s"*100
+        data[_target_path("fixture", target, "config")] = blob({"digest": "a"*40, "vmid": 100,
+            **{f"scsi{i}": f"{store}:vm-100-disk-{i+100000000}" for i in range(128)},
+            **{f"net{i}": "virtio=PRIVATE_SENTINEL,bridge=vmbr0,tag=20,firewall=0" for i in range(32)}})
+        vector = raw._fixed_host_vectors("pve-storage-config", v2=False, window=self.window)[0]
+        data[vector] = blob([{"storage": store, "type": "zfspool", "pool": "tank/vmdata"}])
+        data[ex.P2_HOST_VECTORS["p2-zfs-properties"]] = "".join(
+            f"tank/vmdata/vm-100-disk-{i+100000000}\tvolume\t100\t200\t50\t500\t0\t0\n" for i in range(128)).encode()
+        path = self.run_case(data, projected=True)
+        report = path / "guest-000.json"
+        row = json.loads(report.read_text())
+        self.assertLessEqual(report.stat().st_size, raw.META_CAP)
+        self.assertEqual(row["state"], "GUEST_STOPPED")
+        self.assertEqual(len(row["p2_volume_membership"]), 128)
+        self.assertEqual(len(row["p3_network_declaration"]), 32)
+        self.assertEqual(row["w2_native"]["declaration"]["state"], "DEFERRED_SIZE_LIMIT")
+        self.assertIsNone(row["w2_native"]["declaration"]["volume_slots"])
+        self.assertIsNone(row["w2_native"]["declaration"]["network_slots"])
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL", b"".join(p.read_bytes() for p in path.iterdir()))
+
     def test_bridge_vlan_and_pci_compatibility_capture_replay(self):
         _, _, data = self.fixtures(0)
         vector = raw._fixed_host_vectors("bridge-vlan-runtime",v2=False,window=self.window)[0]
@@ -927,6 +1199,160 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(host["host_control_detail"]["observations"]["p3"]["pbs_native_summary"]["configured_scope_count"],1)
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
+    def test_w3_private_docker_inspect_and_pbs_job_replay(self):
+        _,_,data=self.fixtures(1)
+        target={"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
+        data[_target_path("fixture",target,"config")] = blob({"digest":"a"*40,"vmid":100,"rootfs":"pool:subvol-100-disk-0,size=8G","net0":"name=eth0,bridge=vmbr0,tag=20,firewall=0,type=veth"})
+        data[raw._fixed_host_vectors("pve-storage-config",v2=False,window=self.window)[0]] = blob([{"storage":"pool","type":"zfspool","pool":"tank"}])
+        data[fixed_lxc_argv(target,Operation.DEB)]=b"docker.io\t26.1.0\tamd64\tii \t\n"
+        data[("/usr/sbin/pct","exec","100","--",*raw.GUEST_APPLIANCE_REGISTRY["app-docker-unit"])]=b"Id=docker.service\nLoadState=loaded\nActiveState=active\nMainPID=42\n"
+        ident="a"*64; route=f"/containers/{ident}/json"
+        container={"Id":ident,"ImageID":"sha256:"+"b"*64,"State":"running","Ports":[],"Mounts":[],"NetworkSettings":{"Networks":{}},"Labels":{}}
+        responses={"/containers/json?all=1":[container],"/images/json?all=1":[],"/volumes":{"Volumes":[]},
+                   route:{"Id":ident,"HostConfig":{"RestartPolicy":{"Name":"no","MaximumRetryCount":0},"Memory":123456789,
+                   "CapAdd":["SYS_ADMIN"],"Privileged":False},"State":{"Health":{"Status":"healthy","Log":["PRIVATE_SENTINEL"]}},
+                   "Mounts":[{"Type":"bind","RW":False,"Source":"/PRIVATE_SENTINEL"}]}}
+        dispositions={**dict.fromkeys(responses,"PARTIAL"),"/networks":"TRANSPORT_FAILED"}
+        data[("/usr/sbin/pct","exec","100","--",*ex.P3_DOCKER_VECTOR)]=blob({"guard":"DIRECT_LISTENER_PINNED","responses":responses,"dispositions":dispositions})
+        def get(path):
+            if path=="version":return {"version":"4.0.20"}
+            if path=="admin/datastore/store0/snapshots":
+                return [{"backup-type":"ct","backup-id":"100","backup-time":1700000000,"protected":True,"verification":{"state":"ok"}}]
+            if path=="admin/datastore/store1/snapshots":
+                return [{"backup-type":"ct","backup-id":"100","backup-time":1700000000}]
+            return []
+        data[ex.P3_PBS_VECTOR]=blob(ex._p3_pbs_native_detail(get,("store0","store1"),namespace_children=False,check=lambda:None,job_metadata=True))
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_session(path)["integrity_verified"])
+        row=json.loads((path/"guest-000.json").read_text())
+        detail=row["observations"]["w3_docker"]
+        self.assertEqual(detail["inspect_details"][0]["HostConfig"]["Memory"],123456789)
+        self.assertFalse(detail["effective_resources_verified"])
+        self.assertFalse(detail["physical_mount_binding_verified"])
+        self.assertEqual(row["p3_docker_scope"]["visible_counts"]["images"],0)
+        self.assertIsNone(row["p3_docker_scope"]["visible_counts"]["networks"])
+        self.assertEqual(detail["inspect_details"][0]["Mounts"],[{"Type":"bind","RW":False}])
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+        # Existing C06 Safe and AI export rejection remains enforced.
+        from pve_deepaudit.ai_audit_tools import export_safe_bundle
+        safe=self.base/"safe-denied";safe.mkdir(mode=0o700)
+        with self.assertRaises((ValueError,raw.LocalAuditError,OSError)):raw.write_local_safe_bundle(path,safe)
+        with self.assertRaises(ValueError):export_safe_bundle(path,safe)
+        self.assertEqual(list(safe.iterdir()),[])
+        # Reuse this verified ledger, not an independently edited report.
+        import hashlib
+        from pve_deepaudit.cli import main
+        from contextlib import redirect_stdout
+        from io import StringIO
+        expected_dir = self.base/"expected"; expected_dir.mkdir(mode=0o700)
+        output = self.base/"comparison"; output.mkdir(mode=0o700)
+        def check(kind, selector, field, phase, unit, value):
+            return dict(kind=kind,selector=selector,generation=None if kind=="pbs" else row["generation"],field=field,phase=phase,unit=unit,value=value)
+        sel = "lxc:100/"+ident
+        checks = [check("docker",sel,"Memory","declared","bytes",123456789),
+                  check("docker",sel,"Privileged","declared",None,False),
+                  check("docker",sel,"CapAdd","declared",None,["SYS_ADMIN"]),
+                  check("docker",sel,"MemorySwap","declared","bytes_memory_plus_swap",0),
+                  check("docker",sel,"Memory","effective","bytes",123456789),
+                  check("docker",sel,"health","runtime",None,"healthy"),
+                  check("docker","lxc:100/"+"b"*64,"Memory","declared","bytes",123456789),
+                  check("network","lxc:100","net0.bridge","declared",None,"vmbr0"),
+                  check("network","lxc:100","net0.vlan_tag","declared","vlan_id",20),
+                  check("network","lxc:100","net0.firewall","declared",None,False),
+                  check("volume","lxc:100","rootfs.storage","declared",None,"pool"),
+                  check("volume","lxc:100","rootfs.storage","effective",None,"pool"),
+                  check("volume","lxc:100","rootfs.volume","declared",None,"subvol-100-disk-0"),
+                  check("pbs","target-0","visible_snapshots","runtime","count",1),
+                  check("pbs","target-0","protected_visible_count","runtime","count",1),
+                  check("pbs","target-0","verified_ok_visible_count","runtime","count",1),
+                  check("pbs","target-1","protected_visible_count","runtime","count",0)]
+        expected = {"schema":"pve-deepaudit-local-expected-v1", "session":path.name,
+                    "manifest_sha256":hashlib.sha256((path/"manifest.json").read_bytes()).hexdigest(),
+                    "admission_sha256":None,"fixture_only":True,"node":"fixture","checks":checks}
+        (expected_dir/"expected.json").write_bytes(raw._metadata_bytes(expected)); (expected_dir/"expected.json").chmod(0o600)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["local-compare","--expected",str(expected_dir),str(path),"--output",str(output)]),0)
+        comparison = next(output.iterdir())
+        result = json.loads((comparison/"comparison.json").read_text())
+        self.assertEqual([r["state"] for r in result["checks"]],
+            ["MATCH","MATCH","MATCH","UNKNOWN","UNKNOWN","MATCH","UNKNOWN","MATCH","MATCH","MATCH","MATCH","UNKNOWN","MATCH","MATCH","MATCH","MATCH","UNKNOWN"])
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(["local-compare-verify","--expected",str(comparison),str(expected_dir),str(path)]),0)
+        self.assertFalse(result["identity_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL",(comparison/"comparison.json").read_bytes())
+        # Existing private report pager handles the maximum 8 x 64 mounts
+        # without raising META_CAP or displacing other report evidence.
+        mounts=[{"Type":"volume","Name":"v"*195+str(i),"RW":False} for i in range(64)]
+        records=[{"id":f"{i:064x}","Mounts":mounts} for i in range(8)]
+        pages=raw._guest_report_pages({"state":"PARTIAL","observations":{"w3_docker":{"inspect_details":records}}},0)
+        self.assertGreater(len(pages),1)
+        self.assertTrue(all(len(raw._metadata_bytes(d))<=raw.META_CAP for _,d in pages))
+        self.assertEqual([r for _,d in pages[:-1] for r in d["rows"]],records)
+
+    def test_w3_docker_list_projection_failure_sealed_replay(self):
+        import contextlib
+        import io
+        import stat
+        program={"__name__":"fixture"}
+        exec(compile(ex.P3_DOCKER_PROGRAM,"<fixed-docker-worker>","exec"),program)
+        ident="a"*64; route=f"/containers/{ident}/json"
+        container={"Id":ident,"ImageID":"sha256:"+"b"*64,"State":"running","Ports":[],"Mounts":[],"NetworkSettings":{"Networks":{}},"Labels":{}}
+        image_route="/images/json?all=1"
+        responses={"/containers/json?all=1":[container],image_route:[{"Id":"sha256:"+"c"*64,"RepoTags":["invalid tag PRIVATE_SENTINEL"]}],
+                   "/networks":[],"/volumes":{"Volumes":[]},route:{"Id":ident,"HostConfig":{"RestartPolicy":{"Name":"no","MaximumRetryCount":0},"Memory":1024}}}
+        fake_os=SimpleNamespace(geteuid=lambda:0,lstat=lambda _:SimpleNamespace(st_uid=0,st_mode=stat.S_IFDIR|0o700),
+                 open=lambda *args:3,fstat=lambda _:SimpleNamespace(st_uid=0,st_mode=stat.S_IFSOCK|0o660),close=lambda _:None,
+                 O_PATH=1,O_NOFOLLOW=2,O_CLOEXEC=4)
+        calls=[]
+        def get(fd,path,pid):
+            calls.append(path)
+            return responses[path]
+        program.update(os=fake_os,bounded=lambda *args:"systemd",guard=lambda _:((42,),"inode"),get=get)
+        stdout=io.StringIO()
+        with contextlib.redirect_stdout(stdout):program["main"]()
+        self.assertEqual(calls,[*program["LISTS"],route])
+        _,_,data=self.fixtures(1)
+        target={"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
+        data[fixed_lxc_argv(target,Operation.DEB)]=b"docker.io\t26.1.0\tamd64\tii \t\n"
+        data[("/usr/sbin/pct","exec","100","--",*raw.GUEST_APPLIANCE_REGISTRY["app-docker-unit"])]=b"Id=docker.service\nLoadState=loaded\nActiveState=active\nMainPID=42\n"
+        data[("/usr/sbin/pct","exec","100","--",*ex.P3_DOCKER_VECTOR)]=stdout.getvalue().encode()
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_session(path)["integrity_verified"])
+        row=json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(row["p3_docker_scope"]["visible_counts"],{"containers":1,"images":None,"networks":0,"volumes":0})
+        detail=row["observations"]["w3_docker"]
+        self.assertEqual(detail["inspect_details"][0]["HostConfig"]["Memory"],1024)
+        self.assertEqual(dict((r["route"],r["state"]) for r in detail["request_states"])[image_route],"PARSE_FAILED")
+        self.assertNotIn(b"PRIVATE_SENTINEL",stdout.getvalue().encode())
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+
+    def test_w3_inactive_docker_and_pbs_failure_replay(self):
+        from pve_deepaudit.pbs_readonly import _PBSGetFailure
+        _, _, data = self.fixtures(1)
+        target = {"vmid":"100", "type":"lxc", "route":"pct", "state":"running", "reason":"candidate-only"}
+        data[fixed_lxc_argv(target, Operation.DEB)] = b"docker.io\t26.1.0\tamd64\tii \t\n"
+        data[("/usr/sbin/pct","exec","100","--",*raw.GUEST_APPLIANCE_REGISTRY["app-docker-unit"])] = b"Id=docker.service\nLoadState=loaded\nActiveState=inactive\nMainPID=0\n"
+        def get(route):
+            if route == "version":
+                return {"version":"3.4.0"}
+            if route == "admin/datastore/store1/snapshots":
+                return []
+            raise _PBSGetFailure("TRANSPORT_FAILED")
+        data[ex.P3_PBS_VECTOR] = blob(ex._p3_pbs_native_detail(get, ("store1", "store2"), namespace_children=False, check=lambda:None))
+        path = self.run_case(data, projected=True)
+        self.assertTrue(c.verify_session(path)["integrity_verified"])
+        row = json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(row["p3_docker_scope"]["inventory_state"], "INACTIVE")
+        self.assertFalse(row["p3_docker_scope"]["actual_transport_verified"])
+        self.assertIsNone(json.loads((path/"g000-p3-docker-inventory-read.start.json").read_text())["argv"])
+        host = json.loads((path/"host-report.json").read_text())
+        ref = host["host_control_detail"]["observation_indexes"]["p3"]["pbs_native_results"]
+        index = json.loads((path/ref["file"]).read_text())
+        rows = [row for page in index["pages"] for row in json.loads((path/page["file"]).read_text())["rows"]]
+        self.assertEqual(rows[1]["metadata"]["visible_snapshots"], 0)
+        self.assertEqual(rows[2]["state"], "TRANSPORT_FAILED")
+        self.assertIsNone(rows[2]["metadata"])
+
     def test_p2_freebsd_kernel_and_package_route(self):
         from pve_deepaudit.admin_readonly_runtime import fixed_qga_argv, fixed_appliance_candidate, ApplianceOperation
         _, _, data = self.fixtures(1, kind="qemu")
@@ -960,6 +1386,124 @@ class CollectorTests(unittest.TestCase):
         self.assertIsNone(json.loads((path/"g000-service-files-read.start.json").read_text())["argv"])
         self.assertEqual(guest["source_states"]["service-files"],"UNSUPPORTED")
 
+    def test_w4_host_projection_precision_and_declaration_replay(self):
+        verdict={"outcomes":[("host-process-executables","SUCCESS")],"sealed_evidence":{"host-process-executables":{"stdout":{"bytes":1}}},"projected_fixture":True}
+        with patch.object(deep,"_verified_stdout",side_effect=raw.LocalAuditError("integrity")):
+            with self.assertRaisesRegex(raw.LocalAuditError,"integrity"):
+                deep._host_inventory_detail(None,verdict)
+        _,_,data=self.fixtures(0)
+        vectors=lambda name:raw._fixed_host_vectors(name,v2=False,window=self.window)[0]
+        data[vectors("host-process-executables")]=b"1 /usr/bin/systemd\n2 /opt/PRIVATE_SENTINEL (deleted)\n3\n"
+        data[vectors("host-block-transport")]=blob({"blockdevices":[
+            {"name":"sda","type":"disk","model":"Fixture SSD 1","tran":"sata","size":1000,"serial":"PRIVATE_SENTINEL","wwn":"PRIVATE_SENTINEL","children":[{"name":"sda1","type":"part","model":"PRIVATE_SENTINEL"}]},
+            {"name":"nvme0n1","type":"disk","model":"/PRIVATE_SENTINEL","size":2000},
+            {"name":"zd0","type":"disk","model":"PRIVATE_SENTINEL","size":10}]})
+        data[vectors("personal-zpool-list")]=b"tank\t1.82T\t512G\t-\tONLINE\n"
+        data[vectors("pve-storage-config")]=blob([{"storage":"omitted","type":"dir"},{"storage":"enabled","type":"dir","disable":0},{"storage":"disabled","type":"dir","disable":1}])
+        firewall=("/usr/bin/pvesh","get",ex.P3_PVE_PATHS["p3-firewall-options"].format(node="fixture"),"--output-format","json")
+        data[firewall]=blob({"enable":0,"policy_in":"DROP"})
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
+        host=json.loads((path/"host-report.json").read_text())
+        executable=host["host_inventory_detail"]["namespace_metadata"]["host-process-executables"]
+        obs=executable["observation"]
+        self.assertEqual(executable["state"],"PARTIAL")
+        self.assertEqual((obs["rows_observed"],obs["absolute_paths_observed"],obs["absolute_paths_not_observed"]),(3,2,1))
+        self.assertIsNone(obs["qualified_paths"])
+        self.assertIsNone(obs["unqualified_paths"])
+        self.assertFalse(obs["process_identity_verified"])
+        self.assertEqual(executable["service_label_observation"]["state"],"SOURCE_UNAVAILABLE")
+        rows=lambda field:json.loads((path/f"host-control-{field}-0000.json").read_text())["rows"]
+        disks=rows("control-reported_disks")
+        self.assertEqual([(r["device"],r["model"],r["identity_confidence"]) for r in disks],[("/dev/sda","Fixture SSD 1","path-only"),("/dev/nvme0n1","","path-only")])
+        pool=rows("p2_passive-zfs_pool_capacity")[0]
+        self.assertEqual((pool["size"],pool["allocated"],pool["free"]),("1.82T","512G","-"))
+        self.assertEqual(pool["capacity_precision"],{"size":"APPROXIMATE_DISPLAY","allocated":"APPROXIMATE_DISPLAY","free":"UNAVAILABLE"})
+        self.assertEqual({r["storage"]:r["disabled"] for r in rows("control-storage")},{"omitted":None,"enabled":False,"disabled":True})
+        self.assertFalse(host["host_control_detail"]["observations"]["p3"]["firewall_rules_effective_verified"])
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(f.read_bytes() for f in path.iterdir()))
+        from pve_deepaudit.ai_audit_tools import export_safe_bundle
+        safe=self.base/"safe-denied";safe.mkdir(mode=0o700)
+        with self.assertRaises((ValueError,raw.LocalAuditError,OSError)):raw.write_local_safe_bundle(path,safe)
+        with self.assertRaises(ValueError):export_safe_bundle(path,safe)
+        self.assertEqual(list(safe.iterdir()),[])
+
+    def test_w5_typed_expected_comparison(self):
+        _, _, data = self.fixtures(0, 1)
+        target = {"type":"lxc", "vmid":"100"}
+        data[_target_path("fixture", target, "config")] = blob({"digest":"a"*40,"memory":1024,"onboot":0,"cores":2})
+        vectors = lambda op: raw._fixed_host_vectors(op, v2=False, window=self.window)[0]
+        data[vectors("pve-storage-config")] = blob([{"storage":"pool","type":"dir","disable":0},{"storage":"missing","type":"dir"}])
+        data[vectors("host-block-transport")] = blob({"blockdevices":[{"name":"sda","type":"disk","model":"Fixture SSD","tran":"sata","size":1024}]})
+        data[vectors("personal-zpool-list")] = b"tank\t1.82T\t512G\t-\tONLINE\n"
+        data[ex.P2_HOST_VECTORS["p2-zfs-properties"]] = b"tank/data\tfilesystem\t10\t20\t10\t-\t0\t0\n"
+        path = self.run_case(data, projected=True)
+        import hashlib
+        guest = json.loads((path/"guest-000.json").read_text())
+        expectation = self.base/"expected"; expectation.mkdir(mode=0o700)
+        out = self.base/"comparison-output"; out.mkdir(mode=0o700)
+        def check(kind, selector, field, phase, unit, value, generation=None):
+            return dict(kind=kind,selector=selector,field=field,phase=phase,unit=unit,value=value,generation=generation)
+        checks = [check("storage","pool","disabled","declared",None,False),
+                  check("storage","pool","disabled","effective",None,False),
+                  check("storage","missing","disabled","declared",None,False),
+                  check("storage","absent","disabled","declared",None,False),
+                  check("disk","/dev/sda","model","reported",None,"Fixture SSD"),
+                  check("zpool","tank","size","runtime","bytes",2000),
+                  check("zpool","tank","size","display","display","1.82T"),
+                  check("zpool","tank","allocated","display","display","500G"),
+                  check("zpool","tank","free","display","display","1G"),
+                  check("zfs-dataset","tank/data","quota","declared","bytes",0),
+                  check("guest","lxc:100","onboot","declared",None,False,guest["generation"]),
+                  check("guest","lxc:100","cores","declared","count",3,guest["generation"]),
+                  check("guest","lxc:100","memory","declared","bytes",1024**3,"0"*64)]
+        doc = {"schema":"pve-deepaudit-local-expected-v1", "session":path.name,
+               "manifest_sha256":hashlib.sha256((path/"manifest.json").read_bytes()).hexdigest(),
+               "admission_sha256":None,"fixture_only":True,"node":"fixture","checks":checks}
+        manifest = expectation/"expected.json"
+        def write(doc):
+            manifest.write_bytes(raw._metadata_bytes(doc)); manifest.chmod(0o600)
+        write(doc)
+        comparison = raw.write_local_comparison(expectation,path,out,expected=True)
+        result = json.loads((comparison/"comparison.json").read_text())
+        self.assertEqual([r["state"] for r in result["checks"]],
+            ["MATCH","UNKNOWN","UNKNOWN","UNKNOWN","UNKNOWN","UNKNOWN","MATCH","DIFFERENT","UNKNOWN","MATCH","MATCH","DIFFERENT","UNKNOWN"])
+        self.assertFalse(result["identity_verified"])
+        self.assertTrue(result["fixture_only"])
+        self.assertTrue(raw.verify_local_comparison(comparison,expectation,path,expected=True)["projection_verified"])
+        self.assertEqual(comparison.stat().st_mode & 0o777,0o700)
+        self.assertEqual((comparison/"comparison.json").stat().st_mode & 0o777,0o600)
+        from pve_deepaudit.history import typed_expected_state
+        self.assertEqual(typed_expected_state(False,0),"UNKNOWN")
+        self.assertEqual(typed_expected_state(0,0.0),"MATCH")
+        self.assertEqual(typed_expected_state({"ro":False},{"ro":False,"backup":True}),"MATCH")
+        self.assertEqual(typed_expected_state({"ro":False,"backup":True},{"ro":True}),"UNKNOWN")
+        # Input replacement between analysis and publication is rejected.
+        observation = raw._w5_observation
+        def changed(*args, **kwargs):
+            result = observation(*args, **kwargs)
+            write({**doc,"checks":[{**checks[0],"value":True},*checks[1:]]})
+            return result
+        with patch.object(raw,"_w5_observation",side_effect=changed),self.assertRaises(raw.LocalAuditError):
+            raw.write_local_comparison(expectation,path,out,expected=True)
+        self.assertEqual(list(out.iterdir()),[comparison])
+        write(doc)
+        # An edited expectation is not the approved comparison input.
+        write({**doc,"checks":[{**checks[0],"value":True},*checks[1:]]})
+        with self.assertRaises(raw.LocalAuditError):raw.verify_local_comparison(comparison,expectation,path,expected=True)
+        for bad in ({**doc,"manifest_sha256":"0"*64},{**doc,"fixture_only":False},
+                    {**doc,"checks":[{**checks[0],"value":0}]},{**doc,"checks":[checks[0],checks[0]]},
+                    {**doc,"checks":[{**checks[0],"field":"unapproved"}]}):
+            write(bad)
+            with self.assertRaises(raw.LocalAuditError):raw.compare_local_runs(expectation,path,expected=True)
+        write(doc)
+        manifest.chmod(0o644)
+        with self.assertRaises(raw.LocalAuditError):raw.compare_local_runs(expectation,path,expected=True)
+        manifest.chmod(0o600)
+        # Edited comparison bytes cannot be verified from sealed sources.
+        (comparison/"comparison.json").write_bytes(raw._metadata_bytes({**result,"identity_verified":True}))
+        with self.assertRaises(raw.LocalAuditError):raw.verify_local_comparison(comparison,expectation,path,expected=True)
+
     def test_p2_passive_host_cpu_usb_zpool(self):
         _, _, data=self.fixtures(0)
         vectors=lambda name:raw._fixed_host_vectors(name,v2=False,window=self.window)[0]
@@ -974,7 +1518,7 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(obs["usb_tree"]["uas_interface_rows"],1)
         self.assertFalse(obs["usb_tree"]["disk_attachment_verified"])
         rows=json.loads((path/"host-control-p2_passive-zfs_pool_capacity-0000.json").read_text())["rows"]
-        self.assertEqual(rows,[{"pool":"tank","size":"100G","allocated":"20G","free":"80G","health":"ONLINE"}])
+        self.assertEqual(rows,[{"pool":"tank","size":"100G","allocated":"20G","free":"80G","health":"ONLINE","capacity_precision":dict.fromkeys(("size","allocated","free"),"APPROXIMATE_DISPLAY")}])
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
     def test_p2_storage_dataset_dm_routes_and_replay(self):
@@ -1149,6 +1693,12 @@ class CollectorTests(unittest.TestCase):
             else:
                 self.assertEqual(row["p2_volume_membership_scope"]["state"],"CONFIG_UNQUALIFIED")
                 self.assertNotIn("p2_volume_membership",row)
+            w2 = row["w2_native"]
+            if i == 0:
+                self.assertEqual(w2["backing_evidence"], "METADATA_MATCH_ONLY")
+            else:
+                self.assertIsNone(w2["declaration"]["volume_slots"])
+            self.assertEqual(w2["workload"]["state"], "NOT_APPLICABLE")
         self.assertFalse(list(path.glob("g[0-9]*.start.json")))
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
@@ -1335,6 +1885,9 @@ class CollectorTests(unittest.TestCase):
         result = json.loads((path/"g000-generation-pre-config.result.json").read_text())
         self.assertEqual(result["state"],"COMMAND_FAILED")
         self.assertFalse((path/"g000-kernel-read.start.json").exists())
+        w2 = json.loads((path / "guest-000.json").read_text())["w2_native"]
+        self.assertFalse(w2["workload"]["running_guard_qualified"])
+        self.assertIsNone(w2["declaration"]["volume_slots"])
         self.assertTrue(c.verify_receipt(path)["replay"]["integrity_verified"])
 
     def test_projected_discovery_failure_seals_partial_without_guest_reads(self):

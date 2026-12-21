@@ -19,12 +19,23 @@ import ssl
 from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPSHandler, HTTPRedirectHandler
+from urllib.error import HTTPError
+from http.client import HTTPException
 from .safeio import read_regular_bounded
 
 MAX_RESPONSE = 256_000
 PATHS = ("admin/verify", "admin/gc", "admin/prune")
 SNAPSHOT_PATH = re.compile(r"admin/datastore/[A-Za-z0-9][A-Za-z0-9_.-]{0,100}/snapshots(?:\?ns=[A-Za-z0-9_.%/-]{1,240})?\Z")
 TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}(?:/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}){0,7}\Z")
+
+
+class _PBSGetFailure(ValueError):
+    """Fixed phase label only: never retain endpoint, response or exception text."""
+    def __init__(self, state):
+        if state not in ("ACCESS_UNAVAILABLE", "EXECUTION_FAILED", "TRANSPORT_FAILED", "LIMIT_EXCEEDED", "PARSE_FAILED"):
+            raise ValueError("Unqualified PBS GET failure phase")
+        self.state = state
+        super().__init__(state)
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -68,7 +79,7 @@ def _token(path: Path) -> str:
 
 
 def _get_json(origin: str, path: str, authorization: str,
-              context: ssl.SSLContext, timeout: int) -> tuple[Any, str]:
+              context: ssl.SSLContext, timeout: int, *, classify_failures: bool = False) -> tuple[Any, str]:
     from .pbs_inventory_assurance import is_safe_inventory_path
     from .pbs_job_assurance import is_safe_job_config_path
     if (path not in PATHS and path != "version" and
@@ -79,12 +90,27 @@ def _get_json(origin: str, path: str, authorization: str,
                       headers={"Authorization": authorization,
                                "Accept": "application/json"})
     opener = build_opener(HTTPSHandler(context=context), _NoRedirect())
-    with opener.open(request, timeout=timeout) as response:
-        # No response body can be saved before the size/type checks.
-        if response.status != 200:
-            raise ValueError("PBS read-only GET failed")
-        raw = response.read(MAX_RESPONSE + 1)
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            # No response body can be saved before the size/type checks.
+            if response.status != 200:
+                if classify_failures:
+                    raise _PBSGetFailure("ACCESS_UNAVAILABLE" if response.status in (401, 403) else "EXECUTION_FAILED")
+                raise ValueError("PBS read-only GET failed")
+            raw = response.read(MAX_RESPONSE + 1)
+    except HTTPError as exc:
+        if not classify_failures:
+            raise
+        state = "ACCESS_UNAVAILABLE" if exc.code in (401, 403) else "EXECUTION_FAILED"
+        exc.close()
+        raise _PBSGetFailure(state) from None
+    except (OSError, HTTPException):
+        if not classify_failures:
+            raise
+        raise _PBSGetFailure("TRANSPORT_FAILED") from None
     if len(raw) > MAX_RESPONSE:
+        if classify_failures:
+            raise _PBSGetFailure("LIMIT_EXCEEDED")
         raise ValueError("PBS response exceeds bounded limit")
     def pairs(items):
         result = {}
@@ -97,8 +123,12 @@ def _get_json(origin: str, path: str, authorization: str,
         payload = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs,
                              parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonfinite PBS JSON")))
     except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+        if classify_failures:
+            raise _PBSGetFailure("PARSE_FAILED") from None
         raise ValueError("PBS response was not UTF-8 JSON") from exc
     if not isinstance(payload, dict) or "data" not in payload:
+        if classify_failures:
+            raise _PBSGetFailure("PARSE_FAILED")
         raise ValueError("PBS response missing data envelope")
     return payload["data"], hashlib.sha256(raw).hexdigest()
 

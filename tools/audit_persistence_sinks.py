@@ -17,7 +17,7 @@ SRC = ROOT / "src" / "pve_deepaudit"
 # Pin the reviewed aggregate AST-site count as well as function/primitive
 # categories. A new call inside an already registered function would otherwise
 # quietly inherit a previously reviewed classification.
-EXPECTED_CALLSITES = 209
+EXPECTED_CALLSITES = 215
 
 # The hard-coded registry is reviewed alongside the pre-write projections.
 # A new sink cannot quietly inherit a "safe" label from a generic pattern.
@@ -41,6 +41,16 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
     ("mvp02_collector", "export_native_session", "os.fsync"):
         ("native-archive-publication", "durable private ZIP and directory publication", "0700/0600-private-local", "native-v3-retrieval"),
     # MVP02 I04/I46: bounded C06 supervisor; actual candidate requires consumed Native Context.
+    ("mvp02_execution", "_w2_kernel_dirs", "os.open"):
+        ("fixed-w2-kernel-directory-read", "fixed components and sealed numeric PID/FD; O_RDONLY/O_DIRECTORY/O_NOFOLLOW; no persistence or registered route", "no-write", "review-candidate"),
+    ("mvp02_execution", "_w2_kernel_text", "os.open"):
+        ("fixed-w2-kernel-file-read", "fixed procfs files and derived fdinfo; read-only nofollow 4096-byte cap, transient only", "no-write", "review-candidate"),
+    ("mvp02_execution", "_w2_g_chain", "os.open"):
+        ("fixed-w2-fixture-ancestry-read", "qualified bounded components under synthetic mount dirfd; O_RDONLY/O_DIRECTORY/O_NOFOLLOW; no write or live route", "no-write", "offline-fixture"),
+    ("mvp02_execution", "_w2_g_member", "os.open"):
+        ("fixed-w2-fixture-membership-read", "fixed cgroup.procs, read-only nofollow, 4096-byte bound, transient guarded PID membership only", "no-write", "offline-fixture"),
+    ("mvp02_execution", "_w2_fixture_dirfd_sample", "os.open"):
+        ("fixed-w2-fixture-control-read", "fixed cgroup-v2 control names, synthetic dirfd only; O_RDONLY/O_NOFOLLOW/O_NONBLOCK, 4096-byte bound; no data sink or live route", "no-write", "offline-fixture"),
     ("mvp02_execution", "_p2_usb_field", "path.open"):
         ("fixed-usb-sysfs-read", "fixed sysfs disk and USB ancestor attributes, 128-byte ASCII limit, no identifiers persisted", "offline-host-read", "review-candidate"),
     ("mvp02_execution", "_p2_usb_capture", "os.open"):
@@ -79,6 +89,8 @@ REGISTERED: dict[tuple[str, str, str], tuple[str, str, str, str]] = {
         ("fixed-replay-gate", "single release byte to just-created verifier pipe", "private-fixture", "offline-fixture"),
     ("cli", "do_deep_plan", "sys.stdout.write"):
         ("private-unsigned-plan", "canonical local v3 plan only; no signing, private key or actual audit result", "local-operator-stdout", "native-v3-candidate"),
+    ("mvp02_execution", "_native_w2_workload_worker", "sys.stdout.buffer.write"):
+        ("fixed-workload-receipt-pipe", "approved typed local/ancestor controls and exact release only; raw identities transient; parent validates and seals", "private-session-pipe", "native-v3-candidate"),
     ("mvp02_execution", "_native_guarded_network_worker", "sys.stdout.buffer.write"):
         ("guarded-worker-pipe", "bounded fixed NIC/firewall output only after pre/post identity equality; parent projects before persistence", "private-session-pipe", "native-v3-candidate"),
     # UC STEP 02: 18 explicitly reviewed local-only sites (13 keys).

@@ -5876,7 +5876,7 @@ def _guest_report_pages(row, index):
               "observation_pages": {}}
     documents = []
     try:
-        for section in ("packages", "systemd"):
+        for section in ("packages", "systemd", "w3_docker"):
             metadata = detail["observations"].get(section, {})
             for field, items in list(metadata.items()):
                 if type(items) is not list:
@@ -7770,10 +7770,283 @@ def verify_local_combined_safe(path):
         os.close(fd)
 
 
-def compare_local_runs(previous, current):
-    """Private coverage/count comparison; do not equate selectors to identity."""
+# The opt-in successor uses the same private publication/verification path.
+# All selectors resolve within one source-pinned C06 session; no arbitrary
+# report paths, cross-run incarnation inference, or collection is authorized.
+_EXPECTED_SCHEMA = "pve-deepaudit-local-expected-v1"
+_TYPED_COMPARE_SCHEMA = "pve-deepaudit-local-comparison-v3"
+_W5_FIREWALL = ("enable", "ebtables", "nftables", "policy_in", "policy_out", "policy_forward")
+_W5_DOCKER_UNITS = {"Memory":"bytes", "MemorySwap":"bytes_memory_plus_swap", "NanoCpus":"nano_cpus",
+                    "CpuQuota":"microseconds", "CpuPeriod":"microseconds", "PidsLimit":"count",
+                    "Privileged":None, "CapAdd":None, "CapDrop":None}
+_W5_WORKLOAD_UNITS = {"cpu.weight":"weight", "cpu.max":"microseconds", **dict.fromkeys(
+    ("memory.min", "memory.low", "memory.high", "memory.max", "memory.swap.max", "memory.current", "memory.swap.current"), "bytes")}
+
+
+def _w5_check(check):
+    from . import mvp02_execution as ex
+    if type(check) is not dict or set(check) != {"kind", "selector", "generation", "field", "phase", "unit", "value"}:
+        raise LocalAuditError("Invalid typed expectation fields")
+    kind, selector, generation, field, phase, unit, value = (check[k] for k in
+        ("kind", "selector", "generation", "field", "phase", "unit", "value"))
+    if any(type(v) is not str or not 0 < len(v) <= 512 for v in (kind, selector, field, phase)) or not (unit is None or type(unit) is str):
+        raise LocalAuditError("Invalid typed expectation selector")
+    guest = re.fullmatch(r"(qemu|lxc):([1-9][0-9]{2,8})" + (r"/([0-9a-f]{64})" if kind == "docker" else ""), selector)
+    guest_kind = kind in ("guest", "workload", "network", "volume", "docker")
+    if (guest_kind and (guest is None or not _is_sha(generation))) or (not guest_kind and generation is not None):
+        raise LocalAuditError("Explicit guest generation required")
+    ok = False
+    number = type(value) is int and 0 <= value < 2**64
+    token = ex._p3_token(value)
+    try:
+        if kind == "guest" and phase in ("declared", "current", "pending", "runtime", "effective"):
+            route = {"runtime":"guard-status", "current":ex.W2_CURRENT, "pending":"p3-pending"}.get(phase, "guard-config")
+            spec = ex._w2_field_specs(guest[1], route, [field]).get(field)
+            if spec is not None:
+                expected_unit = spec[-1] if spec[0] in ("uint", "mib", "qmem", "number") else None
+                ok = unit == expected_unit and ex._w2_scalar_value(spec, value, normalized=True) == value and value not in (None, {}, "unknown")
+        elif kind == "workload" and phase in ("runtime", "effective") and field in _W5_WORKLOAD_UNITS:
+            ok = unit == _W5_WORKLOAD_UNITS[field] and ex._w2_g_field(field, {"state":"PARSED", "value":value})
+        elif kind in ("network", "volume") and phase in ("declared", "effective"):
+            slot, _, member = field.partition(".")
+            if kind == "network" and re.fullmatch(r"net[0-9]{1,3}", slot):
+                ok = (member == "bridge" and unit is None and ex._p3_ifname(value) or
+                      member == "vlan_tag" and unit == "vlan_id" and number and 1 <= value <= 4094 or
+                      member == "firewall" and unit is None and type(value) is bool)
+            if kind == "volume" and ex._w2_slot(slot) and re.fullmatch(r"(?:ide|sata|scsi|virtio|unused|mp)[0-9]{1,3}|rootfs|efidisk0|tpmstate0", slot):
+                from .storage_detail_preview import volume_target
+                ok = unit is None and (member == "storage" and token or member == "volume" and type(value) is str and volume_target("fixture:"+value) is not None)
+        elif kind == "docker" and guest[1] == "lxc":
+            if field in _W5_DOCKER_UNITS and phase in ("declared", "effective"):
+                ok = (unit == _W5_DOCKER_UNITS[field] and value is not None and
+                      ex._w3_docker_inspect_fields({"HostConfig":{field:value}})["HostConfig"].get(field) == value)
+            elif field == "health" and phase == "runtime":
+                ok = unit is None and value in ("none", "starting", "healthy", "unhealthy")
+            elif field == "restart_policy" and phase == "declared":
+                ok = unit is None and value in ("no", "always", "unless-stopped", "on-failure")
+        elif kind == "storage" and ex._p3_token(selector) and phase in ("declared", "effective"):
+            ok = field in ("disabled", "shared") and unit is None and type(value) is bool
+        elif kind == "firewall" and selector == "cluster" and phase in ("declared", "effective"):
+            ok = unit is None and field in _W5_FIREWALL and (type(value) is bool if field in _W5_FIREWALL[:3] else value in ("ACCEPT", "DROP", "REJECT"))
+        elif kind == "backup-job" and ex._p3_token(selector) and phase in ("declared", "effective"):
+            ok = unit is None and (field in ("enabled", "all_guests_declared") and type(value) is bool or field == "storage" and token)
+        elif kind == "zpool" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", selector):
+            ok = field in ("size", "allocated", "free") and (phase == "runtime" and unit == "bytes" and number or
+                phase == "display" and unit == "display" and type(value) is str and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[KMGTPEZY]?[B]?", value) is not None)
+        elif kind == "zfs-dataset" and ex._p2_name(selector) and "@" not in selector:
+            ok = unit == "bytes" and number and (phase == "declared" and field in ("quota", "reservation", "volsize") or phase == "runtime" and field in ("used", "available", "referenced"))
+        elif kind == "disk" and re.fullmatch(r"/dev/(?:sd[a-z]+|nvme[0-9]+n[0-9]+)", selector):
+            ok = field == "model" and phase == "reported" and unit is None and type(value) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+ -]{0,119}", value) is not None
+        elif kind == "pbs" and phase == "runtime":
+            ok = (selector == "server" and field == "version" and unit is None and token or
+                  re.fullmatch(r"target-[0-7]", selector) is not None and field in ("visible_snapshots", "protected_visible_count", "verified_ok_visible_count") and unit == "count" and number or
+                  re.fullmatch(r"store-[0-3]", selector) is not None and field in ("total", "used", "avail") and unit == "bytes" and number)
+        elif kind == "host" and selector == "node" and phase == "runtime":
+            ok = field == "pve-manager" and unit is None and token
+    except (ValueError, TypeError, KeyError, RecursionError):
+        ok = False
+    if not ok:
+        raise LocalAuditError("Unregistered or ill-typed expectation")
+    return (kind, selector, generation, field, phase)
+
+
+def _w5_unique(rows, key, value):
+    matches = [row for row in rows if row.get(key) == value]
+    return matches[0] if len(matches) == 1 else {}
+
+
+def _w5_host_rows(fd, host, section, field):
+    # All index/page bytes were already reconstructed by the C06 verifier.
+    control = host.get("host_control_detail", {})
+    inline = control.get("observations", {}).get(section, {}).get(field)
+    if type(inline) is list:
+        return inline, ["host-report.json"]
+    index = control.get("observation_indexes", {}).get(section, {}).get(field)
+    if index is None:
+        return [], []
+    name = f"host-control-{section}-{field}"
+    doc = _meta(fd, name+"-index.json")
+    rows, refs = [], [name+"-index.json"]
+    for i, ref in enumerate(doc["pages"]):
+        filename = f"{name}-{i:04d}.json"
+        if ref["file"] != filename:
+            raise LocalAuditError("Unexpected typed comparison page")
+        rows.extend(_meta(fd, filename)["rows"]); refs.append(filename)
+    if len(rows) != doc["rows"] or len(rows) != index["count"]:
+        raise LocalAuditError("Typed comparison page count mismatch")
+    return rows, refs
+
+
+def _w5_observation(fd, host, guests, report, check):
+    kind, selector, generation, field, phase = (check[k] for k in ("kind","selector","generation","field","phase"))
+    if phase == "effective":
+        return None, "EFFECTIVE_NOT_VERIFIED", [], []
+    if kind in ("guest", "workload", "network", "volume", "docker"):
+        guest, filename = guests.get(selector.partition("/")[0], ({}, None))
+        if (not guest or generation != guest.get("generation") or report.get("inventory_drift_state") != "ENDPOINTS_MATCH" or
+                guest.get("state") in ("UNKNOWN", "TARGET_CHANGED", "ACCESS_UNAVAILABLE", "DEFERRED_SIZE_LIMIT")):
+            return None, "TARGET_UNQUALIFIED", [], []
+        w2 = guest.get("w2_native", {})
+        declaration = w2.get("declaration", {})
+        ops, refs = declaration.get("evidence_operations", []), [filename]
+        if kind == "guest":
+            scope = {"declared":"declaration", "current":"current_configuration", "runtime":"runtime_gauges", "pending":"pending_typed"}[phase]
+            detail = w2.get(scope, {})
+            if phase == "pending":
+                pending = _w5_unique(detail.get("rows", []), "key", field)
+                entry = pending.get("fields", {}).get("pending", {}) if pending.get("state") in ("PENDING_CHANGE","PENDING_ADD") else {}
+            else:
+                entry = detail.get("typed_fields" if phase == "declared" else "fields", {}).get(field, {})
+            state = {"declared":"DECLARED_API_REPORTED", "current":"CURRENT_CONFIG_REPORTED", "runtime":"OBSERVED_RUNTIME", "pending":"DECLARED_API_REPORTED"}[phase]
+            if phase != "declared": ops = [detail["evidence_operation"]] if "evidence_operation" in detail else []
+            if (entry.get("state") == state and entry.get("unit") == check["unit"] and
+                    (phase != "declared" or declaration.get("state") in ("DECLARATION_ONLY", "GUARDED_DECLARATION_ONLY")) and
+                    (phase != "current" or detail.get("state") == "CURRENT_CONFIG_REPORTED")):
+                return entry.get("value"), state, ops, refs
+        elif kind == "workload":
+            detail = w2.get("workload", {})
+            sample = detail.get("sample", {})
+            entry = sample.get("local_fields", {}).get(field, {})
+            if (detail.get("state") in ("SYNTHETIC_BOUND","OBSERVED_RUNTIME") and sample.get("before_after_match") is True and entry.get("state") == "PARSED" and
+                    (sample.get("attribution_verified") is True or report.get("fixture_only") is True and sample.get("fixture_only") is True)):
+                return entry["value"], "LOCAL_CGROUP_ONLY", [detail["evidence_operation"]], refs
+        elif kind in ("network", "volume") and declaration.get("state") in ("DECLARATION_ONLY","GUARDED_DECLARATION_ONLY"):
+            slot, member = field.split(".", 1)
+            candidates = guest.get("p3_network_declaration" if kind == "network" else "p2_volume_membership") or []
+            row = _w5_unique(candidates, "slot", slot)
+            value = row.get("firewall_declared" if member == "firewall" else member)
+            if member == "firewall":
+                from . import mvp02_execution as ex
+                value = ex._p3_flag(value)
+            return value, "DECLARED_LABEL_ONLY", row.get("evidence_ids", ops), refs
+        elif kind == "docker":
+            detail = guest.get("observations", {}).get("w3_docker", {})
+            rows = detail.get("inspect_details", [])
+            pages = guest.get("observation_pages", {}).get("w3_docker", {}).get("inspect_details", {})
+            if pages:
+                rows = []
+                for i, ref in enumerate(pages["pages"]):
+                    name = filename.removesuffix(".json")+f"-w3_docker-inspect_details-{i:04d}.json"
+                    if ref["file"] != name:
+                        raise LocalAuditError("Unexpected Docker comparison page")
+                    rows.extend(_meta(fd, name)["rows"]); refs.append(name)
+                if len(rows) != pages["count"]:
+                    raise LocalAuditError("Docker comparison page count mismatch")
+            row = _w5_unique(rows, "id", selector.partition("/")[2])
+            value = (row.get("State", {}).get("Health", {}).get("Status") if field == "health" else
+                     row.get("restart_policy", {}).get("name") if field == "restart_policy" else row.get("HostConfig", {}).get(field))
+            return value, "INSPECT_METADATA_ONLY", [detail["sealed_operation"]] if "sealed_operation" in detail else [], refs
+        return None, "SOURCE_UNQUALIFIED", ops, refs
+    if kind == "host":
+        return host.get("pve_version", {}).get(field), "REPORTED_VERSION", ["pve-version"], ["host-report.json"]
+    if kind == "firewall":
+        value = host.get("host_control_detail", {}).get("observations", {}).get("p3", {}).get("p3-firewall-options") or {}
+        return value.get(field), "EXPLICIT_DECLARATION", ["p3-firewall-options"], ["host-report.json"]
+    section, name, key, source = {"storage":("control","storage","storage","pve-storage-config"),
+        "backup-job":("control","backup_jobs","job_id","pve-backup-jobs"), "disk":("control","reported_disks","device","host-block-transport"),
+        "zpool":("p2_passive","zfs_pool_capacity","pool","personal-zpool-list"), "zfs-dataset":("p2_passive","p2_zfs_properties","name","p2-zfs-properties"),
+        "pbs":("p3","pbs_native_results","slot","p3-pbs-native-detail")}[kind]
+    rows, refs = _w5_host_rows(fd, host, section, name)
+    if kind == "pbs":
+        category = "version" if field == "version" else "snapshots" if field in ("visible_snapshots", "protected_visible_count", "verified_ok_visible_count") else "status"
+        row = _w5_unique([r for r in rows if r.get("kind") == category and r.get("state") == "PARTIAL"], key, selector)
+        metadata = row.get("metadata") or {}
+        value = metadata.get(field) if category != "status" or metadata.get("capacity_visible") is True else None
+        if category == "snapshots" and field != "visible_snapshots" and type(metadata.get("visible_snapshots")) is int:
+            snapshots, extra_refs = _w5_host_rows(fd, host, "p3", "pbs_native_snapshots")
+            refs += extra_refs
+            visible = [r for r in snapshots if r.get("slot") == selector]
+            if len(visible) == metadata["visible_snapshots"]:
+                if field == "protected_visible_count" and all(type(r.get("protected")) is bool for r in visible):
+                    value = sum(r["protected"] for r in visible)
+                elif field == "verified_ok_visible_count" and all(r.get("verification") in ("ok", "failed", "absent") for r in visible):
+                    value = sum(r["verification"] == "ok" for r in visible)
+        return value, "PERMISSION_FILTERED_SCOPE_ONLY", [source], refs
+    row = _w5_unique(rows, key, selector)
+    value = row.get(field)
+    if kind == "disk":
+        # Path/model matching cannot establish the expected device identity.
+        return None, "PHYSICAL_IDENTITY_UNVERIFIED", [source], refs
+    if kind == "zpool":
+        if phase != "display" or row.get("capacity_precision", {}).get(field) != "APPROXIMATE_DISPLAY":
+            return None, "EXACT_BYTES_UNAVAILABLE", [source], refs
+        return value, "APPROXIMATE_DISPLAY_ONLY", [source], refs
+    return value, "EXPLICIT_DECLARATION" if phase == "declared" else "REPORTED_EXACT_UNIT", [source], refs
+
+
+def _compare_expected(expected_dir, current):
+    from . import mvp02_collector as collector
+    from .history import typed_expected_state
+    _disjoint_output(expected_dir, current)
+    fd = _private_dir(expected_dir)
+    try:
+        if set(_file_snapshot(fd)) != {"expected.json"}:
+            raise LocalAuditError("Expected manifest directory must contain only expected.json")
+        expected = _meta(fd, "expected.json")
+        digest = _read_blob(fd, "expected.json", META_CAP)["sha256"]
+    finally:
+        os.close(fd)
+    if (type(expected) is not dict or set(expected) != {"schema","session","manifest_sha256","admission_sha256","fixture_only","node","checks"}
+            or expected["schema"] != _EXPECTED_SCHEMA or expected["session"] != Path(current).name or not _is_sha(expected["manifest_sha256"])
+            or type(expected["fixture_only"]) is not bool or type(expected["checks"]) is not list or not 1 <= len(expected["checks"]) <= 64):
+        raise LocalAuditError("Invalid expected manifest binding or bound")
+    keys = [_w5_check(row) for row in expected["checks"]]
+    if len(set(keys)) != len(keys):
+        raise LocalAuditError("Duplicate typed expectation")
+    fd = _private_dir(current)
+    try:
+        manifest = _meta(fd, "manifest.json")
+        if (_read_blob(fd, "manifest.json", META_CAP)["sha256"] != expected["manifest_sha256"] or manifest.get("node") != expected["node"]):
+            raise LocalAuditError("Expected manifest does not bind this sealed run")
+        if expected["fixture_only"]:
+            if expected["admission_sha256"] is not None or manifest.get("fixture_only") is not True:
+                raise LocalAuditError("Expected fixture binding mismatch")
+            receipt = collector.verify_session(current)
+        else:
+            receipt = collector.verify_native_session(current, expected_admission_sha256=expected["admission_sha256"])
+        if receipt.get("integrity_verified") is not True:
+            raise LocalAuditError("Unverified C06 comparison input")
+        report = _meta(fd, "report.json")
+        host = _meta(fd, "host-report.json")
+        guests = {}
+        requested_guests = {key[1].partition("/")[0] for key in keys if key[0] in ("guest","workload","network","volume","docker")}
+        if requested_guests:
+            for i in range(report["guest_reports"]):
+                _check_derived_deadline()
+                filename = f"guest-{i:03d}.json"
+                guest = _meta(fd, filename)
+                key = guest["type"]+":"+str(guest["vmid"])
+                if key in requested_guests:
+                    if key in guests:
+                        raise LocalAuditError("Ambiguous sealed guest selector")
+                    guests[key] = (guest, filename)
+        rows = []
+        for check in expected["checks"]:
+            _check_derived_deadline()
+            observed, qualification, sources, files = _w5_observation(fd, host, guests, report, check)
+            state = typed_expected_state(check["value"], observed)
+            if observed is None and qualification not in ("EFFECTIVE_NOT_VERIFIED", "TARGET_UNQUALIFIED", "PHYSICAL_IDENTITY_UNVERIFIED", "EXACT_BYTES_UNAVAILABLE"):
+                qualification = "SOURCE_UNQUALIFIED"
+            rows.append({**check, "observed":observed, "state":state, "qualification":qualification,
+                         "evidence_operations":sources, "evidence_documents":files})
+        result = {"schema":_TYPED_COMPARE_SCHEMA, "private_only":True, "identity_verified":False, "full_inventory_verified":False,
+                  "fixture_only":expected["fixture_only"], "session":expected["session"], "expected_sha256":digest,
+                  "manifest_sha256":expected["manifest_sha256"], "admission_sha256":expected["admission_sha256"],
+                  "report_sha256":_read_blob(fd,"report.json",META_CAP)["sha256"], "checks":rows,
+                  "warning":"Scoped observations only; no deletion, remediation, physical identity or actual effective-state proof."}
+        if len(_metadata_bytes(result)) > META_CAP:
+            raise LocalAuditError("Typed comparison exceeds metadata limit; split expectations")
+        return result
+    finally:
+        os.close(fd)
+
+
+def compare_local_runs(previous, current, *, expected=False):
+    """Private coverage/count or opt-in typed comparison; selectors are not identity."""
+    if type(expected) is not bool:
+        raise LocalAuditError("Invalid comparison mode")
     with _raw_inputs(previous, current) as check:
-        report = _compare_local_runs(previous, current)
+        report = _compare_expected(previous, current) if expected else _compare_local_runs(previous, current)
         check()
         return report
 
@@ -7813,17 +8086,17 @@ def _compare_local_runs(previous, current):
             "warning": "Coverage changes are not proof of identity, remediation, or actual inventory change."}
 
 
-def write_local_comparison(previous, current, output):
+def write_local_comparison(previous, current, output, *, expected=False):
     _disjoint_output(output, previous, current)
     with _raw_inputs(previous, current) as check:
-        return _write_local_documents(output, "comparison", (("comparison.json", compare_local_runs(previous, current)),), check_inputs=check)
+        return _write_local_documents(output, "comparison", (("comparison.json", compare_local_runs(previous, current, expected=expected)),), check_inputs=check)
 
 
-def verify_local_comparison(path, previous, current):
+def verify_local_comparison(path, previous, current, *, expected=False):
     """Verify a private comparison without asserting common physical identity."""
     with _raw_inputs(previous, current) as check:
-        before = (verify_local(previous), verify_local(current))
-        report = compare_local_runs(previous, current)
+        before = None if expected else (verify_local(previous), verify_local(current))
+        report = compare_local_runs(previous, current, expected=expected)
         fd = _private_dir(path)
         try:
             snapshot = _file_snapshot(fd)
@@ -7832,9 +8105,9 @@ def verify_local_comparison(path, previous, current):
             actual = _read_blob(fd, "comparison.json", META_CAP, metadata=True)
             legacy = {k: v for k, v in report.items() if k != "identity_qualification"}
             legacy["schema"] = COMPARE_SCHEMA
-            if actual not in (_metadata_bytes(report), _metadata_bytes(legacy)):
+            if actual != _metadata_bytes(report) and (expected or actual != _metadata_bytes(legacy)):
                 raise LocalAuditError("Comparison differs from raw-derived projection")
-            if (verify_local(previous), verify_local(current)) != before:
+            if not expected and (verify_local(previous), verify_local(current)) != before:
                 raise LocalAuditError("Raw changed during comparison verification")
             check()
             _finish_snapshot(path, fd, snapshot)

@@ -973,11 +973,13 @@ def main(argv: list[str] | None = None) -> int:
         p_local_document.add_argument("first", type=Path)
         p_local_document.add_argument("second", type=Path)
         p_local_document.add_argument("--output", required=True, type=Path)
+        if writer == "write_local_comparison":
+            p_local_document.add_argument("--expected", action="store_true", help="First argument is a private expected.json directory; second is the exact sealed C06 run")
         def do_local_document(a, writer=writer):
             from .local_audit import write_local_combined_report, write_local_combined_safe, write_local_comparison
             fn = {"write_local_combined_report": write_local_combined_report,
                   "write_local_combined_safe": write_local_combined_safe, "write_local_comparison": write_local_comparison}[writer]
-            path = fn(a.first, a.second, a.output)
+            path = fn(a.first, a.second, a.output, **({"expected": True} if getattr(a, "expected", False) else {}))
             # Safe export status may be shared; the operator already knows
             # the requested parent. Private report/comparison paths stay local.
             print(path.name if writer == "write_local_combined_safe" else path)
@@ -987,9 +989,10 @@ def main(argv: list[str] | None = None) -> int:
     p_local_compare_verify.add_argument("report_dir", type=Path)
     p_local_compare_verify.add_argument("previous_run", type=Path)
     p_local_compare_verify.add_argument("current_run", type=Path)
+    p_local_compare_verify.add_argument("--expected", action="store_true", help="Verify typed comparison with the original expected.json directory")
     def do_local_compare_verify(a):
         from .local_audit import verify_local_comparison
-        print(json.dumps(verify_local_comparison(a.report_dir, a.previous_run, a.current_run), sort_keys=True))
+        print(json.dumps(verify_local_comparison(a.report_dir, a.previous_run, a.current_run, **({"expected": True} if a.expected else {})), sort_keys=True))
         return 0
     p_local_compare_verify.set_defaults(func=do_local_compare_verify)
     p_local_combined_verify = commands.add_parser("local-combined-report-verify", help="Offline exact linked report verification")

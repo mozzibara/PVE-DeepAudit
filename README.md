@@ -1108,6 +1108,48 @@ restore, prune, identity discovery or other mutation is executed.
 For the exact privacy assumptions and unresolved endpoint-by-endpoint gaps,
 see `docs/P0-RUNTIME-PBS-V0520.md`.
 
+### Private typed expected-versus-observed comparison (MVP03 candidate)
+
+The existing `local-compare` and `local-compare-verify` two-run mode remains
+unchanged. The opt-in mode takes an owner-private (0700) directory containing
+only `expected.json` (0600), an exact source-pinned sealed C06 run, and a
+separate private output directory. Use absolute paths. It does not collect,
+retrieve, export, sign, repair, or apply a desired configuration.
+
+```sh
+pve-deepaudit local-compare --expected /private/expected /private/run-id --output /private/comparisons
+pve-deepaudit local-compare-verify --expected /private/comparisons/comparison-id /private/expected /private/run-id
+```
+
+`expected.json` has schema `pve-deepaudit-local-expected-v1`, `session` (exact
+run directory name), `manifest_sha256` (exact manifest file digest),
+`admission_sha256` (independently supplied Native admission digest),
+`fixture_only` (false for Native; true and null admission only for synthetic
+C06 fixtures), `node`, and `checks` (1–64 distinct entries). Example check:
+
+```json
+{"kind":"storage","selector":"example-store","generation":null,"field":"disabled","phase":"declared","unit":null,"value":false}
+```
+
+The fixed check families are guest (approved W2 typed fields, phases declared,
+current, pending, runtime), workload (local CPU/memory control values),
+network/volume (declared slot labels), Docker (exact container ID, approved
+Inspect resources, privileges, caps, restart/health), storage/backup-job
+(explicit declarations), firewall (cluster options), ZFS dataset (exact
+byte-valued properties), zpool (display strings, not exact bytes), disk
+(reported model without physical identity), PBS (version, visible capacity,
+visible snapshot/protected/verification counts), and host PVE version. Guest
+selectors use `lxc:100` or `qemu:100` and the exact report generation; Docker
+uses `lxc:100/<full container ID>`. PBS `store-N` and `target-N` are labels only
+within the bound session. Effective state is UNKNOWN when not established.
+Absent, incompatible, unqualified, conflicting or unmatched evidence stays
+UNKNOWN, not deletion or repair. A matching label does not prove physical
+identity. A pool display match does not establish byte equality. Results use
+`pve-deepaudit-local-comparison-v3` with exact input digests and evidence
+references, and stay private. The existing 64 KiB limit applies to both input
+and output; split oversized expectations. Use the matching source version for
+historical sealed replay; the old v1/v2 comparison verifier remains supported.
+
 ## v0.5.21: P1 optional-source read-only diagnostics
 
 Default read-only collection includes bounded, source-projected node RRD daily
