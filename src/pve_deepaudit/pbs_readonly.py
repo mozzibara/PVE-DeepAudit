@@ -79,7 +79,7 @@ def _token(path: Path) -> str:
 
 
 def _get_json(origin: str, path: str, authorization: str,
-              context: ssl.SSLContext, timeout: int) -> tuple[Any, str]:
+              context: ssl.SSLContext, timeout: int, *, classify_failures: bool = False) -> tuple[Any, str]:
     from .pbs_inventory_assurance import is_safe_inventory_path
     from .pbs_job_assurance import is_safe_job_config_path
     if (path not in PATHS and path != "version" and
@@ -94,16 +94,24 @@ def _get_json(origin: str, path: str, authorization: str,
         with opener.open(request, timeout=timeout) as response:
             # No response body can be saved before the size/type checks.
             if response.status != 200:
-                raise _PBSGetFailure("ACCESS_UNAVAILABLE" if response.status in (401, 403) else "EXECUTION_FAILED")
+                if classify_failures:
+                    raise _PBSGetFailure("ACCESS_UNAVAILABLE" if response.status in (401, 403) else "EXECUTION_FAILED")
+                raise ValueError("PBS read-only GET failed")
             raw = response.read(MAX_RESPONSE + 1)
     except HTTPError as exc:
+        if not classify_failures:
+            raise
         state = "ACCESS_UNAVAILABLE" if exc.code in (401, 403) else "EXECUTION_FAILED"
         exc.close()
         raise _PBSGetFailure(state) from None
     except (OSError, HTTPException):
+        if not classify_failures:
+            raise
         raise _PBSGetFailure("TRANSPORT_FAILED") from None
     if len(raw) > MAX_RESPONSE:
-        raise _PBSGetFailure("LIMIT_EXCEEDED")
+        if classify_failures:
+            raise _PBSGetFailure("LIMIT_EXCEEDED")
+        raise ValueError("PBS response exceeds bounded limit")
     def pairs(items):
         result = {}
         for key, value in items:
@@ -114,10 +122,14 @@ def _get_json(origin: str, path: str, authorization: str,
     try:
         payload = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs,
                              parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonfinite PBS JSON")))
-    except (ValueError, UnicodeDecodeError, RecursionError):
-        raise _PBSGetFailure("PARSE_FAILED") from None
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+        if classify_failures:
+            raise _PBSGetFailure("PARSE_FAILED") from None
+        raise ValueError("PBS response was not UTF-8 JSON") from exc
     if not isinstance(payload, dict) or "data" not in payload:
-        raise _PBSGetFailure("PARSE_FAILED")
+        if classify_failures:
+            raise _PBSGetFailure("PARSE_FAILED")
+        raise ValueError("PBS response missing data envelope")
     return payload["data"], hashlib.sha256(raw).hexdigest()
 
 

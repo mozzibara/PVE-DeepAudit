@@ -702,7 +702,7 @@ class ExecutionTests(unittest.TestCase):
                 def get(path):
                     if path == "version":
                         return {"version": "3.4.0"}
-                    return pbs._get_json("https://fixture.invalid:8007", path, "fixture", None, 1)[0]
+                    return pbs._get_json("https://fixture.invalid:8007", path, "fixture", None, 1, classify_failures=True)[0]
                 with patch.object(pbs, "build_opener", return_value=opener):
                     receipt = e._p3_pbs_native_detail(get, ("store1",), namespace_children=False, check=lambda:None)
                 record = receipt["results"][1]
@@ -721,6 +721,133 @@ class ExecutionTests(unittest.TestCase):
                     record["metadata"] = {"private": "PRIVATE"}
                     with self.assertRaises(ValueError):
                         e._p3_pbs_native_receipt(receipt)
+
+    def test_w3_docker_inspect_minimization_and_request_phases(self):
+        import contextlib
+        import io
+        import stat
+        from copy import deepcopy
+        program = {"__name__":"fixture"}
+        exec(compile(e.P3_DOCKER_PROGRAM,"<fixed-docker-worker>","exec"),program)
+        ids = [f"{n:064x}" for n in range(1,10)]
+        routes = [f"/containers/{ident}/json" for ident in ids]
+        rows = [{"Id":ident,"ImageID":"sha256:"+"b"*64,"State":"running","Ports":[],
+                 "Mounts":[{"Type":"volume","Name":"safe-volume"}],"NetworkSettings":{"Networks":{}},"Labels":{}} for ident in ids]
+        policy = {"Name":"no","MaximumRetryCount":0}
+        inspect = {"Id":ids[0],"HostConfig":{"RestartPolicy":policy,"Memory":0,"MemorySwap":-1,
+                   "NanoCpus":10**9,"CpuQuota":-1,"CpuPeriod":100000,"PidsLimit":None,"Privileged":False,
+                   "CapAdd":["CAP_NET_ADMIN","NET_ADMIN"],"CapDrop":None,"Binds":["PRIVATE_SENTINEL"]},
+                   "State":{"Health":{"Status":"unhealthy","Log":["PRIVATE_SENTINEL"]}},
+                   "Mounts":[{"Type":"volume","Name":"safe-volume","RW":False,"Destination":"/PRIVATE_SENTINEL"},
+                             {"Type":"bind","RW":True,"Source":"/PRIVATE_SENTINEL"},
+                             {"Type":"volume","Name":"PRIVATE_SENTINEL","RW":False}],
+                   "Config":{"Env":["PRIVATE_SENTINEL"]}}
+        clean = e._w3_docker_inspect_fields(inspect,["safe-volume"])
+        self.assertEqual(clean,program["_w3_docker_inspect_fields"](inspect,["safe-volume"]))
+        self.assertEqual(clean["HostConfig"]["CapAdd"],["NET_ADMIN"])
+        self.assertIsNone(clean["HostConfig"]["PidsLimit"])
+        self.assertEqual(clean["HostConfig"]["Memory"],0)
+        self.assertEqual(clean["HostConfig"]["MemorySwap"],-1)
+        self.assertIs(clean["HostConfig"]["Privileged"],False)
+        self.assertEqual(clean["Mounts"],[{"Type":"volume","Name":"safe-volume","RW":False},
+                         {"Type":"bind","RW":True},{"Type":"volume","RW":False}])
+        self.assertNotIn("PRIVATE_SENTINEL",json.dumps(clean))
+        for key,value in (("Memory",True),("PidsLimit",-2),("CapAdd",["PRIVATE_SENTINEL"]),("Privileged",0)):
+            bad = deepcopy(inspect);bad["HostConfig"][key]=value
+            with self.assertRaises(ValueError):e._w3_docker_inspect_fields(bad)
+            with self.assertRaises(ValueError):program["_w3_docker_inspect_fields"](bad)
+        calls=[]
+        def get(fd,path,pid):
+            calls.append(path)
+            if path==program["LISTS"][0]:return rows
+            if path==program["LISTS"][1]:return []
+            if path==program["LISTS"][2]:raise OSError("PRIVATE_SENTINEL")
+            if path==program["LISTS"][3]:return {"Volumes":[]}
+            index=routes.index(path)
+            if index==0:return inspect
+            if index==1:raise program["RequestFailure"]("EXECUTION_FAILED")
+            if index==2:raise PermissionError("PRIVATE_SENTINEL")
+            if index==3:raise program["RequestFailure"]("PARSE_FAILED")
+            if index==4:return {"Id":ids[index],"HostConfig":{"RestartPolicy":policy,"CapAdd":["PRIVATE_SENTINEL"]}}
+            if index==5:return {"Id":ids[index],"HostConfig":{"RestartPolicy":policy},"Mounts":[{"Type":"bind"}]*65}
+            return {"Id":ids[index],"HostConfig":{"RestartPolicy":policy}}
+        fake_os=SimpleNamespace(geteuid=lambda:0,lstat=lambda _:SimpleNamespace(st_uid=0,st_mode=stat.S_IFDIR|0o700),
+                 open=lambda *args:3,fstat=lambda _:SimpleNamespace(st_uid=0,st_mode=stat.S_IFSOCK|0o660),close=lambda _:None,
+                 O_PATH=1,O_NOFOLLOW=2,O_CLOEXEC=4)
+        program.update(os=fake_os,bounded=lambda *args:"systemd",guard=lambda _:((42,),"inode"),get=get)
+        buf=io.StringIO()
+        with contextlib.redirect_stdout(buf):program["main"]()
+        self.assertEqual(calls,[*program["LISTS"],*routes[:8]])
+        worker=buf.getvalue().encode()
+        self.assertNotIn(b"PRIVATE_SENTINEL",worker)
+        state, projected=e._project_stdout(e.P3_DOCKER,worker,node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertTrue(e._verify_projected_stdout(e.P3_DOCKER,projected,node="fixture"))
+        value=json.loads(projected)
+        self.assertEqual(value["responses"][routes[0]]["Mounts"],clean["Mounts"])
+        self.assertEqual([value["dispositions"][route] for route in routes[:6]],
+                         ["PARTIAL","EXECUTION_FAILED","ACCESS_UNAVAILABLE","PARSE_FAILED","PARSE_FAILED","LIMIT_EXCEEDED"])
+        self.assertEqual(value["dispositions"][program["LISTS"][2]],"TRANSPORT_FAILED")
+        inventory=e._p3_docker_query_candidate(value["responses"],daemon_active=True,activation_excluded=True,dispositions=value["dispositions"])
+        self.assertEqual(inventory["inventory"]["images"]["rows"],[])
+        self.assertIsNone(inventory["inventory"]["networks"])
+        self.assertEqual(inventory["unplanned_inspect_count"],1)
+        self.assertFalse(inventory["full_inventory_verified"])
+        for mutation in ("missing_disposition","unplanned","private_field"):
+            bad=deepcopy(value)
+            if mutation=="missing_disposition":bad["dispositions"].pop(routes[1])
+            if mutation=="unplanned":bad["dispositions"][routes[8]]="ACCESS_UNAVAILABLE"
+            if mutation=="private_field":bad["responses"][routes[0]]["Config"]={"Env":["PRIVATE_SENTINEL"]}
+            self.assertFalse(e._verify_projected_stdout(e.P3_DOCKER,json.dumps(bad,sort_keys=True,separators=(",",":")).encode(),node="fixture"))
+        # Peer identity failures remain global fail-closed, not retryable request dispositions.
+        calls.clear()
+        def reject(fd,path,pid):
+            calls.append(path);raise ValueError("peer")
+        program["get"]=reject
+        with self.assertRaises(ValueError):program["main"]()
+        self.assertEqual(calls,[program["LISTS"][0]])
+
+    def test_w3_pbs_legacy_http_error_and_existing_job_receipts(self):
+        from urllib.error import HTTPError
+        from unittest.mock import MagicMock
+        from copy import deepcopy
+        from pve_deepaudit import pbs_readonly as pbs
+        opener=MagicMock();opener.open.side_effect=HTTPError("https://fixture.invalid",403,"denied",{},None)
+        # Preserve pre-existing Native provisioning's HTTPError(403) contract.
+        with patch.object(pbs,"build_opener",return_value=opener),self.assertRaises(HTTPError) as denied:
+            pbs._get_json("https://fixture.invalid:8007","version","fixture",None,1)
+        self.assertEqual(denied.exception.code,403)
+        calls=[]
+        def get(path):
+            calls.append(path)
+            return {"version":{"version":"4.2.0"},"admin/datastore":[],"admin/verify":[{"last-run-state":"OK","id":"PRIVATE_SENTINEL"}],
+                    "admin/gc":[],"admin/prune":[{"last-run-state":"ERROR PRIVATE_SENTINEL"}],"config/verify":[],
+                    "config/prune":[{"id":"job","store":"store","schedule":"daily","keep-last":2,"comment":"PRIVATE_SENTINEL"}]}[path]
+        doc=e._p3_pbs_native_detail(get,(),namespace_children=False,check=lambda:None,job_metadata=True)
+        self.assertEqual(calls,["version","admin/datastore",*pbs.PATHS,"config/verify","config/prune"])
+        self.assertEqual(doc["schema"],"pve-deepaudit-c06-pbs-detail-v2")
+        by_kind={r["kind"]:r for r in doc["results"]}
+        self.assertEqual(by_kind["job-gc"]["metadata"]["visible_jobs"],0)
+        self.assertEqual(by_kind["job-prune"]["metadata"]["last_run_state_counts"]["failure"],1)
+        self.assertEqual(by_kind["config-prune"]["metadata"]["retention_setting_counts"]["keep-last"],1)
+        self.assertNotIn("PRIVATE_SENTINEL",json.dumps(doc))
+        state,data=e._project_stdout(e.P3_NATIVE_PBS,json.dumps(doc).encode(),node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertTrue(e._verify_projected_stdout(e.P3_NATIVE_PBS,data,node="fixture"))
+        for mutation in ("omission","private","bool_count"):
+            bad=deepcopy(doc)
+            if mutation=="omission":bad["results"].pop()
+            elif mutation=="private":bad["results"][-1]["metadata"]["secret"]="PRIVATE_SENTINEL"
+            else:bad["results"][-1]["metadata"]["visible_jobs"]=True
+            with self.assertRaises(ValueError):e._p3_pbs_native_receipt(bad)
+        calls.clear()
+        def old(path):
+            calls.append(path)
+            return {"version":"4.0.20"} if path=="version" else []
+        older=e._p3_pbs_native_detail(old,(),namespace_children=False,check=lambda:None,job_metadata=True)
+        self.assertEqual(calls,["version",*pbs.PATHS])
+        self.assertEqual(e._p3_pbs_native_receipt(older),older)
+        self.assertFalse(older["extended_api_qualified"])
 
     def test_i44_docker_activation_guard_rejects_before_socket_connect(self):
         from unittest.mock import Mock

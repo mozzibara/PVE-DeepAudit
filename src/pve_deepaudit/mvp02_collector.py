@@ -2420,11 +2420,25 @@ def _collect(ledger, manifest, deadline):
                     if source == ex.P3_DOCKER:
                         # Keep large detail arrays in sealed evidence; the report
                         # records bounded per-resource counts, not live proof.
-                        inventory = ex._p3_docker_query_candidate(value["responses"], daemon_active=True, activation_excluded=True)
-                        row["p3_docker_scope"] = {"inventory_state":"PARTIAL", "activation_excluded_verified":False,
+                        inventory = ex._p3_docker_query_candidate(value["responses"], daemon_active=True, activation_excluded=True, dispositions=value.get("dispositions"))
+                        scope_state = "PARTIAL"
+                        if "request_states" in inventory and not any(v is not None for v in inventory["inventory"].values()):
+                            scope_state = ("ACCESS_UNAVAILABLE" if all(v == "ACCESS_UNAVAILABLE" for v in inventory["request_states"].values()) else "UNKNOWN")
+                        row["p3_docker_scope"] = {"inventory_state":scope_state, "activation_excluded_verified":False,
                             "actual_transport_verified":False, "sealed_operation":slot+"-read", "planned_requests":inventory["planned_requests"],
                             "unplanned_inspect_count":inventory["unplanned_inspect_count"],
                             "visible_counts":{k:None if v is None else len(v["rows"]) for k,v in inventory["inventory"].items()}}
+                        containers = inventory["inventory"]["containers"]
+                        details = [{"id": r["id"], "restart_policy": r["restart_policy"], **r["inspect_metadata"]}
+                                   for r in (containers["rows"] if containers is not None else ()) if "inspect_metadata" in r]
+                        if "request_states" in inventory or details:
+                            row["observations"]["w3_docker"] = {"inspect_details": details,
+                                "request_states": [{"route": k, "state": v} for k,v in sorted(inventory.get("request_states",{}).items())],
+                                "sealed_operation":slot+"-read", "effective_resources_verified":False,
+                                "physical_mount_binding_verified":False, "missing_field_meaning":"UNKNOWN",
+                                "resource_units":{"Memory":"bytes", "MemorySwap":"bytes_memory_plus_swap",
+                                                  "NanoCpus":"nano_cpus", "CpuQuota":"microseconds", "CpuPeriod":"microseconds",
+                                                  "PidsLimit":"count"}}
                     else:
                         row["p3_pbs_version"] = value
                 except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
@@ -2447,6 +2461,13 @@ def _collect(ledger, manifest, deadline):
                 row["p3_pbs_acl"] = {"metadata": acl, "all_acl_paths_visible_proven": False}
 
         documents = raw._guest_report_pages(row, i)
+        if documents[-1][1].get("state") == "DEFERRED_SIZE_LIMIT" and "w3_docker" in row["observations"]:
+            # Prefer retaining already supported report details; raw stays sealed.
+            row["observations"]["w3_docker"] = {"state":"DEFERRED_SIZE_LIMIT"}
+            documents = raw._guest_report_pages(row, i)
+            if documents[-1][1].get("state") == "DEFERRED_SIZE_LIMIT":
+                row["observations"].pop("w3_docker")
+                documents = raw._guest_report_pages(row, i)
         if ledger.projected and documents[-1][1].get("state") == "DEFERRED_SIZE_LIMIT":
             # The new report detail must not displace previously supported
             # evidence or widen the existing 64 KiB publication contract.

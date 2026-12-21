@@ -1199,6 +1199,49 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(host["host_control_detail"]["observations"]["p3"]["pbs_native_summary"]["configured_scope_count"],1)
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
+    def test_w3_private_docker_inspect_and_pbs_job_replay(self):
+        _,_,data=self.fixtures(1)
+        target={"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
+        data[fixed_lxc_argv(target,Operation.DEB)]=b"docker.io\t26.1.0\tamd64\tii \t\n"
+        data[("/usr/sbin/pct","exec","100","--",*raw.GUEST_APPLIANCE_REGISTRY["app-docker-unit"])]=b"Id=docker.service\nLoadState=loaded\nActiveState=active\nMainPID=42\n"
+        ident="a"*64; route=f"/containers/{ident}/json"
+        container={"Id":ident,"ImageID":"sha256:"+"b"*64,"State":"running","Ports":[],"Mounts":[],"NetworkSettings":{"Networks":{}},"Labels":{}}
+        responses={"/containers/json?all=1":[container],"/images/json?all=1":[],"/volumes":{"Volumes":[]},
+                   route:{"Id":ident,"HostConfig":{"RestartPolicy":{"Name":"no","MaximumRetryCount":0},"Memory":123456789,
+                   "CapAdd":["SYS_ADMIN"],"Privileged":False},"State":{"Health":{"Status":"healthy","Log":["PRIVATE_SENTINEL"]}},
+                   "Mounts":[{"Type":"bind","RW":False,"Source":"/PRIVATE_SENTINEL"}]}}
+        dispositions={**dict.fromkeys(responses,"PARTIAL"),"/networks":"TRANSPORT_FAILED"}
+        data[("/usr/sbin/pct","exec","100","--",*ex.P3_DOCKER_VECTOR)]=blob({"guard":"DIRECT_LISTENER_PINNED","responses":responses,"dispositions":dispositions})
+        def get(path):
+            if path=="version":return {"version":"4.0.20"}
+            return []
+        data[ex.P3_PBS_VECTOR]=blob(ex._p3_pbs_native_detail(get,(),namespace_children=False,check=lambda:None,job_metadata=True))
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_session(path)["integrity_verified"])
+        row=json.loads((path/"guest-000.json").read_text())
+        detail=row["observations"]["w3_docker"]
+        self.assertEqual(detail["inspect_details"][0]["HostConfig"]["Memory"],123456789)
+        self.assertFalse(detail["effective_resources_verified"])
+        self.assertFalse(detail["physical_mount_binding_verified"])
+        self.assertEqual(row["p3_docker_scope"]["visible_counts"]["images"],0)
+        self.assertIsNone(row["p3_docker_scope"]["visible_counts"]["networks"])
+        self.assertEqual(detail["inspect_details"][0]["Mounts"],[{"Type":"bind","RW":False}])
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+        # Existing C06 Safe and AI export rejection remains enforced.
+        from pve_deepaudit.ai_audit_tools import export_safe_bundle
+        safe=self.base/"safe-denied";safe.mkdir(mode=0o700)
+        with self.assertRaises((ValueError,raw.LocalAuditError,OSError)):raw.write_local_safe_bundle(path,safe)
+        with self.assertRaises(ValueError):export_safe_bundle(path,safe)
+        self.assertEqual(list(safe.iterdir()),[])
+        # Existing private report pager handles the maximum 8 x 64 mounts
+        # without raising META_CAP or displacing other report evidence.
+        mounts=[{"Type":"volume","Name":"v"*195+str(i),"RW":False} for i in range(64)]
+        records=[{"id":f"{i:064x}","Mounts":mounts} for i in range(8)]
+        pages=raw._guest_report_pages({"state":"PARTIAL","observations":{"w3_docker":{"inspect_details":records}}},0)
+        self.assertGreater(len(pages),1)
+        self.assertTrue(all(len(raw._metadata_bytes(d))<=raw.META_CAP for _,d in pages))
+        self.assertEqual([r for _,d in pages[:-1] for r in d["rows"]],records)
+
     def test_w3_inactive_docker_and_pbs_failure_replay(self):
         from pve_deepaudit.pbs_readonly import _PBSGetFailure
         _, _, data = self.fixtures(1)

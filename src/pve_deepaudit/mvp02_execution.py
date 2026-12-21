@@ -1435,6 +1435,82 @@ P3_PVE_PATHS = MappingProxyType({
 P3_PBS = frozenset(("pbs-datastores", "pbs-tasks", "pbs-verify", "pbs-prune", "pbs-gc", "pbs-sync", "pbs-acl", "pbs-versions"))
 P3_DOCKER = "p3-docker-inventory"
 P3_NATIVE_PBS = "p3-pbs-native-detail"
+class _W3DockerLimit(ValueError):
+    pass
+
+
+def _w3_docker_inspect_fields(value, known_volumes=()):
+    # Owner-approved Inspect subset; missing fields are not defaults.
+    config = value["HostConfig"]
+    if type(config) is not dict:
+        raise ValueError("inspect configuration")
+    out = {"HostConfig": {}}
+    host = out["HostConfig"]
+    for key in ("Memory", "MemorySwap", "NanoCpus", "CpuQuota", "CpuPeriod", "PidsLimit"):
+        if key not in config:
+            continue
+        v = config[key]
+        minimum = -1 if key in ("MemorySwap", "CpuQuota", "PidsLimit") else 0
+        if not (key == "PidsLimit" and v is None) and (type(v) is not int or not minimum <= v <= 2**63-1):
+            raise ValueError("inspect resource type")
+        host[key] = v
+    if "Privileged" in config:
+        if type(config["Privileged"]) is not bool:
+            raise ValueError("inspect privilege type")
+        host["Privileged"] = config["Privileged"]
+    capabilities = set(("ALL CHOWN DAC_OVERRIDE DAC_READ_SEARCH FOWNER FSETID KILL SETGID SETUID SETPCAP "
+        "LINUX_IMMUTABLE NET_BIND_SERVICE NET_BROADCAST NET_ADMIN NET_RAW IPC_LOCK IPC_OWNER SYS_MODULE "
+        "SYS_RAWIO SYS_CHROOT SYS_PTRACE SYS_PACCT SYS_ADMIN SYS_BOOT SYS_NICE SYS_RESOURCE SYS_TIME "
+        "SYS_TTY_CONFIG MKNOD LEASE AUDIT_WRITE AUDIT_CONTROL SETFCAP MAC_OVERRIDE MAC_ADMIN SYSLOG "
+        "WAKE_ALARM BLOCK_SUSPEND AUDIT_READ PERFMON BPF CHECKPOINT_RESTORE").split())
+    for key in ("CapAdd", "CapDrop"):
+        if key not in config:
+            continue
+        values = config[key]
+        if values is None:
+            host[key] = None
+            continue
+        if type(values) is not list:
+            raise ValueError("inspect capability type")
+        if len(values) > 64:
+            raise _W3DockerLimit("inspect capability bound")
+        if any(type(v) is not str or v.removeprefix("CAP_") not in capabilities for v in values):
+            raise ValueError("inspect capability enum")
+        host[key] = sorted(set(v.removeprefix("CAP_") for v in values))
+    state = value.get("State")
+    if state is not None and type(state) is not dict:
+        raise ValueError("inspect state type")
+    health = state.get("Health") if state is not None else None
+    if health is not None:
+        if type(health) is not dict or health.get("Status") not in ("none", "starting", "healthy", "unhealthy"):
+            raise ValueError("inspect health enum")
+        out["State"] = {"Health": {"Status": health["Status"]}}
+    if "Mounts" in value and value["Mounts"] is not None:
+        mounts = value["Mounts"]
+        if type(mounts) is not list:
+            raise ValueError("inspect mount type")
+        if len(mounts) > 64:
+            raise _W3DockerLimit("inspect mount bound")
+        out["Mounts"] = []
+        for m in mounts:
+            if type(m) is not dict or type(m.get("Type")) is not str:
+                raise ValueError("inspect mount row")
+            typ = m["Type"] if m["Type"] in ("bind", "volume", "tmpfs", "npipe", "cluster") else "unknown"
+            row = {"Type": typ}
+            if typ == "volume":
+                name = m.get("Name")
+                # Reuse only an already observed list name for this container.
+                # A new or absent name is not an authorized backing identity.
+                if type(name) is str and name in known_volumes and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+~:-]{0,199}", name):
+                    row["Name"] = name
+            if "RW" in m:
+                if type(m["RW"]) is not bool:
+                    raise ValueError("inspect mount RW type")
+                row["RW"] = m["RW"]
+            out["Mounts"].append(row)
+    return out
+
+
 # Do not run docker CLI, use DOCKER_HOST, open an activation socket, or
 # follow a replaced socket pathname. The worker deliberately supports only
 # the narrower direct-listener case (systemd socket absent/masked).
@@ -1445,6 +1521,84 @@ PATH = '/run/docker.sock'
 CAP = 262144
 END = 0
 LISTS = ('/containers/json?all=1','/images/json?all=1','/networks','/volumes')
+class _W3DockerLimit(ValueError):
+    pass
+
+
+def _w3_docker_inspect_fields(value, known_volumes=()):
+    # Owner-approved Inspect subset; missing fields are not defaults.
+    config = value["HostConfig"]
+    if type(config) is not dict:
+        raise ValueError("inspect configuration")
+    out = {"HostConfig": {}}
+    host = out["HostConfig"]
+    for key in ("Memory", "MemorySwap", "NanoCpus", "CpuQuota", "CpuPeriod", "PidsLimit"):
+        if key not in config:
+            continue
+        v = config[key]
+        minimum = -1 if key in ("MemorySwap", "CpuQuota", "PidsLimit") else 0
+        if not (key == "PidsLimit" and v is None) and (type(v) is not int or not minimum <= v <= 2**63-1):
+            raise ValueError("inspect resource type")
+        host[key] = v
+    if "Privileged" in config:
+        if type(config["Privileged"]) is not bool:
+            raise ValueError("inspect privilege type")
+        host["Privileged"] = config["Privileged"]
+    capabilities = set(("ALL CHOWN DAC_OVERRIDE DAC_READ_SEARCH FOWNER FSETID KILL SETGID SETUID SETPCAP "
+        "LINUX_IMMUTABLE NET_BIND_SERVICE NET_BROADCAST NET_ADMIN NET_RAW IPC_LOCK IPC_OWNER SYS_MODULE "
+        "SYS_RAWIO SYS_CHROOT SYS_PTRACE SYS_PACCT SYS_ADMIN SYS_BOOT SYS_NICE SYS_RESOURCE SYS_TIME "
+        "SYS_TTY_CONFIG MKNOD LEASE AUDIT_WRITE AUDIT_CONTROL SETFCAP MAC_OVERRIDE MAC_ADMIN SYSLOG "
+        "WAKE_ALARM BLOCK_SUSPEND AUDIT_READ PERFMON BPF CHECKPOINT_RESTORE").split())
+    for key in ("CapAdd", "CapDrop"):
+        if key not in config:
+            continue
+        values = config[key]
+        if values is None:
+            host[key] = None
+            continue
+        if type(values) is not list:
+            raise ValueError("inspect capability type")
+        if len(values) > 64:
+            raise _W3DockerLimit("inspect capability bound")
+        if any(type(v) is not str or v.removeprefix("CAP_") not in capabilities for v in values):
+            raise ValueError("inspect capability enum")
+        host[key] = sorted(set(v.removeprefix("CAP_") for v in values))
+    state = value.get("State")
+    if state is not None and type(state) is not dict:
+        raise ValueError("inspect state type")
+    health = state.get("Health") if state is not None else None
+    if health is not None:
+        if type(health) is not dict or health.get("Status") not in ("none", "starting", "healthy", "unhealthy"):
+            raise ValueError("inspect health enum")
+        out["State"] = {"Health": {"Status": health["Status"]}}
+    if "Mounts" in value and value["Mounts"] is not None:
+        mounts = value["Mounts"]
+        if type(mounts) is not list:
+            raise ValueError("inspect mount type")
+        if len(mounts) > 64:
+            raise _W3DockerLimit("inspect mount bound")
+        out["Mounts"] = []
+        for m in mounts:
+            if type(m) is not dict or type(m.get("Type")) is not str:
+                raise ValueError("inspect mount row")
+            typ = m["Type"] if m["Type"] in ("bind", "volume", "tmpfs", "npipe", "cluster") else "unknown"
+            row = {"Type": typ}
+            if typ == "volume":
+                name = m.get("Name")
+                # Reuse only an already observed list name for this container.
+                # A new or absent name is not an authorized backing identity.
+                if type(name) is str and name in known_volumes and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+~:-]{0,199}", name):
+                    row["Name"] = name
+            if "RW" in m:
+                if type(m["RW"]) is not bool:
+                    raise ValueError("inspect mount RW type")
+                row["RW"] = m["RW"]
+            out["Mounts"].append(row)
+    return out
+
+
+class RequestFailure(ValueError):
+    pass
 def remaining():
     v=END-time.monotonic()
     if v <= 0: raise TimeoutError('deadline')
@@ -1527,27 +1681,32 @@ def get(fd, path, pid):
         conn.sendall(('GET '+path+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n').encode('ascii'))
         with http.client.HTTPResponse(conn) as response:
             response.begin()
-            if response.status!=200: raise ValueError('HTTP')
+            if response.status!=200: raise RequestFailure('ACCESS_UNAVAILABLE' if response.status in (401,403) else 'EXECUTION_FAILED')
             received=bytearray()
             while True:
                 conn.settimeout(min(3,remaining()))
                 chunk=response.read1(min(8192,CAP+1-len(received)))
                 if not chunk: break
                 received.extend(chunk)
-                if len(received)>CAP: raise ValueError('response bound')
-        return json.loads(received.decode('utf-8'),object_pairs_hook=pairs,parse_constant=lambda _: (_ for _ in ()).throw(ValueError('constant')))
-def minimize(path, data):
+                if len(received)>CAP: raise RequestFailure('LIMIT_EXCEEDED')
+        try:
+            return json.loads(received.decode('utf-8'),object_pairs_hook=pairs,parse_constant=lambda _: (_ for _ in ()).throw(ValueError('constant')))
+        except (ValueError, UnicodeError, RecursionError):
+            raise RequestFailure('PARSE_FAILED') from None
+def minimize(path, data, known_volumes=()):
     # Project even before guest stdout crosses the host boundary.
     def rows(value):
-        if type(value) is not list or len(value)>1000 or any(type(x) is not dict for x in value): raise ValueError('rows')
+        if type(value) is list and len(value)>1000: raise _W3DockerLimit('rows')
+        if type(value) is not list or any(type(x) is not dict for x in value): raise ValueError('rows')
         return value
     if path==LISTS[0]:
         out=[]
         for r in rows(data):
             net=r['NetworkSettings']['Networks']; labels=r.get('Labels') or {}
-            if type(net) is not dict or len(net)>64 or type(labels) is not dict: raise ValueError('relations')
+            if type(net) is not dict or type(labels) is not dict: raise ValueError('relations')
+            if len(net)>64: raise _W3DockerLimit('relations')
             mounts=rows(r['Mounts']); ports=rows(r['Ports'])
-            if len(mounts)>64 or len(ports)>256: raise ValueError('relations')
+            if len(mounts)>64 or len(ports)>256: raise _W3DockerLimit('relations')
             out.append({'Id':r['Id'],'ImageID':r['ImageID'],'State':r['State'],
                 'Ports':[{k:p[k] for k in ('Type','PrivatePort','PublicPort') if k in p} for p in ports],
                 'Mounts':[{k:m[k] for k in ('Type','Name') if k in m and (k!='Name' or m.get('Type')=='volume')} for m in mounts],
@@ -1557,8 +1716,15 @@ def minimize(path, data):
     if path==LISTS[1]: return [{'Id':r['Id'],'RepoTags':r.get('RepoTags')} for r in rows(data)]
     if path==LISTS[2]: return [{'Name':r['Name'],'Driver':r['Driver']} for r in rows(data)]
     if path==LISTS[3]: return {'Volumes':[{'Name':r['Name'],'Driver':r['Driver']} for r in rows(data['Volumes'])]}
+    ident=path.split('/')[2]
     policy=data['HostConfig']['RestartPolicy']
-    return {'Id':data['Id'],'HostConfig':{'RestartPolicy':{k:policy[k] for k in ('Name','MaximumRetryCount')}}}
+    if (data.get('Id')!=ident or type(policy) is not dict or policy.get('Name') not in ('','no','always','unless-stopped','on-failure')
+            or type(policy.get('MaximumRetryCount')) is not int or not 0<=policy['MaximumRetryCount']<=2**31-1):
+        raise ValueError('inspect identity or restart policy')
+    out=_w3_docker_inspect_fields(data, known_volumes)
+    out['Id']=ident
+    out['HostConfig']['RestartPolicy']={'Name':policy['Name'] or 'no','MaximumRetryCount':policy['MaximumRetryCount']}
+    return out
 def main():
     global END
     END=time.monotonic()+12
@@ -1569,17 +1735,39 @@ def main():
     try:
         st=os.fstat(fd)
         if not stat.S_ISSOCK(st.st_mode) or st.st_uid!=0 or st.st_mode&0o007: raise ValueError('socket')
-        identity=guard(fd); result={}
+        identity=guard(fd); result={}; dispositions={}
         def query(path):
             if guard(fd)!=identity: raise ValueError('drift')
-            value=minimize(path,get(fd,path,identity[0][0]))
+            try:
+                value=get(fd,path,identity[0][0])
+            except RequestFailure as exc:
+                state=str(exc)
+            except PermissionError:
+                state='ACCESS_UNAVAILABLE'
+            except (OSError,http.client.HTTPException):
+                state='TRANSPORT_FAILED'
+            else:
+                try:
+                    known_volumes=()
+                    if path not in LISTS:
+                        ident=path.split('/')[2]
+                        known_volumes=[m.get('Name') for r in result.get(LISTS[0],[]) if r['Id']==ident
+                                       for m in r['Mounts'] if m.get('Type')=='volume']
+                    value=minimize(path,value,known_volumes)
+                    state='PARTIAL'
+                except _W3DockerLimit:
+                    state='LIMIT_EXCEEDED'
+                except (ValueError,TypeError,KeyError,IndexError,RecursionError):
+                    state='PARSE_FAILED'
+            # Peer/guard drift still aborts; no receipt on uncertain identity.
             if guard(fd)!=identity: raise ValueError('drift')
-            result[path]=value
+            dispositions[path]=state
+            if state=='PARTIAL': result[path]=value
         for path in LISTS: query(path)
-        ids=[r['Id'] for r in result[LISTS[0]]]
+        ids=[r['Id'] for r in result.get(LISTS[0],[])]
         if len(ids)!=len(set(ids)) or any(type(i) is not str or not re.fullmatch(r'[0-9a-f]{64}',i) for i in ids): raise ValueError('identities')
         for ident in sorted(ids)[:8]: query('/containers/'+ident+'/json')
-        encoded=json.dumps({'guard':'DIRECT_LISTENER_PINNED','responses':result},sort_keys=True,separators=(',',':'),allow_nan=False)
+        encoded=json.dumps({'guard':'DIRECT_LISTENER_PINNED','responses':result,'dispositions':dispositions},sort_keys=True,separators=(',',':'),allow_nan=False)
         if len(encoded)>1048576: raise ValueError('projection bound')
         print(encoded)
     finally: os.close(fd)
@@ -2209,7 +2397,7 @@ def _p3_docker_projection(resource, value, *, daemon_active, activation_excluded
 
 
 
-def _p3_docker_inspect_candidate(container_id, value, *, selected_ids):
+def _p3_docker_inspect_candidate(container_id, value, *, selected_ids, known_volumes=()):
     """One exact selected container, inspect-only typed fields; no transport authority."""
     if (type(selected_ids) not in (list, tuple) or len(selected_ids) > 8 or
             any(type(v) is not str or not re.fullmatch(r"[0-9a-f]{64}", v) for v in selected_ids) or
@@ -2223,8 +2411,12 @@ def _p3_docker_inspect_candidate(container_id, value, *, selected_ids):
     retries = policy.get("MaximumRetryCount")
     if not _p2_uint(retries, 2**31-1):
         raise ValueError("Unqualified restart retry count")
-    return {"id": container_id, "restart_policy": {"name": policy["Name"] or "no", "maximum_retry_count": retries},
-            "transport_verified": False}
+    approved = _w3_docker_inspect_fields(value, known_volumes)
+    detail = {"id": container_id, "restart_policy": {"name": policy["Name"] or "no", "maximum_retry_count": retries},
+              "transport_verified": False}
+    if approved != {"HostConfig": {}}:
+        detail["inspect_metadata"] = approved
+    return detail
 
 
 def _p3_pbs_detail_candidate(kind, value):
@@ -2324,7 +2516,7 @@ def _p3_pbs_query_candidate(responses):
             "all_namespaces_visible_proven": False, "transport_verified": False}
 
 
-def _p3_docker_query_candidate(responses, *, daemon_active, activation_excluded):
+def _p3_docker_query_candidate(responses, *, daemon_active, activation_excluded, dispositions=None):
     """Exact list/inspect response set, not a daemon connector or live guard."""
     from .admin_readonly_runtime import fixed_docker_get_candidate
     if type(responses) is not dict or len(responses) > 12:
@@ -2345,22 +2537,32 @@ def _p3_docker_query_candidate(responses, *, daemon_active, activation_excluded)
         path = f"/containers/{ident}/json"
         planned.add(path)
         if path in responses:
-            row["restart_policy"] = _p3_docker_inspect_candidate(ident, responses[path], selected_ids=selected)["restart_policy"]
+            inspect = _p3_docker_inspect_candidate(ident, responses[path], selected_ids=selected, known_volumes=row["volumes"])
+            row["restart_policy"] = inspect["restart_policy"]
+            if "inspect_metadata" in inspect:
+                row["inspect_metadata"] = inspect["inspect_metadata"]
     if set(responses) - planned:
         raise ValueError("Unplanned Docker response")
+    if dispositions is not None:
+        states = ("PARTIAL", "ACCESS_UNAVAILABLE", "EXECUTION_FAILED", "TRANSPORT_FAILED", "PARSE_FAILED", "LIMIT_EXCEEDED")
+        if (type(dispositions) is not dict or set(dispositions) != planned or
+                any(type(v) is not str or v not in states or (v == "PARTIAL") != (k in responses)
+                    for k, v in dispositions.items())):
+            raise ValueError("Unqualified Docker request dispositions")
     return {"inventory": result, "planned_requests": len(planned),
             "unplanned_inspect_count": None if containers is None else max(0, len(ids)-8),
-            "full_inventory_verified": False, "transport_verified": False}
+            "full_inventory_verified": False, "transport_verified": False,
+            **({"request_states": dispositions} if dispositions is not None else {})}
 
 def _p3_docker_capture(value):
     """Canonical private response set; guard claim alone grants no live authority."""
     from .docker_proxy_guard import minimize_docker_response
     from .admin_readonly_runtime import fixed_docker_get_candidate
-    if (type(value) is not dict or set(value) != {"guard", "responses"} or
-            value["guard"] != "DIRECT_LISTENER_PINNED"):
+    if (type(value) is not dict or set(value) not in ({"guard", "responses"}, {"guard", "responses", "dispositions"}) or
+            value["guard"] != "DIRECT_LISTENER_PINNED" or ("dispositions" in value and type(value["dispositions"]) is not dict)):
         raise ValueError("Unqualified Docker worker envelope")
     responses = value["responses"]
-    inventory = _p3_docker_query_candidate(responses, daemon_active=True, activation_excluded=True)
+    inventory = _p3_docker_query_candidate(responses, daemon_active=True, activation_excluded=True, dispositions=value.get("dispositions"))
     out = {}
     for resource in ("containers", "images", "networks", "volumes"):
         _, path = fixed_docker_get_candidate(resource, daemon_active=True, activation_excluded=True)
@@ -2375,14 +2577,18 @@ def _p3_docker_capture(value):
                 target["Mounts"] = [{"Type": m["Type"] if m["Type"] in ("bind", "volume", "tmpfs", "npipe", "cluster") else "unknown",
                                       **({"Name": m["Name"]} if m["Type"] == "volume" else {})} for m in original["Mounts"]]
         out[path] = clean
+    containers = inventory["inventory"]["containers"]
+    known_volumes = {r["id"]:r["volumes"] for r in (containers["rows"] if containers is not None else ())}
     for path, item in responses.items():
         if path in out:
             continue
         ident = path.split("/")[2]
         policy = item["HostConfig"]["RestartPolicy"]
-        out[path] = {"Id": ident, "HostConfig": {"RestartPolicy": {
-            "Name": policy["Name"] or "no", "MaximumRetryCount": policy["MaximumRetryCount"]}}}
-    return {"guard": value["guard"], "responses": out}
+        out[path] = _w3_docker_inspect_fields(item, known_volumes[ident])
+        out[path]["Id"] = ident
+        out[path]["HostConfig"]["RestartPolicy"] = {"Name": policy["Name"] or "no", "MaximumRetryCount": policy["MaximumRetryCount"]}
+    return {"guard": value["guard"], "responses": out,
+            **({"dispositions": value["dispositions"]} if "dispositions" in value else {})}
 
 
 def _p3_pbs_version(data, *, projected=False):
@@ -2404,7 +2610,7 @@ def _p3_pbs_version(data, *, projected=False):
     return doc
 
 
-def _p3_pbs_native_detail(get, targets, *, namespace_children, check):
+def _p3_pbs_native_detail(get, targets, *, namespace_children, check, job_metadata=False):
     """Fixed existing-token GET schedule; only explicit snapshot/group scopes.
 
     `get` is the already authenticated PBS GET adapter, not a new endpoint.
@@ -2412,15 +2618,17 @@ def _p3_pbs_native_detail(get, targets, *, namespace_children, check):
     4.2-family compatibility restriction is preserved for new inventory routes.
     """
     from .pbs_inventory_assurance import safe_datastores, is_safe_inventory_path, NAMESPACE, MAX_LIST
-    from .pbs_readonly import TARGET, SNAPSHOT_PATH, _PBSGetFailure
+    from .pbs_readonly import TARGET, SNAPSHOT_PATH, _PBSGetFailure, PATHS
+    from .pbs_job_assurance import is_safe_job_config_path
     from urllib.parse import quote
     if (type(targets) not in (tuple, list) or len(targets) > 8 or
             any(type(t) is not str or not TARGET.fullmatch(t) or len(t.partition("/")[2]) > 240 for t in targets) or len(set(targets)) != len(targets) or
-            type(namespace_children) is not bool or (namespace_children and not any("/" in t for t in targets))):
+            type(namespace_children) is not bool or (namespace_children and not any("/" in t for t in targets)) or type(job_metadata) is not bool):
         raise ValueError("Unqualified PBS scope")
     result, requested = [], set()
     def read(path, kind, slot):
-        if path in requested or (path != "version" and not is_safe_inventory_path(path) and not SNAPSHOT_PATH.fullmatch(path)):
+        if path in requested or (path != "version" and not is_safe_inventory_path(path) and not SNAPSHOT_PATH.fullmatch(path)
+                                 and not (job_metadata and (path in PATHS or is_safe_job_config_path(path)))):
             raise ValueError("Unqualified PBS GET route")
         requested.add(path)
         record = {"kind": kind, "slot": slot, "state": "ACCESS_UNAVAILABLE", "metadata": None}
@@ -2438,7 +2646,8 @@ def _p3_pbs_native_detail(get, targets, *, namespace_children, check):
         except (OSError, ValueError, TimeoutError, TypeError, RuntimeError):
             # An untyped adapter error does not prove a particular phase.
             return None
-        limit = {"datastores": 32, "groups": MAX_LIST, "namespace": MAX_LIST, "snapshots": 1000}.get(kind)
+        limit = {"datastores": 32, "groups": MAX_LIST, "namespace": MAX_LIST, "snapshots": 1000,
+                 "job-verify": 2000, "job-gc": 2000, "job-prune": 2000, "config-verify": 256, "config-prune": 256}.get(kind)
         if limit is not None and type(value) is list and len(value) > limit:
             record["state"] = "LIMIT_EXCEEDED"
             return None
@@ -2448,6 +2657,14 @@ def _p3_pbs_native_detail(get, targets, *, namespace_children, check):
                 if stores is None:
                     raise ValueError("Unqualified PBS list")
                 metadata = {"visible_count": len(stores)}
+            elif kind in ("job-verify", "job-gc", "job-prune"):
+                from .pbs_readonly import _projection
+                metadata = _projection(value)
+            elif kind in ("config-verify", "config-prune"):
+                from .pbs_job_assurance import project_job_config
+                metadata = project_job_config(value, kind[7:])
+                if metadata is None:
+                    raise ValueError("Unqualified PBS job config")
             else:
                 metadata = _p3_pbs_detail_candidate(kind, value)
             record.update(state="PARTIAL", metadata=metadata)
@@ -2477,20 +2694,67 @@ def _p3_pbs_native_detail(get, targets, *, namespace_children, check):
             read(base+"/groups"+suffix, "groups", f"target-{i}")
             if namespace_children and namespace and NAMESPACE.fullmatch(namespace):
                 read(base+"/namespace?parent="+quote(namespace, safe="/")+"&max-depth=1", "namespace", f"target-{i}")
-    return {"schema": "pve-deepaudit-c06-pbs-detail-v1", "results": result,
+    # The original Native full/family audit already admits these fixed GETs.
+    # Keep explicitly scoped snapshot/inventory requests first and the same
+    # deadline. Do not add a new remote Sync/task endpoint or privilege.
+    if job_metadata:
+        for path in PATHS:
+            read(path, "job-"+path.rsplit("/",1)[1], "server")
+        if extended:
+            for kind in ("verify", "prune"):
+                read("config/"+kind, "config-"+kind, "server")
+    return {"schema": "pve-deepaudit-c06-pbs-detail-v2" if job_metadata else "pve-deepaudit-c06-pbs-detail-v1", "results": result,
             "configured_scope_count": len(targets), "extended_api_qualified": extended,
             "omitted_datastores": None if stores is None else max(0,len(stores)-4),
             "all_namespaces_visible_proven": False, "restore_proven": False}
 
 
+def _w3_pbs_job_receipt(kind, metadata):
+    from .pbs_readonly import _projection
+    from .pbs_job_assurance import project_job_config
+    if kind.startswith("job-"):
+        template = _projection([])
+        count = metadata.get("visible_jobs")
+        outcomes = metadata.get("last_run_state_counts")
+        if (not _p2_uint(count,2000) or type(outcomes) is not dict or set(outcomes) != {"ok","failure","unknown"}
+                or not all(_p2_uint(v,count) for v in outcomes.values()) or sum(outcomes.values()) != count):
+            return False
+        return raw._metadata_bytes(metadata) == raw._metadata_bytes({**template,"visible_jobs":count,"last_run_state_counts":outcomes})
+    template = project_job_config([],kind[7:])
+    n = metadata.get("visible_jobs")
+    if template is None or not _p2_uint(n,256) or set(metadata) != set(template):
+        return False
+    for k, v in template.items():
+        item = metadata[k]
+        if type(v) is int:
+            if not _p2_uint(item,n):
+                return False
+        elif type(v) is dict:
+            if type(item) is not dict or set(item) != set(v) or not all(_p2_uint(x,n) for x in item.values()):
+                return False
+        elif type(item) is not type(v) or item != v:
+            return False
+    if metadata["namespace_scoped_jobs"]+metadata["root_namespace_jobs"] != n:
+        return False
+    if kind == "config-prune":
+        limited = n-metadata["no_retention_limit_configured_jobs"]
+        counts = metadata["retention_setting_counts"].values()
+        if metadata["scheduled_jobs"] != n or any(x>limited for x in counts) or sum(counts)<limited:
+            return False
+    return True
+
+
 def _p3_pbs_native_receipt(doc):
     """Strict minimized receipt validation; no arbitrary paths or owner values."""
     if (type(doc) is not dict or set(doc) != {"schema", "results", "configured_scope_count", "extended_api_qualified", "omitted_datastores", "all_namespaces_visible_proven", "restore_proven"}
-            or doc["schema"] != "pve-deepaudit-c06-pbs-detail-v1" or not _p2_uint(doc["configured_scope_count"],8)
+            or doc["schema"] not in ("pve-deepaudit-c06-pbs-detail-v1","pve-deepaudit-c06-pbs-detail-v2") or not _p2_uint(doc["configured_scope_count"],8)
             or type(doc["extended_api_qualified"]) is not bool or (doc["omitted_datastores"] is not None and not _p2_uint(doc["omitted_datastores"],28))
             or doc["all_namespaces_visible_proven"] is not False or doc["restore_proven"] is not False):
         raise ValueError("Unqualified PBS worker receipt")
-    rows = _p3_rows(doc["results"],34)
+    jobs = {"job-verify","job-gc","job-prune"} if doc["schema"].endswith("-v2") else set()
+    if jobs and doc["extended_api_qualified"]:
+        jobs.update(("config-verify","config-prune"))
+    rows = _p3_rows(doc["results"],34+len(jobs))
     seen = set()
     for row in rows:
         if (set(row) != {"kind","slot","state","metadata"} or row["state"] not in ("PARTIAL","ACCESS_UNAVAILABLE","DEFERRED_DEADLINE","PARSE_FAILED","EXECUTION_FAILED","TRANSPORT_FAILED","LIMIT_EXCEEDED")
@@ -2501,7 +2765,7 @@ def _p3_pbs_native_receipt(doc):
         if key in seen:
             raise ValueError("Duplicate PBS request disposition")
         seen.add(key)
-        if kind in ("version","datastores"):
+        if kind in ("version","datastores") or kind in jobs:
             qualified = slot == "server"
         elif kind == "status":
             qualified = bool(re.fullmatch(r"store-[0-3]",slot))
@@ -2510,7 +2774,7 @@ def _p3_pbs_native_receipt(doc):
                          bool(re.fullmatch(r"target-[0-7]",slot)) and int(slot[-1])<doc["configured_scope_count"])
         else:
             qualified = False
-        if not qualified or (not doc["extended_api_qualified"] and kind not in ("version","snapshots")):
+        if not qualified or (not doc["extended_api_qualified"] and kind not in ("version","snapshots") and kind not in jobs):
             raise ValueError("Unqualified PBS request slot")
         if row["state"] != "PARTIAL":
             if m is not None:
@@ -2518,7 +2782,9 @@ def _p3_pbs_native_receipt(doc):
             continue
         if type(m) is not dict:
             raise ValueError("Unqualified PBS metadata")
-        if kind == "datastores":
+        if kind in jobs:
+            ok = _w3_pbs_job_receipt(kind, m)
+        elif kind == "datastores":
             ok = set(m)=={"visible_count"} and _p2_uint(m["visible_count"],32)
         elif kind == "version":
             ok = set(m)=={"version","transport_verified"} and _p3_token(m["version"]) and m["transport_verified"] is False
@@ -2546,7 +2812,8 @@ def _p3_pbs_native_receipt(doc):
                         and type(r["protected"]) in (bool,type(None)) and r["verification"] in ("ok","failed","absent","unknown") for r in items))
         if not ok:
             raise ValueError("Unqualified PBS projected fields")
-    if not rows or rows[0]["kind"]!="version" or any(("snapshots",f"target-{i}") not in seen for i in range(doc["configured_scope_count"])):
+    if (not rows or rows[0]["kind"]!="version" or any(("snapshots",f"target-{i}") not in seen for i in range(doc["configured_scope_count"]))
+            or any((kind,"server") not in seen for kind in jobs)):
         raise ValueError("Incomplete PBS planned dispositions")
     return doc
 
@@ -2570,8 +2837,8 @@ def _p3_pbs_native_worker():
         context.load_verify_locations(cadata=read_regular_bounded(Path(config["ca_file"]),128000,min_bytes=50).decode("ascii"))
         def get(path):
             check()
-            return _get_json(origin,path,auth,context,max(0.01,min(2,(deadline-_boottime_ns())/NS)))[0]
-        doc=_p3_pbs_native_detail(get,config.get("snapshot_targets",()),namespace_children=config.get("namespace_children",False),check=check)
+            return _get_json(origin,path,auth,context,max(0.01,min(2,(deadline-_boottime_ns())/NS)),classify_failures=True)[0]
+        doc=_p3_pbs_native_detail(get,config.get("snapshot_targets",()),namespace_children=config.get("namespace_children",False),check=check,job_metadata=True)
         print(json.dumps(_p3_pbs_native_receipt(doc),sort_keys=True,separators=(",",":"),allow_nan=False))
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, RecursionError):
         # Do not expose endpoint, credential, path, or TLS error text.

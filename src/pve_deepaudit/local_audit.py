@@ -5876,7 +5876,7 @@ def _guest_report_pages(row, index):
               "observation_pages": {}}
     documents = []
     try:
-        for section in ("packages", "systemd"):
+        for section in ("packages", "systemd", "w3_docker"):
             metadata = detail["observations"].get(section, {})
             for field, items in list(metadata.items()):
                 if type(items) is not list:
