@@ -166,3 +166,116 @@ Common Fixed Suite evidence comparison: dedicated and Worker logs exact fixed_su
 Universal17407325208 size7062989 outer sha256 1ecaa0629aed875716f062601a6512e2fa0809362900e818f2e15814957597cb, baseline inner448aafd175f0306e9bbc1d435cba4f86b33c5d0dedad5dc72213412279291ac8 484/tree93f28cd1f6b704ffd2fd7690c518838f4a1b7570, candidate800c8d681326f46eaa4e04b2a6f3cd6f796b25d159483ec866a3987ac7db9a6b 656/tree c4e223ddf30c5d1c230fc54c3485d6867f1cef2b. Outer/inner digest CRC duplicate/path checks, all candidate bytes local independent comparison, AST272 baseline bindings and totals (2660 functions,31751 calls,9963 branches,5030 assertions) verified, AST digest69e39d4a55cd8f4f1d6895613e7aa211a8c1afeb02cc64ab076b64f36e00e562. Run status exact commit complete5/5 exit0. Synthetic totals12/513 running9/24 capture1274/4592 collection/replay44.352/114.980s memory43356160/59858944 bytes PID1, replay and platform coverage/limits verified, no full live inventory. Native Linux17406661157 outer0ab9f7090ca5c7068296fc03c336ab44db2fb2b763f664f6033aed892d0c7162 inner8aec95e068a0070ab0d8aae91956fc96fe29c5ec71d6ef4634ba6a954531b0f6, Windows17406795325 outerb8f637e60d808669f9670f62e75146d756cf949c8c5f12e14816507ced443be0 inner7f9fa373baf1bb9f8d89fc46a2889ad7cfd1bd6286383d26ac2a6a6b4b283e7b, common manifest85a143ad34a33047a34a492e60363699505d66f8b7a6ea23db41b278410c1d2d 139 each bytes+Git blob. Operator17405773961 outer758fc4f5a2c6d127cb29f9e41329bdb3370514f813a19ecc2c782291baff8bec inner e3b826b8e5e82b3d568ad38370dafa10bd093d0b9e641be00e00697cfac6a554 manifest86eb4a21acfb0fc7395a8222f7639f4ddc87a30e0ae67c65bdf8505a1c70d6e6 709 files, fixed556 as above and trusted144 016ec1f9ac63c6c9ea50c97fb26a417596dfe8a0add11e8d082439a0df65c112, source bytes/hash/size/disabled flags checked. No installation authority.
 Independent re-extracted candidate nonroot/no caps/NoNewPrivs Python3.13.5 W5 focused3/3 PASS17.217s (41 explicit checks plus negatives in sealed synthetic fixtures), static6/6 PASS (101 native modules/0 Ops imports,215 persistence sites zero unclassified/stale,768 semantic zero missing/unproven,34 envelope,0 unprojected). Existing exact local legacy9/9 and previous RED/green evidence retained. No new demonstrated W5 defect in reviewed scope. Actual CLI writer uses --output and verifier takes comparison directory first, per README and tested CLI.
 Recommend W5 C10/A04/T16/17/18 and Z PASS_BOUNDED within approved scope, common evidence limited equivalence as above, OWNER_ACCEPTANCE_PENDING. R-BAK18-06/07 W5 comparison implementation may close only on owner approval; physical identity/exact byte/historical/live limits remain. RR06 OPEN/R-BAK19-01 OPEN_CI_LIMITATION until STEP08 explicit final integration review; current exact Native3.13 2663 PASS455.899s is favorable evidence, original A/B and W4 failed history not erased, B DEFERRED_TO_STEP08 and unnecessary only if final exact proof satisfies V2. No automatic STEP08 acceptance, separate owner decision for W5 and closure, BAK24 In Progress, BAK21 Backlog. No actual PVE/PBS/SSH/install/update/sign/audit/export/permissions/Worker activation/Main merge/release. Production HOLD/Auto Deploy DISABLED.
+
+
+## 2026-12-21 KST — W5 owner-approved final bounded offline acceptance (BAK-24)
+Exact W5/STEP07 dfda29ae8a9a3a1da733039d629ccbdaebd09a47/tree c4e223ddf30c5d1c230fc54c3485d6867f1cef2b, virtual merge db855b5fba4d86f23be966fc1d616a92022f9faa identical tree, ACCEPTED_BOUNDED_OFFLINE upon canonical publication/readback. C10/A04/T16/T17/T18/Z PASS_BOUNDED, Universal Acceptance and three kits independent PASS, W5 additional mandatory implementation complete. Independent review e0608de387695995d58fc2aa7c06ca87ddd3ea67 and [PR receipt](https://github.com/mozzibara/PVE-DeepAudit/pull/164#issuecomment-7901920490). Closure preflight exact PR/head/Main/merge/trees/Governance confirmed, nine terminal workflows 8 SUCCESS/1 FAILURE, prior exact 14 terminal jobs 12 SUCCESS/2 FAILURE retained, unexpired Universal17407325208 size7062989 digest sha256:1ecaa0629aed875716f062601a6512e2fa0809362900e818f2e15814957597cb matched. No repeat artifact/test execution. Common Fixed Suite owner-approved PASS_EQUIVALENT_EVIDENCE_BOUNDED for common mandatory outcomes only, fixed556 aggregate 1c5ecbcbc092916016461dd269eb603766b95cafd65c8226f16220be0efb5233 and same run_fixed contract; exact Bootstrap tests366231/388050ms and Worker541433/582804ms PASS, both interpreters under existing600s. Dedicated3.13 job156528515271 WALL_TIMEOUT600003/600000ms and incomplete180s diagnostic, UNKNOWN_UNRESOLVED; dedicated3.11 job156533848338 prerequisite failure before execution, not second executed-suite failure. Dedicated workflow FAILURE retained, distinct job ordering, unproven rootfs byte identity and remote attestation limits retained; no CI override/waiver/actual readiness. R-BAK18-06/07 W4/W5 implementation and bounded offline proof CLOSED_BOUNDED, no live/historical identity or exact-byte inference, physical identity UNKNOWN without qualified evidence, ZFS pool display-only precision and exact dataset integer bytes distinct; no serial/WWN collection or new command/engine/repair. RR06 OPEN/R-BAK19-01 OPEN_CI_LIMITATION, W5 exact Native3.13 2663 PASS455.899s and Native3.11 2663 PASS477.989s handed to STEP08, original A/B and W4 failure preserved, B DEFERRED_TO_STEP08; existing V2 final exact normal CI evidence first, B only if insufficient and separately authorized, no automatic STEP08 or RR06 acceptance. BAK24 close only after canonical/PR/Linear reconciliation, BAK21 Backlog and RR06 tracking retained, BAK23 Done and BAK23→24→21 plus BAK20→21 dependencies preserved. No product/CI change, retry, actual operations, permission change, merge/release, STEP08 initiation or STEP09–10 authority. MVP01/MVP02 frozen, Main 9cda842fd0dfcc6d60aa2d960796c7686d25240c unchanged, PR164 draft/unmerged, Production HOLD/Auto Deploy DISABLED.
+
+### Owner exact approval (verbatim)
+
+# PVE DeepAudit — MVP03 W5 최종 제한적 오프라인 인수 승인
+
+## 1. 정확한 승인 대상
+
+- Product Commit: `dfda29ae8a9a3a1da733039d629ccbdaebd09a47`
+- Product Tree: `c4e223ddf30c5d1c230fc54c3485d6867f1cef2b`
+- CI Virtual Merge: `db855b5fba4d86f23be966fc1d616a92022f9faa`
+- Universal Acceptance Artifact: `17407325208`
+- 독립 검수 Governance: `e0608de387695995d58fc2aa7c06ca87ddd3ea67`
+- PR 독립 검수 영수증: `7901920490`
+
+## 2. W5 최종 인수
+
+정확한 상기 후보의 W5 제품 개발 및 독립 검수 결과를 최종 승인합니다.
+
+다음 판정을 적용합니다.
+
+- W5/STEP07: `ACCEPTED_BOUNDED_OFFLINE`
+- C10/A04/T16/T17/T18/Z: 승인된 W5 범위에서 `PASS_BOUNDED`
+- Universal Acceptance 및 Native/Operator Kit 독립 검증: PASS
+- 추가 필수 W5 제품 개발: 종료
+
+기존 v1/v2 비교 및 Replay의 호환성, 신규 v3 Typed 비교의 비공개 저장, 정확한 대상 및 세션 결합, 자료형·단위·정밀도 검증, UNKNOWN 의미와 기존 안전 계약을 유지합니다.
+
+## 3. Common Fixed Suite 제한적 동등 증거 승인
+
+기존 Native-first V2에 따라 정확한 W5 후보의 Common Fixed Suite 결과를 `PASS_EQUIVALENT_EVIDENCE_BOUNDED`로 승인합니다.
+
+동등 증거의 근거는 다음과 같습니다.
+
+- 동일 Product 및 Virtual Merge Tree
+- 동일한 Fixed Suite 556개 파일과 집계 Digest
+- 기존 `run_fixed` 공통 실행 계약
+- Disabled Bootstrap 양쪽 Python의 정상 완료
+- Non-production Worker 양쪽 Python의 정상 완료
+- 기존 실행시간 및 안전 계약 유지
+
+Fixed Suite Digest:
+
+`1c5ecbcbc092916016461dd269eb603766b95cafd65c8226f16220be0efb5233`
+
+전용 Fixed Suite의 Python 3.13 Job `156528515271`은 `WALL_TIMEOUT`으로 보존합니다.
+
+Python 3.11 Job `156533848338`은 선행 조건 실패로 실제 시험을 수행하지 못한 결과로 보존합니다.
+
+전체 Hosted CI 8/9 SUCCESS 및 Job 12/14 SUCCESS 기록을 수정하지 않습니다.
+
+Timeout 내부 원인은 `UNKNOWN_UNRESOLVED`이며, Rootfs 전체 바이트 동일성, Workflow 실행 순서 동일성 및 실제 운영 원격 CI Attestation을 입증한 것으로 간주하지 않습니다.
+
+이번 승인은 전용 CI 실패의 소급 성공 처리, Branch Protection 우회 또는 실제 운영 준비 승인이 아닙니다.
+
+## 4. R-BAK18-06/07 최종 종료
+
+R-BAK18-06 및 R-BAK18-07의 W4·W5 필수 구현과 오프라인 검증 부분을 `CLOSED_BOUNDED`로 종료합니다.
+
+다음 제한은 유지합니다.
+
+- 경로·모델 문자열 일치만으로 물리적 장치 동일성을 추론하지 않습니다.
+- 승인된 장치 동일성 증거가 부족하면 UNKNOWN으로 처리합니다.
+- ZFS Pool 근사 표시 문자열을 정확한 바이트 값으로 취급하지 않습니다.
+- 표시값 비교 결과와 정확한 바이트 비교 결과를 구분합니다.
+- 역사적 미확보 자료를 복원하거나 추정하지 않습니다.
+- 실제 환경의 장치 동일성, 정확한 물리적 용량 및 운영 증거는 별도 제한으로 유지합니다.
+
+신규 개인정보 수집, Serial/WWN 추가 수집, 신규 ZFS 수집 명령, 신규 비교 엔진 및 자동 교정 기능의 개발을 승인하지 않습니다.
+
+## 5. RR06 및 STEP08 인계
+
+RR06 및 R-BAK19-01은 OPEN으로 유지합니다.
+
+정확한 W5 후보에서 Native Worker-free Python 3.13의 2,663개 전체 시험이 455.899초에 성공한 증거를 STEP08에 인계합니다.
+
+기존 A안 실패, B안 미실행 및 W4 Native Python 3.13 실패 이력은 보존합니다.
+
+STEP08에서 정확한 최종 통합 후보의 기존 정상 CI 증거를 우선 평가합니다.
+
+필수 Native 전체 검증 조건이 이미 충족됐다면 B안을 중복 실행하지 않습니다. 부족한 경우에는 기존 V2에 따라 별도 실행 승인을 요청합니다.
+
+이번 W5 승인은 STEP08의 자동 인수 또는 RR06 자동 종료를 포함하지 않습니다.
+
+## 6. Governance 및 BAK-24 종료
+
+사용자 승인 원문, 정확한 제품 기준선, Common Fixed Suite 제한적 동등 증거 판정, R-BAK18-06/07 종료 범위 및 잔여 제한사항을 기존 Governance·Acceptance·Residual Register와 Minimum Remaining Delivery에 반영합니다.
+
+PR #164 및 Linear에 최종 승인 기록을 저장합니다.
+
+BAK-21의 RR06 추적, 기존 W5→STEP08 의존관계, 원격 정본 저장본 및 PR 승인 영수증의 일치를 확인한 후 BAK-24 종료 검수를 완료합니다.
+
+BAK-24를 Done으로 변경한 후 실제 원격 상태를 재조회하고 PR에 최종 종료 영수증을 기록합니다.
+
+이번 승인 작업에서는 STEP08 최종 통합 인수를 시작하지 않습니다.
+
+## 7. 기존 금지 조건
+
+다음 제한을 유지합니다.
+
+- 불필요한 제품 개발 및 CI 재시도 금지
+- Timeout 확대, 시험 생략 및 실패 기록 변경 금지
+- 신규 개인정보 수집·Export·외부 전송 금지
+- 실제 PVE/PBS/SSH 접근, 설치, 업데이트, 서명, 감사 및 권한 변경 금지
+- 실제 Worker 활성화, Main 병합 및 Release 금지
+- STEP09~10 실제 운영 인수는 별도 승인
+
+MVP01 v0.5.53 및 MVP02 v0.5.55의 동결 기준선, Production HOLD 및 Auto Deployment DISABLED를 유지합니다.
+
+### End owner exact approval
