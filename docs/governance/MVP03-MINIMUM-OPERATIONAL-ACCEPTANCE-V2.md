@@ -31,3 +31,7 @@ Prefer actual planned HomeLab rebuild, separately approved exact Native install 
 
 ## 10. 관리 및 최종 종료
 Append-only Governance, Acceptance/Residual Register and Minimum Remaining Delivery; PR164 receipt and existing BAK25/26 (BAK21 -> BAK25 -> BAK26) only. No new IDs/issues, no reopening Done. BAK25 stays open until actual STEP09 acceptance; BAK26 only closes after STEP10 and separate final freeze. Preserve MVP01/02 pins, prior STEP08 and all historical limitations. Existing resource limits 24h/23h/1h, serial1, CPU25%, batch wall600s CPU60/90s, memory256/512MiB swap0 PID32, Raw4GiB/session6GiB, reserve max(2GiB,10%), metadata64KiB unchanged. Production HOLD, Auto Deploy DISABLED, optional Worker disabled. This does not authorize PVE/PBS/SSH, signing, install/update/audit, private retrieval/export, permissions/service changes, rebuild, release/freeze or CI execution. No product/CI changes or test execution in publication.
+
+
+## 2026-12-21 KST — STEP09 acceptance checklist frozen
+Owner approved [STEP09 Minimum Acceptance Checklist V1](./MVP03-STEP09-MINIMUM-ACCEPTANCE-CHECKLIST-V1.md) as the operational review criteria under V2 §8, without changing V2 M05 acceptance, live authority, safety or STEP10. Frozen criteria, all actual items pending. No new C/T/R IDs, code, tests or operations.
