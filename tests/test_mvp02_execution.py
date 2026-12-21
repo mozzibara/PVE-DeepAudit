@@ -672,6 +672,56 @@ class ExecutionTests(unittest.TestCase):
         self.assertTrue(e._verify_projected_stdout(e.P3_NATIVE_PBS,data,node="fixture"))
         self.assertFalse(e._verify_projected_stdout(e.P3_NATIVE_PBS,b'{}',node="fixture"))
 
+    def test_w3_pbs_get_failure_phase_and_visible_empty(self):
+        from http.client import IncompleteRead
+        from urllib.error import HTTPError, URLError
+        from unittest.mock import MagicMock
+        from pve_deepaudit import pbs_readonly as pbs
+        cases = (
+            (HTTPError("https://PRIVATE.invalid", 403, "PRIVATE", {}, None), "ACCESS_UNAVAILABLE"),
+            (HTTPError("https://PRIVATE.invalid", 500, "PRIVATE", {}, None), "EXECUTION_FAILED"),
+            (URLError("PRIVATE"), "TRANSPORT_FAILED"),
+            (TimeoutError("PRIVATE"), "TRANSPORT_FAILED"),
+            (IncompleteRead(b"PRIVATE"), "TRANSPORT_FAILED"),
+            (b"x" * (pbs.MAX_RESPONSE + 1), "LIMIT_EXCEEDED"),
+            (b"not JSON PRIVATE", "PARSE_FAILED"),
+            (b'{"data":[],"data":[]}', "PARSE_FAILED"),
+            (b'{"other":"PRIVATE"}', "PARSE_FAILED"),
+            (json.dumps({"data": [{}] * 1001}).encode(), "LIMIT_EXCEEDED"),
+            (b'{"data":[]}', "PARTIAL"),
+        )
+        for value, expected in cases:
+            with self.subTest(expected=expected, value_type=type(value).__name__):
+                opener = MagicMock()
+                if isinstance(value, Exception):
+                    opener.open.side_effect = value
+                else:
+                    response = opener.open.return_value.__enter__.return_value
+                    response.status = 200
+                    response.read.return_value = value
+                def get(path):
+                    if path == "version":
+                        return {"version": "3.4.0"}
+                    return pbs._get_json("https://fixture.invalid:8007", path, "fixture", None, 1)[0]
+                with patch.object(pbs, "build_opener", return_value=opener):
+                    receipt = e._p3_pbs_native_detail(get, ("store1",), namespace_children=False, check=lambda:None)
+                record = receipt["results"][1]
+                self.assertEqual(record["state"], expected)
+                if expected == "PARTIAL":
+                    self.assertEqual(record["metadata"]["visible_snapshots"], 0)
+                else:
+                    self.assertIsNone(record["metadata"])
+                self.assertFalse(receipt["all_namespaces_visible_proven"])
+                self.assertFalse(receipt["restore_proven"])
+                state, data = e._project_stdout(e.P3_NATIVE_PBS, json.dumps(receipt).encode(), node="fixture")
+                self.assertEqual(state, "SUCCESS")
+                self.assertTrue(e._verify_projected_stdout(e.P3_NATIVE_PBS, data, node="fixture"))
+                self.assertNotIn(b"PRIVATE", data)
+                if expected != "PARTIAL":
+                    record["metadata"] = {"private": "PRIVATE"}
+                    with self.assertRaises(ValueError):
+                        e._p3_pbs_native_receipt(receipt)
+
     def test_i44_docker_activation_guard_rejects_before_socket_connect(self):
         from unittest.mock import Mock
         program={"__name__":"fixture"}

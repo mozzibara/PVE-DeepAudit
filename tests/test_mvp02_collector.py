@@ -1199,6 +1199,33 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(host["host_control_detail"]["observations"]["p3"]["pbs_native_summary"]["configured_scope_count"],1)
         self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
 
+    def test_w3_inactive_docker_and_pbs_failure_replay(self):
+        from pve_deepaudit.pbs_readonly import _PBSGetFailure
+        _, _, data = self.fixtures(1)
+        target = {"vmid":"100", "type":"lxc", "route":"pct", "state":"running", "reason":"candidate-only"}
+        data[fixed_lxc_argv(target, Operation.DEB)] = b"docker.io\t26.1.0\tamd64\tii \t\n"
+        data[("/usr/sbin/pct","exec","100","--",*raw.GUEST_APPLIANCE_REGISTRY["app-docker-unit"])] = b"Id=docker.service\nLoadState=loaded\nActiveState=inactive\nMainPID=0\n"
+        def get(route):
+            if route == "version":
+                return {"version":"3.4.0"}
+            if route == "admin/datastore/store1/snapshots":
+                return []
+            raise _PBSGetFailure("TRANSPORT_FAILED")
+        data[ex.P3_PBS_VECTOR] = blob(ex._p3_pbs_native_detail(get, ("store1", "store2"), namespace_children=False, check=lambda:None))
+        path = self.run_case(data, projected=True)
+        self.assertTrue(c.verify_session(path)["integrity_verified"])
+        row = json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(row["p3_docker_scope"]["inventory_state"], "INACTIVE")
+        self.assertFalse(row["p3_docker_scope"]["actual_transport_verified"])
+        self.assertIsNone(json.loads((path/"g000-p3-docker-inventory-read.start.json").read_text())["argv"])
+        host = json.loads((path/"host-report.json").read_text())
+        ref = host["host_control_detail"]["observation_indexes"]["p3"]["pbs_native_results"]
+        index = json.loads((path/ref["file"]).read_text())
+        rows = [row for page in index["pages"] for row in json.loads((path/page["file"]).read_text())["rows"]]
+        self.assertEqual(rows[1]["metadata"]["visible_snapshots"], 0)
+        self.assertEqual(rows[2]["state"], "TRANSPORT_FAILED")
+        self.assertIsNone(rows[2]["metadata"])
+
     def test_p2_freebsd_kernel_and_package_route(self):
         from pve_deepaudit.admin_readonly_runtime import fixed_qga_argv, fixed_appliance_candidate, ApplianceOperation
         _, _, data = self.fixtures(1, kind="qemu")

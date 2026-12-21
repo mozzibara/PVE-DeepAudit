@@ -2411,8 +2411,8 @@ def _p3_pbs_native_detail(get, targets, *, namespace_children, check):
     Requests are never repeated. Unavailable data is not empty data. Existing
     4.2-family compatibility restriction is preserved for new inventory routes.
     """
-    from .pbs_inventory_assurance import safe_datastores, is_safe_inventory_path, NAMESPACE
-    from .pbs_readonly import TARGET, SNAPSHOT_PATH
+    from .pbs_inventory_assurance import safe_datastores, is_safe_inventory_path, NAMESPACE, MAX_LIST
+    from .pbs_readonly import TARGET, SNAPSHOT_PATH, _PBSGetFailure
     from urllib.parse import quote
     if (type(targets) not in (tuple, list) or len(targets) > 8 or
             any(type(t) is not str or not TARGET.fullmatch(t) or len(t.partition("/")[2]) > 240 for t in targets) or len(set(targets)) != len(targets) or
@@ -2432,7 +2432,15 @@ def _p3_pbs_native_detail(get, targets, *, namespace_children, check):
             return None
         try:
             value = get(path)
+        except _PBSGetFailure as exc:
+            record["state"] = exc.state
+            return None
         except (OSError, ValueError, TimeoutError, TypeError, RuntimeError):
+            # An untyped adapter error does not prove a particular phase.
+            return None
+        limit = {"datastores": 32, "groups": MAX_LIST, "namespace": MAX_LIST, "snapshots": 1000}.get(kind)
+        if limit is not None and type(value) is list and len(value) > limit:
+            record["state"] = "LIMIT_EXCEEDED"
             return None
         try:
             if kind == "datastores":
@@ -2485,7 +2493,7 @@ def _p3_pbs_native_receipt(doc):
     rows = _p3_rows(doc["results"],34)
     seen = set()
     for row in rows:
-        if (set(row) != {"kind","slot","state","metadata"} or row["state"] not in ("PARTIAL","ACCESS_UNAVAILABLE","DEFERRED_DEADLINE","PARSE_FAILED")
+        if (set(row) != {"kind","slot","state","metadata"} or row["state"] not in ("PARTIAL","ACCESS_UNAVAILABLE","DEFERRED_DEADLINE","PARSE_FAILED","EXECUTION_FAILED","TRANSPORT_FAILED","LIMIT_EXCEEDED")
                 or type(row["slot"]) is not str or type(row["kind"]) is not str):
             raise ValueError("Unqualified PBS request disposition")
         kind, slot, m = row["kind"], row["slot"], row["metadata"]

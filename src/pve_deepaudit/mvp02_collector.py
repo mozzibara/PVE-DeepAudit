@@ -2379,7 +2379,29 @@ def _collect(ledger, manifest, deadline):
                 row["w2_native"]["current_configuration"] = {"state": "ACCESS_UNAVAILABLE", "effective_configuration_verified": False,
                     "reason": "VERSION_SCHEMA_UNQUALIFIED" if ledger.native is not None and (type(w2_selection) is not frozenset or target["type"] not in w2_selection) else "NO_QUALIFIED_CURRENT_CAPTURE"}
         if key not in blocked and row.get("state") not in ("GUEST_STOPPED", "TARGET_CHANGED", "UNKNOWN", "ACCESS_UNAVAILABLE"):
-            row["p3_docker_scope"] = {"inventory_state": "ACCESS_UNAVAILABLE", "activation_excluded_verified": False,
+            docker_state = "ACCESS_UNAVAILABLE"
+            docker_slot = app_slots.get((key, ex.P3_DOCKER))
+            docker_read = ledger.results.get(docker_slot+"-read", {}) if docker_slot else {}
+            # Qualify only the reviewed route, never global Docker absence.
+            # A launched, failed or uncertain read must not become inactive.
+            if target["type"] == "qemu":
+                docker_state = "UNSUPPORTED"
+            elif (docker_read.get("state") == "ACCESS_UNAVAILABLE" and
+                  docker_read.get("argv_sha256") is None and not docker_read.get("streams")):
+                from .admin_readonly_runtime import LINUX_DISTRIBUTION_MANAGERS
+                platform = row.get("observations", {}).get("platform", {})
+                manager = LINUX_DISTRIBUTION_MANAGERS.get(platform.get("distribution_id"))
+                applicability = row.get("application_applicability", {}).get("app-docker-unit")
+                services = [r for r in row.get("personal_appliance", {}).get("services", []) if r["unit"] == "docker.service"]
+                if platform.get("status") == "observed" and manager in ("rpm", "apk"):
+                    docker_state = "UNSUPPORTED"
+                elif by_target[key].get(ex.P3_DOCKER) == "NOT_APPLICABLE":
+                    docker_state = "NOT_APPLICABLE"
+                elif (applicability == "ELIGIBLE" and len(services) == 1 and
+                      services[0]["state"] == "OBSERVED" and services[0]["load_state"] == "loaded" and
+                      services[0]["active_state"] == "inactive" and services[0]["main_pid"] is None):
+                    docker_state = "INACTIVE"
+            row["p3_docker_scope"] = {"inventory_state": docker_state, "activation_excluded_verified": False,
                                        "actual_transport_verified": False}
             for source in (ex.P3_DOCKER, "pbs-versions"):
                 slot = app_slots.get((key, source))
