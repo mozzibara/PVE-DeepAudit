@@ -799,6 +799,48 @@ class ExecutionTests(unittest.TestCase):
             if mutation=="unplanned":bad["dispositions"][routes[8]]="ACCESS_UNAVAILABLE"
             if mutation=="private_field":bad["responses"][routes[0]]["Config"]={"Env":["PRIVATE_SENTINEL"]}
             self.assertFalse(e._verify_projected_stdout(e.P3_DOCKER,json.dumps(bad,sort_keys=True,separators=(",",":")).encode(),node="fixture"))
+        # Each real worker list projection must agree with the host, before
+        # independently valid list/inspect evidence is committed to stdout.
+        lists = program["LISTS"]
+        valid = {lists[0]: rows, lists[1]: [], lists[2]: [], lists[3]: {"Volumes": []}}
+        cases = (
+            (lists[1], [{"Id":"sha256:"+"c"*64,"RepoTags":["invalid tag PRIVATE_SENTINEL"]}], "PARSE_FAILED"),
+            (lists[1], [{"Id":"sha256:"+"c"*64,"RepoTags":["image:tag"]*21}], "LIMIT_EXCEEDED"),
+            (lists[2], [{"Name":"invalid network","Driver":"bridge"}], "PARSE_FAILED"),
+            (lists[3], {"Volumes":[{"Name":"volume","Driver":"invalid driver"}]}, "PARSE_FAILED"),
+            (lists[0], [{**rows[0],"ImageID":"invalid hash"}], "PARSE_FAILED"),
+            (lists[0], [{**rows[0],"Ports":[{"Type":"tcp","PrivatePort":True}]}], "PARSE_FAILED"),
+            (lists[0], [{**rows[0],"Mounts":[{"Type":"volume","Name":"invalid volume"}]}], "PARSE_FAILED"),
+            (lists[0], [{**rows[0],"Labels":{"com.docker.compose.project":"invalid name"}}], "PARSE_FAILED"),
+            (lists[0], [{**rows[0],"NetworkSettings":{"Networks":{"invalid network":{}}}}], "PARSE_FAILED"),
+        )
+        for failed, bad_response, expected in cases:
+            with self.subTest(route=failed, expected=expected, response=bad_response):
+                calls.clear()
+                responses = {**valid, failed:bad_response}
+                def list_case(fd, path, pid):
+                    calls.append(path)
+                    return responses[path] if path in lists else {"Id":path.split("/")[2],"HostConfig":{"RestartPolicy":policy,"Memory":1024}}
+                program["get"] = list_case
+                buf=io.StringIO()
+                with contextlib.redirect_stdout(buf):program["main"]()
+                worker=buf.getvalue().encode()
+                self.assertNotIn(b"PRIVATE_SENTINEL",worker)
+                state, projected=e._project_stdout(e.P3_DOCKER,worker,node="fixture")
+                self.assertEqual(state,"SUCCESS")
+                self.assertTrue(e._verify_projected_stdout(e.P3_DOCKER,projected,node="fixture"))
+                envelope=json.loads(projected)
+                self.assertEqual(envelope["dispositions"][failed],expected)
+                self.assertNotIn(failed,envelope["responses"])
+                self.assertEqual(calls,[*lists,*(routes[:8] if failed!=lists[0] else [])])
+                for peer in set(lists)-{failed}:
+                    self.assertEqual(envelope["dispositions"][peer],"PARTIAL")
+                    self.assertIn(peer,envelope["responses"])
+                if failed!=lists[0]:
+                    self.assertEqual(envelope["responses"][routes[0]]["HostConfig"]["Memory"],1024)
+                # Never accept a receipt that reintroduces the rejected route.
+                envelope["responses"][failed]=bad_response
+                self.assertFalse(e._verify_projected_stdout(e.P3_DOCKER,json.dumps(envelope,sort_keys=True,separators=(",",":")).encode(),node="fixture"))
         # Peer identity failures remain global fail-closed, not retryable request dispositions.
         calls.clear()
         def reject(fd,path,pid):
@@ -806,6 +848,32 @@ class ExecutionTests(unittest.TestCase):
         program["get"]=reject
         with self.assertRaises(ValueError):program["main"]()
         self.assertEqual(calls,[program["LISTS"][0]])
+        # Guard drift and duplicate container identity still abort the entire
+        # envelope; list-local rejection must not admit a new target.
+        calls.clear()
+        program["get"]=list_case
+        responses=valid
+        identities=iter([((42,),"inode"),((42,),"inode"),((43,),"changed")])
+        program["guard"]=lambda _:next(identities)
+        buf=io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(ValueError):program["main"]()
+        self.assertEqual(calls,[lists[0]])
+        self.assertEqual(buf.getvalue(),"")
+        program["guard"]=lambda _:((42,),"inode")
+        responses={**valid,lists[0]:[rows[0],rows[0]]}
+        calls.clear()
+        with contextlib.redirect_stdout(buf), self.assertRaises(ValueError):program["main"]()
+        self.assertEqual(calls,list(lists))
+        self.assertEqual(buf.getvalue(),"")
+        # Valid literal values and existing null/unknown semantics stay accepted.
+        responses={**valid,lists[1]:[{"Id":"sha256:"+"c"*64,"RepoTags":["image:tag"]},{"Id":"sha256:"+"d"*64,"RepoTags":None}],
+                   lists[2]:[{"Name":"bridge","Driver":"bridge"}],lists[3]:{"Volumes":[{"Name":"safe-volume","Driver":"local"}]}}
+        calls.clear()
+        with contextlib.redirect_stdout(buf):program["main"]()
+        state,projected=e._project_stdout(e.P3_DOCKER,buf.getvalue().encode(),node="fixture")
+        self.assertEqual(state,"SUCCESS")
+        self.assertTrue(e._verify_projected_stdout(e.P3_DOCKER,projected,node="fixture"))
+        self.assertTrue(all(v=="PARTIAL" for v in json.loads(projected)["dispositions"].values()))
 
     def test_w3_pbs_legacy_http_error_and_existing_job_receipts(self):
         from urllib.error import HTTPError

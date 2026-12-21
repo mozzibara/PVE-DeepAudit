@@ -1242,6 +1242,43 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(all(len(raw._metadata_bytes(d))<=raw.META_CAP for _,d in pages))
         self.assertEqual([r for _,d in pages[:-1] for r in d["rows"]],records)
 
+    def test_w3_docker_list_projection_failure_sealed_replay(self):
+        import contextlib
+        import io
+        import stat
+        program={"__name__":"fixture"}
+        exec(compile(ex.P3_DOCKER_PROGRAM,"<fixed-docker-worker>","exec"),program)
+        ident="a"*64; route=f"/containers/{ident}/json"
+        container={"Id":ident,"ImageID":"sha256:"+"b"*64,"State":"running","Ports":[],"Mounts":[],"NetworkSettings":{"Networks":{}},"Labels":{}}
+        image_route="/images/json?all=1"
+        responses={"/containers/json?all=1":[container],image_route:[{"Id":"sha256:"+"c"*64,"RepoTags":["invalid tag PRIVATE_SENTINEL"]}],
+                   "/networks":[],"/volumes":{"Volumes":[]},route:{"Id":ident,"HostConfig":{"RestartPolicy":{"Name":"no","MaximumRetryCount":0},"Memory":1024}}}
+        fake_os=SimpleNamespace(geteuid=lambda:0,lstat=lambda _:SimpleNamespace(st_uid=0,st_mode=stat.S_IFDIR|0o700),
+                 open=lambda *args:3,fstat=lambda _:SimpleNamespace(st_uid=0,st_mode=stat.S_IFSOCK|0o660),close=lambda _:None,
+                 O_PATH=1,O_NOFOLLOW=2,O_CLOEXEC=4)
+        calls=[]
+        def get(fd,path,pid):
+            calls.append(path)
+            return responses[path]
+        program.update(os=fake_os,bounded=lambda *args:"systemd",guard=lambda _:((42,),"inode"),get=get)
+        stdout=io.StringIO()
+        with contextlib.redirect_stdout(stdout):program["main"]()
+        self.assertEqual(calls,[*program["LISTS"],route])
+        _,_,data=self.fixtures(1)
+        target={"vmid":"100","type":"lxc","route":"pct","state":"running","reason":"candidate-only"}
+        data[fixed_lxc_argv(target,Operation.DEB)]=b"docker.io\t26.1.0\tamd64\tii \t\n"
+        data[("/usr/sbin/pct","exec","100","--",*raw.GUEST_APPLIANCE_REGISTRY["app-docker-unit"])]=b"Id=docker.service\nLoadState=loaded\nActiveState=active\nMainPID=42\n"
+        data[("/usr/sbin/pct","exec","100","--",*ex.P3_DOCKER_VECTOR)]=stdout.getvalue().encode()
+        path=self.run_case(data,projected=True)
+        self.assertTrue(c.verify_session(path)["integrity_verified"])
+        row=json.loads((path/"guest-000.json").read_text())
+        self.assertEqual(row["p3_docker_scope"]["visible_counts"],{"containers":1,"images":None,"networks":0,"volumes":0})
+        detail=row["observations"]["w3_docker"]
+        self.assertEqual(detail["inspect_details"][0]["HostConfig"]["Memory"],1024)
+        self.assertEqual(dict((r["route"],r["state"]) for r in detail["request_states"])[image_route],"PARSE_FAILED")
+        self.assertNotIn(b"PRIVATE_SENTINEL",stdout.getvalue().encode())
+        self.assertNotIn(b"PRIVATE_SENTINEL",b"".join(p.read_bytes() for p in path.iterdir()))
+
     def test_w3_inactive_docker_and_pbs_failure_replay(self):
         from pve_deepaudit.pbs_readonly import _PBSGetFailure
         _, _, data = self.fixtures(1)

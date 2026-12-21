@@ -1699,23 +1699,53 @@ def minimize(path, data, known_volumes=()):
         if type(value) is list and len(value)>1000: raise _W3DockerLimit('rows')
         if type(value) is not list or any(type(x) is not dict for x in value): raise ValueError('rows')
         return value
+    # Keep these checks aligned with the existing host list projection.
+    # Reject the affected response before emitting PARTIAL, not its peers.
+    def literal(value, pattern):
+        if type(value) is not str or not re.fullmatch(pattern,value): raise ValueError('metadata')
+        return value
+    name=r'[A-Za-z0-9][A-Za-z0-9_.+~:-]{0,199}'
+    image=r'[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,199}'
+    digest=r'sha256:[a-f0-9]{64}'
     if path==LISTS[0]:
         out=[]
         for r in rows(data):
-            net=r['NetworkSettings']['Networks']; labels=r.get('Labels') or {}
-            if type(net) is not dict or type(labels) is not dict: raise ValueError('relations')
+            net=r['NetworkSettings']['Networks']; labels=r.get('Labels'); state=r['State']
+            if type(net) is not dict or type(labels) not in (dict,type(None)) or type(state) is not str: raise ValueError('relations')
             if len(net)>64: raise _W3DockerLimit('relations')
             mounts=rows(r['Mounts']); ports=rows(r['Ports'])
             if len(mounts)>64 or len(ports)>256: raise _W3DockerLimit('relations')
-            out.append({'Id':r['Id'],'ImageID':r['ImageID'],'State':r['State'],
-                'Ports':[{k:p[k] for k in ('Type','PrivatePort','PublicPort') if k in p} for p in ports],
-                'Mounts':[{k:m[k] for k in ('Type','Name') if k in m and (k!='Name' or m.get('Type')=='volume')} for m in mounts],
-                'NetworkSettings':{'Networks':{k:{} for k in net}},
-                'Labels':{k:labels[k] for k in ('com.docker.compose.project','com.docker.compose.service') if k in labels}})
+            clean_ports=[]
+            for p in ports:
+                if p.get('Type') not in ('tcp','udp','sctp') or any(type(p.get(k)) is not int or not 1<=p[k]<=65535 for k in ('PrivatePort','PublicPort') if k=='PrivatePort' or k in p):
+                    raise ValueError('port')
+                clean_ports.append({k:p[k] for k in ('Type','PrivatePort','PublicPort') if k in p})
+            clean_mounts=[]
+            for m in mounts:
+                typ=m.get('Type')
+                if type(typ) is not str: raise ValueError('mount')
+                clean_mounts.append({'Type':typ if typ in ('bind','volume','tmpfs','npipe','cluster') else 'unknown',
+                                     **({'Name':literal(m.get('Name'),name)} if typ=='volume' else {})})
+            out.append({'Id':r['Id'],'ImageID':literal(r['ImageID'],digest),
+                'State':state if state in ('created','restarting','running','removing','paused','exited','dead') else 'unknown',
+                'Ports':clean_ports,'Mounts':clean_mounts,
+                'NetworkSettings':{'Networks':{literal(k,name):{} for k in net}},
+                'Labels':{k:literal(labels[k],name) for k in ('com.docker.compose.project','com.docker.compose.service') if (labels or {}).get(k) is not None}})
+        # The existing global container identity check remains in main().
         return out
-    if path==LISTS[1]: return [{'Id':r['Id'],'RepoTags':r.get('RepoTags')} for r in rows(data)]
-    if path==LISTS[2]: return [{'Name':r['Name'],'Driver':r['Driver']} for r in rows(data)]
-    if path==LISTS[3]: return {'Volumes':[{'Name':r['Name'],'Driver':r['Driver']} for r in rows(data['Volumes'])]}
+    if path==LISTS[1]:
+        out=[]
+        for r in rows(data):
+            tags=r.get('RepoTags')
+            if type(tags) not in (list,type(None)): raise ValueError('tags')
+            tags=tags or []
+            if len(tags)>20: raise _W3DockerLimit('tags')
+            out.append({'Id':literal(r['Id'],digest),'RepoTags':[literal(t,image) for t in tags]})
+        return out
+    def named_rows(value):
+        return [{'Name':literal(r['Name'],name),'Driver':literal(r['Driver'],name)} for r in rows(value)]
+    if path==LISTS[2]: return named_rows(data)
+    if path==LISTS[3]: return {'Volumes':named_rows(data['Volumes'])}
     ident=path.split('/')[2]
     policy=data['HostConfig']['RestartPolicy']
     if (data.get('Id')!=ident or type(policy) is not dict or policy.get('Name') not in ('','no','always','unless-stopped','on-failure')
