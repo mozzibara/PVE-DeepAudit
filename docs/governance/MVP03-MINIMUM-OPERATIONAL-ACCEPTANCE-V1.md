@@ -19,3 +19,7 @@ Actual rebuilt-host acceptance and final freeze remain distinct under Universal 
 
 ## 6. 관리 및 최종 종료
 Existing Governance, Acceptance/Residual Register and Minimum Remaining Delivery append-only. Linear exactly two grouped work packages STEP09 and STEP10, dependencies BAK21 -> STEP09 -> STEP10; no reopening Done issues, no new C/T/R IDs. Close only after exact evidence and respective owner approvals. Final record exact commit/tree/version, accepted contracts, retained limitations, actual evidence and approval, immutable MVP01/02 and readback; Release and freeze require separate approval. Existing safety bounds unchanged (24h/23h/1h, serial1, CPU25%, batch wall600s CPU60/90s, memory256/512MiB swap0 PID32, Raw4GiB/session6GiB, reserve max(2GiB,10%), Metadata64KiB). Production HOLD, Auto Deploy DISABLED, optional Worker disabled. Plan registration does not authorize live PVE/PBS/SSH, signing, install/update/audit, private retrieval/export, privilege/service activation, rebuild, CI retry, release or freeze. No new test execution or product code change as part of registration.
+
+
+## 2026-12-21 KST — owner-approved V2 successor
+[Minimum Operational Acceptance V2](./MVP03-MINIMUM-OPERATIONAL-ACCEPTANCE-V2.md) supersedes only V1 §3 exact Main M05 mandatory B execution and dependent acceptance conditions. Exact Main limited functional acceptance approved on same-tree/direct evidence; no B run required. Original V1 text and approval preserved. §§4–6 live authority/STEP09/10/freeze and all safety contracts remain; see V2 for full limitations.
