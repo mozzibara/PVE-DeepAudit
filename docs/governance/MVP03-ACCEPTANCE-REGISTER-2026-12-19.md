@@ -305,3 +305,108 @@ Exact dedicated50725891793 job156528515271 3.13 WALL_TIMEOUT600003/600000ms; aut
 
 ### Exact final artifact and resource evidence
 Existing independently verified four W5 artifacts remote IDs/digest/unexpired and local outer bytes SHA256 rechecked, not repeated full inner audit. Universal17407325208 7062989 bytes 1ecaa0629aed875716f062601a6512e2fa0809362900e818f2e15814957597cb, Native Linux17406661157 978012 bytes 0ab9f7090ca5c7068296fc03c336ab44db2fb2b763f664f6033aed892d0c7162, Windows17406795325 978012 bytes b8f637e60d808669f9670f62e75146d756cf949c8c5f12e14816507ced443be0, Operator17405773961 4342679 bytes 758fc4f5a2c6d127cb29f9e41329bdb3370514f813a19ecc2c782291baff8bec. Prior exact independent review e0608de387695995d58fc2aa7c06ca87ddd3ea67 verified outer/inner CRC/hashes, historic baseline484/tree93f28cd1f6b704ffd2fd7690c518838f4a1b7570 and candidate656/tree c4e223dd, AST272 bindings, Native manifests139 each/Operator709 including fixed556/trusted144 exact source bytes. All remain applicable. Universal job156528515267 exact product and actual delegated fixture receipt re-read; local run-status exact commit complete5/5 exit0; synthetic total12/513 running9/24 batches20/72 capture1274/4592 success197/511, platform36/36 and96/96, raw10854/88375, allocated16334848/54022144, replay44.352/114.980s memory43356160/59858944 bytes PID1 and same limits cpu.max25000/100000 memory.high268435456/max536870912 swap0 PID32. Fixture_only/actual_pve=false/full_inventory_verified=false, no claim simultaneous513 running/live PVE. Existing 24h/23h/1h, serial1, CPU25%, batch600s/CPU60/90s, mem256/512MiB, swap0 PID32 raw4GiB/session6GiB reserve max2GiB/10% metadata64KiB unchanged. Product capture limits distinct from test runner.
+
+
+## 2026-12-21 KST — STEP08 owner-approved final integrated bounded offline acceptance (BAK-21)
+Owner-approved final exact STEP08 limited offline acceptance: dfda29ae8a9a3a1da733039d629ccbdaebd09a47/tree c4e223ddf30c5d1c230fc54c3485d6867f1cef2b, virtual merge db855b5fba4d86f23be966fc1d616a92022f9faa same tree. STEP08 ACCEPTED_BOUNDED_OFFLINE upon canonical publication/readback; C01–10/A01–04/T01–18/Z PASS_BOUNDED within existing scope, C03/04 applicability/access qualified, C11/12 conditional no new mandatory work, T15 existing assertions retained. W1–5 prior owner acceptance and STEP00–01 preserved; additional mandatory offline product development ended. Universal Acceptance17407325208 and Native/Operator kits independent PASS, exact prior integration review 73b1fa8958ddd414fe3d61687d56c45293821559 and [PR receipt](https://github.com/mozzibara/PVE-DeepAudit/pull/164#issuecomment-7902252631). Preflight 8/8 PASS exact remote product/tree/merge/Main/draft, Governance pin/tree, receipt, artifact unexpired SHA256 1ecaa0629aed875716f062601a6512e2fa0809362900e818f2e15814957597cb, nine terminal workflows8 SUCCESS/1 FAILURE, six predecessor issues Done and BAK21 In Progress with reciprocal dependencies. Prior exact 14 jobs12 SUCCESS/2 FAILURE unchanged. No repeated tests/artifact inner audit. Common Fixed Suite owner-approved STEP08 PASS_EQUIVALENT_EVIDENCE_BOUNDED same exact W5 digest 1c5ecbcbc092916016461dd269eb603766b95cafd65c8226f16220be0efb5233 fixed556 and existing run_fixed contract, Bootstrap/Worker both interpreters common PASS; dedicated3.13 job156528515271 WALL_TIMEOUT600003/600000ms diagnostic incomplete, dedicated3.11 job156533848338 prerequisite failure before execution, UNKNOWN_UNRESOLVED; no CI override or waived branch protection. Rootfs byte equality/order/actual remote attestation unproved. RR06 mandatory final Native functional and exact candidate single-process600s verification CLOSED_BOUNDED under V2 §12.1, normal Hosted workflow50725891809/job156528515100 CPython3.13.18, 182 Native/11 Worker exclusion, 2663 occurrences/2662 IDs from corroborated inventory, 455.899s OK, Worker absent and existing runner completion gates; Native3.11 2663 PASS477.989s, general2753 each. No additional B required for unchanged candidate, historical B NOT_EXECUTED/BLOCKED_ENVIRONMENT0/4,0/2653 retained, not B PASS. Historical A FAIL_TIMEOUT_INCOMPLETE and W4 Native3.13 timeout/other hosted failures preserved, root cause UNKNOWN_UNRESOLVED, future timing stability unproven. R-BAK19-01 retains historical timing/CI and dedicated Fixed Suite limitations (OPEN_CI_LIMITATION for those limitations only, no outstanding mandatory RR06 Native verification or automatic deferral to STEP09–10). R-BAK18-01–08 existing implementation/offline CLOSED_BOUNDED, -09 and -19-02 RETAINED_EVIDENCE_LIMIT, all physical identity/exact bytes, actual remote termination, version/access/effective state, historical/raw/live limitations retained. No new C/T/R IDs, collection or policy expansion, no additional product development, CI retry, B execution or test limit change. BAK21 close only after canonical/PR/Linear reconciliation and predecessor verification. Main9cda842fd0dfcc6d60aa2d960796c7686d25240c unchanged, PR164 draft/unmerged, MVP01 v0.5.53/MVP02 v0.5.55 frozen, Production HOLD/Auto Deploy DISABLED. STEP09–10 HOLD_SEPARATE_APPROVAL; no actual PVE/PBS/SSH/install/update/sign/audit/export/private retrieval/permissions/Worker service activation/Main merge/release/final product freeze.
+
+### Owner exact approval (verbatim)
+
+# PVE DeepAudit — MVP03 STEP08 최종 통합 제한적 오프라인 인수 승인
+
+## 1. 정확한 승인 대상
+
+- Product Commit: `dfda29ae8a9a3a1da733039d629ccbdaebd09a47`
+- Product Tree: `c4e223ddf30c5d1c230fc54c3485d6867f1cef2b`
+- CI Virtual Merge: `db855b5fba4d86f23be966fc1d616a92022f9faa`
+- Universal Acceptance Artifact: `17407325208`
+- STEP08 독립 검수 Governance: `73b1fa8958ddd414fe3d61687d56c45293821559`
+- PR 독립 검수 영수증: `7902252631`
+
+## 2. STEP08 최종 통합 인수
+
+정확한 상기 후보의 STEP08 최종 통합 오프라인 독립 검수 결과 및 기존 증거의 재사용 적격성 판정을 승인합니다.
+
+다음 판정을 적용합니다.
+
+- STEP08: `ACCEPTED_BOUNDED_OFFLINE`
+- C01~C10/A01~A04/T01~T18/Z: 기존 승인 범위에서 `PASS_BOUNDED`
+- C11/C12: 기존 조건부 범위 유지, 신규 필수 개발 없음
+- Universal Acceptance 및 Native/Operator Kit: 독립 검증 PASS
+- 추가 필수 오프라인 제품 개발: 종료
+
+T15의 기존 안전·검증 계약을 유지하고 실제 지원 여부 및 관측 가능성의 제한을 보존합니다.
+
+## 3. Common Fixed Suite 제한적 동등 증거
+
+W5에서 승인된 동일 후보의 Common Fixed Suite 결과를 STEP08에서도 `PASS_EQUIVALENT_EVIDENCE_BOUNDED`로 승인합니다.
+
+Fixed Suite Digest:
+
+`1c5ecbcbc092916016461dd269eb603766b95cafd65c8226f16220be0efb5233`
+
+전체 Hosted CI 8/9 SUCCESS 및 Job 12/14 SUCCESS를 보존합니다.
+
+전용 Fixed Suite Python 3.13의 WALL_TIMEOUT과 Python 3.11의 선행 조건 실패를 변경하지 않습니다.
+
+Rootfs 전체 바이트 동일성, 실행 순서 동일성, 실제 원격 CI Attestation 및 Timeout 내부 원인은 미입증 상태로 유지합니다.
+
+이번 승인은 CI 실패의 소급 성공 처리 또는 Branch Protection 우회가 아닙니다.
+
+## 4. RR06 최종 제한적 종료
+
+기존 Native-first V2 §12.1에 따라 정확한 최종 통합 후보의 정상 Hosted Native Python 3.13 전체 실행 증거를 승인합니다.
+
+- Workflow: `50725891809`
+- Job: `156528515100`
+- Native 시험 모듈: 182개
+- 기존 Worker 제외 모듈: 11개
+- Native 전체 시험: 2,663개
+- 실행시간: 455.899초
+- 기존 Child Timeout: 600초
+- 최종 결과: PASS
+
+RR06의 STEP08 필수 Native 기능 검증 및 정확한 최종 후보의 단일 프로세스 실행시간 계약을 `CLOSED_BOUNDED`로 종료합니다.
+
+기존 B안의 추가 실행은 필요하지 않은 것으로 판정합니다.
+
+기존 A안·B안·W4 및 기타 Hosted 실패 이력은 보존합니다. B안을 실행하거나 성공한 것으로 기록하지 않습니다.
+
+R-BAK19-01의 역사적 실행시간·원인 미규명 및 전용 Fixed Suite CI 제한은 별도로 보존합니다. 이를 해결된 실제 제품 결함이나 모든 환경에서의 실행시간 보장으로 변경하지 않습니다.
+
+## 5. 잔여 계약
+
+R-BAK18-01~08의 기존 제한적 제품 개발 종료 판정을 유지합니다.
+
+R-BAK18-09 및 R-BAK19-02의 역사적·실제 운영 증거 제한을 유지합니다.
+
+기존 개인정보 허용목록, 자원 제한, 대상 동일성, Fail-closed, Target-stop, Replay, 원격 실행 안전 및 비공개 증거 보호 계약을 변경하지 않습니다.
+
+## 6. Governance 및 BAK-21 종료
+
+사용자 승인 원문, 정확한 최종 후보 기준선, STEP08 인수 판정, Common Fixed Suite 제한적 동등 증거 및 RR06 종료 범위를 기존 Governance·Acceptance·Residual Register와 Minimum Remaining Delivery에 반영합니다.
+
+PR #164 및 Linear에 최종 승인 기록을 저장합니다.
+
+기존 W1~W5 승인 상태, 선행 조건, 원격 정본 저장본, PR 승인 영수증 및 잔여 위험 기록의 일치를 확인한 후 BAK-21 종료 검수를 완료합니다.
+
+BAK-21을 Done으로 변경하고 실제 원격 상태를 재조회한 후 최종 종료 영수증을 저장합니다.
+
+## 7. 실제 운영 승인 경계
+
+이번 승인은 MVP03의 최종 제한적 오프라인 인수만을 대상으로 합니다.
+
+다음 작업은 별도 승인 전 금지합니다.
+
+- 실제 PVE/PBS/SSH 접근 및 반복 감사
+- 설치·업데이트·서명·권한 변경
+- 비공개 Raw 회수 및 외부 Export
+- Worker·서비스 활성화
+- Main 병합·Release 및 자동 배포
+- STEP09~10 실제 운영 인수 및 최종 제품 동결
+
+불필요한 제품 개발, CI 재시도, B안 중복 실행 및 시험 제한 변경을 금지합니다.
+
+MVP01 v0.5.53과 MVP02 v0.5.55 동결 기준선, Production HOLD 및 Auto Deployment DISABLED를 유지합니다.
+
+### End owner exact approval
