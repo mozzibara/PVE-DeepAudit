@@ -1958,3 +1958,119 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaisesRegex(raw.LocalAuditError, "separate session ledger"):
             deep._run(self.base, (), None, timeout=1, whole_timeout=1, per_command_bytes=4096,
                       total_bytes=4096, reserve=0, guest_plan={"collector_profile": c.PROFILE})
+
+
+class PressureBatchBoundaryTests(unittest.TestCase):
+    """Deterministic pressure/batch regression; no worker or cgroup launches."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fd = raw._private_dir(Path(self.tmp.name))
+        self.addCleanup(os.close, self.fd)
+        self.argv = ("fixture-probe",)
+        self.op = "fixture-probe"
+
+    def ledger(self, *, zeros=17, empty=False, replay=False, now=None):
+        # Actual last committed checkpoint and final capture timestamps.
+        # CPU after that checkpoint is a synthetic, monotonic in-budget value.
+        batch_start = 7805275461074
+        batch_cpu = 779829858
+        cpu = 810000000
+        tick = [batch_start]
+        deadline = SessionDeadline(clock_ns=lambda: tick[0])
+        budget = ex.BatchBudget(deadline, ex.Policy(), batch_cpu)
+        # Use actual session-relative timestamps with a zero clock origin.
+        deadline._start = 0
+        boundary = SimpleNamespace(enforced=True, usage=lambda: cpu,
+                                   set_rate=lambda rate: None)
+        ledger = c.Ledger(self.fd, None if replay else {self.argv: b"fixture"},
+                          budget=None if replay else budget, boundary=boundary,
+                          deadline=deadline, pressure_enabled=True,
+                          delegated=True, kernel_pressure=True)
+        ledger.sequence = 674
+        ledger.batch_first = 674 if empty else 649
+        ledger.batch_count = 14
+        ledger.batch_start = batch_start
+        ledger.cpu_end = batch_cpu
+        ledger.chain = "a" * 64
+        ledger.batch_chain = "b" * 64
+        ledger.available = lambda: 1 << 20
+        tick[0] = now if now is not None else (
+            batch_start if empty else 8247357339318)
+        good = dict(memory_kib=1024 * 1024, cpu_psi=2000, memory_psi=0,
+                    io_psi=0, cpu_busy=0, load_per_cpu=0)
+        bad = {**good, "memory_kib": 1}
+        samples = iter([bad] * zeros + [good] * 100)
+        ledger.pressure_sampler = SimpleNamespace(
+            sample=lambda elapsed: (elapsed, next(samples)))
+        def sleep(seconds):
+            tick[0] += int(seconds * ex.NS)
+        return ledger, tick, sleep
+
+    def admit(self, ledger, sleep):
+        # Only the budget and committed metadata paths execute; storage
+        # geometry is synthetic, as in the existing CollectorTests fixture.
+        with patch.object(ex.time, "sleep", side_effect=sleep), \
+             patch.object(raw.os, "fstatvfs", return_value=SimpleNamespace(
+                 f_blocks=5242880, f_bavail=2621440, f_frsize=4096)):
+            return ledger.admission(self.op, self.argv)
+
+    def test_observed_pressure_wait_rolls_batch_before_sleep_and_replays(self):
+        ledger, tick, sleep = self.ledger()
+        self.assertEqual(self.admit(ledger, sleep), 30 * ex.NS)
+        batch = raw._meta(self.fd, "batch-000674.json")
+        pressure = raw._meta(self.fd, "pressure-000674.json")
+        self.assertEqual(batch["first"], 649)
+        self.assertEqual(batch["end"], 674)
+        self.assertEqual(batch["elapsed_start_ns"], 7805275461074)
+        self.assertEqual(batch["elapsed_end_ns"], 8247357339318)
+        self.assertEqual(batch["cpu_start_usec"], 779829858)
+        self.assertEqual(batch["cpu_end_usec"], 810000000)
+        self.assertEqual(ledger.budget.base, batch["cpu_end_usec"])
+        self.assertEqual(len(pressure["samples"]), 18)
+        self.assertEqual(pressure["requested_rate"], 10)
+        self.assertEqual(tick[0] - ledger.batch_start, 255 * ex.NS)
+        replay, _, replay_sleep = self.ledger(replay=True)
+        self.assertIsNone(self.admit(replay, replay_sleep))
+        self.assertEqual(replay.chain, ledger.chain)
+        self.assertEqual(replay.files, ledger.files)
+
+    def test_no_pressure_preserves_existing_batch(self):
+        ledger, _, sleep = self.ledger(zeros=0)
+        self.assertEqual(self.admit(ledger, sleep), 30 * ex.NS)
+        self.assertEqual(ledger.batch_first, 649)
+        self.assertEqual(ledger.files, {"pressure-000674.json"})
+
+    def test_persistent_pressure_stops_within_batch_and_replays(self):
+        ledger, tick, sleep = self.ledger(zeros=100)
+        with self.assertRaisesRegex(c.CollectionStop, "RESOURCE_PRESSURE"):
+            self.admit(ledger, sleep)
+        self.assertEqual(ledger.files, {"batch-000674.json",
+                                       "pressure-000674.json", "stop.json"})
+        self.assertLessEqual(tick[0] - ledger.batch_start, 555 * ex.NS)
+        replay, _, replay_sleep = self.ledger(replay=True)
+        with self.assertRaisesRegex(c.CollectionStop, "RESOURCE_PRESSURE"):
+            self.admit(replay, replay_sleep)
+        self.assertEqual(replay.files, ledger.files)
+        self.assertEqual(replay.chain, ledger.chain)
+
+    def test_empty_batch_has_no_fabricated_checkpoint(self):
+        ledger, tick, sleep = self.ledger(zeros=100, empty=True)
+        with self.assertRaisesRegex(c.CollectionStop, "RESOURCE_PRESSURE"):
+            self.admit(ledger, sleep)
+        self.assertEqual(ledger.files, {"pressure-000674.json", "stop.json"})
+        self.assertLessEqual(tick[0] - ledger.batch_start, 555 * ex.NS)
+        replay, _, replay_sleep = self.ledger(empty=True, replay=True)
+        with self.assertRaisesRegex(c.CollectionStop, "RESOURCE_PRESSURE"):
+            self.admit(replay, replay_sleep)
+        self.assertEqual(replay.chain, ledger.chain)
+
+    def test_checkpoint_binding_remains_fail_closed(self):
+        ledger, _, sleep = self.ledger()
+        self.admit(ledger, sleep)
+        # Replay from a wrong chain must not accept the early checkpoint.
+        replay, _, replay_sleep = self.ledger(replay=True)
+        replay.chain = "0" * 64
+        with self.assertRaisesRegex(raw.LocalAuditError, "checkpoint binding mismatch"):
+            self.admit(replay, replay_sleep)
