@@ -1977,11 +1977,10 @@ class PressureBatchBoundaryTests(unittest.TestCase):
         batch_start = 7805275461074
         batch_cpu = 779829858
         cpu = 810000000
-        tick = [batch_start]
+        tick = [0]
         deadline = SessionDeadline(clock_ns=lambda: tick[0])
+        tick[0] = batch_start
         budget = ex.BatchBudget(deadline, ex.Policy(), batch_cpu)
-        # Use actual session-relative timestamps with a zero clock origin.
-        deadline._start = 0
         boundary = SimpleNamespace(enforced=True, usage=lambda: cpu,
                                    set_rate=lambda rate: None)
         ledger = c.Ledger(self.fd, None if replay else {self.argv: b"fixture"},
