@@ -952,7 +952,16 @@ class Ledger:
             rate = self.pressure_rate.decide(sample, elapsed)
             trace.append({"elapsed_ns": elapsed, "sampled_at_ns": sampled_at, "sample": sample,
                           "requested_rate": rate})
-            remaining = min(ex.Policy().pressure_ns - (elapsed-start), 82_800 * ex.NS - elapsed)
+            policy = ex.Policy()
+            if index == 0 and not rate and self.sequence != self.batch_first:
+                # Close committed work before waiting; replay sees the same
+                # first zero-rate sample and consumes this checkpoint first.
+                self.checkpoint(force=True)
+            # Pressure wait is bounded by both its own limit and the current
+            # batch, including the reservation for a command and cleanup.
+            remaining = min(policy.pressure_ns - (elapsed-start), 82_800 * ex.NS - elapsed,
+                            self.batch_start + policy.batch_ns - elapsed
+                            - policy.command_ns - policy.term_ns - policy.kill_ns)
             if rate or remaining < 15 * ex.NS or index == 60:
                 break
             if samples is None:
